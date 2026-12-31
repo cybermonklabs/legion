@@ -31,42 +31,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+type stepModelBoundaryCase struct {
+	name, finalRoute                string
+	lateAnswer, legacy, withholdEnd bool
+}
+
 func TestAnAgentEndedStepPublishesItsDeferredModelCounts(t *testing.T) {
 	t.Parallel()
-	checkAgentEndedStepModelCounts(t, "", false, false)
+	checkAgentEndedStepModelCounts(t, true, stepModelBoundaryCase{})
 }
 
 func TestAnEndedStepOnlyCountsAFinalThatCoversItsBoundary(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, finalRoute   string
-		lateAnswer, legacy bool
-	}{
+	for _, tc := range []stepModelBoundaryCase{
 		{name: "final_write_under_way", finalRoute: "under way", lateAnswer: true},
 		{name: "disconnected_final_already_kept", finalRoute: "kept", lateAnswer: true},
 		{name: "control_final_after_end_without_later_answer", finalRoute: "kept"},
 		{name: "legacy_count_with_final_write_under_way", finalRoute: "under way", lateAnswer: true, legacy: true},
 		{name: "legacy_count_with_disconnected_final", finalRoute: "kept", lateAnswer: true, legacy: true},
-		{name: "legacy_count_without_a_boundary_to_verify", finalRoute: "kept", legacy: true},
+		{name: "legacy_count_with_a_retained_boundary", finalRoute: "kept", legacy: true},
+		{name: "legacy_count_without_a_boundary_to_verify", finalRoute: "kept", legacy: true, withholdEnd: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkAgentEndedStepModelCounts(t, tc.finalRoute, tc.lateAnswer, tc.legacy)
+			checkAgentEndedStepModelCounts(t, true, tc)
 		})
 	}
 }
 
 func TestAnEndedStepWithANonCountingWorkerDoesNotWarnAboutMissingFinalTotals(t *testing.T) {
 	t.Parallel()
-	checkAgentEndedStepModelCountsWithCapability(t, false, "", false, false)
+	checkAgentEndedStepModelCounts(t, false, stepModelBoundaryCase{})
 }
 
-func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer, legacy bool) {
+func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModelBoundaryCase) {
 	t.Helper()
-	checkAgentEndedStepModelCountsWithCapability(t, true, finalRoute, lateAnswer, legacy)
-}
-
-func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool, finalRoute string, lateAnswer, legacy bool) {
-	t.Helper()
+	finalRoute, lateAnswer, legacy := tc.finalRoute, tc.lateAnswer, tc.legacy
 	ctx := t.Context()
 	board := newHistoricalStepReader(t)
 	issue := record.Issue{Key: board.key, Tree: board.key, Project: board.cfg.Project, Title: board.title,
@@ -306,6 +305,7 @@ func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool
 	if len(before) != 2 || before[0].StartedAt == nil || before[1].EndedAt == nil || before[1].Answers != nil {
 		t.Fatalf("the planner's writes before its deferred end sample = %+v, want start and end with unknown answers", before)
 	}
+	originalRows := len(before)
 	if finalRoute != "" {
 		key := record.LaunchKey{Claim: planner, Generation: 2}
 		var late record.LateCount
@@ -333,6 +333,20 @@ func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool
 				and not (count ?| array['starts', 'awaitRead', 'boundaryAwaits', 'endBoundary', 'startReadAt'])
 				from step_late_counts where id = $1 and agent = $2`, run.Kept.ID, string(planner)).Scan(&oldShape); err != nil || !oldShape {
 				t.Fatalf("legacy pending count for %s has old shape = %t, error %v", run.Kept.ID, oldShape, err)
+			}
+		}
+		if tc.withholdEnd {
+			tag, err := pool.Exec(ctx, `delete from outbox where issue = $1 and kind = 'step_record'
+				and payload->>'id' = $2 and payload->>'ended_at' is not null`, issue.Key, run.Kept.ID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("withhold the original step end before its final: deleted %d rows, error %v", tag.RowsAffected(), err)
+			}
+			originalRows--
+			read, err := board.readSteps()
+			if err != nil || slices.ContainsFunc(read.records(), func(step stepRecordRead) bool {
+				return step.ID == run.Kept.ID && step.EndedAt != nil
+			}) {
+				t.Fatalf("the withheld end of %s was already in Dispatch: %+v, error %v", run.Kept.ID, read, err)
 			}
 		}
 		if connected, ok := listener.Conn(planner); !ok || connected != conn {
@@ -501,7 +515,10 @@ func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool
 	}
 	if finalRoute != "" {
 		settled := writes()
-		for _, write := range settled[len(before):] {
+		if len(settled) < originalRows {
+			t.Fatalf("settled step %s has %d writes, want at least %d original writes", run.Kept.ID, len(settled), originalRows)
+		}
+		for _, write := range settled[originalRows:] {
 			publish(write)
 		}
 		read, err = board.readSteps()
@@ -509,14 +526,14 @@ func checkAgentEndedStepModelCountsWithCapability(t *testing.T, modelTotals bool
 		if err != nil || got.ID != run.Kept.ID || got.EndedAt == nil || got.Agent != string(planner) || got.Generation != 1 {
 			t.Fatalf("read the exact ended Dispatch step %s: %+v, error %v", run.Kept.ID, got, err)
 		}
-		if lateAnswer || legacy {
+		if lateAnswer || tc.withholdEnd {
 			var durable *[]record.ModelCalls
-			if len(settled) > 2 {
+			if len(settled) > originalRows {
 				durable = settled[len(settled)-1].Answers
 			}
-			if len(settled) != len(before) || got.Answers != nil {
-				t.Fatalf("boundary overcount on %s: %d PostgreSQL writes, PostgreSQL answers %s, Dispatch answers %s; want only the start and end, with unknown answers",
-					got.ID, len(settled), showBoundaryAnswers(durable), showBoundaryAnswers(got.Answers))
+			if len(settled) != originalRows || got.Answers != nil {
+				t.Fatalf("boundary overcount on %s: %d PostgreSQL writes, PostgreSQL answers %s, Dispatch answers %s; want %d original writes and unknown answers",
+					got.ID, len(settled), showBoundaryAnswers(durable), showBoundaryAnswers(got.Answers), originalRows)
 			}
 			t.Logf("settled step %s has unavailable end totals and still shows unknown answers in Dispatch", got.ID)
 		} else {

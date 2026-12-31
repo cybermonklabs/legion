@@ -154,6 +154,14 @@ func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 	if len(writes) != 1 || writes[0].Answers == nil || !slices.Equal(*writes[0].Answers, wantAmendment) {
 		t.Fatalf("recovered step %s queued %+v, want one amendment of %v", id, writes, wantAmendment)
 	}
+	requireCountSettled := func() {
+		t.Helper()
+		var pending bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from step_late_counts where id = $1)`, id).Scan(&pending); err != nil || pending {
+			t.Fatalf("step %s still has a pending count = %t, error %v", id, pending, err)
+		}
+	}
+	requireCountSettled()
 	r.heldOutbox.release(r.key)
 	want := []stepAnswerRead{{Model: model, Calls: 3}}
 	var got stepRecordRead
@@ -166,6 +174,7 @@ func TestABootCountsALegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T) {
 	testwait.Eventually(t, "the correction to leave the outbox", func() bool { return len(readAmendments()) == 0 })
 	r.heldOutbox.hold(r.key, record.OutboxKindStepRecord)
 	r.restart()
+	requireCountSettled()
 	if got := readStep(); got.Answers == nil || !slices.Equal(*got.Answers, want) {
 		t.Fatalf("after replay, Dispatch step %s has answers %v, want %v", id, got.Answers, want)
 	}
