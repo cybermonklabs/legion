@@ -136,7 +136,7 @@ func readWindowPage(ctx context.Context, pool *store.Pool, reader cievents.Heads
 	views := make(map[string]*windowPageChecks, len(shas))
 	for i, record := range records {
 		sha := shas[i]
-		if entry := evidence[sha]; record.Known && len(entry.stamp) != 0 {
+		if entry := evidence[sha]; len(entry.stamp) != 0 {
 			view := windowView(record, verdictAppID)
 			view.Evidence = entry.stamp
 			views[sha] = &windowPageChecks{view: view, readState: entry.readState}
