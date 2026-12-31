@@ -467,7 +467,7 @@ test("a margin thread's replies link each reference the shared table links and n
 // SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
 test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
-}) => {
+}, testInfo) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
   const world = await seedReferenceWorld();
   const cases = casesFor(world, world.questions).filter(
@@ -478,9 +478,12 @@ test("the one-line preview shows each reference the shared table links as its ta
   );
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
-  await sql("create extension if not exists pg_stat_statements");
-  await sql(`select pg_stat_statements_reset(0,
-    (select oid from pg_database where datname = current_database()), 0)`);
+  const profiling = process.env.DISPATCH_E2E_LEG_NAME === "full-shard-2020";
+  if (profiling) {
+    await sql("create extension if not exists pg_stat_statements");
+    await sql(`select pg_stat_statements_reset(0,
+      (select oid from pg_database where datname = current_database()), 0)`);
+  }
   const asks = new Map<Case, string>();
   for (const item of cases) {
     const ask = await createAsk(
@@ -491,7 +494,8 @@ test("the one-line preview shows each reference the shared table links as its ta
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
     asks.set(item, ask.id);
   }
-  const profile = await sql(`
+  const profile = profiling
+    ? await sql(`
     with measured as materialized (
       select queryid::text, toplevel, calls, plans, rows,
              round(total_plan_time::numeric, 3) as plan_ms,
@@ -518,14 +522,14 @@ test("the one-line preview shows each reference the shared table links as its ta
       'statements', (select json_agg(ranked order by toplevel desc, rank)
         from ranked where rank <= 25)
     )
-  `);
-  console.error(`reference-preview SQL profile ${profile}`);
-  const observed = JSON.parse(profile) as {
-    matchingCreateCalls: number;
-    matchingSettleCalls: number;
-    projectedAnswers: number;
-    observedQueries: number;
-  };
+      `)
+    : undefined;
+  if (profile !== undefined) {
+    await testInfo.attach("reference-preview SQL profile", {
+      body: profile,
+      contentType: "application/json",
+    });
+  }
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {
     const listed = await listMyAnswers({ limit: 50, offset });
@@ -586,10 +590,18 @@ test("the one-line preview shows each reference the shared table links as its ta
       );
     });
     expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
-    expect(observed.observedQueries, "the profile covered the private database").toBeGreaterThan(0);
-    expect(observed.matchingCreateCalls, "the profile saw each question insert").toBe(asks.size);
-    expect(observed.matchingSettleCalls, "the profile saw each answer state write").toBe(asks.size);
-    expect(observed.projectedAnswers, "the answer events fed the real projection").toBe(asks.size);
+    if (profile !== undefined) {
+      const observed = JSON.parse(profile) as {
+        matchingCreateCalls: number;
+        matchingSettleCalls: number;
+        projectedAnswers: number;
+        observedQueries: number;
+      };
+      expect(observed.observedQueries, "the profile covered the private database").toBeGreaterThan(0);
+      expect(observed.matchingCreateCalls, "the profile saw each question insert").toBe(asks.size);
+      expect(observed.matchingSettleCalls, "the profile saw each answer state write").toBe(asks.size);
+      expect(observed.projectedAnswers, "the answer events fed the real projection").toBe(asks.size);
+    }
   } finally {
     await context.close();
   }
