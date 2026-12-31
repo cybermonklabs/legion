@@ -643,10 +643,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	committed := s.Clock().Now()
-	// A seeded spec never passed through a live edit, so nothing has queued the document
-	// closer that indexes its ask blocks and repairs block ids; queue it now that the
-	// transaction is durable.
-	s.Deps.Docs.ScheduleSettlement(artifactID)
+	// A seeded spec never passed through a live edit. Schedule the document closer
+	// after the transaction commits if the seed still owes settlement.
+	if specWrite.OwesSettlement {
+		s.Deps.Docs.ScheduleSettlement(artifactID)
+	}
 	s.Publish(r.Context(), *event)
 	s.Publish(r.Context(), AppendedEvents(orders...)...)
 	if outageComment != nil {
