@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
@@ -59,6 +60,10 @@ const (
 	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
+
+// RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
+// carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
+const RecoveryMetadataPrefix = "envoy_recovery."
 
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
@@ -366,6 +371,13 @@ func (s Store) Config() nats.StreamConfig {
 		return objectStream(s.Object)
 	}
 	return *s.Stream
+}
+
+// CarriesStreamID reports whether the provisioner gives each making of the row's store an identity of
+// its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
+// store made again from the one it replaced. Config does not hold the identity.
+func (s Store) CarriesStreamID() bool {
+	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == "KV_"+native.FanoutBucket
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

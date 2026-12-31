@@ -132,12 +132,21 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
 				}
+			case config.NATSDispatchListener:
+				entry.MachineID = "example-machine"
+				owner = natsgrant.ListenerPairOwner(entry.MachineID)
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
+				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
 				kept = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
+			case config.NATSFanout:
+				owner = natsgrant.FanoutOwner()
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
 				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")

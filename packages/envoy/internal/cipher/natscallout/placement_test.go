@@ -55,10 +55,6 @@ var storeOperatorUsers = map[string]map[string]string{
 	},
 }
 
-// placementRig decides as the auth service does, through Decide and the answer's admit, for one
-// client of each kind it is made with: a BROKER_NATS_SERVICES entry of each kind, each of its own
-// account, read by config.ParseNATSServices, with ClickHouse's reader and a session beside them,
-// over a hold row the test signs (setPhase), with BROKER_NATS_ACCOUNT set to placementAccount.
 type placementRig struct {
 	services   []config.NATSService
 	deps       Deps
@@ -69,8 +65,10 @@ type placementRig struct {
 	clickHouse string
 }
 
-// placementAccountOf is the platform account of the rig's entry of kind.
 func placementAccountOf(kind config.NATSServiceKind) string {
+	if kind == config.NATSFanoutAnswer {
+		kind = config.NATSFanout
+	}
 	return "system:serviceaccount:example-placement:" + string(kind)
 }
 
@@ -80,7 +78,7 @@ func placementAccountOf(kind config.NATSServiceKind) string {
 func placementEntry(kind config.NATSServiceKind) string {
 	machineID, scope := "-", "*"
 	switch kind {
-	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener:
+	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener:
 		machineID = "example-" + string(kind)
 	case config.NATSEdgeListener:
 		machineID, scope = "edge-a", "PRIV"
@@ -155,7 +153,11 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 // the user the answer encodes, placed in the account its audience names, or the refusal.
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
-	req := r.request(t, occupant, tags)
+	return r.answered(t, r.request(t, occupant, tags))
+}
+
+func (r *placementRig) answered(t *testing.T, req Request) (Decision, *jwt.UserClaims, *Refusal) {
+	t.Helper()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
 	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now(), nil)
 	return decision, user, refused
@@ -284,10 +286,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	})
 }
 
-// undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and fan-out's kind and catch-up's
-// census kind, which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
+var undecidedPlacements = []string{"static", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
@@ -736,9 +735,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
 // stays in the kind's account, is admitted too and crosses through no service import at all. The three
-// barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
-// listener admits a subject of a protected family that another client writes, such as a role's kept
-// session or daemon lane, and no service import carries one out of its account. Only the reviewed
+// barrier publishes and a project's instructions alone are admitted by no grant: the listener's denies
+// them. No issued grant of a listener admits a subject of a protected family that another client
+// writes, such as a role's kept session or daemon lane, and no service import carries one out of its
+// account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
 // evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
 // durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
@@ -761,7 +761,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
+	refused := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.legion.p1.input.v1.x"}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
@@ -776,12 +776,13 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 		"notifications.envoy.catchup.visibility",
 		"notifications.envoy.agentinput.cut",
 		"notifications.envoy.context.p1",
+		"notifications.legion.p1.input.v1.x",
 	}
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
-			require.ElementsMatch(t, barriers, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
+			require.ElementsMatch(t, refused, ungranted(operations, grants, step), "operations at %s that their kind's grant does not admit", step)
 			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 			require.NoError(t, err)
 			var streams []string
@@ -807,7 +808,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				require.True(t, intoStore(layout, via, store), "%s's %s of %s does not cross from %s into the account that holds %q at %s: %+v",
 					operation.Kind, operation.Operation, operation.Subject, account, store, step, via)
 			}
-			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
+			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener, natsgrant.KindDispatchListener} {
 				require.NotEmpty(t, grants[kind], "the auth service issues no grant to a %s", kind)
 				for _, subject := range refusedToListeners {
 					for _, grant := range grants[kind] {
@@ -829,7 +830,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return server.SubjectMatchesFilter(dropped, entry) })
 				narrowed[kind] = append(narrowed[kind], grant)
 			}
-			require.ElementsMatch(t, append(slices.Clone(barriers), dropped), ungranted(operations, narrowed, "containment"), kind)
+			require.ElementsMatch(t, append(slices.Clone(refused), dropped), ungranted(operations, narrowed, "containment"), kind)
 		}
 	})
 }
@@ -849,8 +850,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupCensus, natslayout.KindSession,
-		natslayout.KindStatic,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
 	}
 	for _, kind := range kinds {
 		known = append(known, string(kind))

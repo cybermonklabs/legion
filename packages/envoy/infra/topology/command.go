@@ -34,20 +34,28 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
-    is down; a request answered "JetStream system temporarily unavailable" (error code 10008); or
-    a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
-    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
-    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
-    each such answer with the time. A create or an update answered 10008, or 10005 for a peer
+    is down; a request answered "JetStream system temporarily unavailable" (error code 10008);
+    a read of a stream no member answers within 5 seconds, these two as a hub leaves them while
+    it elects a leader; or, for a store that carries an identity, a read that another member than
+    its leader answers, or an update while its leader has led for less than a minute, apply runs
+    again after each pause of 1 second, a chosen length, until a run is taken or fails another
+    way, --placement-wait passes, or the command is stopped. It logs each such answer with the
+    time. A create or an update answered 10008, or 10005 for a peer
     offline, which the hub may still have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare.
+  Both also take fan-out's readers of the notification stream, which the table does not declare:
+    apply makes and updates each by its name, after the table's rows, and check compares it. Neither
+    reports or changes that stream's own configuration. Where the hub has no such stream, apply
+    makes none of them, says so on standard error and is not failed by it; check reports each as
+    missing.
+  Neither reads, reports or changes another stream the table does not declare.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+    more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
+    message limits, age, copies and durables, and readers: for each stream the table does not
+    declare and on which apply makes readers, its name and their durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
@@ -196,6 +204,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	defer held.close()
 	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	if err == nil {
+		var readers []reconcile.Difference
+		readers, err = reconcile.CheckReaders(held.work, held, topology.FanoutLogReaders())
+		differences = append(differences, readers...)
+	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -340,6 +353,14 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
 		made = append(made, changes...)
+		if err == nil {
+			var absent []string
+			changes, absent, err = reconcile.ApplyReaders(g.held.work, g.held, topology.FanoutLogReaders())
+			made = append(made, changes...)
+			for _, stream := range absent {
+				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
+			}
+		}
 		subject, refused := g.held.refused()
 		if err == nil || !refused {
 			return made, err
