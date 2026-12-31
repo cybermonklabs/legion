@@ -26,7 +26,7 @@ const DefaultEvery = time.Minute
 // failed pass in a row doubles the wait, up to the pass period.
 const DefaultRetry = 5 * time.Second
 
-const passBound = 2 * time.Minute
+const passBound = time.Minute
 
 const writeAttempts = 5
 

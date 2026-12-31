@@ -18,8 +18,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -577,6 +579,83 @@ func TestFailedPassesBackOffAndEventsDoNotBringThemForward(t *testing.T) {
 			if errs := line["errors"].([]any); line["failed"] != float64(1) || len(errs) != 1 {
 				t.Errorf("a warning gives failed=%v and %d errors, want the pass's one failure", line["failed"], len(errs))
 			}
+		}
+	})
+}
+
+type hangingClient struct {
+	*kubefake.Clientset
+	hang *atomic.Bool
+}
+
+func (c hangingClient) CoreV1() corev1client.CoreV1Interface {
+	return hangingCore{CoreV1Interface: c.Clientset.CoreV1(), hang: c.hang}
+}
+
+type hangingCore struct {
+	corev1client.CoreV1Interface
+	hang *atomic.Bool
+}
+
+func (c hangingCore) ConfigMaps(namespace string) corev1client.ConfigMapInterface {
+	return hangingConfigMaps{ConfigMapInterface: c.CoreV1Interface.ConfigMaps(namespace), hang: c.hang}
+}
+
+type hangingConfigMaps struct {
+	corev1client.ConfigMapInterface
+	hang *atomic.Bool
+}
+
+func (c hangingConfigMaps) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.ConfigMap, error) {
+	if c.hang.Swap(false) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return c.ConfigMapInterface.Get(ctx, name, opts)
+}
+
+func TestARequestThatHangsDoesNotLetTheRecordLapseAtTheGateway(t *testing.T) {
+	t.Parallel()
+	const gatewayCountsARecordFor = 3 * time.Minute
+	synctest.Test(t, func(t *testing.T) {
+		client := versioned(t, deployed())
+		var mu sync.Mutex
+		var writes []time.Time
+		client.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			writes = append(writes, time.Now())
+			return false, nil, nil
+		})
+		hang := &atomic.Bool{}
+		writer, err := NewWriter(hangingClient{Clientset: client, hang: hang}, testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs := &logBuffer{}
+		k, err := New(Options{Writer: writer, Source: newScriptedSource(controllerCaller("uid-0")), Issuer: testIssuer,
+			Classes: newClasses(nil), Log: slog.New(slog.NewJSONHandler(logs, nil))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &rig{client: client, logs: logs, k: k}
+		stop := r.start()
+		synctest.Wait()
+		hang.Store(true)
+		time.Sleep(5 * time.Minute)
+		stop()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(writes) < 3 {
+			t.Fatalf("%d writes in 5 minutes with one read that hangs, want the first write and at least two after the hang", len(writes))
+		}
+		for i := 1; i < len(writes); i++ {
+			if gap := writes[i].Sub(writes[i-1]); gap >= gatewayCountsARecordFor {
+				t.Errorf("write %d came %s after the write before it, across a read that hung; the gateway counts a record for %s after its writtenAt", i+1, gap, gatewayCountsARecordFor)
+			}
+		}
+		if lines := logs.lines(t, passFailedLine); len(lines) != 1 {
+			t.Errorf("%d failed-pass warnings, want one, for the pass whose read hung", len(lines))
 		}
 	})
 }

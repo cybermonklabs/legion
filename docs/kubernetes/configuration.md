@@ -904,6 +904,8 @@ If the update gets a conflict, the pass starts again from a new read and a new l
 It does not send the same object again.
 After a failed pass, the next pass starts after 5 seconds.
 Each failed pass in a sequence doubles this time, up to one minute.
+A pass that has not ended one minute after it started fails, and counts as a failed pass.
+Thus a request that hangs cannot hold back the writes for as long as the 3 minutes for which the gateway counts the record ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 The grant has no create, no delete, no list and no watch.
