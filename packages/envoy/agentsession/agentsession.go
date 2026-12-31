@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -44,12 +45,32 @@ const (
 type Harness string
 
 // The harnesses, by the name the predicate matches against a process's comm and the base name of
-// its executable. A ".exe" suffix is ignored, and Oh My Pi's executable is also "omp.real".
+// its executable. A ".exe" suffix is ignored, and Oh My Pi's executable is also "omp.real". Codex
+// is also known by the names its npm package gave its native binary before Codex 0.41.0,
+// codex-<target triple>, and by the start of those names that the kernel keeps as a comm: 15
+// bytes on Linux, 16 on darwin.
 const (
 	OhMyPi     Harness = "omp"
 	ClaudeCode Harness = "claude"
 	Codex      Harness = "codex"
 )
+
+var harnessNames = map[string]Harness{
+	"omp":      OhMyPi,
+	"omp.real": OhMyPi,
+	"claude":   ClaudeCode,
+	"codex":    Codex,
+
+	"codex-x86_64-unknown-linux-musl":  Codex,
+	"codex-aarch64-unknown-linux-musl": Codex,
+	"codex-aarch64-unknown-linux-gnu":  Codex,
+	"codex-x86_64-apple-darwin":        Codex,
+	"codex-aarch64-apple-darwin":       Codex,
+	"codex-x86_64-pc-windows-msvc":     Codex,
+	"codex-aarch64-pc-windows-msvc":    Codex,
+}
+
+var commLengths = []int{15, 16}
 
 var ownVariables = map[Harness][]string{
 	OhMyPi:     {OhMyPiSessionVar},
@@ -183,21 +204,25 @@ func nearest(processes []Process) (Harness, int) {
 }
 
 func harnessOf(p Process) Harness {
-	exe := ""
-	if p.Exe != "" {
-		exe = filepath.Base(strings.TrimSuffix(p.Exe, " (deleted)"))
+	comm := strings.TrimSpace(p.Comm)
+	if h := harnessNamed(comm); h != "" {
+		return h
 	}
-	for _, name := range []string{p.Comm, exe} {
-		switch strings.TrimSuffix(strings.TrimSpace(name), ".exe") {
-		case "omp", "omp.real":
-			return OhMyPi
-		case "claude":
-			return ClaudeCode
-		case "codex":
-			return Codex
+	if slices.Contains(commLengths, len(comm)) {
+		for name, h := range harnessNames {
+			if len(name) > len(comm) && strings.HasPrefix(name, comm) {
+				return h
+			}
 		}
 	}
-	return ""
+	if p.Exe == "" {
+		return ""
+	}
+	return harnessNamed(filepath.Base(strings.TrimSuffix(p.Exe, " (deleted)")))
+}
+
+func harnessNamed(name string) Harness {
+	return harnessNames[strings.TrimSuffix(strings.TrimSpace(name), ".exe")]
 }
 
 // SessionID returns s lower-cased and true when s has the form of a session id: a UUID, 8-4-4-4-12
