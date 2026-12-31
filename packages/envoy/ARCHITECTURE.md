@@ -851,7 +851,7 @@ The four share one module, which pins their dependency versions, and one image; 
   This check runs outside the transaction, leaves fast requests without another identity read, and excludes background work, an architecture import that callers can share, and an approved command-bar change.
   Its credential resolution contributes to the request's one authentication-time observation; the preceding wait does not.
   Only a storing transaction that commits successfully completes this check for the request; a rollback or failed commit leaves it due after another wait.
-  The same check asks once more just before the write commits, because a write can wait for a lock with its transaction already open (`store.WithBeforeWriteCommit`, `core.CredentialStandsOn`).
+  The same check asks once more just before the write commits, because a write can wait for a lock with its transaction already open (`store.WithBeforeWrite`, `core.CredentialStandsOn`).
   It asks only when the last answer is more than four seconds old, or one second for a broker token.
   An answer is as old as its question: a request can wait between the two, and the credential can end meanwhile.
   A process can use an identity (`identity.IdentityCacheTTL`) and a broker's answer (`oauthwire.MaxValidFor`) for a time after the credential ended, and each of those times with its age here stays below the ten seconds that a revocation has.
@@ -859,6 +859,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A question that leaves the process, to the secrets broker or for an issuer's keys, gets one second, since the write holds its locks meanwhile, and no answer is an outage that stores nothing.
   An end that the write's own transaction stored does not refuse it, so a personal token can revoke itself.
   Each change that a request makes is stored in a transaction of the pool for this reason: nothing checks a statement that the pool commits by itself.
+  The completion of a GitHub account link is mounted beside the API's routes, so it installs the check before its commit itself (`api.Background.AskAtCommit`); the ages above hold there too.
   A side record that commits before a wait must leave out the request's credential and commit callbacks, or it spends that check and can retain the key of a write that stores nothing.
   The recovery point that a step of a named invocation stores is a record of the step's key, as the claim is, so it does not complete the check.
   It takes the check all the same, because a change outside the database follows it.
