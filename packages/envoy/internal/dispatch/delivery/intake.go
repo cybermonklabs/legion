@@ -155,8 +155,7 @@ type PushImports interface {
 // settings (route). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
-// them. A Run whose ctx ends before that read returns at once, having bound and held nothing. As it
-// begins that wait it runs its tuning's awaitingSettings hook, when a test set one.
+// them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
 //
 // The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
@@ -188,9 +187,7 @@ type PushImports interface {
 // (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
 // client nor the pool under them.
 func (in *Intake) Run(ctx context.Context) {
-	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
-		(*hook)()
-	}
+	in.tuning.runBeforeSettingsWait()
 	select {
 	case <-in.settings.Read():
 	case <-ctx.Done():
