@@ -322,6 +322,7 @@ test.each(["Codex refuses it", "its delivery stops in the next save"] as const)(
     const stopping = new AbortController()
     const adds = codexAdds()
     let saves = 0
+    let meanwhile: unknown
     const takes = (used: typeof f.command, signal: AbortSignal) =>
       takesOf({
         stateDirectory: f.home,
@@ -330,6 +331,7 @@ test.each(["Codex refuses it", "its delivery stops in the next save"] as const)(
         of: () => ({
           ...f.records,
           async recordHeld(...args) {
+            if (saves === 1) meanwhile = await nextAnswer()
             const saved = await f.records.recordHeld(...args)
             saves += 1
             if (saves === 1) ahead = RUN_SAVE_MAX_MS
@@ -339,19 +341,24 @@ test.each(["Codex refuses it", "its delivery stops in the next save"] as const)(
         }),
         signal,
       })
-    try {
-      const handedOver = takes({ ...f.command, executable }, stopping.signal).queue(THREAD, item)
-      const [{ status }] = await Promise.allSettled([handedOver])
-      expect({ status, saves }).toEqual({ status: "rejected", saves: 2 })
-
+    const nextAnswer = async (): Promise<unknown> => {
       const waits = Promise.withResolvers<"waits for a run">()
       const settled = takes(f.command, f.stopping.signal).settle(THREAD, item, {
         ...settleAlone,
         waits: () => waits.resolve("waits for a run"),
       })
       settled.catch(() => undefined)
-      const answer = await Promise.race([settled, waits.promise])
-      expect(answer).toEqual({ kind: "give", wasGiven: false })
+      return await Promise.race([settled, waits.promise])
+    }
+    try {
+      const handedOver = takes({ ...f.command, executable }, stopping.signal).queue(THREAD, item)
+      const [{ status }] = await Promise.allSettled([handedOver])
+      expect({ status, saves, meanwhile }).toEqual({
+        status: "rejected",
+        saves: 2,
+        meanwhile: "waits for a run",
+      })
+      expect(await nextAnswer()).toEqual({ kind: "give", wasGiven: false })
     } finally {
       clock.mockRestore()
       await f.close()

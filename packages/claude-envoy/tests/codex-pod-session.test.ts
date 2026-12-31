@@ -283,6 +283,26 @@ test("where a /new stops a hand-over whose codex queue run has started, the mess
   expect(run.queuedRuns()).toBe(2)
 })
 
+test("where a /new comes after Codex took a message out of its queue and before it wrote a line of it, the message shows once, in the older thread", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const frame = run.mail("evt-taken", "to the session just before the /new")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  await moveTo(run, run.rollout({ thread: NEXT, made: 2 }))
+
+  const sent = run.send(frame)
+  await span(LOOKS_MS, "a second hand-over that must not come leaves no later fact to wait for")
+  expect(run.queuedRuns()).toBe(1)
+
+  first.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  expect(run.queuedRuns()).toBe(1)
+})
+
 async function moveTo(run: Conversation, next: Rollout): Promise<void> {
   const before = run.registrations.at(-1)?.instance
   await run.record(next)
