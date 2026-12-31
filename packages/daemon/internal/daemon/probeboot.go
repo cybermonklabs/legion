@@ -152,7 +152,7 @@ func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *sl
 	}
 	checking, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
-	if err := boot.clusterCheck(checking); err != nil {
+	if _, err := boot.clusterCheck(checking); err != nil {
 		return bootprobe.ImageReport{}, err
 	}
 	probing, stop := context.WithCancel(ctx)
