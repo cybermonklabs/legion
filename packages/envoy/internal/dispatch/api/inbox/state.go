@@ -354,7 +354,7 @@ func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID strin
 	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
 		return nil
 	}
-	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSessionForAPI, core.StepPath{"session_id": sessionID}, viewer)
+	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
 	if err != nil || sees {
 		return err
 	}
