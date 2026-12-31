@@ -11,7 +11,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -459,7 +458,6 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 	}
 	rig.relays.presenceSweep(remade, 1, rig.relays.presenceReadStarts())
 	release()
-	awaitFrameOrRetry(t, standIn, fake)
 
 	standIn.reply(standIn.next(t, newItem), bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, newSeq)
@@ -570,20 +568,6 @@ func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint6
 			taken = append(taken, ack.Subject)
 		}
 	}
-}
-
-func awaitFrameOrRetry(t *testing.T, standIn *sessionStandIn, fake *clocktest.Fake) {
-	t.Helper()
-	retry := fake.Now().Add(relayRetryFirst)
-	testwait.Eventually(t, "the restart to send a frame or to wait for its retry", func() bool {
-		if len(standIn.frames) > 0 {
-			return true
-		}
-		_, retried := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-			return retry, slices.ContainsFunc(armed, retry.Equal)
-		})
-		return retried
-	})
 }
 
 // A read of a stream the relay has left can name messages of that stream while the relay's consumer
