@@ -421,11 +421,18 @@ func TestADiffMarkAfterAProcessPrefixQuotesTheLine(t *testing.T) {
 // An installation ID below 1,000,000 is a test's value: the GitHub App installations here have
 // nine-digit IDs (161692015, 170684165, 177587497, 177587978), and fixtures name 1, 7 or 12345. A
 // line that names one is no refusal in any shape, quoted or not, and adds nothing to gh's print
-// before it; the same line naming a real installation is a refusal. A user ID is no installation,
-// and a small one counts. The bound is 1,000,000: 999999 is a test's, 1000000 a real installation's.
-// Mutants: no test-value rule (the small IDs count; fails); a bound above 1,000,000 (the 1000000 row
-// counts nothing; fails); a bound below it (the 999999 row counts; fails); the rule read on a user
-// ID (user:12345 counts nothing; fails).
+// before it; the same line naming a real installation is a refusal. The ID counts in each form a
+// line names an installation, in any case: GitHub's "installation ID 7", installation_id=7, JSON's
+// "installation_id": 7, installation:7, INSTALLATION-ID: 7. A line that names a test's
+// installation anywhere is a test's, whatever real installation it names too. A user ID is no
+// installation, and a small one counts. The bound is 1,000,000: 999999 is a test's, 1000000 a real
+// installation's. Mutants: no test-value rule (the small IDs count; fails); a bound above
+// 1,000,000 (the 1000000 row counts nothing; fails); a bound below it (the 999999 row counts;
+// fails); the rule read on a user ID (user:12345 counts nothing; fails); GitHub's form alone (the
+// installation_id=7, "installation_id": 7, installation:7 rows count; fails); the line's first ID
+// alone (the row naming 170684165 and then 7 counts; fails); the ID of the credential the line
+// names alone (the row naming 7 and then GitHub's installation ID 170684165 counts; fails); case
+// read (the INSTALLATION-ID row counts; fails).
 func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 	for _, c := range []struct {
 		lines, want []string
@@ -441,6 +448,16 @@ func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 		{[]string{"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 170684165."}, []string{"primary installation:170684165"}},
 		{[]string{"gh: Forbidden (HTTP 403)", "API rate limit exceeded for installation ID 170684165."}, []string{"primary installation:170684165"}},
 		{[]string{"gh: API rate limit exceeded for user ID 12345. (HTTP 403)"}, []string{"primary user:12345"}},
+		{[]string{"installation_id=7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"installation_id=170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{`{"message": "API rate limit exceeded", "installation_id": 7}`}, nil},
+		{[]string{`{"message": "API rate limit exceeded", "installation_id": 170684165}`}, []string{"primary unknown"}},
+		{[]string{"refused installation:7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"refused installation:170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{"INSTALLATION-ID: 7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"INSTALLATION-ID: 170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{"installation_id=7 gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, nil},
+		{[]string{"installation_id=170684165 gh: API rate limit exceeded for installation ID 7. (HTTP 403)"}, nil},
 	} {
 		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), stamped("03:00:01", c.lines...),
 			[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
