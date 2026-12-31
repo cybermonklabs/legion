@@ -154,7 +154,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -439,6 +439,7 @@ _PARTS = {
         groups = ["continued_walk"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+        plain = True,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),

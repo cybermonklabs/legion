@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
+// ResultsCommitAtCutReason says why a read of the results at a past time refuses at=<commit>.
+const ResultsCommitAtCutReason = "a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now"
+
 func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
@@ -66,8 +68,7 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
-	place := asof.ElementsOf("/checks")(index)
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {
 	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")
