@@ -388,7 +388,8 @@ func TestStagingRefCleanupUsesItsPendingHistoryIndex(t *testing.T) {
 
 // A departure that the landing records, of a member that leaves after its staging passed, keeps
 // the log line it carries, as a staging's departure does, and UntoldLeft reads it back for R8's
-// comment. One with no log line keeps the column's empty default.
+// comment. One with no log line keeps the column's empty default. PostgreSQL's text holds no NUL,
+// so a NUL in a log line is kept as U+FFFD, and the departure is still written.
 func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
@@ -396,20 +397,21 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	for _, l := range []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
+		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
 	} {
 		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
-			t.Fatal(err)
+			t.Fatalf("record #%d's departure, with log line %q: %v", l.Number, l.Log, err)
 		}
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
-	if err != nil || len(untold) != 2 {
-		t.Fatalf("untold = %+v %v; want the two departures", untold, err)
+	if err != nil || len(untold) != 3 {
+		t.Fatalf("untold = %+v %v; want the three departures", untold, err)
 	}
 	logs := map[int]string{}
 	for _, l := range untold {
 		logs[l.Number] = l.Log
 	}
-	if logs[1] != line || logs[2] != "" {
-		t.Fatalf("departure log lines %v; want #1's %q and none for #2", logs, line)
+	if logs[1] != line || logs[2] != "" || logs[3] != "FAIL\uFFFD here" {
+		t.Fatalf("departure log lines %v; want #1's %q, none for #2, and #3's with U+FFFD for the NUL", logs, line)
 	}
 }
