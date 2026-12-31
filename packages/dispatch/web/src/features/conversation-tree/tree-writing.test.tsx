@@ -626,6 +626,92 @@ for (const [what, stored, request] of [
   });
 }
 
+for (const [changed, kept, typed, other] of [
+  ["row words", "Fails when", "Alice's changed main words.", "Bob's newer condition."],
+  ["Fails when", "row words", "Alice's changed condition.", "Bob's newer words."],
+] as const) {
+  test(`after both fields of a check were refused as changed meanwhile, changing only its ${changed} sends that field alone, and the other writer's ${kept} stands`, async () => {
+    const isText = changed === "row words";
+    const check = { id: "check-both", kind: "check", revision: "88" } as const;
+    const changedMeanwhile = {
+      code: "NODE_CHANGED",
+      current_revision: check.revision,
+      error: "It changed.",
+    };
+    const stored = {
+      negative: isText ? other : "The old condition.",
+      text: isText ? "The old words." : other,
+    };
+    keepLines(READER.id, KEY, [
+      {
+        after: null,
+        key: "line:both",
+        kind: "check",
+        negative: "Alice's refused condition.",
+        parent: null,
+        savedNegative: "The old condition.",
+        savedText: "The old words.",
+        stored: { id: check.id, kind: "check", revision: "1" },
+        text: "Alice's refused words.",
+      },
+    ]);
+    const store: Store = {
+      held: undefined,
+      nodes: [
+        ...sampleNodes(),
+        treeNode({
+          ...check,
+          attributes: { negative_control: stored.negative },
+          text: stored.text,
+        }),
+      ],
+      refuseWrite: new ApiError(409, changedMeanwhile),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const note = () => row("line:both").querySelector("[data-tree-unsaved]")?.textContent;
+      const words = () =>
+        within(row("line:both")).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.fieldLabel,
+        });
+      const condition = () => {
+        const found = row("line:both").querySelector<HTMLTextAreaElement>("[data-tree-negative]");
+        if (found === null) throw new Error("a check line offers no Fails when field");
+        return found;
+      };
+      act(() => words().focus());
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(note()).toBe(TREE_WORDS.notes.textChanged));
+      expect(store.sent.map(({ body }) => body.ops?.map((op) => op.op))).toEqual([["text", "set"]]);
+      const drawn = document.querySelector("[role=tree]")?.textContent ?? "";
+      expect(drawn.includes(other), "a row of the tree shows the newer words").toBe(false);
+      store.refuseWrite = undefined;
+      act(() => row("line:both").focus());
+      await user.keyboard("{Enter}");
+      const field = await waitFor(() => (isText ? words() : condition()));
+      await user.clear(field);
+      await user.type(field, typed);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(store.sent).toHaveLength(2));
+      const node = { node: `dispatch://check/${check.id}`, revision: "88" };
+      expect(store.sent[1]?.body.ops).toEqual([
+        isText
+          ? { ...node, op: "text", text: typed }
+          : { ...node, fields: { negative_control: typed }, op: "set" },
+      ]);
+      await act(() => Bun.sleep(50));
+      expect(store.sent, "the refused field was sent again").toHaveLength(2);
+      expect(note()).toBe(TREE_WORDS.notes.textChanged);
+      act(() => row("line:both").focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(words()).toBeDefined());
+      expect([words().value, condition().value]).toEqual(
+        isText ? [typed, "Alice's refused condition."] : ["Alice's refused words.", typed]
+      );
+    });
+  });
+}
+
 test("a question a person already answered, and a row somebody else wrote, offer no edit", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await withTree(store, async ({ row, user }) => {

@@ -59,13 +59,18 @@ interface SentBody {
   readonly ops?: readonly Op[];
 }
 
+type Field = "negative" | "text";
+
+const FIELDS: readonly Field[] = ["negative", "text"];
+
 interface Row {
   readonly id: string;
   text: string;
   negative: string;
   revision: number;
   listed: boolean;
-  othersUnseen: boolean;
+  readonly unseen: Set<Field>;
+  readonly told: Map<Field, string>;
 }
 
 interface Flight {
@@ -117,9 +122,10 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       id: `n${rows.length}`,
       listed: true,
       negative,
-      othersUnseen: false,
       revision: 1,
       text,
+      told: new Map<Field, string>(),
+      unseen: new Set<Field>(),
     };
     rows.push(row);
     return row;
@@ -176,7 +182,14 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       text: drawn.text,
       ...(kind === "check" ? { negative, savedNegative: negative } : {}),
     });
-    for (const row of rows) row.othersUnseen = isNode && String(row.revision) !== revision;
+    for (const row of rows) {
+      const drawnWords = { negative: negative ?? "", text: drawn.text };
+      row.told.clear();
+      row.unseen.clear();
+      for (const field of FIELDS) {
+        if (isNode && row[field] !== drawnWords[field]) row.unseen.add(field);
+      }
+    }
     refused = undefined;
     return true;
   };
@@ -214,9 +227,23 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       const changed = { code: "NODE_CHANGED", current_revision, error: "It changed." };
       return { error: new ApiError(409, changed) };
     }
-    if (row.othersUnseen) faults.push("another person's words were replaced and no note said so");
-    row.text = text ?? row.text;
-    row.negative = negative ?? row.negative;
+    for (const [field, words] of [
+      ["negative", negative],
+      ["text", text],
+    ] as const) {
+      if (words === undefined) continue;
+      if (row.unseen.has(field)) {
+        faults.push("another person's words were replaced and no note said so");
+      }
+      if (row.told.get(field) === words.trim()) {
+        faults.push(
+          "words refused as changed meanwhile replaced another person's, and nobody had changed them"
+        );
+      }
+      row.unseen.delete(field);
+      row.told.delete(field);
+      row[field] = words;
+    }
     row.revision += 1;
     return land(key, row);
   };
@@ -273,9 +300,10 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       const row = rowOf(lineNow()?.stored);
       if (!isNode || row === undefined) return;
       row.revision += 1;
-      if (kind === "check" && row.revision % 2 === 0) row.negative = `Other ${row.revision}`;
-      else row.text = `Other ${row.revision}`;
-      row.othersUnseen = true;
+      const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
+      row[field] = `Other ${row.revision}`;
+      row.unseen.add(field);
+      row.told.delete(field);
     },
     read: () => {
       readTree();
@@ -333,14 +361,19 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
     const line = lineNow();
     const noted = line?.failed === TREE_WORDS.notes.textChanged;
-    if (noted && !changedNoted && !rows.some((row) => row.othersUnseen)) {
+    const standsRefused = (row: Row) =>
+      FIELDS.some((field) => row.told.get(field) === (line?.[field] ?? "").trim());
+    if (noted && !changedNoted && !rows.some((row) => row.unseen.size > 0 || standsRefused(row))) {
       faults.push(
         "a note says that somebody changed the row, which holds no words the person has not seen"
       );
     }
     changedNoted = noted;
-    if (line?.failed === TREE_WORDS.notes.textChanged) {
-      for (const row of rows) row.othersUnseen = false;
+    if (line !== undefined && noted) {
+      for (const row of rows) {
+        for (const field of row.unseen) row.told.set(field, (line[field] ?? "").trim());
+        row.unseen.clear();
+      }
     }
     const isShown =
       line?.stored !== undefined &&
@@ -483,6 +516,70 @@ const CASES: readonly {
   },
   {
     kind: "check",
+    line: { failed: TREE_WORDS.notes.textChanged, negative: "N1", text: "T2" },
+    row: { negative: "Other 2", text: "T2" },
+    sent: [{ ops: [...setText("T1").ops, ...setNegative("N1").ops] }, setText("T2", "2")],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "answer",
+      "read",
+    ],
+    what: "after both fields of a check were refused as changed meanwhile, new row words go out alone and the refused Fails when stays unsent",
+  },
+  {
+    kind: "check",
+    line: { failed: TREE_WORDS.notes.textChanged, negative: "N2", text: "T1" },
+    row: { negative: "N2", text: "Other 3" },
+    sent: [{ ops: [...setText("T1").ops, ...setNegative("N1").ops] }, setNegative("N2", "3")],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "others",
+      "answer",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "answer",
+      "read",
+    ],
+    what: "after both fields of a check were refused as changed meanwhile, a new Fails when goes out alone and the refused row words stay unsent",
+  },
+  {
+    kind: "check",
+    row: { negative: "N2", text: "T2" },
+    sent: [
+      { ops: [...setText("T1").ops, ...setNegative("N1").ops] },
+      setText("T2", "2"),
+      setNegative("N2", "3"),
+    ],
+    steps: [
+      "type:T1",
+      "negative:N1",
+      "leave",
+      "others",
+      "answer",
+      "reopen",
+      "type:T2",
+      "leave",
+      "answer",
+      "reopen",
+      "negative:N2",
+      "leave",
+      "answer",
+    ],
+    what: "each refused field of a check is saved once its person has changed it",
+  },
+  {
+    kind: "check",
     line: { negative: "N1 " },
     sent: [setNegative("N1")],
     steps: ["negative:N1", "leave", "reopen", "negative:N1 ", "leave", "forbid"],
@@ -603,7 +700,9 @@ for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
     if (line !== undefined) expect(played.line).toMatchObject(line);
     if (row !== undefined) {
       expect(played.row).toMatchObject(row);
-      expect(played.line === undefined || played.line.text === played.row?.text).toBe(true);
+      const isSaved = played.line?.failed !== TREE_WORDS.notes.textChanged;
+      if (played.line !== undefined && isSaved)
+        expect(played.line.text).toBe(played.row?.text ?? "");
     }
     expect(played.fault).toBeUndefined();
   });

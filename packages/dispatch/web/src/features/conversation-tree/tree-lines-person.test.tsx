@@ -195,38 +195,49 @@ test("a line whose send got no answer and a draft never sent are shown to their 
   }
 });
 
-test("a draft never sent stands in the open field when the tree opens again, also when a line whose send got no answer stands after it", async () => {
-  const { restore, sent, state } = server(lost);
-  const place = { after: "comment/c0", parent: null };
-  try {
-    const first = open("alice");
-    let asked = "";
-    let draft = "";
-    act(() => {
-      asked = first.view.result.current.open(place);
-    });
-    act(() => first.view.result.current.type(asked, "Asked to save."));
-    act(() => first.view.result.current.leave(asked));
-    await waitFor(() => expect(sent).toHaveLength(1));
-    act(() => {
-      draft = first.view.result.current.open(place);
-    });
-    act(() => first.view.result.current.type(draft, "Never sent."));
-    expect(wordsOf(first.view)).toEqual(["Never sent.", "Asked to save."]);
-    first.view.unmount();
+for (const [what, answer] of [
+  ["got no answer", lost],
+  [
+    "was refused",
+    () => Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "It takes no post." })),
+  ],
+] as const) {
+  test(`a draft never sent stands in the open field when the tree opens again, also when a line whose send ${what} stands after it`, async () => {
+    const { restore, sent, state } = server(answer);
+    const place = { after: "comment/c0", parent: null };
+    try {
+      const first = open("alice");
+      let asked = "";
+      let draft = "";
+      act(() => {
+        asked = first.view.result.current.open(place);
+      });
+      act(() => first.view.result.current.type(asked, "Asked to save."));
+      act(() => first.view.result.current.leave(asked));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      await waitFor(() => expect(first.view.result.current.lines[0]?.failed).toBeDefined());
+      act(() => {
+        draft = first.view.result.current.open(place);
+      });
+      act(() => first.view.result.current.type(draft, "Never sent."));
+      expect(wordsOf(first.view)).toEqual(["Never sent.", "Asked to save."]);
+      first.view.unmount();
 
-    state.answer = () => Promise.resolve({ id: "c1" });
-    const again = open("alice");
-    expect(again.view.result.current.live, "the draft stands in the open field").toBe(draft);
-    await waitFor(() => expect(sent).toHaveLength(2));
-    expect(sent[1]).toEqual(sent[0] as Sent);
-    act(() => again.view.result.current.leave(draft));
-    await waitFor(() => expect(sent.map((one) => one.words)).toContain("Never sent."));
-    again.view.unmount();
-  } finally {
-    restore();
-  }
-});
+      state.answer = () => Promise.resolve({ id: "c1" });
+      const again = open("alice");
+      expect(again.view.result.current.live, "the draft stands in the open field").toBe(draft);
+      if (answer === lost) {
+        await waitFor(() => expect(sent).toHaveLength(2));
+        expect(sent[1]).toEqual(sent[0] as Sent);
+      }
+      act(() => again.view.result.current.leave(draft));
+      await waitFor(() => expect(sent.map((one) => one.words)).toContain("Never sent."));
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
 
 for (const [status, code] of [
   [409, "LOGIN_CHANGED"],

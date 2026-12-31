@@ -62,7 +62,7 @@ export function useTreeLines({
           (line.edit === undefined && line.failed === undefined && unsaved(line))
       );
     const neverSent = waiting.filter(
-      (line) => line.stored === undefined && line.create === undefined
+      (line) => line.stored === undefined && line.create === undefined && line.failed === undefined
     );
     return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
   });

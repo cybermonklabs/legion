@@ -40,6 +40,7 @@ export interface Line {
   readonly savedText?: string;
   readonly savedNegative?: string;
   readonly refused?: readonly LineWords[];
+  readonly clashed?: Partial<LineWords>;
   readonly failed?: string;
   readonly tried?: boolean;
   readonly respondsTo?: string;
@@ -125,6 +126,36 @@ export function sameWords(line: LineWords, written: LineWords): boolean {
   );
 }
 
+function asSaved(line: Line): LineWords {
+  return { negative: line.savedNegative, text: line.savedText ?? "" };
+}
+
+function clashes(line: Line, field: keyof LineWords): boolean {
+  const refused = line.clashed?.[field];
+  return refused !== undefined && asSent(line[field]) === asSent(refused);
+}
+
+export function goingOut(line: Line): LineWords {
+  const saved = asSaved(line);
+  return {
+    negative: clashes(line, "negative") ? saved.negative : line.negative,
+    text: clashes(line, "text") ? saved.text : line.text,
+  };
+}
+
+export function stillClashed(line: Line): Partial<LineWords> | undefined {
+  const { clashed } = line;
+  if (clashed === undefined) return undefined;
+  return {
+    ...(clashes(line, "negative") ? { negative: clashed.negative } : {}),
+    ...(clashes(line, "text") ? { text: clashed.text } : {}),
+  };
+}
+
+export function onlyClashes(line: Line): boolean {
+  return unsaved(line) && sameWords(goingOut(line), asSaved(line));
+}
+
 export function saysMore(line: LineWords, written: LineWords): boolean {
   const { negative = "", text } = line;
   const otherNegative = negative.trim() !== (written.negative ?? "").trim();
@@ -156,7 +187,7 @@ export function rowHolds(row: TreeRow, words: LineWords): boolean {
 }
 
 export function unsaved(line: Line): boolean {
-  return !sameWords(line, { negative: line.savedNegative, text: line.savedText ?? "" });
+  return !sameWords(line, asSaved(line));
 }
 
 export function saysNeedsFailsWhen(line: Line): boolean {
