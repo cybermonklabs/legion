@@ -228,35 +228,85 @@ fn a_link_to_a_directory_is_put_back_as_the_link() {
     assert_eq!(scratch.read("moved/a.txt"), "two");
 }
 
-/// `u` makes `moved`, a link to the directory `sub`, and `moved/x.txt` through it. `v` makes `sub/x.txt`, which is the same
-/// file. Each has a result from a build of its own, and in one build only the first of them can have it: also where the link
-/// is gone and `u` puts it back, as `moved/x.txt` led nowhere before that.
+/// What stands at `moved` as `u` and `v` come together ([`a_link_that_comes_back_first`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Link {
+    There,
+    Gone,
+    Elsewhere,
+}
+
+/// `u` makes `moved`, a link to the directory `sub`, and `moved/x.txt` through it, under these names. `v` makes `sub/x.txt`,
+/// which is the same file. Each has a result from a build of its own. Then `moved` is as `link_is` says, and both come in one
+/// build, in which only the first of them can have the file.
+fn a_link_that_comes_back_first(link_is: Link, [link_name, file_name]: [&str; 2]) {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        fs::create_dir_all(scratch.path("sub")).unwrap();
+        scratch.write("sub/x.txt", "x");
+        if name == "v" {
+            return made(name, &[], &["sub/x.txt"]);
+        }
+        link(&scratch, "sub", "moved");
+        with_path(with_path(done(name, Vec::new()), link_name, "moved"), file_name, "moved/x.txt")
+    };
+    let build = |units: Vec<Unit>| again(&scratch, &mut Closures::new(units, |_, asked| yes(asked), run));
+    for name in ["v", "u"] {
+        assert!(matches!(build(vec![unit(name)])[name], End::Ran(..)), "{name}");
+        assert_eq!(build(vec![unit(name)])[name], KEPT, "{name}");
+    }
+    match link_is {
+        Link::There => {}
+        Link::Gone => fs::remove_file(scratch.path("moved")).unwrap(),
+        Link::Elsewhere => {
+            scratch.write("other/x.txt", "a person's");
+            link(&scratch, "other", "moved");
+        }
+    }
+    let ends = build(vec![unit("u"), needs("v", &["u"])]);
+    if link_is == Link::Elsewhere {
+        let other = names(&scratch.path("other"));
+        assert_eq!(other, ["x.txt"], "--> LOST FILE: something of the person's other/x.txt moved: {ends:?}");
+        let read = fs::read_to_string(scratch.path("other/x.txt"));
+        let what = "--> LOST FILE: the person's other/x.txt is not as it was";
+        assert_eq!(read.ok().as_deref(), Some("a person's"), "{what}: {ends:?}");
+    }
+    let aside: Vec<String> = names(&scratch.path("sub")).into_iter().filter(|name| name != "x.txt").collect();
+    assert!(
+        aside.is_empty(),
+        "the link is {link_is:?}: what a result of v left at sub/x.txt is set aside as somebody's: {aside:?}; {ends:?}"
+    );
+    let aside: Vec<String> = names(&scratch.path("")).into_iter().filter(|name| name.contains(".saved-")).collect();
+    assert!(
+        aside.is_empty(),
+        "the link is {link_is:?}: something of the engine's own is set aside as somebody's: {aside:?}; {ends:?}"
+    );
+    assert_eq!(ends["u"], if link_is == Link::There { KEPT } else { RESTORED }, "the link is {link_is:?}: {ends:?}");
+    let said = format!("{:?}", ends["v"]);
+    assert!(!ends["v"].is_good() && said.contains("an output of u too"), "the link is {link_is:?}: {ends:?}");
+}
+
+/// Also where the link is gone and `u` puts it back, as `moved/x.txt` led nowhere before that. What the engine saw at
+/// `moved/x.txt` before the link came back says nothing about what is at its end after that: `sub/x.txt`, which a result of
+/// `v` left, goes for the output and is no file of somebody's.
 #[test]
 fn an_output_by_a_link_that_is_put_back_first_is_where_the_link_leads() {
-    for is_gone in [false, true] {
-        let scratch = Scratch::new();
-        let run = |name: &str| {
-            fs::create_dir_all(scratch.path("sub")).unwrap();
-            scratch.write("sub/x.txt", "x");
-            if name == "v" {
-                return made(name, &[], &["sub/x.txt"]);
-            }
-            link(&scratch, "sub", "moved");
-            made(name, &[], &["moved", "moved/x.txt"])
-        };
-        let build = |units: Vec<Unit>| again(&scratch, &mut Closures::new(units, |_, asked| yes(asked), run));
-        for name in ["v", "u"] {
-            assert!(matches!(build(vec![unit(name)])[name], End::Ran(..)), "{name}");
-            assert_eq!(build(vec![unit(name)])[name], KEPT, "{name}");
-        }
-        if is_gone {
-            fs::remove_file(scratch.path("moved")).unwrap();
-        }
-        let ends = build(vec![unit("u"), needs("v", &["u"])]);
-        assert_eq!(ends["u"], if is_gone { RESTORED } else { KEPT }, "{ends:?}");
-        let said = format!("{:?}", ends["v"]);
-        assert!(!ends["v"].is_good() && said.contains("an output of u too"), "the link is gone: {is_gone}: {ends:?}");
-    }
+    a_link_that_comes_back_first(Link::There, ["moved", "moved/x.txt"]);
+    a_link_that_comes_back_first(Link::Gone, ["moved", "moved/x.txt"]);
+}
+
+/// Where the link led to `other` before it came back, and a person has `other/x.txt`, that file stays as it is, and nothing of
+/// it moves: the output comes where the link leads after that.
+#[test]
+fn an_output_by_a_link_that_led_elsewhere_leaves_what_a_person_has_there() {
+    a_link_that_comes_back_first(Link::Elsewhere, ["moved", "moved/x.txt"]);
+}
+
+/// Where the name of the output below the link comes first, the link still comes back before it: else that output would make a
+/// directory of its own in the link's place, which the link would find there as somebody's.
+#[test]
+fn an_output_below_a_link_comes_back_after_the_link_whatever_their_names() {
+    a_link_that_comes_back_first(Link::Gone, ["b", "a"]);
 }
 
 /// `u` makes the directory `out`, which holds links: up and out of it, deeper, nowhere, and by a whole path. `reads` reads
