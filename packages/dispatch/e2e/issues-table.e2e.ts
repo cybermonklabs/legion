@@ -766,7 +766,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
 });
 
 for (const width of [390, 1280]) {
-  // SLOW(>=2s): a project and two issues seeded, one page load, then six taps beside three boxes.
+  // SLOW(>=2s): a project and two issues seeded, one page load, then eight taps on or beside three boxes.
   test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
     browser,
   }) => {
@@ -804,6 +804,13 @@ for (const width of [390, 1280]) {
         await tapBeside(box, 21, 21);
         await expect(box).not.toBeChecked();
       }
+      await one.tap();
+      await expect(every).not.toBeChecked();
+      await two.tap();
+      await expect(every).toBeChecked();
+      await tapBeside(every, 21, 21);
+      await expect(one).not.toBeChecked();
+      await expect(two).not.toBeChecked();
       await tapBeside(every, -21, 0);
       await expect(every).toBeChecked();
       await expect(one).toBeChecked();
@@ -811,9 +818,6 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
         "2 selected"
       );
-      await tapBeside(every, 21, 21);
-      await expect(one).not.toBeChecked();
-      await expect(two).not.toBeChecked();
     } finally {
       await context.close();
     }
