@@ -10,10 +10,12 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
+import { afterComponents } from "../../components/after-components";
 import {
   armHeldControl,
   firstFocusableIn,
   focusableIn,
+  focusEndsWithPress,
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
@@ -22,6 +24,7 @@ import {
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { focusPageMain, readPageFrom } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -82,6 +85,16 @@ function openDialog(): HTMLElement | null {
   return modal !== null && focusRecords.has(modal) ? modal : null;
 }
 
+function giveLostFocusToPage(): void {
+  const main = document.getElementById("main-content");
+  if (main === null) return;
+  afterComponents(() => {
+    if (!main.isConnected || dialogOpen() || !focusLost() || focusEndsWithPress()) return;
+    focusPageMain(main, { preventScroll: true });
+    readPageFrom(main);
+  });
+}
+
 function focusReturnTarget(target: ReturnTarget | null): void {
   const modal = openDialog();
   const kept = [target?.element, target?.row].find(
@@ -91,7 +104,7 @@ function focusReturnTarget(target: ReturnTarget | null): void {
   if (kept != null) kept.focus({ preventScroll: true });
   else if (target?.fromPlace(modal) === true) return;
   else if (modal === null) {
-    if (target === null) document.body.focus({ preventScroll: true });
+    if (target === null) giveLostFocusToPage();
   } else if (!dialogOwnsFocus(modal, document.activeElement)) {
     firstFieldOf(modal)?.focus({ preventScroll: true });
   }

@@ -1991,3 +1991,56 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
     view.unmount();
   }
 });
+
+function AskedByPageKey({ answer }: { answer: Promise<void> }): ReactNode {
+  const [open, setOpen] = useState(false);
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "ask",
+      keys: "Shift+R",
+      label: "Ask",
+      run: () => setOpen(true),
+    },
+  ]);
+  return (
+    <>
+      <button type="button">Elsewhere</button>
+      <main id="main-content" tabIndex={-1}>
+        <Dialog label="Question" onClose={() => setOpen(false)} open={open}>
+          <button onClick={() => void answer.then(() => setOpen(false))} type="button">
+            Send
+          </button>
+        </Dialog>
+      </main>
+    </>
+  );
+}
+
+test.each([
+  ["gives a focus that is lost to the main part of the page", false],
+  ["leaves the focus on a control the reader went to", true],
+] as const)("a dialog opened with no focus that closes with its answer %s", async (_title, went) => {
+  const answer = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <AskedByPageKey answer={answer.promise} />
+    </KeymapProvider>
+  );
+  try {
+    expect(document.activeElement, "the page opened with a focus").toBe(document.body);
+    await user.keyboard("{Shift>}R{/Shift}");
+    await user.click(view.getByRole("button", { name: "Send" }));
+    await afterFrameAndTasks();
+    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    if (went) act(() => elsewhere.focus());
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(view.queryByRole("dialog"), "the answer left the dialog open").toBeNull();
+    expect(document.activeElement).toBe(went ? elsewhere : view.getByRole("main"));
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
