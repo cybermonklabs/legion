@@ -12,10 +12,7 @@ import (
 )
 
 func runConfigView(cmd *cobra.Command, _ []string) error {
-	out, err := configOutput(cmd)
-	if err != nil {
-		return err
-	}
+	out := leafOutput(cmd)
 	var checks envoyops.ConfigChecks
 	if out.Fields != "" {
 		checks.Seed, checks.Bearer = configCredentialFields(out.Fields)
@@ -43,18 +40,6 @@ func configCredentialFields(selection string) (seed, bearer bool) {
 		}
 	}
 	return seed, bearer
-}
-
-func configOutput(cmd *cobra.Command) (clikit.Output, error) {
-	asJSON, err := cmd.Flags().GetBool("json")
-	if err != nil {
-		return clikit.Output{}, err
-	}
-	fields, err := cmd.Flags().GetString("fields")
-	if err != nil {
-		return clikit.Output{}, err
-	}
-	return clikit.Output{JSON: asJSON, Fields: fields}, nil
 }
 
 func configOps(cmd *cobra.Command) envoyops.Config {

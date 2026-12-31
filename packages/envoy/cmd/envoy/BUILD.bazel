@@ -18,6 +18,7 @@ go_library(
         "main.go",
         "migration.go",
         "notbuilt.go",
+        "output_run.go",
         "parse_prod.go",
         "parse_testhooks.go",
         "role_claim.go",
