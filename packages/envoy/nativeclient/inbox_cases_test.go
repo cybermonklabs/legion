@@ -7592,25 +7592,19 @@ func TestInbox_RD5_AHostThatSaysNotNowForEverGetsTheMessageEveryFiveSeconds(t *t
 	}
 }
 
-func TestInbox_LV11_WhatNamesNoMessageLeavesNoRecordInAnyMailbox(t *testing.T) {
+func TestInbox_LV11_TheEntryOfAGapLeavesNoRecordInAnyMailbox(t *testing.T) {
 	t.Parallel()
 	for _, store := range []string{storeOne, storeTwo} {
-		for name, c := range map[string]liveCopy{
-			"the entry of a gap":   {seenCopy: seenCopy{spotOf(2), "entry"}, isGap: true},
-			"a copy without an id": {seenCopy: seenCopy{spot: spot{Seq: 2}}},
-		} {
-			t.Run(name+" of "+store, func(t *testing.T) {
-				t.Parallel()
-				w := newInboxCase(t, 16)
-				w.page(pageOf(1))
-				c.store = store
-				w.b.live(c, native.SessionMailCopy{}, w.now)
-				w.pump()
-				if len(w.b.known) != 0 {
-					t.Fatalf("the library keeps %d messages after what names none", len(w.b.known))
-				}
-			})
-		}
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(1))
+			w.b.live(liveCopy{seenCopy: seenCopy{spotOf(2), "entry"}, store: store, isGap: true}, native.SessionMailCopy{}, w.now)
+			w.pump()
+			if len(w.b.known) != 0 {
+				t.Fatalf("the library keeps %d messages after the entry of a gap", len(w.b.known))
+			}
+		})
 	}
 }
 
@@ -8091,4 +8085,109 @@ func TestInbox_LV12_ACallThatIsSentToItsOwnMailboxHoldsNoOther(t *testing.T) {
 		w.reconnect()
 		w.sees("mail after=map[] reach=1", "copy 1")
 	})
+}
+
+func TestInbox_RD14_ALiveCopyWithoutAReadableIdHoldsThePlaceByItsNumber(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(7, 7))
+	w.says(7, boxHandled)
+	w.confirms()
+	w.live(7, 8)
+	w.calls = nil
+	w.getsDamaged(6, storeOne)
+	w.sees("mail after=map[] reach=8", "copy 7; copy 8")
+	w.says(8, boxHandled)
+	w.namesNoPlaceFrom(6)
+	w.page(pageOf(8, 6))
+	w.hears("copy 7; copy 8; copy 6")
+	w.namesNoPlaceFrom(6)
+	w.confirms()
+	w.says(6, boxHandled)
+	w.receiptsAt(spotOf(8))
+}
+
+func TestInbox_RD14_APageEndsTheHoldOfANumberWithoutAnId(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		isOut bool
+		page  native.SessionMailPage
+		hears string
+	}{
+		"a later read goes over it":                 {false, pageOf(7), "copy 7"},
+		"the page of the read that is out shows it": {true, pageOf(7, 6), "copy 7; copy 6"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(7, 7))
+			w.says(7, boxHandled)
+			w.confirms()
+			if run.isOut {
+				w.reconnect()
+			}
+			w.getsDamaged(6, storeOne)
+			w.calls = nil
+			w.page(run.page)
+			w.hears(run.hears)
+			if run.isOut {
+				w.says(6, boxHandled)
+				w.confirms()
+			}
+			w.after(time.Minute)
+			if w.b.answered() != 7 || slices.ContainsFunc(w.calls, func(c string) bool { return strings.HasPrefix(c, "mail ") }) {
+				t.Fatalf("the place that both know is %d and %q goes, want 7 and no further read", w.b.answered(), w.calls)
+			}
+			if len(w.b.known) != 0 {
+				t.Fatalf("the library still keeps %v, and all is confirmed", w.b.known)
+			}
+		})
+	}
+}
+
+func TestInbox_HB11_ADroppedLateCopyIsMissingUntilAPageHasGoneOverIt(t *testing.T) {
+	t.Parallel()
+	for name, comes := range map[string]func(w *inboxCase){
+		"with its id":           func(w *inboxCase) { w.live(1, 2) },
+		"without a readable id": func(w *inboxCase) { w.getsDamaged(2, storeOne) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(3, 1, 3))
+			w.says(1, boxHandled)
+			w.says(3, boxHandled)
+			w.confirms()
+			isMissingSince := func(want time.Time) {
+				t.Helper()
+				w.beats(boxBeat{store: storeOne, newest: 3, confirms: true, receipts: w.b.receipts})
+				if want.IsZero() {
+					want = w.b.beatAt
+				}
+				if got := w.b.nothingMissing; !got.Equal(want) {
+					t.Fatalf("nothing was missing at %v, want %v", got, want)
+				}
+			}
+			isMissingSince(time.Time{})
+			before := w.b.nothingMissing
+			w.after(time.Second)
+			comes(w)
+			isMissingSince(before)
+			w.after(time.Second)
+			isMissingSince(before)
+			w.page(pageOf(3, 2))
+			isMissingSince(time.Time{})
+		})
+	}
+}
+
+func TestInbox_RD14_ANumberWithoutAnIdHoldsInItsOwnMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(0))
+	w.reconnect()
+	w.getsDamaged(2, storeTwo)
+	w.page(pageWith(storeTwo, 3, numbered(3, "three")))
+	w.page(pageWith(storeTwo, 3, numbered(2, "two"), numbered(3, "three")))
+	w.hears("two; three")
 }
