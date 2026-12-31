@@ -40,6 +40,7 @@ const (
 
 	restoredLine = "dispatch: restored a private project in the database"
 	unownedLine  = "dispatch: a private project is missing from the database, and no administrator who has signed in can own it"
+	foreignLine  = "dispatch: the private-projects bucket held an entry that Dispatch did not write"
 )
 
 func newPublicRig(t *testing.T) *rig {
@@ -85,10 +86,14 @@ func (r *rig) setVisibility(t *testing.T, key, visibility string) {
 	require.NoError(t, switchTo(t.Context(), r.database, key, visibility))
 }
 
-func switchTo(ctx context.Context, database *store.Store, key, visibility string) error {
+func switchTo(ctx context.Context, database *store.Store, key string, visibilities ...string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: owner})
-		return err
+		for _, visibility := range visibilities {
+			if _, _, err := access.SetVisibility(ctx, tx, events.NewBroker(), key, visibility, model.Actor{Kind: "user", ID: owner}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -779,7 +784,7 @@ func TestALostProjectNobodyCanOwnKeepsNoListenerFromTheList(t *testing.T) {
 	writer.pass(t.Context())
 	r.requireKeys(t, "LOST", "ONE")
 	marker, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
-	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts reads every project as public")
+	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts holds no list")
 	writer.pass(t.Context())
 	again, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
 	require.NoError(t, err)
@@ -891,6 +896,115 @@ func (r *rig) boundMessages(t *testing.T, size int32) {
 	stream.Config.MaxMsgSize = size
 	_, err = r.admin.UpdateStream(&stream.Config)
 	require.NoError(t, err)
+}
+
+func (r *rig) databaseSays(t *testing.T, key string) string {
+	t.Helper()
+	var says string
+	require.NoError(t, r.database.Pool.QueryRow(t.Context(), `
+		select json_build_object(
+			'project', (select row_to_json(p) from projects p where p.key = $1),
+			'switches', (select json_agg(s order by s.revision) from project_privacy_preparations s where s.project_key = $1),
+			'events', (select count(*) from events where project_key = $1))::text`, key).Scan(&says))
+	return says
+}
+
+func (r *rig) stored(t *testing.T, key string) *nats.RawStreamMsg {
+	t.Helper()
+	message, err := r.admin.GetLastMsg("KV_"+topology.PrivateProjectsBucket, testnats.KVSubject(topology.PrivateProjectsBucket, key))
+	require.NoError(t, err)
+	return message
+}
+
+// TestAnEntryThatTheServerWroteChangesNoProject: an entry of the NATS server stands under the name of a public
+// project, of a private one and of none, and then in place of the completion marker. The pass takes none of
+// them for a person's, and writes each one again as the database asks, also where its value was right.
+func TestAnEntryThatTheServerWroteChangesNoProject(t *testing.T) {
+	for _, written := range testnats.ServerWrites() {
+		t.Run(written.Name, func(t *testing.T) {
+			r := newPublicRig(t)
+			r.create(t, "SHUT", owner)
+			r.setVisibility(t, "SHUT", "private")
+			writer := r.restarted(t)
+			writer.pass(t.Context())
+			r.requireKeys(t, "SHUT")
+			projects := []string{"ONE", "SHUT", "LOST"}
+			said, planted := map[string]string{}, map[string]uint64{}
+			for _, key := range projects {
+				said[key] = r.databaseSays(t, key)
+				planted[key] = written.Write(t, r.conn, topology.PrivateProjectsBucket, key, r.newestRow(t, "SHUT"))
+			}
+			writer.pass(t.Context())
+			for _, key := range projects {
+				t.Run(key, func(t *testing.T) {
+					require.Equal(t, said[key], r.databaseSays(t, key), "the entry changed the database")
+					stored := r.stored(t, key)
+					require.Greater(t, stored.Sequence, planted[key], "the server's entry still stands")
+					value, operation := "", "DEL"
+					if key == "SHUT" {
+						value, operation = r.newestRow(t, key), ""
+					}
+					require.Equal(t, value, string(stored.Data))
+					require.Equal(t, operation, stored.Header.Get("KV-Operation"))
+					require.Equal(t, 1, strings.Count(r.logs.Lines(foreignLine), `"key":"`+key+`"`), "the lines of the pass:\n%s", r.logs.String())
+				})
+			}
+			require.NotContains(t, r.logs.String(), "a stored message", "the log shows a message's text")
+			for i, marker := range []struct {
+				name  string
+				plant func() uint64
+			}{
+				{"the server's marker", func() uint64 {
+					return written.Write(t, r.conn, topology.PrivateProjectsBucket, envoybustest.PrivateProjectsSyncedKey, time.Now().UTC().Format(time.RFC3339Nano))
+				}},
+				{"a marker by hand that holds no time", func() uint64 {
+					kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+					require.NoError(t, err)
+					revision, err := kv.Put(envoybustest.PrivateProjectsSyncedKey, []byte("by hand"))
+					require.NoError(t, err)
+					return revision
+				}},
+			} {
+				t.Run(marker.name, func(t *testing.T) {
+					planted := marker.plant()
+					writer.pass(t.Context())
+					stored := r.stored(t, envoybustest.PrivateProjectsSyncedKey)
+					require.Greater(t, stored.Sequence, planted, "the marker was not written again")
+					require.Empty(t, stored.Header.Get("KV-Operation"))
+					_, err := time.Parse(time.RFC3339Nano, string(stored.Data))
+					require.NoError(t, err)
+					require.Equal(t, i+1, strings.Count(r.logs.Lines(foreignLine), `"key":"synced"`), "the lines of the passes:\n%s", r.logs.String())
+				})
+			}
+			r.requireKeys(t, "SHUT")
+			stands, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
+			require.NoError(t, err)
+			r.requireFivePassesChangeNothing(t, writer)
+			after, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
+			require.NoError(t, err)
+			require.Equal(t, stands.State.LastSeq, after.State.LastSeq, "a pass with nothing to repair wrote to the bucket")
+		})
+	}
+}
+
+// TestAPrivateProjectWithoutItsSwitchGetsItsKeyOverTheServersEntry: the database alone says that the project is
+// private and no switch says why, so the pass records one as it does beside no key.
+func TestAPrivateProjectWithoutItsSwitchGetsItsKeyOverTheServersEntry(t *testing.T) {
+	for _, written := range testnats.ServerWrites() {
+		t.Run(written.Name, func(t *testing.T) {
+			r := newPublicRig(t)
+			r.exec(t, `update projects set visibility = 'private' where key = 'ONE'`)
+			planted := written.Write(t, r.conn, topology.PrivateProjectsBucket, "ONE", "5 committed")
+			writer := r.restarted(t)
+			writer.pass(t.Context())
+			require.Equal(t, "private", r.visibility(t, "ONE"))
+			require.NotContains(t, r.databaseSays(t, "ONE"), `"revision":5,`, "the entry's revision became a switch")
+			require.Greater(t, r.stored(t, "ONE").Sequence, planted)
+			require.Equal(t, r.newestRow(t, "ONE"), r.value(t, "ONE"))
+			require.Empty(t, r.dispatchEvents(t, "ONE"))
+			r.requireFivePassesChangeNothing(t, writer)
+		})
+	}
 }
 
 func TestAPassThatCannotReadEndsNoStart(t *testing.T) {

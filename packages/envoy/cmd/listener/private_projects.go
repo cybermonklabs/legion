@@ -338,7 +338,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.view.Store(nil)
 		p.failed(err)
-	case errors.Is(err, errPrivateProjectsUnsynced):
+	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
 		p.view.Store(nil)
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
@@ -424,17 +424,17 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if err != nil {
 		return nil, nil, err
 	}
-	projects := make([]string, 0, len(held.Entries))
-	synced := false
-	for _, entry := range held.Entries {
-		if entry.Key() == bus.PrivateProjectsSyncedKey {
-			synced = true
-			continue
-		}
-		projects = append(projects, entry.Key())
-	}
-	if !synced {
+	switch found, counts := bus.PrivateProjectsMarker(held); {
+	case !found:
 		return nil, nil, errPrivateProjectsUnsynced
+	case !counts:
+		return nil, nil, errPrivateProjectsMarker
+	}
+	projects := make([]string, 0, len(held.Entries))
+	for _, entry := range held.Entries {
+		if entry.Key() != bus.PrivateProjectsSyncedKey {
+			projects = append(projects, entry.Key())
+		}
 	}
 	slices.Sort(projects)
 	p.listed, p.fullAt = state, asked
@@ -442,6 +442,8 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
+
+var errPrivateProjectsMarker = fmt.Errorf("the bucket's %q entry is no completion marker that Dispatch wrote", bus.PrivateProjectsSyncedKey)
 
 type privateHold struct {
 	allowed []string

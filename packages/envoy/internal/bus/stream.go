@@ -118,6 +118,8 @@ const (
 	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
 	// session to the projects its token names. A key leaves only when a person makes its project
 	// public or cancels its switch, never because the database does not call the project private.
+	// An entry that Dispatch did not write (ForeignEntry) counts as private at a listener until
+	// Dispatch's next pass, which puts what the database says in its place.
 	// The topology provisioner creates the bucket, and Dispatch alone writes its project keys.
 	// Dispatch writes the completion marker; on a hub that no Dispatch serves, envoy-infra buckets
 	// create --empty-private-projects writes that marker alone, and only in a bucket that has never
