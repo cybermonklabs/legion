@@ -247,12 +247,14 @@ test("Access reports the private switch refusal without changing the displayed v
 test("the private switch is held while its write is out, and a second press sends nothing", async () => {
   const saved = Promise.withResolvers<void>();
   const sent: unknown[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put("/api/v2/projects/CORE/access", async ({ request }) => {
       sent.push(await request.json());
       await saved.promise;
-      return Response.json({ ...coreAccess, visibility: "private" });
+      record = { ...record, visibility: "private" };
+      return Response.json(record);
     })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);

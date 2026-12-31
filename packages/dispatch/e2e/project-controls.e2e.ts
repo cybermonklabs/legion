@@ -89,7 +89,9 @@ for (const width of WIDTHS) {
         }
       });
       await page.getByText("Private project", { exact: true }).tap();
-      await expect(page.getByText("This project cannot be made private yet. It is still public.")).toBeVisible();
+      await expect(
+        page.getByText("This project cannot be made private yet. It is still public.")
+      ).toBeVisible();
       expect(asked).toEqual([{ visibility: "private" }]);
       await expect(toggle).not.toBeChecked();
       await expect(toggle).toBeEnabled();
