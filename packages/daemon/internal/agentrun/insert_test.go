@@ -559,7 +559,7 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 						t.Fatalf("the cancel of the turn gave %v and the error %v", ok, err)
 					}
 				case tc.client:
-					r.view("stop").stop(turn)
+					r.view("write").stop(turn)
 					pass(time.Second)
 				default:
 					wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
