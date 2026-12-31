@@ -287,7 +287,7 @@ _EDIT_REBUILD_REFUSALS = [
 ]
 
 # keep
-_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
+_ANCHOR_REFRESH_COST = ["TestAWriteBesideTwiceTheAnchoredCommentsInTwiceTheTextCostsAtMostThreeTimesAsMuch"]
 
 # keep
 _ROOM_BUS_GROUPS = {
@@ -371,6 +371,7 @@ go_test(
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
+        "anchor_refresh_hooks_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
         "anchor_spelling_fill_test.go",
