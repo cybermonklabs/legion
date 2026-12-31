@@ -40,6 +40,8 @@ type Store struct {
 	searchItemsQueueFilesFirst atomic.Bool
 	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
 	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
 	system                     *Store
 	owable                     struct {
 		once    sync.Once
