@@ -378,10 +378,6 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))); err != nil {
 		t.Fatal(err)
 	}
-	reads := readinessReadsOfSeven(fake)
-	if _, err := r.refreshGitHubReadiness(ctx); err != nil || readinessReadsOfSeven(fake) != reads {
-		t.Fatalf("a push to the default branch owed a read of #7 outside a landing: %d reads, %v", readinessReadsOfSeven(fake)-reads, err)
-	}
 	if p, got := readinessSnapshotOfSeven(t, ctx, r); !p.ReadinessBeforePush || !got.Ready {
 		t.Fatalf("after the push #7 = %+v with its earlier read counted: %t; want it ready as before", got, p.ReadinessBeforePush)
 	}
@@ -403,5 +399,55 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	}
 	if p, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Unread != "" || p.GitHubReadiness.Conflict != "CONFLICTING" {
 		t.Fatalf("the repair's read at the new base did not replace the last answer: %+v, %+v", got, p.GitHubReadiness)
+	}
+}
+
+// A push to the default branch owes a read of each open pull request into it that waits for no
+// review, so GitHub computes its conflict result at the new base with no sweep to come. A draft and
+// one that waits for a review are read by the next sweep.
+func TestAPushToTheDefaultBranchOwesAReadOfEachPullRequestThatWaitsForNoReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+		reads  int
+	}{
+		{"approved", func(map[string]any) {}, 1},
+		{"draft", func(p map[string]any) { p["isDraft"] = true }, 0},
+		{"review_required", func(p map[string]any) { p["reviewDecision"] = "REVIEW_REQUIRED" }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("MERGEABLE", "base")
+			tc.change(pull)
+			fake.pulls = []map[string]any{pull}
+			primeReadiness(t, r)
+			in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+				heldDurable: heldDurable{tuning: tuningFor(t)}}
+			fake.mu.Lock()
+			fake.base = "base-2"
+			maps.Copy(pull, readinessTestPull("MERGEABLE", "base-2"))
+			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+			tc.change(pull)
+			fake.mu.Unlock()
+			conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+			if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))); err != nil {
+				t.Fatal(err)
+			}
+			if got := notifiedBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); got == nil || got.Payload != "acme/widgets" {
+				t.Fatalf("the push notified %+v, want a wake of the readiness repair", got)
+			}
+			reads := readinessReadsOfSeven(fake)
+			for range 2 {
+				if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := readinessReadsOfSeven(fake) - reads; got != tc.reads {
+				t.Fatalf("after the push the repair read #7 %d times, want %d", got, tc.reads)
+			}
+		})
 	}
 }

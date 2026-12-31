@@ -438,8 +438,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
-				source.repo, MergeWindowRefreshChannel)
+			_, err := tx.Exec(ctx, `select pg_notify($2, $1)`, source.repo, MergeWindowRefreshChannel)
 			return err
 		}
 	case "checks":
