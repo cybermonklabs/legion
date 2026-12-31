@@ -115,13 +115,17 @@ type addedName struct {
 	column    column
 }
 
-// functionNameChanges returns, for each candidate migration in sqls, in version order, the refusals of
-// the column names it gives a table that a function of the schema writes without a table name where
-// PostgreSQL then reads them differently. The schema's functions are those that the previous release's
-// migrations create and do not drop, as the candidate's migrations then create, replace or drop them.
-func functionNameChanges(previous string, sqls []string) ([][]columnChange, error) {
+// functionNameChanges returns, for each candidate migration in sqls, in version order, with its path in
+// paths, the refusals of the column names that it or an earlier candidate migration gives a table that
+// a function of the schema after it writes without a table name where PostgreSQL then reads them
+// differently. PostgreSQL commits each migration on its own, so a previous release can run a function
+// between two of them. The schema's functions are those that the previous release's migrations create
+// and do not drop, as the candidate's migrations through that one then change them. A refusal comes
+// once, in the first migration after which the schema holds both the column and the function's body.
+func functionNameChanges(previous string, paths, sqls []string) ([][]columnChange, error) {
 	parsed := make([]*pgquery.ParseResult, len(sqls))
-	var added []addedName
+	added := make([][]column, len(sqls))
+	adds := false
 	for i, sql := range sqls {
 		tree, err := pgquery.Parse(sql)
 		if err != nil {
@@ -130,13 +134,12 @@ func functionNameChanges(previous string, sqls []string) ([][]columnChange, erro
 		}
 		parsed[i] = tree
 		for _, statement := range tree.GetStmts() {
-			for _, c := range addedNames(statement.GetStmt()) {
-				added = append(added, addedName{migration: i, column: c})
-			}
+			added[i] = append(added[i], addedNames(statement.GetStmt())...)
 		}
+		adds = adds || len(added[i]) > 0
 	}
 	changes := make([][]columnChange, len(sqls))
-	if len(added) == 0 {
+	if !adds {
 		return changes, nil
 	}
 	files, err := previousMigrations(previous)
@@ -151,16 +154,34 @@ func functionNameChanges(previous string, sqls []string) ([][]columnChange, erro
 		}
 		functions.read(tree, files[name])
 	}
+	type pair struct {
+		function *schemaFunction
+		column   column
+	}
+	refused := map[pair]bool{}
+	var columns []addedName
 	for i, tree := range parsed {
 		if tree != nil {
 			functions.read(tree, sqls[i])
 		}
-	}
-	keys := slices.Sorted(maps.Keys(functions.functions))
-	for _, a := range added {
-		for _, key := range keys {
-			if change, ok := functions.functions[key].change(a.column); ok {
-				changes[a.migration] = append(changes[a.migration], change)
+		for _, c := range added[i] {
+			columns = append(columns, addedName{migration: i, column: c})
+		}
+		keys := slices.Sorted(maps.Keys(functions.functions))
+		for _, a := range columns {
+			by := ""
+			if a.migration != i {
+				by = paths[a.migration]
+			}
+			for _, key := range keys {
+				f := functions.functions[key]
+				if refused[pair{f, a.column}] {
+					continue
+				}
+				if change, ok := f.change(a.column, by); ok {
+					refused[pair{f, a.column}] = true
+					changes[i] = append(changes[i], change)
+				}
 			}
 		}
 	}
@@ -440,16 +461,25 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 }
 
 // change returns the refusal of column c when the function writes its name without a table name where
-// PostgreSQL then reads it differently, or when the check cannot read the function's body.
-func (f *schemaFunction) change(c column) (columnChange, bool) {
+// PostgreSQL then reads it differently, or when the check cannot read the function's body. by is the
+// path of the earlier migration that gives a table the column, where the migration at hand creates or
+// replaces the function, or "" where the migration at hand gives the column.
+func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 	if f.unread != "" {
-		return columnChange{column: c, risk: fmt.Sprintf("adds %s, and the rollback check cannot read whether function %s writes that name without a table name, since %s", c, f.name, f.unread),
-			finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
+		risk := fmt.Sprintf("adds %s, and the rollback check cannot read whether function %s writes that name without a table name, since %s", c, f.name, f.unread)
+		if by != "" {
+			risk = fmt.Sprintf("creates or replaces function %s, and the rollback check cannot read whether it writes the name of %s, a column that %s adds, without a table name, since %s", f.name, c, by, f.unread)
+		}
+		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
+	}
+	writes, reads := fmt.Sprintf("adds %s, a name that function %s writes without a table name", c, f.name), "the new column"
+	if by != "" {
+		writes, reads = fmt.Sprintf("creates or replaces function %s, which writes the name of %s, a column that %s adds, without a table name", f.name, c, by), "that column"
 	}
 	for _, query := range f.queries {
 		if usesName(query, c.relation, c.name, f.variables[c.name]) {
-			return columnChange{column: c, risk: fmt.Sprintf("adds %s, a name that function %s writes without a table name in a query that reads %s, so the function reads the new column or fails on an ambiguous name, and no record can accept it",
-				c, f.name, column{relation: c.relation})}, true
+			return columnChange{column: c, risk: fmt.Sprintf("%s in a query that reads %s.%s, so the function reads %s or fails on an ambiguous name, and no record can accept it",
+				writes, c.schema, c.table, reads)}, true
 		}
 	}
 	return columnChange{}, false

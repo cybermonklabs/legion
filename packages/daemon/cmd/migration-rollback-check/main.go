@@ -106,7 +106,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
-	var sqls []string
+	var filenames, sqls []string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
@@ -131,6 +131,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
+		filenames = append(filenames, filename)
 		sqls = append(sqls, string(sql))
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
@@ -138,8 +139,9 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			indexes = append(indexes, index)
 		}
 	}
-	// A previous release's function can write a new column's name without a table name.
-	named, err := functionNameChanges(previous, sqls)
+	// A previous release's function can write a new column's name without a table name, after any
+	// migration, each of which PostgreSQL commits on its own.
+	named, err := functionNameChanges(previous, filenames, sqls)
 	if err != nil {
 		return err
 	}
