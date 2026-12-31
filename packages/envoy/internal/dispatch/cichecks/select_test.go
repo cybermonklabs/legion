@@ -1419,3 +1419,38 @@ func TestAgentAbsenceUsesTheSelectedNamesAndConfiguredApps(t *testing.T) {
 		})
 	}
 }
+
+// TestProbeLargerPackageTestsZeroTargetSuccess is a probe, not a change: GitHub Actions job
+// 163171355617, "Larger package tests / ci" of run 52722433610 at 72f63c24, concluded success
+// after "Larger: 0 targets" and "No test phase ran". Select decides a check whose ci_check names
+// that job from the check run's conclusion alone; nothing it reads counts the tests that ran.
+func TestProbeLargerPackageTestsZeroTargetSuccess(t *testing.T) {
+	const name = "Larger package tests / ci"
+	start := time.Date(2026, 12, 30, 9, 35, 33, 0, time.UTC)
+	for _, row := range []struct{ conclusion, want string }{
+		{"success", "success"},
+		{"failure", "failure"},
+		{"skipped", "skipped"},
+	} {
+		t.Run(row.conclusion, func(t *testing.T) {
+			head := Head{
+				Map:       emptyMap(),
+				RunsWhole: true,
+				Runs: []Run{{
+					ID: 163171355617, Name: name, AppID: GitHubActionsAppID, SuiteID: 52722433610,
+					Status: "completed", Conclusion: row.conclusion,
+					StartedAt: start, CompletedAt: start.Add(138 * time.Second),
+				}},
+				Suites: map[int64]Suite{52722433610: {
+					State: SuiteKnown, Path: ".github/workflows/ci-full.yaml", Event: "pull_request",
+					WorkflowRunID: 52722433610, Attempts: []Attempt{{Number: 1, StartedAt: start}},
+				}},
+				Repo: "cybermonklabs/legion", Place: "72f63c24, the head of cybermonklabs/legion#17118",
+			}
+			got := Select(head, []string{name})[name]
+			if got.Case != "" || got.Conclusion != row.want {
+				t.Fatalf("answer = %+v; want no case and conclusion %q", got, row.want)
+			}
+		})
+	}
+}
