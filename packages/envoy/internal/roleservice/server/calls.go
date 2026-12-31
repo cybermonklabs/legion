@@ -152,10 +152,7 @@ func chainCall() call {
 	}
 }
 
-var (
-	errScope  = errors.New("the request does not state the scope that this service has for its caller")
-	errPassed = errors.New("a listener does not make this call for such a caller")
-)
+var errPassed = errors.New("a listener does not make this call for such a caller")
 
 func (e *Endpoint) caller(c call, subject native.RoleServiceCaller, header micro.Headers) (Caller, error) {
 	caller := Caller{Subject: subject}
@@ -167,20 +164,36 @@ func (e *Endpoint) caller(c call, subject native.RoleServiceCaller, header micro
 		caller, err = e.proven(subject, authority, c.passed)
 	}
 	if err != nil && !errors.Is(err, errPassed) {
-		err = fmt.Errorf("%w: %w", errScope, err)
+		err = fmt.Errorf("the request does not state the scope that this service has for its caller: %w", err)
 	}
 	return caller, err
 }
 
 func (e *Endpoint) proven(subject native.RoleServiceCaller, authority native.RoleRequestAuthority, passed []string) (Caller, error) {
+	if subject.Kind == native.RoleCallerListener {
+		if err := checkPassed(authority.Delegated, passed); err != nil {
+			return Caller{Subject: subject}, fmt.Errorf("%w: %w", errPassed, err)
+		}
+	}
 	verified, ceiling, err := native.ValidateRoleAuthority(subject, authority, e.trusted.scopeOf(subject))
-	switch {
-	case err != nil:
+	if err != nil {
 		return Caller{Subject: subject}, err
-	case subject.Kind == native.RoleCallerListener && !slices.Contains(passed, verified.Kind):
-		return Caller{Subject: subject}, fmt.Errorf("%w: %s", errPassed, verified.Kind)
 	}
 	return Caller{Subject: subject, Verified: verified, Ceiling: ceiling}, nil
+}
+
+func checkPassed(delegated *native.VerifiedDelegatedCaller, passed []string) error {
+	kind := native.RoleCallerListener
+	if delegated != nil {
+		kind = delegated.Kind
+	}
+	switch {
+	case !slices.Contains(passed, kind):
+		return errors.New(kind)
+	case kind == native.RoleCallerDaemon:
+		return checkDaemon(delegated.Identity, delegated.Scope)
+	}
+	return nil
 }
 
 func callerOf(caller Caller) rolelease.Caller {

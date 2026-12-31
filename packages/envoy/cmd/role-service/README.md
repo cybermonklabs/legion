@@ -206,7 +206,7 @@ The service refuses, before it hands anything over and also while every place fo
 
 - a caller that has no right to send at all (`refused`, `forbidden_caller`);
 
-- a listener that delegates nobody, or that names a caller other than a session, a Legion daemon or an `unnamed` one, such as Dispatch or an operator (`refused`, `forbidden_caller`).
+- a listener that delegates nobody, that names a caller other than a session, a Legion daemon or an `unnamed` one, such as Dispatch or an operator, or that names a daemon by anything but the token of the one project that it states (`refused`, `forbidden_caller`).
   The service refuses this one before it judges the message, so the answer is no error even where the message is at fault too.
 
 A send that has a place and whose hand-over is larger than the NATS server's maximum payload is refused too (`refused`, `too_large`).
@@ -306,10 +306,10 @@ Such a caller is served as when it calls itself, but for these points:
   `holders` names it only the roles of its own projects.
 
 - A `claim` and a `release` need a session in `delegated`: without one the claim is refused with `not_allowed`, the release hears `unavailable`, and an error stands in the log.
-  A `read` is for a session, for a Legion daemon or for nobody, and hears `not_allowed` for any other caller.
+  A `read` is for a session, for a Legion daemon or for nobody, and hears `not_allowed` for any other caller, and for a daemon whose name is not its one project's token.
   A daemon reads the roles of its own project alone, and needs no row in `ENVOY_ROLE_TRUSTED_SCOPES` for it.
   Through a listener of some projects, a daemon also hears of a holder whose session names none of those projects, since it takes `no_lease` for a role that nobody has claimed.
-  A session that asks through the same listener hears `no_lease` of such a holder.
+  Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
 - A session that claims through a listener gets no push for its mail.
@@ -401,7 +401,7 @@ Logs are JSON on standard error.
 Each send that the service finds no fault in writes one line `role send`, with `publication_id`, `caller_kind`, `caller`, `outcome` and `reason`.
 The line of a hand-over has `elapsed` too, and its `handover` is `answered` (with `listener_status`), `no_listener`, `no_answer`, `unreadable_answer`, or `none` where nothing was handed over.
 A send that the service turned away before that writes one line `role send refused`, with the same fields but the last two, and with an `error` where the reason alone does not say what is wrong.
-Where a listener sends for nobody or for a caller for which it may not send, `caller_kind` is `listener`, `caller` is that listener, and the `error` says `a listener does not make this call for such a caller` with the kind that it named.
+Where a listener sends for nobody or for a caller for which it may not send, `caller_kind` is `listener`, `caller` is that listener, and the `error` says `a listener does not make this call for such a caller` with the kind that it named, or with what is wrong about the daemon that it named.
 A `read` to which no listener gave an answer that can be read writes one line `no listener said who holds a role`, with `role`, `project`, `caller_kind`, `caller` and a `reason`: `no_listener`, `no_answer`, `no_connection` or `unreadable_answer`.
 No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name.
 

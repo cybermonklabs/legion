@@ -374,11 +374,18 @@ func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {
 	s.seen(t, "ses_a", "p1")
 	epoch := hub.forSession("ses_a", named("ACME")).takes(t, role)
 	for _, through := range []speaker{hub, s.listener(t, edgeListener, "ACME")} {
-		for kind, source := range map[string]string{native.RoleCallerDispatch: "dispatch", native.RoleCallerOperator: "agent"} {
-			t.Run(through.identity+" as "+kind, func(t *testing.T) {
-				named := through.naming(native.VerifiedDelegatedCaller{Kind: kind, Identity: "example", Scope: behind(native.RoleServiceOnBehalfOf(kind, "example"), named("ACME"))})
+		for _, row := range []struct {
+			kind, source string
+			scope        native.CanonicalScope
+		}{
+			{native.RoleCallerDispatch, "dispatch", named("ACME")},
+			{native.RoleCallerDispatch, "dispatch", native.CanonicalScope{Scope: native.RoleScopeAll}},
+			{native.RoleCallerOperator, "agent", named("ACME")},
+		} {
+			t.Run(through.identity+" as "+row.kind+" of "+row.scope.Scope, func(t *testing.T) {
+				named := through.naming(native.VerifiedDelegatedCaller{Kind: row.kind, Identity: "example", Scope: behind(native.RoleServiceOnBehalfOf(row.kind, "example"), row.scope)})
 				before := s.written(t)
-				sent := named.sends(t, "publish."+through.identity+"."+kind, role, map[string]any{"source": source})
+				sent := named.sends(t, "publish."+through.identity+"."+row.kind+"."+row.scope.Scope, role, map[string]any{"source": row.source})
 				require.Equal(t, []string{native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenCaller}, []string{sent.Outcome, sent.Reason})
 				require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}, named.claim(t, role, hard, ""))
 				require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, named.read(t, role))
@@ -390,7 +397,7 @@ func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {
 	}
 	require.Equal(t, native.RoleSendRefusalForbiddenCaller, hub.sends(t, "publish.nobody", role, nil).Reason)
 	refused := s.logs.Lines("role send refused")
-	require.Equal(t, 5, strings.Count(refused, "\n"), refused)
+	require.Equal(t, 7, strings.Count(refused, "\n"), refused)
 	for line := range strings.Lines(refused) {
 		var logged struct {
 			CallerKind string `json:"caller_kind"`
@@ -398,11 +405,45 @@ func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &logged))
 		require.Equal(t, native.RoleCallerListener, logged.CallerKind, line)
-		require.NotEmpty(t, logged.Error, line)
+		require.Contains(t, logged.Error, errPassed.Error(), line)
 	}
 	counted := scrape(t, s.base)
-	for kind, sends := range map[string]int{native.RoleCallerListener: 5, native.RoleCallerDispatch: 0, native.RoleCallerOperator: 0} {
+	for kind, sends := range map[string]int{native.RoleCallerListener: 7, native.RoleCallerDispatch: 0, native.RoleCallerOperator: 0} {
 		require.Contains(t, counted, fmt.Sprintf("%s%d\n", seriesOf(kind, native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenCaller), sends))
+	}
+}
+
+func TestAListenerNamesADaemonByItsOwnProjectAlone(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role := acme("reviewer")
+	s.seen(t, "ses_a", "p1")
+	s.session(t, "ses_a", named("ACME")).takes(t, role)
+	for _, through := range []speaker{s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")} {
+		for _, row := range []struct {
+			what, identity string
+			scope          native.CanonicalScope
+			serves         bool
+		}{
+			{"its own token", "acme", named("ACME"), true},
+			{"another project's token", "priv", named("ACME"), false},
+			{"no project", "acme", named(), false},
+			{"every public project", "acme", public("daemon:acme"), false},
+		} {
+			t.Run(through.identity+" names a daemon by "+row.what, func(t *testing.T) {
+				daemon := through.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: row.identity, Scope: behind("daemon:"+row.identity, row.scope)})
+				before, id := s.written(t), "publish."+strings.ReplaceAll(t.Name(), "/", ".")
+				if row.serves {
+					require.Equal(t, native.LeaseResultLease, daemon.read(t, role).Result)
+					require.Equal(t, native.RoleSendOutcomeDelivered, daemon.sends(t, id, role, nil).Outcome)
+					return
+				}
+				require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, daemon.read(t, role))
+				sent := daemon.sends(t, id, role, nil)
+				require.Equal(t, []string{native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenCaller}, []string{sent.Outcome, sent.Reason})
+				require.Equal(t, before, s.written(t), "a store was written, and a notice goes to the project that the daemon's name states")
+			})
+		}
 	}
 }
 

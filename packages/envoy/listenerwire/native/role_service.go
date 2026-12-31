@@ -30,10 +30,8 @@ func (a TokenAnswer) MaySend() bool {
 
 // VerifiedDelegatedCaller holds the selected fields of a caller, as its sign-in proved them. A listener
 // alone states a caller of kind RoleCallerUnnamed, whose send names no session and whose Identity is
-// RoleUnnamedIdentity, or one whose OnBehalfOf is RoleUnverified, which nobody proved. Whoever passes
-// on a send of kind RoleCallerUnnamed puts a digest of its text into the PublicationID, because all such
-// callers whom nobody verified are one sender to the role service, which takes a second text under one
-// id for a repeat. It holds no caller of its own, so a delegation cannot delegate again.
+// RoleUnnamedIdentity, or one whose OnBehalfOf is RoleUnverified, which nobody proved. A delegated
+// caller holds no caller of its own, so a delegation cannot delegate again.
 type VerifiedDelegatedCaller struct {
 	Kind     string         `json:"kind"`
 	Identity string         `json:"identity"`
@@ -84,6 +82,9 @@ type RoleServiceCaller struct {
 // message. Attempt is that attempt, from 2 up, and 0 where the request states none, as each first
 // attempt does. A later attempt's PublicationID counts without it, and one that is stated must be the
 // one that the id names. The role service holds these rules, since a decoder does not know the caller.
+// Whoever passes on a send of a caller of kind RoleCallerUnnamed puts a digest of its text into the id,
+// because all such callers whom nobody verified are one sender to the role service, which takes a second
+// text under one id for a repeat.
 // Projects is every project that the message names, sorted by their bytes, each once, at most
 // MarkProjectsMax. It is no right: the caller's rights are in Authority alone. The Envelope bytes are
 // carried unchanged; the stored message keeps the envelope's event_id for a caller of kind dispatch
