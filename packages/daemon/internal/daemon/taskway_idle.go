@@ -14,12 +14,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-const idleBeforeQuestion = 30 * time.Second
+const (
+	idleBeforeQuestion = 30 * time.Second
+	longestModelError  = 500
+)
 
 var errNoLongerIdle = errors.New("the agent is no longer idle")
 
@@ -55,6 +60,10 @@ func (r agentRest) had(row store.SavedTaskLaunch) bool {
 	return r.end.Launch != nil && r.end.Launch.BindingID == row.BindingID && r.end.Reason != launcherwire.EndReasonInterrupted
 }
 
+func (r agentRest) failed() bool {
+	return r.end.Reason == launcherwire.EndReasonFailed && r.end.NextTry.IsZero()
+}
+
 func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run taskway.Run) (agentRest, error) {
 	state, _ := n.agents.State(token)
 	if state.Session == "" || state.Generation != run.Generation {
@@ -67,7 +76,7 @@ func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run task
 	}
 	present := n.stands(token, state)
 	rest := agentRest{state: state, end: end, known: present && (saved || state.Ended == "")}
-	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted
+	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted || rest.failed()
 	if !saved || !itself || state.Turn != "" || !present {
 		n.atRest(token, "")
 		return rest, nil
@@ -118,7 +127,7 @@ func (n *taskwayNotices) askForReport(ctx context.Context, token claim.Token, ro
 
 func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, rest agentRest) (settled bool, err error) {
 	slot, _ := token.Slot()
-	if slot == claim.Agent(claim.RoleArchitect) {
+	if slot == claim.Agent(claim.RoleArchitect) && !rest.failed() {
 		return true, nil
 	}
 	snapshot, err := n.idle.snapshot(ctx, row.Issue)
@@ -131,6 +140,8 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		return true, nil
 	case hasOpenWait(snapshot, row):
 		return false, nil
+	case rest.failed():
+		return true, n.tellOfFailedModel(ctx, token, row, rest, rest.end.Turn, "Legion starts no new turn for it. Send the agent a message, or start the task again.")
 	}
 	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn, func() error {
 		if !n.stands(token, rest.state) {
@@ -156,6 +167,54 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		return false, fmt.Errorf("save the notice about an idle agent: %w", err)
 	}
 	return true, nil
+}
+
+func (n *taskwayNotices) tellOfFailedModel(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, rest agentRest, once, next string) error {
+	said := "the agent program named no reason"
+	if failure := rest.end.Error; failure != nil && failure.Message != "" {
+		said = redact.Runes(storetext.FarSideText(failure.Message), longestModelError)
+	}
+	n.log.Warn("taskway: the model of an agent failed, and its launcher tries no more", "claim", token, "issue", row.Issue, "task", row.Task,
+		"attempt", row.Attempt, "launch", row.Launch, "turn", rest.end.Turn, "error", said)
+	slot, _ := token.Slot()
+	issue, held := token.IssueKey()
+	if !held {
+		return nil
+	}
+	if err := n.idle.tellOfModel(ctx, issue, claim.Role(slot), fmt.Sprintf("%s/%s/%s", row.Issue, row.Attempt, once), fmt.Sprintf("The model of the %s of %s failed, "+
+		"and the new tries failed too or cannot help. Its task %s (%s, attempt %s, launch %d) stands still. %s The error: %s",
+		slot, issue, row.Task, row.Issue, row.Attempt, row.Launch, next, said)); err != nil {
+		return fmt.Errorf("save the notice about a failed model: %w", err)
+	}
+	return nil
+}
+
+func (n *taskwayNotices) heldAfterFailure(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, rest agentRest) (held bool, err error) {
+	if rest.end.Reason != launcherwire.EndReasonFailed {
+		return false, nil
+	}
+	now, heard := n.now(), false
+	n.update(token, row.TaskLaunch, func(s *taskNoticeState) {
+		if tried := rest.end.NextTry.Add(taskNoticeFirstRepeat); !rest.failed() && now.Before(tried) {
+			held, s.nextAt = true, tried
+		}
+		heard = s.settled == rest.end.Turn
+	})
+	if held || heard || !rest.failed() {
+		return held, nil
+	}
+	if !rest.idle {
+		return true, nil
+	}
+	err = n.tellOfFailedModel(ctx, token, row, rest, fmt.Sprintf("launch-%d", row.Launch), "It has not read that task, and Legion tells it of the task again every few minutes.")
+	n.update(token, row.TaskLaunch, func(s *taskNoticeState) {
+		if err != nil {
+			s.nextAt = now.Add(taskNoticeFirstRepeat)
+			return
+		}
+		s.settled, s.gap, s.nextAt = rest.end.Turn, taskNoticeLongest, now.Add(taskNoticeLongest)
+	})
+	return true, err
 }
 
 func owesReport(snapshot dispatch.WorkflowSnapshot, row store.SavedTaskLaunch) bool {

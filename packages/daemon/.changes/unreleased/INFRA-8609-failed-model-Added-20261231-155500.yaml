@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    When the model of an agent that gets its tasks by command fails and its launcher tries no more, the
+    architect gets a `provider-errors` notice with the error, once for each such turn. Legion starts no
+    new turn for a task that the agent read. An agent that did not read its task yet is told of it again
+    only every five minutes. A failure of the root's own architect is only logged.
+time: 2026-12-31T15:55:44Z
+custom:
+    Issue: INFRA-8609

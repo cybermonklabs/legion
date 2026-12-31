@@ -103,6 +103,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It also says when the turn that runs is a compaction: the agent does no work in it, so it ends no declared wait.
   An agent that has its task and is idle for half a minute without a report or a declared wait gets one question for each attempt, and the architect hears of it after each later turn that leaves it idle in the same way.
   An architect is not asked, and nobody is told of it, because a notice would start its next turn.
+  When an agent's model failed and its launcher tries no more, the agent is not asked and gets no new turn for a task that it read: the architect gets a `provider-errors` notice with the error, once for each such turn.
+  A failure of a child's own architect goes to the architect above it, and one of the root's architect only into the log, because the notice would start a turn on the model that just failed.
+  An agent that did not read its task yet is told of it again only every five minutes after such a failure, and not at all while its launcher waits for its own next try.
   That question also reaches an agent that read its task and could not start then: Dispatch records only the first reading of a task's text, so nothing else says that such an agent has not begun.
   A wait that an agent saved goes to Dispatch under its own ID, so a repeat is the same wait, and it ends at the agent's next turn, at its time, or when the agent declares another.
   The launcher sends these waits in the order in which the agent declared them, because in Dispatch each new one ends the one before it.

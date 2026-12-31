@@ -173,6 +173,10 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
 		}
+		if held, err := n.heldAfterFailure(ctx, token, row, rest); held {
+			sendErrors = errors.Join(sendErrors, err)
+			continue
+		}
 		if err := n.sendOne(ctx, token, row); err != nil {
 			sendErrors = errors.Join(sendErrors, err)
 		}
