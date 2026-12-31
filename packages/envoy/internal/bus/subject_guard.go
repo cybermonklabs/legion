@@ -222,16 +222,14 @@ func (r *subjectReads) once(ctx context.Context) (StreamValue, error) {
 func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
-		info, err := leaderInfo(ctx, r.api, r.stream, struct {
-			SubjectsFilter string `json:"subjects_filter"`
-		}{r.subject})
+		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
 		if errors.Is(err, errNotLeader) {
 			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
-		return info.State.Subjects[r.subject] > 0, nil
+		return len(info.State.Subjects) > 0, nil
 	}
 	return false, r.noLeaderAnswer()
 }
