@@ -398,6 +398,79 @@ test("the reading-pane row for an approval request with replies on its ask: each
   }
 });
 
+const MOVED_SUMMARY = "The mirror keeps the ledger's clock through a replay.";
+const WORDS_LATEST = "The retry budget is nine attempts per lease.";
+
+test("Approve waits while the pane draws another version than the request names, and a pick of the named version follows the request", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the case is read at desktop size");
+  const seed = await seedApproval(MOVED_SUMMARY);
+  await editArtifact(
+    seed.artifactId,
+    { ops: [{ find: WORDS_BEFORE, op: "replace", with: WORDS_AFTER }], summary: "Seven tries" },
+    session
+  );
+  await expect.poll(async () => (await getAsk(seed.askId)).ask.approval?.version).toBe(2);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    const foot = pane.locator(FOOT);
+    const approve = foot.getByRole("button", { exact: true, name: "Approve" });
+    const reason = (reading: number, named: number) =>
+      foot.getByText(
+        `You are reading version ${reading} of ${seed.specName}. This request is for version ${named}.`
+      );
+    const answers: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().includes(`/asks/${seed.askId}/answer`)) {
+        answers.push(request.url());
+      }
+    });
+    await page.goto(inboxAt(seed.askId));
+    await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
+
+    await pane.getByRole("combobox", { name: "Version 2" }).selectOption("1");
+    await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
+    await expect(reason(1, 2)).toBeVisible();
+    await expect(approve).toHaveAttribute("aria-disabled", "true");
+    await pane.getByRole("combobox", { name: "Version 1" }).selectOption("2");
+    await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
+    await expect(reason(1, 2)).toHaveCount(0);
+    await expect(approve).not.toHaveAttribute("aria-disabled");
+
+    const third = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/artifacts/${seed.artifactId}/versions/3$`, "u")
+    );
+    await editArtifact(
+      seed.artifactId,
+      { ops: [{ find: WORDS_AFTER, op: "replace", with: WORDS_LATEST }], summary: "Nine tries" },
+      session
+    );
+    await expect(reason(2, 3)).toBeVisible();
+    await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
+    await expect(approve).toHaveAttribute("aria-disabled", "true");
+    await approve.click({ force: true });
+    await nextFrames(page);
+    expect(answers).toEqual([]);
+    expect((await getAsk(seed.askId)).ask.state).toBe("open");
+
+    await (await third.held).continue();
+    await expect(pane.getByRole("region", { name: "Document version 3" })).toBeVisible();
+    await expect(reason(2, 3)).toHaveCount(0);
+    await expect(approve).not.toHaveAttribute("aria-disabled");
+    await approve.click();
+    await expect.poll(() => answers.length).toBe(1);
+    await expect
+      .poll(async () => (await getAsk(seed.askId)).ask.answer?.selected)
+      .toEqual(["Approve"]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a reply typed in the approval pane and not sent is not read as a reply to a question that opened again", async ({
   browser,
 }) => {
