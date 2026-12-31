@@ -762,6 +762,45 @@ func TestEachSendIsLoggedOnce(t *testing.T) {
 	}
 }
 
+func TestNoLogLineHoldsTheTextOfAMessage(t *testing.T) {
+	t.Parallel()
+	const words, number, letter = "words-of-a-message", "7316529480137.25", "Ж"
+	url := testnats.URL(t)
+	r := newRig(t, url)
+	newStandIn(t, url, accepted())
+	session := newSession(t, url, sender, named("INFRA"))
+	of := func(id string, field string, value any) []byte {
+		return envelope(t, id, map[string]any{"payload_summary": words, "payload": words, field: value})
+	}
+	twice := of("publish.two-ways", "body", nil)
+	for id, message := range map[string]struct {
+		envelope []byte
+		code     string
+	}{
+		"publish.read":     {of("publish.read", "body", nil), ""},
+		"publish.no-text":  {of("publish.no-text", "trace_id", json.Number(number)), "400"},
+		"publish.no-whole": {of("publish.no-whole", "issued_at", json.Number(number)), "400"},
+		"publish.no-json":  {[]byte(letter + words), "400"},
+		"publish.two-ways": {append([]byte(`{"Payload":"`+words+`",`), twice[1:]...), "400"},
+	} {
+		body := encoded(t, sendOf(t, id, named("INFRA"), nil))
+		plain, err := json.Marshal(string(envelope(t, id, nil)))
+		require.NoError(t, err)
+		stated, err := json.Marshal(string(message.envelope))
+		require.NoError(t, err)
+		require.Equal(t, 1, bytes.Count(body, plain), "%s", body)
+		answer, err := session.ask(t, bytes.Replace(body, plain, stated, 1))
+		require.NoError(t, err)
+		require.Equal(t, message.code, answer.code, "%s: %+v", id, answer)
+	}
+	logs := r.logs.String()
+	require.Contains(t, logs, "publish.read")
+	require.Equal(t, 4, strings.Count(logs, "role send refused"), logs)
+	for _, mark := range []string{words, number, letter} {
+		require.NotContains(t, logs, mark)
+	}
+}
+
 func TestWhoStandsBehindASendIsInNoLogLineAndNoAnswer(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
