@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A listener that takes over the delivery lease no longer waits 11 seconds when NATS loses one
+  answer to a read of its durable consumer. Each read the receive loop makes sends its request again
+  1, 3 and 7 seconds after the first while none is answered, and takes the first answer to any of
+  them. So one lost answer costs about a second, and the take-over still delivers within 15 seconds.
+time: 2026-12-30T21:56:00Z
+custom:
+    Issue: INFRA-6344

@@ -485,6 +485,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs_to",
 		"message_block_refs_from_node",
 		"comments_replies_to_block",
+		"comments_direct_session_created",
+		"comments_broadcast_position",
+		"comments_naming_no_node",
+		"comments_direct_roots",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -634,7 +638,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",
@@ -919,10 +923,30 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 		t.Fatalf("read hand-recorded version 8: %v", err)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
+	set, err := store.migrationSet()
+	if err != nil {
+		t.Fatalf("the store's migration set: %v", err)
+	}
+	store.migrations = slices.Clone(set)
+	marked := 0
+	for i := range store.migrations {
+		if store.migrations[i].Version == 8 {
+			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
+	}
+	if err := store.MigrateThrough(ctx, 9); err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
 	}
-	assertRecordsEveryVersion(t, store)
+	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
+		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
+	}
+	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
+		t.Errorf("recorded versions = %v, want %v", recorded, want)
+	}
 	var appliedAt time.Time
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read version 8 after migrate: %v", err)
