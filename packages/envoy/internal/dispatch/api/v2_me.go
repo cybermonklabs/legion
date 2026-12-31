@@ -542,10 +542,12 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	if r.PathValue("kind") != "" {
 		return r, nil
 	}
-	var documents, asks []string
+	var documents, asks, issues []string
 	for _, write := range writes {
 		canonical, ok := access.CanonicalID(write.id)
 		switch {
+		case write.kind == "issue":
+			issues = append(issues, write.id)
 		case !ok:
 		case write.kind == "document":
 			documents = append(documents, canonical)
@@ -553,7 +555,15 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 			asks = append(asks, canonical)
 		}
 	}
-	return s.markHiddenTargets(r, documents, asks)
+	r, err := s.markHiddenTargets(r, documents, asks)
+	if err != nil {
+		return r, err
+	}
+	hidden, err := core.HiddenIssueKeys(r.Context(), s.Deps.Store.Pool, issues)
+	if err != nil || len(hidden) == 0 {
+		return r, err
+	}
+	return core.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {

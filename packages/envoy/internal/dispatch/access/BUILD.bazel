@@ -15,6 +15,7 @@ go_library(
         "listed.go",
         "losses.go",
         "members.go",
+        "own_sign_in.go",
         "privacy.go",
         "recipient.go",
         "slack_channels_testhooks.go",
