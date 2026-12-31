@@ -194,7 +194,7 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
 	}
 	described, _ := json.Marshal(ops)
-	same := func(what string, got, want string) {
+	same := func(what, got, want string) {
 		t.Helper()
 		if got != want {
 			t.Fatalf("seed %d: %s of %s answers\n%s\nwant\n%s", seed, what, described, got, want)

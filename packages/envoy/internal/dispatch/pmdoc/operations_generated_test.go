@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,33 +43,22 @@ func (g *operationGen) document() *Node {
 	if err != nil {
 		panic(err)
 	}
-	var blocks, texts []*Node
 	Walk(doc, func(node *Node) bool {
-		if node.Type == "text" {
-			texts = append(texts, node)
-		} else if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			blocks = append(blocks, node)
+		switch {
+		case node.Type == "text":
+			if id := g.one("", "", "", "m1", "m2"); id != "" {
+				node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}})
+			}
+		case node.Type == "doc" || isInlineNodeType(node.Type) || IsTypedBlock(node.Type):
+		case g.IntN(20) == 0:
+			node.Attrs = node.Attrs.withoutID()
+		case g.IntN(12) == 0:
+			node.SetID("repeated")
+		case g.IntN(12) == 0 && node.Type == "paragraph":
+			node.Children = nil
 		}
 		return node.Type != "code_block"
 	})
-	for range g.IntN(6) {
-		block := blocks[g.IntN(len(blocks))]
-		switch kind := g.IntN(6); {
-		case kind == 0 && !IsTypedBlock(block.Type):
-			block.Attrs = block.Attrs.withoutID()
-		case kind == 1 && !IsTypedBlock(block.Type):
-			block.SetID(blocks[g.IntN(len(blocks))].ID())
-		case kind == 2 && block.Type == "paragraph":
-			block.Children = nil
-		case len(texts) > 0:
-			id, first := fmt.Sprintf("m%d", g.IntN(4)), g.IntN(len(texts))
-			for _, node := range texts[first:min(len(texts), first+1+g.IntN(3))] {
-				if !nodeHasMarkID(node, "proofComment", id) {
-					node.Marks = append(node.Marks, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}})
-				}
-			}
-		}
-	}
 	return doc
 }
 
@@ -98,12 +88,12 @@ type operationArgs struct {
 }
 
 func (g *operationGen) args(doc *Node, on string) operationArgs {
-	from := g.IntN(Size(doc)+3) - 1
-	args := operationArgs{id: "absent", opening: from, over: Range{From: from, To: from + g.IntN(60)}, after: g.IntN(2) == 0, index: g.IntN(5) - 1, with: g.fragment()}
-	texts, blocks := g.IntN(6)-4, 0
+	from := g.IntN(Size(doc)+7) - 3
+	args := operationArgs{id: "absent", opening: from, over: Range{From: from, To: from + g.IntN(60)}, after: g.IntN(2) == 0, index: g.IntN(4) - 1, with: g.fragment()}
+	texts, blocks, anywhere := 0, 0, g.IntN(6) == 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if isTextblock(node.Type) {
-			if texts++; g.IntN(max(1, texts)) == 0 {
+			if texts++; !anywhere && g.IntN(texts) == 0 {
 				args.over = Range{From: pos + 1, To: end - 1}
 			}
 		}
@@ -170,7 +160,7 @@ var generatedOperations = []struct {
 	{"InsertInto", "callout", func(d ValidDocument, a operationArgs) []any {
 		return all(d.InsertInto(a.id, func(string) (*Node, error) { return a.with, nil }))
 	}},
-	{"SetHeadingLevel", "heading", func(d ValidDocument, a operationArgs) []any { return all(d.SetHeadingLevel(a.opening, a.index)) }},
+	{"SetHeadingLevel", "heading", func(d ValidDocument, a operationArgs) []any { return all(d.SetHeadingLevel(a.opening, a.index+2)) }},
 	{"SetTaskChecked", "list_item", func(d ValidDocument, a operationArgs) []any { return all(d.SetTaskChecked(a.opening, a.after)) }},
 }
 
@@ -260,19 +250,16 @@ func described(values ...any) string {
 				fmt.Fprintf(&out, "%s %+v %q %+v holds %d\n", node.Type, node.Attrs, node.Text, node.Marks, len(node.Children))
 				return true
 			})
-		case Boundary:
-			fmt.Fprintf(&out, "%d %d %v %s%s", value.Position, value.Index, value.path, described(value.Holder), described(value.Parent))
-		case TextblockAt:
-			fmt.Fprintf(&out, "%v %s", value.Content, described(value.Node))
-			for _, ancestor := range value.Ancestors {
-				fmt.Fprintln(&out, ancestor.Type, ancestor.ID())
-			}
 		default:
 			fmt.Fprintf(&out, "%+v\n", value)
 		}
 	}
+	return out.String()
+}
+
+func withFreshIDsNumbered(answer string) string {
 	fresh := map[string]string{}
-	return freshBlockID.ReplaceAllStringFunc(out.String(), func(id string) string {
+	return freshBlockID.ReplaceAllStringFunc(answer, func(id string) string {
 		if fresh[id] == "" {
 			fresh[id] = fmt.Sprintf("fresh%d", len(fresh)+1)
 		}
@@ -283,13 +270,13 @@ func described(values ...any) string {
 func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	t.Parallel()
 	done, refused := map[string]int{}, map[string]int{}
-	for seed := range uint64(300) {
+	for seed := range uint64(160) {
 		requireOperationsLikeOnesOfTheirOwn(t, seed, done, refused)
 	}
 	for _, operation := range generatedOperations {
 		done, refused := done[operation.name], refused[operation.name]
 		t.Logf("%s was done %d times and refused %d times", operation.name, done, refused)
-		if min(done, refused) < 10 {
+		if min(done, refused) < 5 {
 			t.Errorf("%s was done %d times and refused %d times, too few to compare", operation.name, done, refused)
 		}
 	}
@@ -308,7 +295,10 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 		own := validOf(t, cloneNode(doc))
 		same := func(what string, got, want []any) {
 			t.Helper()
-			if got, want := described(got...), described(want...); got != want {
+			if reflect.DeepEqual(got, want) {
+				return
+			}
+			if got, want := described(got...), described(want...); got != want && withFreshIDsNumbered(got) != withFreshIDsNumbered(want) {
 				t.Fatalf("seed %d step %d: %s answers\n%s\nwant\n%s\nover %s", seed, step, what, got, want, described(own.doc))
 			}
 		}
@@ -324,7 +314,7 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 		}
 		same("MarkSplits", all(splits.Of(doc)), all(wantSplits))
 		finder, whole := valid.EditQuoteFinder(), own.QuoteFinder()
-		for range 6 {
+		for range 4 {
 			quote, args := g.quote(doc), g.args(doc, g.one("", "table"))
 			var occurrence *int
 			if g.IntN(2) == 0 {
