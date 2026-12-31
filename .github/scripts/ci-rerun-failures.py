@@ -174,10 +174,7 @@ def markers(text):
         try:
             fields = json.loads(line[len(MARK) + 1:])
         except ValueError:
-            if number == len(lines) - 1 and not raw.endswith(('\r', '\n')):
-                torn = True
-            else:
-                malformed += 1
+            malformed += 1
             continue
         if not isinstance(fields, dict) or not isinstance(fields.get('run_id'), str):
             malformed += 1
