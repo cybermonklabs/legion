@@ -381,19 +381,25 @@ The three share one module, which pins their dependency versions, and one image;
   Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
   Each process rereads the stored state of all its rooms every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
   At most eight rooms do that work at once, and a room that waits for a settlement gives its place to another; a room that needs the same document's lock still waits for it.
-  Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
+  Lock attempts use at most eight connections, and at most six of them retry, so retries never hold every place.
   Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
   A caller never waits for the room's catch-up lock and for a rooms connection at once: where it finds the room busy, it gives its connection back before it waits.
   So the callers that wait for one busy room leave the rooms connections to other documents, and a settlement, which waits for that lock with its transaction open, never waits for another read to reach a connection.
   Those callers take turns, and a settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
+  The queue of that work holds at most 1,024 rooms and issues, or the room cap plus 24 when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
   A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
+  A rebuild refuses a document whose owner changed after the rebuild read it, except where this same process took the free document or gave it up: no other process can have opened it then.
   An append and a history delete need no ownership, only the document's room lock.
   A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
   Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
+
+- A process that cannot reach the room bus refuses to rebuild a document that it owns, because it can have missed a browser on another process.
+  A server that runs without NATS has no other process, so it rebuilds a document that it owns.
+  A document without an owner may be rebuilt.
 
 - A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
@@ -1024,6 +1030,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Fast batches go only where the setting is on.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
+  A read at a known sequence (`StoredMessageAt`, `KeptMessageAt`) holds to the same rule by the leader's own state, and its request names no subject: nats-server would search for the subject from there on, with the stream locked.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`answeredByLeader`).
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
@@ -1325,6 +1332,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A late delete in NATS can remove an intake's durable, so the intake's hold records the position from which the next holder creates it again.
+  A NATS server that sees no leader answers from its own copy, so an end of the stream before a message that an intake was handed moves no position until a stored message shows that the stream lost messages.
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
   A generation orders the holders of one lease alone, so a write that a second loop or a request also makes, such as a workflow run's reading or the end of a sign-in, carries a condition of its own.
@@ -1762,10 +1770,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Token facts
 
-- The secrets broker keeps for good what each session's access tokens were issued for: the session, the person, the service, the person a machine's token is held for, the project scope and the projects.
-  While a token has a row, that row says it, ended or not; `oauth_token_facts` says it once the row is deleted.
-  So a reader reads both token tables and `oauth_token_facts`, in one statement.
-  Triggers of the database keep the facts, not the broker's code, because a cascade and a broker of the release before delete rows too.
+- The secrets broker keeps for good what each session's access tokens and grants were issued for: the session, the account, the person, the service, the person a machine's token is held for, the project scope and the projects.
+  `oauth_token_facts` says it from the issuance on, whether or not the token still has a row, so a reader reads that table alone.
+  It is one immutable numbered record, which also holds the old-session marks, seals, issuance attestations and exact original Dispatch-own rows.
+  A new number is the greatest of three: the database clock in microseconds, one more than the last number of the record, and one more than the newest number that either side has named.
+  It is allocated under the token-facts advisory lock, which is held through commit.
+  Nullable claims preserve unknown versus explicit empty identity.
+
+- Two uses are the same one if they differ in the project scope or in the time of the first token alone, whatever their numbers are.
+  What Dispatch confirmed and what the broker issued holds for every number of the use, so a token whose use has an issuance adds no row when it is stored.
+  If that token is the older one, its deletion adds the earlier time.
+  A credential that adds no row wakes no sender, since Dispatch has nothing to learn from it.
+
+- One database function each says what a stored use looks like (`oauth_use_row`), what makes its identity (`oauth_use_digest`) and whether it has an issuance (`oauth_use_issued`).
+  The Go code calls them and repeats none of them, because two versions of such a rule drift apart.
+
+- Triggers of the database keep the facts too, not the broker's code alone, because a cascade and a broker of the release before write and delete rows as well.
+  They capture each insert, changed fact and deletion in both token tables, and each new grant.
   They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
 
 - A deletion whose facts cannot be kept fails, and its caller gets the error from the commit.
@@ -1775,10 +1796,52 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token of no session leaves nothing, and a claim that its row does not hold is kept as null, which is not the empty text or list of a token that named none.
   Each fact is stored whole under a digest of its set, and each index on a session's name is a hash index: a btree entry holds about 2,700 bytes, and nothing bounds a token's person or service.
 
-- The triggers on a deletion run as its transaction commits, and each first takes the one advisory lock they share.
+- Dispatch hides what a session wrote from whoever may not see a project that the session had read, so it needs each use before the session can read with it.
+  The broker sends Dispatch its record in the order of the numbers, and with the row rules on it issues a new use of a sealed session only once Dispatch has confirmed that use.
+  A session is sealed once Dispatch knows a use of it.
+  A use is new where it brings a person, a service without a person or a project that no confirmed use of the session has, and no settled row of Dispatch's own.
+  Whether a confirmed use was ever issued does not count, since Dispatch hides the session's writing for it either way.
+  An issuance names the rows that cover its use, 500 at most, and a use that needs more counts as new.
+  A process that has just started treats each session as sealed, until it and Dispatch have sent each other all their rows and each session in them has its seal.
+  A row of Dispatch's own that it could not settle (`unresolved`) seals its session and gives it nothing: neither its person nor its projects are known there.
+  Each use issued before the seal has a lower number, so it reaches Dispatch before the seal does, and Dispatch judges a session only by a seal that it holds.
+
+- Only the seal, the stored answer about the row rules and the confirmation decide whether a credential is issued.
+  A Dispatch that cannot be reached, refuses the broker's account or sends nonsense is a confirmation that is missing, and a count that fails is a log line.
+  With the rules off, or never told, a credential waits for no message, so an outage of Dispatch stops no login.
+
+- One lock orders the numbers, and each credential of a session holds it through its commit, so every broker's logins stop while a holder stops.
+  `lock_oauth_token_facts()` is therefore the only way to take it: a wait for it ends after seven seconds, which is less than a request's own eight, and the database ends a holder that is idle for five seconds.
+  A connection's own limits stay where they are shorter, and nowhere else: a longer one, or none, would keep every other login waiting.
+  The limits stand there and not on the broker's connections, because other transactions of the broker wait for an outside service.
+  None may do so between taking this lock and its commit.
+
+- A trade is checked before its use is recorded, its form first, and again under its locks, since no row is ever removed and a refused trade would mark another account's session for good.
+  A row without a credential can still stay behind where only the making of the credential finds the fault in the login, its key or the actor's binding, or where one of them changes between the two checks.
+
+- After a restore of either database the other side sends back what is missing, by the original numbers.
+  A row that comes back with a number that is held must have the same content.
+  New numbers lie above each number that either side has named, so a restored broker can issue before its lost rows are back.
+
+- A closure after a restore (`restore_closed`) names the projects that a session may know from uses that the restore lost, and an empty list says that none is known.
+  A session can be closed several times, by the operator and by either side, and the projects of all its closures count.
+  The broker keeps their union, and a union that grows gets a new number, so Dispatch learns of the added projects.
+
+- The decoder refuses a row that holds a member of another kind of row, a member that differs from a known one in its letter case alone, or an empty project.
+  Such a row would be stored for good while no reader sees what it says.
+  It also refuses a text that PostgreSQL cannot store and a list above 4 MiB, because an answer that fails later, in the store or at the limit of its body, comes back unchanged each time.
+  For the same reason it takes a row above a message's newest only in the answer to a message that reaches it: an issuance names earlier rows, and the broker may still lack one of them.
+  It refuses a number above 2^62 as well: a new number is one more than the greatest that either side has named, and nothing lowers that one, so a greater number would leave none for the next use and stop each new credential for good.
+
+- `session_use` in an introspection answer is what the token itself stores, not a row of the record and no proof of one.
+  A caller compares it with the record by these facts.
+  Its projects are those that the token was issued with, so a reader matches them to `issued_projects` where the answer holds that list: `projects` can have lost one, and the use stays the same.
+
+- The triggers of an insert and of a deletion run as their transaction commits, and each first takes the one advisory lock they share.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
-  A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
-  No statement of the broker changes a token's stored request, which holds these facts; one that did would keep the facts it replaces at once, not at the commit.
+  A migration that writes or deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
+  The broker changes a token's stored request only to write its mail path and programs, which are none of these facts, so no trigger runs for it.
+  A statement that changed a fact would keep both the old facts and the new ones, and would take the lock at once, not at the commit.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.
@@ -1815,6 +1878,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Broker replicas reserve a protected Google account in their shared PostgreSQL database before minting.
   The reservation holds no database connection across the secret-store read or the upstream mint.
   The committed grant-use record and Google's token expiry are written in the same transaction before the broker releases the token.
+
+- For a secret of the type `tailscale-federation`, the broker releases a Tailscale access token.
+  The stored value is `{"client_id": "<client id>"}`, the client id of a Tailscale federated identity, and holds no credential.
+  `BROKER_TAILSCALE_TOKEN_FILE` names the projected Kubernetes token of the broker's pod.
+  For each release the broker reads that file and trades the token at Tailscale once, with no second attempt.
+  `BROKER_TAILSCALE_FEDERATION_SECRET` binds the one stored secret of the type to the one client id it may name.
+  The broker compares both before it reads the file, so another secret with the same client id mints nothing.
+  The two settings are set together; while both are unset, the broker refuses each such release.
+  The release is the bare access token, and a profile whose source is such a secret, with no `proxy`, hands it over under the profile's own name.
+  A values answer carries two times: `expires_at` is the end of the grant, and `value_expires_at` names when each minted value stops working.
+  An Envoy release with this type changes no secret and no profile of a deployment, so no production requester gets another value until the deployment adds such a secret and a profile of it.
 
 - An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`BlockBoundError`, `internal/dispatch/api/core/server.go`).
   An ask already reaches a person, so a block in its words is ugly and not silent, and refusing a person's answer would stop them from answering.
