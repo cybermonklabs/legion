@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "bucket_wrap_testhooks.go",
         "claim.go",
+        "control_switch.go",
         "delete.go",
         "expiry.go",
         "expiry_progress.go",

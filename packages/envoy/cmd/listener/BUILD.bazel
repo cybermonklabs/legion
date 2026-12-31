@@ -138,6 +138,7 @@ go_library(
         "connection_probe.go",
         "consumer_hold.go",
         "consumer_naming.go",
+        "control_switch.go",
         "copy_scope.go",
         "delivery.go",
         "delivery_identity.go",
@@ -2382,4 +2383,38 @@ control_run_inventory_test(
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
+)
+
+go_test_part(
+    name = "control_confirmed_mail_counts_as_unread",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:confirmed-mail-counts-as-unread",
+        "-test.run",
+        anchored([
+            "TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_answered_mail_counts_as_unread",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:answered-mail-counts-as-unread",
+        "-test.run",
+        anchored([
+            "TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
 )

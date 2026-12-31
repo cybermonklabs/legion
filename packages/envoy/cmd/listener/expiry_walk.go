@@ -74,7 +74,7 @@ func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) 
 	}
 	return func(message session.ExpiryCandidate) bool {
 		holds := func(done seqRanges) bool { return done.contains(message.Sequence) }
-		if slices.ContainsFunc(answered, holds) {
+		if selectedControl != "answered-mail-counts-as-unread" && slices.ContainsFunc(answered, holds) {
 			return true
 		}
 		if !slices.ContainsFunc(withheld, holds) && (message.Sequence >= first || !slices.ContainsFunc(taken, holds)) {

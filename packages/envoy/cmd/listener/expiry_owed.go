@@ -194,6 +194,9 @@ func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, r
 			floor, errs[i] = m.expiryFloor(ctx, sessionID)
 		}
 		reads[i].floor = floor
+		if selectedControl == "confirmed-mail-counts-as-unread" {
+			reads[i].floor = 0
+		}
 		reads[i].order = m.expiry.order.Load()
 	})
 	if refused := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return !consumerGrantRefused(err) }); len(refused) > 0 {

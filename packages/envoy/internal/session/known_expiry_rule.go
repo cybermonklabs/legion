@@ -268,6 +268,9 @@ func (e *KnownExpiry) Answer(key ExpiryKey) {
 // TakeAnswered takes the message under key, which the session has answered at whichever delivery, off the record. The
 // wait for a notice goes on.
 func (e *KnownExpiry) TakeAnswered(key ExpiryKey) {
+	if selectedControl == "answered-mail-counts-as-unread" {
+		return
+	}
 	e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key })
 }
 

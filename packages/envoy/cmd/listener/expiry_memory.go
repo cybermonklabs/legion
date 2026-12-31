@@ -509,7 +509,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRea
 	if read.relay != nil {
 		read.Unanswered = read.relay.Unanswered(old, read.First)
 	}
-	if look.answer != nil {
+	if look.answer != nil && selectedControl != "confirmed-mail-counts-as-unread" {
 		answer := *look.answer
 		answer.First = read.First
 		read.Proof = answer.Prove(read.relay, young, old)
