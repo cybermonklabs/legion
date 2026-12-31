@@ -184,6 +184,7 @@ export type CommandPayload = {
 export type FollowTimes = Readonly<Record<string, number>>;
 export interface FollowLists {
   readonly topics?: readonly string[] | undefined;
+  readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
 }
@@ -690,6 +691,7 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
   z
     .object({
       topics: z.array(text).optional(),
+      asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
     })
