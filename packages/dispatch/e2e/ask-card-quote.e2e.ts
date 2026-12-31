@@ -189,6 +189,7 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
 }
 
 const TYPED_ON = "one\ntwo\nthree\nfour\nfive\nsix";
+const HELD_FOOT_LIMIT = 18 + 20 * 6;
 
 function heightOf(box: Locator): Promise<number> {
   return box.evaluate((field) => field.getBoundingClientRect().height);
@@ -199,10 +200,17 @@ async function heightWhenEmpty(box: Locator): Promise<number> {
   return await heightOf(box);
 }
 
-async function expectToFitWhatIsTyped(box: Locator, quoted: string, empty: number): Promise<void> {
+async function expectToFitWhatIsTyped(
+  box: Locator,
+  quoted: string,
+  empty: number,
+  limit = Number.POSITIVE_INFINITY
+): Promise<void> {
   await box.page().keyboard.insertText(TYPED_ON);
   await expect(box).toHaveValue(quoted + TYPED_ON);
-  expect(await heightOf(box)).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
+  expect(await heightOf(box)).toBe(
+    Math.min(limit, 18 + 20 * (quoted + TYPED_ON).split("\n").length)
+  );
   await box.fill("x");
   expect(await heightOf(box)).toBe(empty);
 }
@@ -1206,7 +1214,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await page.keyboard.press("q");
   const runner = "> It moved to the `north` runner.\n\n";
   await expectQuoted(thread.locator("textarea"), runner);
-  await expectToFitWhatIsTyped(thread.locator("textarea"), runner, emptyReply);
+  await expectToFitWhatIsTyped(thread.locator("textarea"), runner, emptyReply, HELD_FOOT_LIMIT);
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.

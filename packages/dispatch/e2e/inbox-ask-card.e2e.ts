@@ -1659,25 +1659,31 @@ async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boole
   });
 }
 
-// SLOW(>=2s): one question seeded with twelve replies, then a draft past the held box's six lines typed key by key.
+// SLOW(>=2s): one approval of a 40-step spec seeded, then a draft past the held box's six lines typed key by key.
 test("a draft that grows the held box to its six lines and past them moves no word of the reading column, at its end or in its middle", async ({
   page,
 }) => {
-  const { id, key } = await seedQuestion();
-  for (let reply = 1; reply <= 12; reply++) {
-    await createComment(
-      key,
-      { ask_id: id, body: `Reply ${reply}: the mirror kept the lease for one more minute.` },
-      agent
-    );
-  }
-  const card = await openCard(page, 1440, id);
+  await createProject({ key: "LDG", name: "Ledger" });
+  const steps = Array.from(
+    { length: 40 },
+    (_, step) => `Step ${step + 1}: the mirror moves one shard, and the ledger reads it back.`
+  );
+  const issue = await createIssue({
+    project: "LDG",
+    spec: `# ${SPEC_HEADING}\n\n${steps.join("\n\n")}\n`,
+    title: "Ledger cluster move",
+  });
+  const { ask } = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+  );
+  const card = await openCard(page, 1440, ask.id);
   const column = scroller(page);
-  await expect(card.getByText(/^Reply 12: /)).toBeVisible();
+  await expect(card.getByText(steps.at(-1) ?? "")).toHaveCount(1);
   await expect
     .poll(() => column.evaluate((element) => element.scrollHeight - element.clientHeight))
     .toBeGreaterThan(300);
-  const box = heldFoot(card).getByRole("textbox").first();
+  const box = card.getByRole("textbox", { name: "Note (optional)" });
+  await expect(box.locator("xpath=ancestor::*[@data-held-foot]")).toHaveCount(1);
   const empty = await boxOf(box, "the held box");
   await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
   await expect(box).toBeFocused();
