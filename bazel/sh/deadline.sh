@@ -23,6 +23,8 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
   echo "deadline.sh: the deadline '$seconds' is not a whole number of seconds above 0; $usage" >&2
   exit 2
 fi
+# shellcheck disable=SC2034 # command-result.sh records it as the command case's limit
+command_result_deadline=$seconds
 lead=5
 now=$(date +%s)
 budget=$((seconds > lead ? seconds - lead : 1))

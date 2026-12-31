@@ -11,11 +11,14 @@ command_result_finish() {
       echo 'command-result.sh: could not start the monotonic timer' >&2
       report_status=2
     else
-      python3 - "$XML_OUTPUT_FILE" "$command_result_start_ns" "$status" <<'PY' || report_status=$?
+      python3 - "$XML_OUTPUT_FILE" "$command_result_start_ns" "$status" "${command_result_deadline:-}" <<'PY' || report_status=$?
+import re
 import sys
 import time
 
-path, start, status = sys.argv[1:]
+path, start, status, deadline = sys.argv[1:]
+if deadline and not re.fullmatch(r"[1-9][0-9]*", deadline):
+    sys.exit(f"command-result.sh: the deadline {deadline!r} is not a whole number of seconds above 0")
 elapsed = time.monotonic_ns() - int(start)
 if elapsed < 0:
     sys.exit("command-result.sh: monotonic timer moved backwards")
@@ -23,12 +26,14 @@ seconds, micros = divmod(elapsed // 1000, 1000000)
 duration = f"{seconds}.{micros:06d}"
 failures = int(status != "0")
 failure = f'<failure message="command exited {status}"/>' if failures else ""
+# The deadline deadline.sh sent TERM at, in whole seconds: the command case's declared limit.
+limit = f'<properties><property name="legion.command-deadline" value="{deadline}"/></properties>' if deadline else ""
 try:
     with open(path, "x", encoding="utf-8") as report:
         report.write(
             f'<testsuites name="command" tests="1" failures="{failures}" time="{duration}">'
             f'<testsuite name="command" tests="1" failures="{failures}" time="{duration}">'
-            f'<testcase name="command" time="{duration}">{failure}</testcase>'
+            f'<testcase name="command" time="{duration}">{limit}{failure}</testcase>'
             '</testsuite></testsuites>\n'
         )
 except FileExistsError:

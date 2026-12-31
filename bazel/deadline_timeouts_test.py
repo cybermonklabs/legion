@@ -298,6 +298,42 @@ time.sleep(10)
                 self.assertGreater(float(case.get("time")), 0)
                 self.assertIsNotNone(case.find("failure"))
 
+    def test_a_command_case_records_the_deadline_its_command_ran_under(self):
+        for launcher, status in itertools.product(("deadline", "command"), (0, 7)):
+            with self.subTest(launcher=launcher, status=status), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                report = root / "test.xml"
+                workload = f"import sys; sys.exit({status})"
+                if launcher == "deadline":
+                    cmd = [REPO / "bazel/sh/deadline.sh", "800", sys.executable, "-c", workload]
+                    env = self._deadline_environment(report)
+                else:
+                    script = root / "workload"
+                    script.write_text(f"#!{sys.executable}\n{workload}\n")
+                    script.chmod(0o700)
+                    cmd = [REPO / "bazel/sh/command-result.sh", "workload"]
+                    env = os.environ | {"XML_OUTPUT_FILE": str(report), "TEST_SRCDIR": str(root)}
+                result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=10,
+                                        start_new_session=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self._assert_exit_report(report, status)
+                case, = ElementTree.parse(report).getroot().iter("testcase")
+                deadlines = [prop.get("value") for prop in case.findall("properties/property")
+                             if prop.get("name") == "legion.command-deadline"]
+                self.assertEqual(deadlines, ["800"] if launcher == "deadline" else [])
+
+    def test_a_command_report_refuses_a_deadline_that_is_no_whole_number_of_seconds(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            script = ('source "$1"; command_result_start; command_result_deadline=8.5; '
+                      'command_result_finish 0')
+            result = subprocess.run(["bash", "-c", script, "bash", REPO / "bazel/sh/command-result.sh"],
+                                    env=os.environ | {"XML_OUTPUT_FILE": str(report)}, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("the deadline '8.5' is not a whole number of seconds above 0", result.stderr)
+            self.assertFalse(report.exists())
+
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
     def test_a_failed_deadline_cleans_up_its_workload_group(self):
         command = [
