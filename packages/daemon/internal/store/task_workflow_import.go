@@ -553,10 +553,7 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 		var held LegacyTaskBinding
 		var unknown []LegacyTaskRun
 		for _, run := range s.Runs {
-			if run.Claim != c.Token || !s.open(run) {
-				continue
-			}
-			if failedLaunch && (run.Kind != "step" || !run.Uncounted) {
+			if run.Claim != c.Token || !s.open(run) || failedLaunch && !run.Uncounted {
 				continue
 			}
 			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {
