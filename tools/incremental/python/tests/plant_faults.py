@@ -471,11 +471,22 @@ FAULTS = {
     "fts notes no entry that it could not look at": (
         "    FTSENT *e = real_(f);\n"
         "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && ",
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (0 && ",
+        "walk_that_was_not_let_see_all and stays and fts",
+    ),
+    "fts notes no directory that it may not go into": (
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
         "    else if (e && ",
         "    FTSENT *e = real_(f);\n"
         "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
         "    else if (0 && ",
-        "walk_that_was_not_let_see_all and stays and fts",
+        "walk_that_was_not_let_see_all and goes and fts",
     ),
     "chdir notes nothing where it worked": (
         "        note_at('l', 0, AT_FDCWD, left, from);",
