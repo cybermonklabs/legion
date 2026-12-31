@@ -18,7 +18,8 @@ type queuePlay struct {
 	pauses bool
 	log    []string
 
-	mostWaited, mostTries, longestStep int
+	mostWaited, stepWaited, mostTries, longestStep int
+	oneTryOfEachTurn                               int
 }
 
 type playTurn struct {
@@ -34,6 +35,7 @@ type playTurn struct {
 	waited    int
 	asleep    bool
 	triedFor  map[*playTurn]int
+	clock     int
 }
 
 type playCall struct {
@@ -84,6 +86,7 @@ func (p *queuePlay) come(step bool, calls string, works int) {
 		}
 		turn.calls = append(turn.calls, call)
 	}
+	p.oneTryOfEachTurn += turn.oneTry()
 	p.turns = append(p.turns, turn)
 	p.note("%s comes", turn.name)
 	p.open(turn)
@@ -97,14 +100,21 @@ func (p *queuePlay) attempt(turn *playTurn, roundEnded bool) {
 	if turn.state != turnWaiting {
 		return
 	}
-	inLine := turn.elsewhere != (turnLock{}) && !turn.elsewhere.rows
-	behind := p.writesBehind(turn)
-	mayGo, woken := p.queue.claimKnown(turn.turn, inLine), len(turn.wake) > 0
-	if woken {
+	if turn.asleep && !roundEnded {
+		if len(turn.wake) == 0 {
+			if p.queue.order().mayGo(turn.turn) && !slices.ContainsFunc(p.turns, func(other *playTurn) bool { return other.state == turnTrying }) {
+				p.fail("%s may go and nobody woke it", turn.name)
+			}
+			return
+		}
 		<-turn.wake
 	}
-	if mayGo && turn.asleep && !woken {
-		p.fail("%s may go and nobody woke it", turn.name)
+	inLine := turn.elsewhere != (turnLock{}) && !turn.elsewhere.rows
+	behind := p.writesBehind(turn)
+	mayGo := p.queue.claimKnown(turn.turn, inLine)
+	if inLine && !mayGo && p.queue.order().mayGo(turn.turn) {
+		turn.elsewhere, turn.asleep = turnLock{}, false
+		return
 	}
 	if turn.asleep = !mayGo; !mayGo {
 		if roundEnded {
@@ -150,9 +160,10 @@ func (p *queuePlay) open(turn *playTurn) {
 	}
 	p.note("%s has its turn", turn.name)
 	p.queue.grant(turn.turn)
-	if turn.ticks = turn.works; turn.works == 0 {
-		turn.ticks = 1 + p.rng.IntN(2)
+	if turn.works == 0 {
+		turn.works = 1 + p.rng.IntN(2)
 	}
+	turn.ticks = turn.works
 }
 
 func (p *queuePlay) stand(turn *playTurn) {
@@ -222,7 +233,11 @@ func (p *queuePlay) tick() {
 		if turn.waited++; turn.state != turnWaiting || held[turn] {
 			turn.waited = 0
 		}
-		p.mostWaited = max(p.mostWaited, turn.waited)
+		if turn.step {
+			p.stepWaited = max(p.stepWaited, turn.waited)
+		} else {
+			p.mostWaited = max(p.mostWaited, turn.waited)
+		}
 		if turn.step && turn.state != turnWorking {
 			p.longestStep = max(p.longestStep, p.now-turn.came)
 		}
@@ -234,6 +249,12 @@ func (turn *playTurn) needs(lock turnLock) bool {
 	return slices.ContainsFunc(turn.calls, func(call playCall) bool { return call.row == lock || slices.Contains(call.locks, lock) })
 }
 
+func (turn *playTurn) meets(other *playTurn) bool {
+	return slices.ContainsFunc(turn.calls, func(call playCall) bool {
+		return slices.ContainsFunc(call.locks, func(lock turnLock) bool { return other.known[lock].conflicts(call.mode) })
+	})
+}
+
 func (p *queuePlay) heldUpElsewhere() map[*playTurn]bool {
 	held := map[*playTurn]bool{}
 	for _, turn := range p.turns {
@@ -242,7 +263,7 @@ func (p *queuePlay) heldUpElsewhere() map[*playTurn]bool {
 		}
 		for _, other := range p.turns {
 			held[turn] = held[turn] || other != turn && slices.ContainsFunc(other.order, turn.needs) &&
-				(other.state == turnWorking && other.ticks > 2 || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
+				(other.state == turnWorking && other.works > 2 || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
 					other.waiting() && !other.step && other.number < turn.number && held[other])
 		}
 	}
@@ -255,9 +276,53 @@ func (p *queuePlay) writesBehind(step *playTurn) []*playTurn {
 		return !step.step || write.step || write.state != turnWaiting || held[write] ||
 			!slices.ContainsFunc(write.order, func(lock turnLock) bool { return write.known[lock].conflicts(step.known[lock]) }) ||
 			slices.ContainsFunc(p.turns, func(other *playTurn) bool {
-				return other != write && other != step && other.state != turnWaiting &&
-					slices.ContainsFunc(write.order, func(lock turnLock) bool { return other.claims[lock].conflicts(write.known[lock]) })
+				return other != write && other != step && (other.state != turnWaiting || !other.step && other.number < write.number) && write.meets(other)
 			})
+	})
+}
+
+func (p *queuePlay) runClocks() {
+	const waking = 1
+	for _, write := range p.turns {
+		if write.step || write.state != turnWaiting || p.stopsTheClock(write) {
+			continue
+		}
+		limit := p.oneTryOfEachTurn - write.oneTry() + waking
+		if write.clock++; write.clock > limit {
+			p.fail("%s waited %d ticks that no write before it, no work and no busy lock explains, want one try of each other turn and one waking at most, %d", write.name, write.clock, limit)
+		}
+	}
+}
+
+func (turn *playTurn) oneTry() int {
+	if turn.step {
+		return len(turn.calls) + playPartial
+	}
+	return len(turn.calls)
+}
+
+func (p *queuePlay) stopsTheClock(write *playTurn) bool {
+	for lock := range p.kept {
+		if write.needs(lock) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(p.turns, func(other *playTurn) bool {
+		switch {
+		case other == write:
+			return false
+		case !other.step && other.number < write.number:
+			return write.meets(other) || other.meets(write)
+		case other.state == turnWorking || other.state == turnInLine && !other.step:
+			return write.meetsClaims(other)
+		}
+		return other.state == turnInLine && write.needs(other.elsewhere)
+	})
+}
+
+func (turn *playTurn) meetsClaims(other *playTurn) bool {
+	return slices.ContainsFunc(turn.calls, func(call playCall) bool {
+		return slices.ContainsFunc(call.locks, func(lock turnLock) bool { return other.claims[lock].conflicts(call.mode) })
 	})
 }
 
@@ -311,6 +376,8 @@ func TestAWriteOfAFreeLockWaitsForOneTryOfAStepAtMost(t *testing.T) {
 		{name: "a turn works under the other lock of the step", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 4},
 		{name: "a turn works under the second lock that the step asks for", turns: []comes{{0, write, "w"}, {1, step, "x,w"}, {3, write, "x"}, {5, write, "x"}}, works: 9, waits: 5},
 		{name: "a step waits behind a step that waits for work", turns: []comes{{0, write, "w"}, {1, step, "xw"}, {2, step, "yx"}, {4, write, "y"}}, works: 9, waits: 4},
+		{name: "two steps share a busy lock", turns: []comes{{0, step, "r,p'"}, {1, step, "x,p'"}, {7, step, "xr"}, {10, write, "x"}}, kept: "pr", freed: map[int]rune{4: 'r'}, waits: 12, tries: 1},
+		{name: "a write that found its row busy keeps the locks of a step", turns: []comes{{0, step, "xp"}, {4, write, "y,x,R"}}, kept: "pR", freed: map[int]rune{30: 'p'}, waits: 6, tries: 1, steps: 40},
 		{name: "a step of two locks under steady writes", turns: []comes{{4, step, "x,y"}}, steady: "xy", waits: 18, tries: 1, steps: 40},
 		{name: "a step of twelve locks under steady writes", turns: []comes{{4, step, twelve}}, steady: twelve, waits: 20, tries: 1, steps: 30},
 	} {
@@ -338,8 +405,8 @@ func TestAWriteOfAFreeLockWaitsForOneTryOfAStepAtMost(t *testing.T) {
 					p.keepWriting(test.steady)
 					p.tick()
 				}
-				if p.mostWaited > test.waits || p.mostTries > test.tries {
-					p.fail("seed %d: a turn whose locks are free waited %d ticks, want %d at most, and a step tried %d times before a write, want %d", seed, p.mostWaited, test.waits, p.mostTries, test.tries)
+				if waited := max(p.mostWaited, p.stepWaited); waited > test.waits || p.mostTries > test.tries {
+					p.fail("seed %d: a turn whose locks are free waited %d ticks, want %d at most, and a step tried %d times before a write, want %d", seed, waited, test.waits, p.mostTries, test.tries)
 				}
 				if test.steps > 0 && p.longestStep > test.steps {
 					p.fail("seed %d: a step waited %d ticks, want %d at most", seed, p.longestStep, test.steps)
@@ -362,11 +429,23 @@ func (p *queuePlay) anyCalls() string {
 	return calls
 }
 
+func (p *queuePlay) anyTurn() (step bool, calls string) {
+	step, calls = p.rng.IntN(2) == 0, p.anyCalls()
+	if step && p.rng.IntN(2) == 0 && !strings.Contains(calls, "p") {
+		calls += ",p'"
+	}
+	if p.rng.IntN(4) == 0 {
+		calls += "," + string("RS"[p.rng.IntN(2)])
+	}
+	return step, calls
+}
+
 func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 	t.Parallel()
 	const ticks = 240
 	for seed := range uint64(150) {
 		p := newQueuePlay(t, seed)
+		p.queue.limits.Places = 2
 		freed := map[turnLock]int{}
 		for at, name := range "pqr"[:1+p.rng.IntN(3)] {
 			lock := playLock(name)
@@ -375,6 +454,12 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 				freed[lock] = 30 + 35*p.rng.IntN(3)
 			}
 		}
+		if p.rng.IntN(2) == 0 {
+			freed[playLock('p')] = 30
+		}
+		for _, name := range "RS" {
+			p.kept[playLock(name)], freed[playLock(name)] = turnExclusive, 35*p.rng.IntN(5)
+		}
 		for range ticks {
 			for lock, at := range freed {
 				if at == p.now {
@@ -382,15 +467,17 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 				}
 			}
 			if p.now < 60 && len(p.turns) < 8 && p.rng.IntN(4) == 0 {
-				p.come(p.rng.IntN(2) == 0, p.anyCalls(), 0)
+				step, calls := p.anyTurn()
+				p.come(step, calls, p.rng.IntN(3)*p.rng.IntN(8))
 			}
 			p.tick()
+			p.runClocks()
 		}
-		if p.mostWaited > 30 || p.mostTries > 1 {
-			p.fail("seed %d: a turn whose locks are free waited %d ticks, want 30 at most, and a step tried %d times before a write, want one", seed, p.mostWaited, p.mostTries)
+		if p.mostWaited > 30 || p.stepWaited > 30 {
+			p.fail("seed %d: with its locks free, a write waited %d ticks and a step %d, want 30 at most for each", seed, p.mostWaited, p.stepWaited)
 		}
 		clear(p.kept)
-		for range 100 {
+		for range 200 {
 			p.tick()
 		}
 		if left := len(p.queue.turns) + len(p.queue.byLock) + p.queue.places; left > 0 {
