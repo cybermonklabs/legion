@@ -7,10 +7,14 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import {
+  agentRowId,
   holdReadMarks,
   OTHER_SESSION,
   replyRowId,
+  seedAgentThread,
+  seedAskThread,
   seedCommentThread,
+  seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
@@ -81,10 +85,13 @@ interface HeldReads {
   readonly release: () => void;
 }
 
-async function holdThreadReads(page: Page): Promise<HeldReads> {
+async function holdThreadReads(
+  page: Page,
+  reads: RegExp = /\/api\/v1\/comments\//
+): Promise<HeldReads> {
   const asked = Promise.withResolvers<void>();
   const open = Promise.withResolvers<void>();
-  await page.route(/\/api\/v1\/comments\//, async (route) => {
+  await page.route(reads, async (route) => {
     if (route.request().method() === "GET") {
       asked.resolve();
       await open.promise;
@@ -473,6 +480,101 @@ for (const surface of SURFACES) {
         (await draftsOf(page, listed.before.id)).filter((draft) => draft.includes("half")),
         "no draft of the first thread holds the second letters"
       ).toEqual([]);
+    });
+  }
+}
+
+interface KindSeed {
+  readonly reply: string;
+  readonly row: string;
+  readonly words: string;
+}
+
+interface Kind {
+  readonly inboxOnly: boolean;
+  readonly name: string;
+  readonly reads: RegExp;
+  readonly seed: (key: string) => Promise<KindSeed>;
+}
+
+const KINDS: readonly Kind[] = [
+  {
+    inboxOnly: false,
+    name: "a message thread",
+    reads: /\/api\/v1\/issues\/[^/]+\/messages\//,
+    seed: async (key) => {
+      const words = "Kinds: where is the nightly build?";
+      return {
+        reply: "On the mirror.",
+        row: replyRowId(await seedMessageThread(key, words, "On the mirror.")),
+        words,
+      };
+    },
+  },
+  {
+    inboxOnly: true,
+    name: "an agent conversation",
+    reads: /\/api\/v1\/agents\/[^/]+\/messages/,
+    seed: async () => {
+      const words = "Kinds: what is the rollout status?";
+      return {
+        reply: "Green and steady.",
+        row: agentRowId(await seedAgentThread({ body: words, replies: ["Green and steady."] })),
+        words,
+      };
+    },
+  },
+  {
+    inboxOnly: false,
+    name: "a question's thread",
+    reads: /\/api\/v1\/asks\//,
+    seed: async (key) => {
+      const words = "Kinds: which window does the mirror replay?";
+      return {
+        reply: "Noted and filed.",
+        row: replyRowId(await seedAskThread(key, words, "Noted and filed.")),
+        words,
+      };
+    },
+  },
+];
+
+for (const surface of SURFACES) {
+  for (const kind of KINDS) {
+    if (kind.inboxOnly && surface.name !== "the Inbox") continue;
+    test(`on ${surface.name}, r on ${kind.name} whose read is held and letters at 60 ms a key go into its reply box at once`, async ({
+      page,
+    }) => {
+      await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Letters by kind" });
+      await patchIssue(issue.key, { assignee: "alice", priority: PRIORITY });
+      const seeded = await kind.seed(issue.key);
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await holdReadMarks(page);
+      const reads = await holdThreadReads(page, kind.reads);
+      await page.goto(surface.address(issue.key));
+      await clickRow(page, surface, seeded.row);
+      await reads.asked;
+      await expect(page.locator(surface.pane).getByText(seeded.words).first()).toBeVisible();
+      await page.keyboard.press("r");
+      await page.keyboard.type("half a reply", { delay: 60 });
+      const before = await boxState(page, surface, true);
+      test.info().annotations.push({ description: JSON.stringify(before), type: "box while held" });
+      await expect(replyBox(page, surface), "the box is there while the read is held").toHaveValue(
+        "half a reply"
+      );
+      reads.release();
+      await expect(page.locator(surface.pane).getByText(seeded.reply).first()).toBeVisible();
+      const after = await boxState(page, surface);
+      test
+        .info()
+        .annotations.push({ description: JSON.stringify(after), type: "box after the read" });
+      expect(after.same, "the box is the same element").toBe(true);
+      expect(after.focused).toBe(true);
+      expect(after.value).toBe("half a reply");
+      await expect(searchBox(page, surface)).toHaveValue("");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
     });
   }
 }

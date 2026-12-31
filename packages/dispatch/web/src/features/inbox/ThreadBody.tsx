@@ -71,6 +71,7 @@ import {
   answeredTurnText,
   deliveryMode,
   noDeliveryLine,
+  plainDelivery,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
@@ -1134,6 +1135,32 @@ function AgentThreadBody({
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const capabilities = agent?.capabilities ?? [];
+  const pendingReply =
+    agent === undefined || messages.data !== undefined || opening?.failed === true
+      ? undefined
+      : {
+          issueKey: thread.issue?.key ?? null,
+          target: {
+            actor: thread.reply.author,
+            excerpt: thread.reply.first_line,
+            id: thread.reply.id,
+            parentKind: "message" as const,
+            questionDocument: thread.reply.question_document ?? null,
+            thread: {
+              delivery: capabilities.includes("steer")
+                ? ("steer" as const)
+                : capabilities.includes("btw")
+                  ? ("btw" as const)
+                  : plainDelivery([capabilities]),
+              target: `session:${agent.session_id}`,
+            },
+          },
+        };
+  const replyTo =
+    agent === undefined || read === undefined || newest === undefined
+      ? pendingReply
+      : agentReplyTo(agent, read, newest);
   return (
     <>
       <QuotableText
@@ -1152,7 +1179,7 @@ function AgentThreadBody({
       >
         <ThreadTurns
           composer={
-            agent === undefined || read === undefined || newest === undefined ? null : (
+            agent === undefined || replyTo === undefined ? null : (
               <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>
                 {noDelivery !== undefined ? (
                   <>
@@ -1172,8 +1199,9 @@ function AgentThreadBody({
                     hold={hold}
                     onCancelReply={noReturn}
                     onClose={noReturn}
-                    replyParent={newest}
-                    replyTo={agentReplyTo(agent, read, newest)}
+                    readPending={read === undefined}
+                    replyParent={newest ?? thread.reply}
+                    replyTo={replyTo}
                     sendKey={sendKey}
                     standing
                     thread={new Set(turns.map((shown) => shown.id))}
