@@ -54,6 +54,27 @@ describe("a new record", () => {
   });
 });
 
+describe("a record of this session that belongs to another one inside", () => {
+  const other = "recipient-b";
+  const attribution = { ...ROW.person, recipient: other };
+  const row = { ...ROW, binding: { ...ROW.binding, sessionId: other }, person: attribution };
+  const effect = { ...EFFECT, row, receipt: { ...RECEIPT, binding: row.binding } };
+  test.each([
+    [
+      "its message",
+      hostRecord(BINDING, "hand-over", { identity: { ...PERSON, sessionId: other } }, T0),
+    ],
+    ["its person's row", hostRecord(BINDING, "person-row", { identity: PERSON, attribution }, T0)],
+    ["its line", completion(PERSON, { kind: "conversation", shown: true, effect })],
+  ])("is broken where %s does", (_, record) => {
+    expect(projectRecords(BINDING, [record])).toEqual({
+      kind: "unavailable",
+      reason: expect.stringContaining("belongs to another"),
+      broken: true,
+    });
+  });
+});
+
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
     const records = Array.from({ length: 20_001 }, (_, index) =>

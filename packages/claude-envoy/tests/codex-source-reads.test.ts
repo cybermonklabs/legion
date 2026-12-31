@@ -15,8 +15,17 @@ function sources() {
     passes: (ms: number) => {
       now += ms
     },
-    refuses: async (name: string): Promise<"waits" | "goes on"> => {
-      const read = reads.read(name, () => Promise.reject(new Error("the disk is gone")))
+    refuses: async (name: string, of = reads): Promise<"waits" | "goes on"> => {
+      const read = of.read(name, () => Promise.reject(new Error("the disk is gone")))
+      return await read.then(
+        () => "goes on",
+        () => "waits",
+      )
+    },
+    refusesBehind: async (name: string, behind: string): Promise<"waits" | "goes on"> => {
+      const read = reads.read(name, async () => {
+        await reads.read(behind, () => Promise.reject(new Error("the disk is gone")))
+      })
       return await read.then(
         () => "goes on",
         () => "waits",
@@ -44,4 +53,28 @@ test("a source that was read before has the whole limit, though another one neve
   expect(await refuses("the rollout")).toBe("waits")
   passes(LIMIT_MS)
   expect(await refuses("the rollout")).toBe("goes on")
+})
+
+test("a source has the whole limit of its own, though one behind it did not answer until then", async () => {
+  const { passes, refuses, refusesBehind } = sources()
+  expect(await refusesBehind("the rollout", "the rollout behind it")).toBe("waits")
+  passes(LIMIT_MS - 1)
+  expect(await refuses("the rollout")).toBe("waits")
+  passes(1)
+  expect(await refuses("the rollout behind it")).toBe("goes on")
+  expect(await refuses("the rollout")).toBe("waits")
+  passes(LIMIT_MS)
+  expect(await refuses("the rollout")).toBe("goes on")
+})
+
+test("a session has the whole limit for its sources, though a source of the one before it never answered", async () => {
+  const { passes, refuses } = sources()
+  const left = codexSourceReads(LIMIT_MS)
+  const next = codexSourceReads(LIMIT_MS)
+  expect(await refuses("the left fork's source", left)).toBe("waits")
+  passes(LIMIT_MS)
+  expect(await refuses("the source", next)).toBe("waits")
+  expect(await refuses("the left fork's source", left)).toBe("goes on")
+  passes(LIMIT_MS)
+  expect(await refuses("the source", next)).toBe("goes on")
 })

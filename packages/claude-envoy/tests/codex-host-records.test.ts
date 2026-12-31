@@ -595,11 +595,19 @@ test("a fork waits for a rollout behind it that cannot be read, goes on without 
   })
 })
 
-test.each(["the source is deleted", "the first row of the source is damaged"] as const)(
+const SOURCE_ROW_DAMAGE: Readonly<Record<string, (rows: string) => string>> = {
+  "the first row of the source is damaged": (rows) => rows.replace("{", "x"),
+  "the first row of the source is no header": (rows) =>
+    rows.replace("session_meta", "session_note"),
+  "the source names a negative place": (rows) =>
+    rows.replace(/(?<="end_byte_offset":)\d+/, (place) => "-1".padStart(place.length)),
+}
+
+test.each(["the source is deleted", ...Object.keys(SOURCE_ROW_DAMAGE)])(
   "a fork whose record names a card behind it takes mail again after the limit where %s",
   async (loss) => {
     const { home, state, open } = homes()
-    const isDeleted = loss === "the source is deleted"
+    const damage = SOURCE_ROW_DAMAGE[loss]
     const root = writeRollout(home, { thread: OTHER, made: 1 })
     root.append(userRow(cardOf("the build is green")))
     const source = writeRollout(home, {
@@ -622,8 +630,8 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
     expect(found(await opens(before)).completions).toHaveLength(1)
     await before.close()
 
-    if (isDeleted) rmSync(source.path)
-    else writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+    if (damage === undefined) rmSync(source.path)
+    else writeFileSync(source.path, damage(readFileSync(source.path, "utf8")))
     const next = { ...mail(FORK, "a new one"), eventId: "evt-new" }
     const looks = async (limitMs: number) => {
       const records = open(FORK, undefined, codexSourceReads(limitMs))
@@ -632,10 +640,78 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
       await records.close()
       return [opened, row]
     }
-    expect(await looks(Infinity)).toEqual(["found", isDeleted ? "unavailable" : "absent"])
+    expect(await looks(Infinity)).toEqual(["found", damage === undefined ? "unavailable" : "absent"])
     expect(await looks(0)).toEqual(["found", "absent"])
   },
 )
+
+function goesOnFrom(rollout: Rollout, thread_id: string): void {
+  const [header = ""] = readFileSync(rollout.path, "utf8").split("\n")
+  const row = JSON.parse(header) as { readonly payload: object }
+  const line = (end_byte_offset: number): string => {
+    const history_base = { thread_id, end_ordinal_exclusive: 1, end_byte_offset }
+    return `${JSON.stringify({ ...row, payload: { ...row.payload, history_base } })}\n`
+  }
+  const { length } = line(100)
+  expect(line(length)).toHaveLength(length)
+  writeFileSync(rollout.path, line(length))
+}
+
+test.each(["itself", "another one that goes on from it"] as const)(
+  "a rollout that goes on from %s holds the thread's mail for one limit, and is told once",
+  async (behind) => {
+    const { home, open } = homes()
+    const first = writeRollout(home, { thread: THREAD, made: 1 })
+    if (behind === "itself") goesOnFrom(first, THREAD)
+    else {
+      goesOnFrom(first, BACK)
+      goesOnFrom(writeRollout(home, { thread: THREAD, made: 2, suffix: BACK }), THREAD)
+    }
+    let now = 0
+    const clock = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      const told: string[] = []
+      const reads = codexSourceReads(60_000, (text) => told.push(text))
+      const records = open(THREAD, undefined, reads)
+      const binding = { sessionId: THREAD, journalId: THREAD }
+      const look = async () => (await records.findRow(binding, mail(THREAD, "a new one"))).kind
+      expect(await look()).toBe("unavailable")
+      now = 60_000
+      expect([await look(), await look()]).toEqual(["absent", "absent"])
+      expect(told).toEqual([expect.stringContaining("goes on from itself")])
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
+
+test("the refusal for a rollout of the running thread that names no history names its file", async () => {
+  const { home, open } = homes()
+  const base = { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 }
+  const { path } = writeRollout(home, { thread: THREAD, made: 1, base })
+  const binding = { sessionId: THREAD, journalId: THREAD }
+  expect(await open(THREAD).findRow(binding, mail(THREAD, "a new one"))).toEqual({
+    kind: "unavailable",
+    reason: expect.stringContaining(realpathSync(path)),
+  })
+})
+
+test("a damaged rollout behind a fork is told once where a link leads to the Codex home", async () => {
+  const { root, home, open } = homes()
+  renameSync(home, join(root, "elsewhere"))
+  symlinkSync(join(root, "elsewhere"), home)
+  const source = writeRollout(home, { thread: THREAD, made: 1 })
+  source.append(...typedRows("later words"))
+  writeRollout(home, { thread: FORK, made: 2, base: source.here(), forkedFrom: THREAD })
+  writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+  const told: string[] = []
+  const reads = codexSourceReads(Infinity, (text) => told.push(text))
+  const records = open(FORK, undefined, reads)
+  const binding = { sessionId: FORK, journalId: FORK }
+  expect(await records.sourceThreads()).toEqual([THREAD])
+  expect((await records.findRow(binding, mail(FORK, "a new one"))).kind).toBe("absent")
+  expect(told).toEqual([expect.stringContaining(realpathSync(source.path))])
+})
 
 test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
   const { home, state, open } = homes()
@@ -1192,6 +1268,17 @@ const OLDER_DAMAGE: Readonly<
       mkdirSync(path)
     },
     "unavailable",
+  ],
+  "names a history that nothing can go on from": [
+    (path, goesOn) => {
+      rmSync(goesOn)
+      const [first = "", ...rows] = readFileSync(path, "utf8").split("\n")
+      const start = JSON.parse(first) as { readonly payload: object }
+      const history_base = { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 }
+      const damaged = { ...start, payload: { ...start.payload, history_base } }
+      writeFileSync(path, [JSON.stringify(damaged), ...rows].join("\n"))
+    },
+    "absent",
   ],
 }
 

@@ -614,8 +614,8 @@ its log names the file.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
   A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at
-  once, before messages that still wait to be placed, for the hook's next tool call, idle or not,
-  so it starts no turn.
+  once, before messages that still wait to be placed, idle or not, for the hook of the next prompt
+  or tool call, whichever comes first, so it starts no turn.
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
