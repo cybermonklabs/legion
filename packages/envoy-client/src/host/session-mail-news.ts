@@ -235,15 +235,15 @@ export function stepOfNews(
   const { native } = view;
   const saved = savedFollows(view).state;
   const { list } = news;
+  const takenOff = news.takenOff.filter(({ topic }) => list?.topics.includes(topic) !== true);
   const closed = new Set(
-    news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
+    takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
   );
   const answered = new Set(news.answered);
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
-  const takenOff = news.takenOff.filter(({ topic }) => list?.topics.includes(topic) !== true);
   const ended = new Set([...news.refused, ...takenOff].map(({ topic }) => topic));
   for (const { topic } of unanswered) ended.delete(topic);
   const base = list?.topics ?? (news.followsGone === true ? [] : saved?.topics);

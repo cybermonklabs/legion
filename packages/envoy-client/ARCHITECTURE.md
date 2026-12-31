@@ -60,7 +60,7 @@ This package has no `AGENTS.md`.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
   A refusal that answers no change of this session, as of a topic that only Envoy's old path had, is told once for each move to this path; each removal is told.
-  A topic that one save names both in its list and as taken off stays followed, without a line, since a library may join several lists behind one save.
+  A topic that one save names both in its list and as taken off stays followed, without a line, and a change of it stays open, since a library may join several lists behind one save.
   Nothing opens it yet, so the package does not export it.
 
 - The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.

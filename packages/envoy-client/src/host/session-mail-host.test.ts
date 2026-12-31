@@ -3800,6 +3800,15 @@ describe("what a start gives back", () => {
       }
     );
 
+    test("keeps the open change of a follow where the same save has the topic in its list", async () => {
+      const world = new World(follows("alerts", "deploys"));
+      const { mail } = await world.start();
+      const open = await handedOn(mail, [follow]);
+      await mail.host.save(removed({ list: list("alerts", "deploys") }));
+      expect((await world.start()).mail.options.changes).toEqual(open);
+      expect(world.read).toEqual([]);
+    });
+
     test("is not in a whole list that is asked for while its notice is written", async () => {
       const world = new World(follows("alerts", "deploys"));
       const { mail } = await world.start();
