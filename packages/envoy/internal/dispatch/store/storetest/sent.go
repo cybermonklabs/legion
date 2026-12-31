@@ -3,14 +3,17 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"hash"
 	"net"
 	"regexp"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -23,6 +26,7 @@ import (
 const PoolPing = "-- ping"
 
 type SentStatements struct {
+	MeasureReplies bool
 	mu             sync.Mutex
 	sent           []SentStatement
 	trips          []RoundTrip
@@ -67,6 +71,8 @@ type RefusedStatement struct {
 // MaxColumnBytes is the largest non-null column in bytes, and ResultBytes includes each
 // DataRow's framing and column lengths. These counters exclude other backend messages.
 type SentStatement struct {
+	ReadAt          time.Time
+	ReplySHA256     [sha256.Size]byte
 	SQL             string
 	Failed          bool
 	Code            string
@@ -94,6 +100,22 @@ func (s SentStatement) ArgumentBytes() int {
 		size += len(value)
 	}
 	return size
+}
+
+func (s SentStatement) WireInput() [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d:%s:%v:%v:%d:", len(s.SQL), s.SQL, s.oids, s.formats, len(s.values))
+	for _, v := range s.values {
+		if v == nil {
+			_, _ = h.Write([]byte("-:"))
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "%d:", len(v))
+		_, _ = h.Write(v)
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -328,6 +350,8 @@ type sendingConn struct {
 	rows           int
 	maxColumn      int
 	resultBytes    int
+	readAt         time.Time
+	replyHash      hash.Hash
 	nextPreparedID uint64
 	listedPrepared []uint64
 	ran            bool
@@ -413,8 +437,13 @@ func (c *sendingConn) readWritten(p []byte) {
 }
 
 func (c *sendingConn) readAnswered(p []byte) {
+	var at time.Time
+	if c.recorder.MeasureReplies {
+		at = time.Now()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.readAt = at
 	if c.lost {
 		return
 	}
@@ -647,6 +676,7 @@ func (c *sendingConn) listPrepared(sql string, id uint64) {
 }
 
 func (c *sendingConn) dataRow(body []byte) {
+	reply := body
 	wire := messageHeaderBytes + len(body)
 	if len(body) >= 2 {
 		columns := int(binary.BigEndian.Uint16(body))
@@ -667,6 +697,15 @@ func (c *sendingConn) dataRow(body []byte) {
 			c.rows++
 			c.maxColumn = max(c.maxColumn, longest)
 			c.resultBytes += wire
+			if c.recorder.MeasureReplies {
+				if c.replyHash == nil {
+					c.replyHash = sha256.New()
+				}
+				var size [4]byte
+				binary.BigEndian.PutUint32(size[:], uint32(len(reply)))
+				_, _ = c.replyHash.Write(size[:])
+				_, _ = c.replyHash.Write(reply)
+			}
 			return
 		}
 	}
@@ -674,6 +713,11 @@ func (c *sendingConn) dataRow(body []byte) {
 }
 
 func (c *sendingConn) record(statement SentStatement) {
+	statement.ReadAt = c.readAt
+	if c.replyHash != nil {
+		c.replyHash.Sum(statement.ReplySHA256[:0])
+		c.replyHash.Reset()
+	}
 	statement.ConnectionFirst = !c.ran
 	c.ran = true
 	statement.Rows, statement.MaxColumnBytes, statement.ResultBytes = c.rows, c.maxColumn, c.resultBytes
