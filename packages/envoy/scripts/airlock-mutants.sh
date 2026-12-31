@@ -584,6 +584,10 @@ run_named_test() {
 		RESULT=failed
 	elif grep -q -e "^[[:space:]]*--- PASS: $test " "$log"; then
 		RESULT=passed
+		if [[ $status -gt 1 ]]; then
+			RESULT="no verdict"
+			REASON=": the test binary ended with exit status $status after the test passed"
+		fi
 	elif grep -q -e "^[[:space:]]*--- SKIP: $test " "$log"; then
 		RESULT=skipped
 	elif grep -Fxq "=== RUN   $test" "$log"; then
