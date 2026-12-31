@@ -28,12 +28,6 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	settings.LastError = core.DeliveryErrorFor(viewer, settings.LastError)
 	core.WriteJSON(w, http.StatusOK, settings)
 }
 
