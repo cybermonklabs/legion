@@ -489,6 +489,31 @@ func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
 	}
 }
 
+// Spec v32 line 404: a sequence allocated beside an existing index stays above every sequence the chain
+// published in either bucket, including the durable runSequence of a retired entry.
+func TestFixturePublicationSequencesAboveRetiredEntries(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	const retiredSequence = 41
+	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{
+		Engine: engine, Entries: []codegraphbases.Entry{}, Withdrawn: []string{},
+		Retired: []codegraphbases.RetiredEntry{{Generation: publicationGeneration(9), RunSequence: retiredSequence, LeftAt: fake.now()}},
+	}, fake.now())
+	entry := publicationEntry(1, 1, fake.now())
+	consumer := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{
+		"us-west1": publicationWest, "us-central1": publicationCentral,
+	}}
+	if _, err := consumer.PublishFixture(t.Context(), publicationRepo, writeSealedFixture(t, entry, "database"), entry.Generation, &engine); err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range []string{publicationWest, publicationCentral} {
+		index := readPublicationIndex(t, store, bucket, engine)
+		if len(index.Entries) != 1 || index.Entries[0].Generation != entry.Generation || index.Entries[0].RunSequence <= retiredSequence {
+			t.Fatalf("%s lists %+v, want %s at a sequence above the retired sequence %d", bucket, index.Entries, entry.Generation, retiredSequence)
+		}
+	}
+}
+
 func TestWithdrawJobRefusesMissingIndex(t *testing.T) {
 	engine := publicationEngine()
 	withdrawn := publicationGeneration(3)
