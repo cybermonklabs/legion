@@ -368,8 +368,6 @@ func buildFailure(t *testing.T, class string, infrastructure bool, log string) [
 	return data
 }
 
-// marked is a failed-target file with the infrastructure mark and the Bazel exit given, as the
-// writer (legInfrastructure) gives them.
 func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 	t.Helper()
 	var file mergebot.FailedTargetsFile
@@ -490,8 +488,6 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		}
 		wantVerdict(t, c, mergebot.CauseSplits, nil)
 	})
-	// exited is the failed-target file of the failed tests given that the writer writes for a run
-	// that Bazel ended with the exit given: not complete, and marked infrastructure.
 	exited := func(t *testing.T, targets map[string][]string, exit int32) []mergebot.FailedJob {
 		t.Helper()
 		jobs := failureEntries(marked(t, failedTargets(t, false, targets), fmt.Sprintf("Bazel exited %d, none of 0, 1 and 3", exit), exit))

@@ -71,16 +71,10 @@ func (f *FailedTargetsFile) usesMemberChanges() bool {
 		})
 }
 
-// noResult is whether the writer marked the file for a Bazel exit of the build service's own
-// fault: none of 0, 1 and 3, and not 2 (a bad option) or 4 (no test target), which a member's
-// options or targets can cause.
 func (f *FailedTargetsFile) noResult() bool {
 	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit != 0 && f.InfrastructureExit != 2 && f.InfrastructureExit != 4
 }
 
-// buildServiceMark is whether the writer marked the file only for a target of the file that failed
-// to build for a fault of the build service. The writer marks a run for its exit and for an
-// out-of-memory kill before any target, so the mark of a target rules both out.
 func (f *FailedTargetsFile) buildServiceMark() bool {
 	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit == 0 && slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 		return slices.Contains(FailedStatuses, t.Status) && t.buildServiceFailure() && t.BuildFailureMark() == f.Infrastructure
@@ -247,8 +241,6 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			continue
 		}
 		if f.noResult() {
-			// A run Bazel ended for the build service's fault shows no member's failure, even in
-			// the targets it reported failed.
 			c.NoResult = append(c.NoResult, job.Name)
 			for _, t := range f.Targets {
 				if slices.Contains(FailedStatuses, t.Status) {
@@ -351,9 +343,6 @@ func InfrastructureBuildFailureClass(class string) bool {
 	return class != "" && class != ownBuildFailureClass
 }
 
-// buildServiceClasses are the failure classes of a build action that only the build service
-// causes: a lost cache entry or input, a worker that did not answer, a sandbox's Docker command.
-// A timeout, a lack of memory and a class not listed here are ones an action's own work can cause.
 var buildServiceClasses = []string{
 	"spawn.REMOTE_CACHE_EVICTED", "spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_LOST", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
 	"actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "worker.NO_RESPONSE", "worker.BORROW_FAILURE", "worker.PREPARE_FAILURE",
