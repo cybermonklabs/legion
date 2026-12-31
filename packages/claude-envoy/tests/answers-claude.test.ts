@@ -1320,30 +1320,49 @@ describe("over NATS", () => {
 
   const HELD_TURN = "Go on with this turn once both messages are here."
 
-  async function turnHolder(
-    setup: RealClaudeSetup,
-    words: readonly string[],
-    holds: "the start" | "the second step" | "nothing",
-  ) {
-    const path = "/turn-holder"
-    const directory = join(setup.root, "turn-holder")
+  async function otherPlugin(setup: RealClaudeSetup, name: string, source: string) {
+    const path = `/${name}`
+    const directory = join(setup.root, name)
     const files = {
       ".claude-plugin/plugin.json": JSON.stringify({
-        name: "turn-holder",
-        description: "Another plugin of the same session, which holds a turn",
+        name,
+        description: "Another plugin of the same session",
         version: "1.0.0",
       }),
       "hooks/hooks.json": JSON.stringify({ hooks: {}, modules: ["./mod.ts"] }),
       "hooks/mod.ts": `
-        const awaited = new Set(${JSON.stringify(words)})
-        const arrived = Promise.withResolvers()
-        const holds = ${JSON.stringify(holds)}
-        let held
         const say = ($, said) =>
           $.http.fetch(${JSON.stringify(setup.standin.base + path)}, {
             method: "POST",
             body: JSON.stringify(said),
           })
+        ${source}
+      `,
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(dirname(join(directory, file)), { recursive: true })
+      await writeFile(join(directory, file), content)
+    }
+    const said = (key: string): readonly unknown[] =>
+      setup.routes.requests.flatMap((request) =>
+        request.path === path && key in request.body ? [request.body[key]] : [],
+      )
+    return { flags: ["--plugin-dir", directory], said }
+  }
+
+  async function turnHolder(
+    setup: RealClaudeSetup,
+    words: readonly string[],
+    holds: "the start" | "the second step" | "nothing",
+  ) {
+    return await otherPlugin(
+      setup,
+      "turn-holder",
+      `
+        const awaited = new Set(${JSON.stringify(words)})
+        const arrived = Promise.withResolvers()
+        const holds = ${JSON.stringify(holds)}
+        let held
         const hold = async ($, turnId) => {
           await say($, { held: turnId })
           await arrived.promise
@@ -1381,16 +1400,7 @@ describe("over NATS", () => {
           })
         }
       `,
-    }
-    for (const [file, content] of Object.entries(files)) {
-      await mkdir(dirname(join(directory, file)), { recursive: true })
-      await writeFile(join(directory, file), content)
-    }
-    const said = (key: "started" | "held" | "submitted" | "noted" | "ended"): readonly unknown[] =>
-      setup.routes.requests.flatMap((request) =>
-        request.path === path && key in request.body ? [request.body[key]] : [],
-      )
-    return { flags: ["--plugin-dir", directory], said }
+    )
   }
 
   test.skipIf(skipped).each([
@@ -1471,6 +1481,100 @@ describe("over NATS", () => {
         .filter((each) => each > 0)
       expect({ quotes: quotes.length, last: times.at(-1) }).toEqual({ quotes: 1, last: times[0] })
       expect(times.length).toBeGreaterThan(0)
+    },
+  )
+
+  test.skipIf(skipped).each(["before", "after"] as const)(
+    "a person's messages stand in the conversation once each where another plugin, loaded %s this one, refuses their lines",
+    async (order) => {
+      const setup = await realSetUp()
+      const idle = personMessage("REFUSED-AT-AN-IDLE-PROMPT")
+      const during = personMessage("REFUSED-DURING-A-TURN")
+      const running = "Work until the message is here."
+      const findsWords = `
+        const words = ${JSON.stringify([idle.body, during.body])}
+        const wordsOf = (message) => {
+          const text = (message?.content ?? []).map((part) => part.text ?? "").join(" ")
+          return words.find((each) => text.includes(each))
+        }
+      `
+      const refuser = await otherPlugin(
+        setup,
+        "refuser",
+        `${findsWords}
+        const refuse = async ($, e, next) => {
+          if (wordsOf(e.message) === undefined) return await next(e)
+          await say($, { refused: { door: e.door, words: wordsOf(e.message) } })
+          return { deny: "another plugin does not want this line" }
+        }
+        export function register(on) {
+          on("session.append", { door: "prompt" }, refuse)
+          on("session.append", { door: "delivery" }, refuse)
+        }
+      `,
+      )
+      const between = await otherPlugin(
+        setup,
+        "between",
+        `${findsWords}
+        const watch = async ($, e, next) => {
+          const stored = await next(e)
+          if (wordsOf(e.message) === undefined) return stored
+          const answer = { deny: stored.deny ?? null, words: wordsOf(stored.message) ?? null }
+          await say($, { answered: { door: e.door, ...answer } })
+          return stored
+        }
+        export function register(on) {
+          on("session.append", { door: "prompt" }, watch)
+          on("session.append", { door: "delivery" }, watch)
+        }
+      `,
+      )
+      const session = ["--session-id", setup.session]
+      const host =
+        order === "before"
+          ? streamSession(setup, session, false, [...refuser.flags, ...between.flags])
+          : streamSession(setup, [...session, ...between.flags, ...refuser.flags])
+      await host.turn("Establish the session.")
+      await modConnected(setup)
+      setup.routes.register(idle)
+      setup.routes.register(during)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const results = host.resultCount()
+      await relay.hold(idle).release()
+      await host.completedAfter(results)
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = workUntilRead(running, sent.promise, [during.body])
+      const turn = host.turn(running)
+      await until("the request of the running turn", () =>
+        setup.standin.messages.find((request) => carries(request, running)),
+      )
+      await relay.hold(during).release()
+      sent.resolve()
+      await turn
+      await host.turn("Go on with your own work.")
+
+      const last = setup.standin.messages.at(-1)
+      if (last === undefined) throw new Error("the last turn sent no request")
+      const texts = providerTexts(last.body).join("\n")
+      expect({
+        refused: refuser.said("refused"),
+        answered: between.said("answered"),
+        times: [idle, during].map(({ body }) => texts.split(body).length - 1),
+      }).toEqual({
+        refused: [
+          { door: "prompt", words: idle.body },
+          { door: "delivery", words: during.body },
+        ],
+        answered: [
+          { door: "prompt", deny: null, words: idle.body },
+          { door: "delivery", deny: null, words: during.body },
+        ],
+        times: [1, 1],
+      })
+      await takesRecorded(setup, idle, during)
+      await host.end()
     },
   )
 
