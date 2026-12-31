@@ -92,7 +92,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Rerun an ungrouped way back before the next one.
    Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), that of `20261229143831_kept_forgotten` refuses an approval that its target could lose, and that of `20261228174929_open_check_claims_over` refuses a rollback past `20261228153458_task_workflow_imports` while Dispatch holds a project's imported work (SQLSTATE `LGW05`), start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
-   Nothing resolves the refusal of `LGW05`: Dispatch holds the work of each project it names, so keep those projects on the release that the rollback leaves ([Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md)).
+   Nothing resolves the refusal of `LGW05`: Dispatch holds the work of each project it names, so keep the store, with every project in it, on the release that the rollback leaves ([Rolling back past the task import](../rollbacks/20261228153458_task_workflow_imports.md)).
 
 6. Take the steps that come after the ways back: those that each printed migration's header asks for after its way back, such as issues of a saved list to set back to `todo`.
    Take also the steps of a crossed release that adds no store migration, which no header can carry.
@@ -113,7 +113,8 @@ The earlier release's `Migrate` applies only the migrations it holds that the st
 The highest version the store records, which `legion state` reports, can then be one the earlier release does not hold.
 The way back of `20261222035058_tree_fence` drops `legion_tree_fence()` with cascade, which also drops the fence triggers of the tables that such a migration above it made, such as `task_workflow_imports`.
 When the roll forward applies the tree fence again, `Store.Migrate` makes again, in the tree fence's transaction, each fence trigger that a recorded migration above it that carries no way back makes with a literal `create trigger ... legion_tree_fence(...)` statement, where its table exists and the trigger is missing.
-The roll forward then applies the later migrations, which drop again a trigger that one drops on purpose, so the store ends with the fence triggers of a fresh database.
+It leaves out a trigger that a later migration that carries no way back drops: that migration stays recorded, so the roll forward does not apply it again to drop the trigger.
+The roll forward then applies again each later migration whose way back deleted its version row, and such a migration drops again a trigger it drops on purpose, so the store ends with the fence triggers of a fresh database.
 
 **Queued rows of an outbox kind the target release does not know.**
 An outbox kind is a constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, and the three state kinds, `state_change`, `state_admission` and `state_boot`, are constants of `packages/daemon/internal/stateevent/stateevent.go`.

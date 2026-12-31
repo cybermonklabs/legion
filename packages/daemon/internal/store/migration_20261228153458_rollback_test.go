@@ -23,42 +23,12 @@ import (
 // the import must stay recorded with the work it holds.
 func TestARollbackPastTheTaskWorkflowImportIsRefusedOnceDispatchHoldsTheWork(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return strings.HasSuffix(m.Name, "_task_workflow_imports.up.sql") })
-	if at < 1 {
-		t.Fatalf("no embedded migration with a migration below it ends with _task_workflow_imports.up.sql (index %d)", at)
-	}
-	importStage := all[at].Version
-	releaseBefore := all[at-1].Version
-
-	st := emptyStore(t)
-	migrateThrough(t, st, releaseBefore)
-	execAll(t, st, `
-		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-209', 'LEGION-209', 'LEGION', 'Check a recorded change', 'testing', 1, 'in_progress', 'A', 1);
-		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ('LEGION-209', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-209-architect', now());
-		insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
-		values ('LEGION-209', 1, 'change', 1, 'Change the entry and check it.', '{}', 'running', 'step', 2),
-		       ('LEGION-209', 1, 'publish', 1, 'Publish the result.', array['change'], 'waiting', '', 0);
-		insert into plan_steps (issue, generation, task, position, role, type, together)
-		values ('LEGION-209', 1, 'change', 1, 'implementer', 'implementation', false),
-		       ('LEGION-209', 1, 'change', 2, 'tester', 'testing', false),
-		       ('LEGION-209', 1, 'change', 3, 'reviewer', 'review', true),
-		       ('LEGION-209', 1, 'publish', 1, 'planner', 'planning', false);
-	`)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("upgrade to this release: %v", err)
-	}
+	st, all, importStage, releaseBefore := withAStagedTaskImport(t)
 	staged := rowsAsText(t, st, `select import_id::text from task_workflow_imports where issue = 'LEGION-209'`)
 	if len(staged) != 1 {
 		t.Fatalf("the upgrade staged %v imports of LEGION-209, want one", staged)
 	}
-	if err := CompleteTaskWorkflowImport(ctx, st.Pool(), "LEGION-209", staged[0], []byte(`{}`), nil); err != nil {
+	if err := CompleteTaskWorkflowImport(t.Context(), st.Pool(), "LEGION-209", staged[0], []byte(`{}`), nil); err != nil {
 		t.Fatalf("record Dispatch's receipt of the import: %v", err)
 	}
 	imported := `select issue from task_workflow_imports where imported_at is not null`
@@ -108,6 +78,69 @@ func TestARollbackPastTheTaskWorkflowImportIsRefusedOnceDispatchHoldsTheWork(t *
 	if got := rowsAsText(t, st, imported); !slices.Equal(got, []string{"LEGION-209"}) {
 		t.Fatalf("after the refusal Dispatch's imported work is %v, want LEGION-209 kept", got)
 	}
+}
+
+// TestARollbackPastTheTaskWorkflowImportRunsWhileDispatchHasNotTakenTheImport runs the ways back of
+// a rollback from this release to the release before the task import, as
+// TestARollbackPastTheTaskWorkflowImportIsRefusedOnceDispatchHoldsTheWork does, while LEGION-209's
+// import is only staged: Dispatch has not taken it (imported_at is null).
+// docs/rollbacks/20261228153458_task_workflow_imports.md: "A store with no such import rolls back
+// past this migration." No way back may refuse.
+func TestARollbackPastTheTaskWorkflowImportRunsWhileDispatchHasNotTakenTheImport(t *testing.T) {
+	t.Parallel()
+	st, _, _, releaseBefore := withAStagedTaskImport(t)
+	if got := rowsAsText(t, st, `select issue from task_workflow_imports where imported_at is null`); !slices.Equal(got, []string{"LEGION-209"}) {
+		t.Fatalf("the upgrade staged %v imports that Dispatch has not taken, want LEGION-209: the rollback could not meet a staged import", got)
+	}
+	chain, err := migrations.WaysBackAbove(releaseBefore)
+	if err != nil {
+		t.Fatalf("read the ways back above %d: %v", releaseBefore, err)
+	}
+	conn := openWayBackConn(t, st)
+	for _, wayBack := range chain {
+		if _, err := conn.run(t, wayBack.Block, "LEGION"); err != nil {
+			t.Fatalf("the way back of %s refused a rollback while Dispatch has not taken LEGION-209's import (SQLSTATE %q): %v",
+				wayBack.Name, refusedWith(err), err)
+		}
+	}
+}
+
+// withAStagedTaskImport migrates a store to the release before the task import, gives it the
+// running work of LEGION-209, and upgrades it to this release, which stages LEGION-209's import.
+// It answers the store, the embedded migrations, the task import's version and the version of the
+// release before it.
+func withAStagedTaskImport(t *testing.T) (st *Store, all []migrations.Migration, importStage, releaseBefore int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return strings.HasSuffix(m.Name, "_task_workflow_imports.up.sql") })
+	if at < 1 {
+		t.Fatalf("no embedded migration with a migration below it ends with _task_workflow_imports.up.sql (index %d)", at)
+	}
+	importStage, releaseBefore = all[at].Version, all[at-1].Version
+
+	st = emptyStore(t)
+	migrateThrough(t, st, releaseBefore)
+	execAll(t, st, `
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-209', 'LEGION-209', 'LEGION', 'Check a recorded change', 'testing', 1, 'in_progress', 'A', 1);
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-209', 1, 1, 'owner', '13723ecd-e060-4e38-844d-c807b20cf201', 'legion-legion-legion-209-architect', now());
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+		values ('LEGION-209', 1, 'change', 1, 'Change the entry and check it.', '{}', 'running', 'step', 2),
+		       ('LEGION-209', 1, 'publish', 1, 'Publish the result.', array['change'], 'waiting', '', 0);
+		insert into plan_steps (issue, generation, task, position, role, type, together)
+		values ('LEGION-209', 1, 'change', 1, 'implementer', 'implementation', false),
+		       ('LEGION-209', 1, 'change', 2, 'tester', 'testing', false),
+		       ('LEGION-209', 1, 'change', 3, 'reviewer', 'review', true),
+		       ('LEGION-209', 1, 'publish', 1, 'planner', 'planning', false);
+	`)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("upgrade to this release: %v", err)
+	}
+	return st, all, importStage, releaseBefore
 }
 
 // taskImportRollbackRefusal is the SQLSTATE of the refusal of a rollback past the task import.
