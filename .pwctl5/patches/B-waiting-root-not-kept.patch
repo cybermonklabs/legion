@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -84,7 +84,7 @@
+ 	}
+ 	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+ 	// and the Sandboxes of its issues stay for it.
+-	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
++	if read.Tree != issue && !read.TreeLive {
+ 		return "", "", nil
+ 	}
+ 	if label == labelValue(issue) && !read.OwnTreeLive {
