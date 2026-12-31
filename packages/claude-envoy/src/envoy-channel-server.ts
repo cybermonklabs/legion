@@ -224,7 +224,7 @@ import {
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
 import { claudeTranscriptSources } from "./claude-transcript-sources"
-import { commandStarters } from "./command-starters"
+import { CommandAtWorkError, commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
@@ -3184,6 +3184,7 @@ function installRelay(
           return
         }
         if (
+          error instanceof CommandAtWorkError ||
           error instanceof TakeUnansweredError ||
           (error instanceof StopUnreadError && !error.refused)
         ) {
