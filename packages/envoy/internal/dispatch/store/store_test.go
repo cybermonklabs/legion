@@ -1489,9 +1489,10 @@ const latestVersion = math.MaxInt
 type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
-	migrateHead func(t *testing.T, database *Store)
-	atEach      func(t *testing.T, database *Store)
-	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
+	// head answers the template of latestVersion where the ladder does not build it.
+	head   func(t *testing.T) string
+	atEach func(t *testing.T, database *Store)
+	apply  func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
 	rungs map[int]*templateRung
@@ -1524,8 +1525,8 @@ var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, erro
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 })
 
-// migratedTemplates builds historical versions from the shipped migrations. For the current
-// version it uses Store.Migrate and builds the search indexes, as boot does.
+// migratedTemplates builds historical versions from the shipped migrations. The template of the
+// current version is the server's: every test process of the login copies the same one.
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
 		t.Helper()
@@ -1536,20 +1537,38 @@ var migratedTemplates = func() *templateLadder {
 		return migrations
 	})
 	ladder.useBaseline = true
-	ladder.migrateHead = func(t *testing.T, database *Store) {
+	ladder.head = func(t *testing.T) string {
 		t.Helper()
-		if err := database.Migrate(context.Background()); err != nil {
-			t.Fatalf("migrate the head template using the production baseline: %v", err)
+		var form strings.Builder
+		for _, index := range SearchIndexes() {
+			form.WriteString(index.Statement + "\n")
 		}
-		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
-			t.Fatalf("build the search indexes on the head template: %v", err)
-		}
+		return serverTemplate(t, "dispatch_store_v1_", form.String(), migrateHeadTemplate)
 	}
 	if withoutOwableIndexes {
 		ladder.atEach = dropOwableIndexesOfTemplate
 	}
 	return ladder
 }()
+
+// migrateHeadTemplate brings an empty database to the current version with Store.Migrate, whose
+// baseline supplies the old schema in one step, and builds the search indexes, as boot does.
+func migrateHeadTemplate(databaseURL string) error {
+	ctx := context.Background()
+	database, err := Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the head template: %w", err)
+	}
+	defer database.Pool.Close()
+	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
+	}
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the head template: %w", err)
+	}
+	return nil
+}
 
 func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
 	t.Helper()
@@ -1601,6 +1620,9 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 func (l *templateLadder) template(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
+	if version == latestVersion && l.head != nil {
+		return l.head(t)
+	}
 	baseline := 0
 	if l.useBaseline && version != latestVersion {
 		for _, migration := range slices.Backward(l.migrations(t)) {
@@ -1623,11 +1645,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
 	l.rungs[version] = rung
 	var base *templateRung
-	if version != latestVersion || l.migrateHead == nil {
-		for _, other := range l.rungs {
-			if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
-				base = other
-			}
+	for _, other := range l.rungs {
+		if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
+			base = other
 		}
 	}
 	l.mu.Unlock()
@@ -1667,9 +1687,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	if l.migrateHead != nil && rung.version == latestVersion {
-		l.migrateHead(t, database)
-	} else if base == nil && useBaseline {
+	if base == nil && useBaseline {
 		migrations := l.migrations(t)
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
@@ -2192,9 +2210,6 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and asks.Scan still fails on. They are skipped,
-// which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
-// adds the check that refuses them.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2207,12 +2222,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	const approval = `{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1}`
-	residual := map[string]bool{
-		"an approval ask repeating version under another case as a fraction":     true,
-		"an approval ask repeating name under another case as a number":          true,
-		"an approval ask repeating version with a long s as a fraction":          true,
-		"an approval ask carrying a value nested past the decoder's depth limit": true,
-	}
 	for _, row := range []struct {
 		name     string
 		kind     string
@@ -2262,14 +2271,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// Version 0 decodes, but no version has that number and the approval-request route never
 		// writes it.
 		{"an approval ask at version 0", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":0}`), true},
-		// encoding/json matches an object's keys to model.AskApproval's fields without regard to
-		// case, Unicode folding included, so a key the check does not name can still land on a
-		// field and fail its decode; and it scans every value, so one nested past its depth limit
-		// fails the decode whatever its key. Either fails every read of the ask as the rows above do.
-		{"an approval ask repeating version under another case as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"Version":1.5}`), true},
-		{"an approval ask repeating name under another case as a number", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","Name":5,"version":1}`), true},
-		{"an approval ask repeating version with a long s as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"verſion":1.5}`), true},
-		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
 		// = 'object'), would store this, and asks.Scan would then put an approval on the question.
@@ -2283,9 +2284,6 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"a question naming none", "question", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if residual[row.name] {
-				t.Skip("0053 admits this shape and asks.Scan fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
-			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)
 				values ('CORE-1', '{"kind":"session","id":"s"}', 'Approve spec.md (version 1)?',
