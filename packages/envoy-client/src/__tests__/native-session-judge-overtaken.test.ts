@@ -103,6 +103,23 @@ for (const [times, pause] of [
     expect(rests(late)).toEqual([LATE]);
   });
 
+test("a question that hears changed counts in no row, and the list after it goes again at once the first time", () => {
+  const b = overtaken(0);
+  const { changes } = b.host;
+  b.host = { ...b.host, changes: [] };
+  const question = b.send({
+    verb: "list",
+    request: { ...follow(b.host.at?.listSeq ?? 0n), add: [] },
+  });
+  b.host = { ...b.host, changes };
+  hearsChanged(b, question);
+  hearsChanged(b);
+  hearsChanged(b);
+  expect(b.judge.faults).toEqual([]);
+  send(b);
+  expect(b.judge.faults).toEqual([early]);
+});
+
 test("a new connection lets one list go before the pause of an overtaken one, and the count goes on", () => {
   const b = overtaken(3);
   b.judge.connects(b.now);

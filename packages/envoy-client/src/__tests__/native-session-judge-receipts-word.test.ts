@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import { Bench, copy, ID, receipt } from "../../test/native/session-judge/cases";
+
+const TWO_MINUTES = 120_000;
+const untold = "silence: a receipt stands still for two minutes, and the host does not hear of it";
+const unfounded =
+  "silence: the host hears that its receipts stand still, and none has for two minutes";
+const ofTheMail =
+  "silence: the host hears of a standstill, and nothing has stood still for two minutes";
+const never = "silence: the host never hears that its receipts have an answer again";
+
+const HANDLED = {
+  session: copy(1).session,
+  seq: 1n,
+  log_seq: 2n,
+  log_id: "log-1",
+  message_id: ID(1),
+};
+
+function confirms(): { readonly b: Bench; readonly call: number } {
+  const b = new Bench();
+  b.signed();
+  b.read([copy(1)]);
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  const call = b.send(receipt(1, HANDLED));
+  b.now += TWO_MINUTES;
+  return { b, call };
+}
+
+test("a receipt without an answer for two minutes is told by its own word, and not as a standstill of the mail", () => {
+  const { b } = confirms();
+  b.judge.receiptsSilent(true, b.seen);
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toEqual([]);
+  b.judge.silent(true, b.seen);
+  expect(b.judge.faults).toEqual([ofTheMail]);
+});
+
+test("a receipt without an answer for two minutes is a fault where the host has not heard of it", () => {
+  const { b } = confirms();
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toContain(untold);
+});
+
+test("the word on the receipts needs a receipt that has stood still for two minutes", () => {
+  const { b } = confirms();
+  b.now -= 1;
+  b.judge.receiptsSilent(true, b.seen);
+  expect(b.judge.faults).toEqual([unfounded]);
+});
+
+test("once its receipt has an answer, the host has to hear that too", () => {
+  const { b, call } = confirms();
+  b.judge.receiptsSilent(true, b.seen);
+  b.answer(call, {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: new Map([[HANDLED.session, HANDLED]]),
+  });
+  expect(b.judge.mailMissing(b.seen, 0)).toContain(never);
+  b.judge.receiptsSilent(false, b.seen);
+  expect(b.judge.mailMissing(b.seen, 0)).not.toContain(never);
+});

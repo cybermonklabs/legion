@@ -81,6 +81,7 @@ export const NOTHING: Facts = {
   question: undefined,
   place: { store: "", seq: 0n },
   isSilent: false,
+  isReceiptSilent: false,
   stands: new Map(),
   mayStandSince: undefined,
   owedAt: undefined,

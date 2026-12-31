@@ -116,7 +116,7 @@ export const LIST_CONTROLS: readonly Control[] = [
         "    handledAnswered:\n      attempt.request.handled?.log_id === result.log_id ||\n      attempt.request.handled?.log_id === turn.state.handledAnswered?.log_id\n        ? attempt.request.handled\n        : turn.state.handledAnswered,",
       ],
     ],
-    expects: /^6: calls go round without a pause/,
+    expects: /^follows: a sign-in that is owed does not go at once/,
   },
   {
     name: "31 a lost answer to a repeat counts as a standstill of the mail",
