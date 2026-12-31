@@ -25,8 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the caller may not read, and the issue itself where it has no parent that they may read. It is the same where " +
 			"the root filter names an intermediate issue. What stands in a project that the caller may not read is in " +
 			"neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= " +
-			"of such an issue answers as for an issue that does not exist. " + ownhistory.V2QueryDescription + " limit 1 to 200 (default 50) and " +
-			"offset; {items, total, limit, offset}, total exact also on a page past the last item.",
+			"of such an issue answers as for an issue that does not exist. " + ownhistory.V2QueryDescription + " limit is an integer from 1 to 200 " +
+			"(default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. " +
+			"The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[ownhistory.V2Query](r))
 		},

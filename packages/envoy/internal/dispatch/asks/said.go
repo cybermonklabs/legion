@@ -64,17 +64,15 @@ func saidItem(topIssue func(issue string) string) string {
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 }
 
-const saidInSession = `(select d.session_id from asks a join artifacts d on d.id = a.artifact_id where a.id = mine.ask_id)`
-
 // SaidBy reads a page of what who said to asks that viewer reads, newest first, and how many there
-// are, also where the page is past the last. A token has the scopes that its act recorded, and
-// ScopeTokens reads the others.
+// are, also where the page is past the last. A token has the scopes that its act recorded, else those
+// that it holds now. One that is gone, or that is another person's, then has none.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
 	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
-		seen = " and " + access.OwnedRowClause("mine.project_key", saidInSession, "$5")
+		seen = " and " + access.ProjectClause("mine.project_key", "$5")
 		under, topIssue = refs.IssuesUnderSeen("$5"), refs.TopIssueSeen("$5")
 	}
 	mine := `
@@ -181,6 +179,9 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 	if err := found.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
 	}
+	if err := r.scopeTokens(ctx, who, listed); err != nil {
+		return nil, 0, err
+	}
 	return listed, total, nil
 }
 
@@ -198,9 +199,7 @@ func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
 	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
 }
 
-// ScopeTokens gives each token whose act recorded no scopes the scopes that it holds now. A token of who
-// that is gone, or one of another person, gets none.
-func (r *Reads) ScopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
+func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {
 	var ids []string
 	for index := range listed {
 		said := &listed[index]

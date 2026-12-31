@@ -48,7 +48,7 @@ type MyAnswerV2 struct {
 	MyAnswerItem
 	Project         string               `json:"project,omitempty"`
 	Root            string               `json:"root,omitempty"`
-	AnswerEventID   *int64               `json:"answer_event_id,omitempty"`
+	EventID         *int64               `json:"answer_event_id,omitempty"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }

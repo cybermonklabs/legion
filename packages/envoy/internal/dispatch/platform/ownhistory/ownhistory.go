@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -55,9 +56,9 @@ func (filters Filters) NamesRoot() bool { return filters.root != "" }
 type V2Query struct {
 	routing.PageQuery
 	Project      []string   `query:"project"`
-	Root         string     `query:"root"`
+	Root         *string    `query:"root"`
 	ThroughToken *bool      `query:"through_token"`
-	TokenName    string     `query:"token_name"`
+	TokenName    *string    `query:"token_name"`
 	From         *time.Time `query:"from"`
 	To           *time.Time `query:"to"`
 }
@@ -69,8 +70,8 @@ const V2QueryDescription = "project is repeatable and matches any named project,
 	"directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on " +
 	"the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The " +
 	"filters combine before total and the page are read, and an unknown project, root or token name matches nothing. " +
-	"A blank project, a through_token that is neither true nor false, a malformed or repeated bound, and from after " +
-	"to are 400 INVALID_QUERY."
+	"A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated " +
+	"bound, and from after to are 400 INVALID_QUERY."
 
 // V2FiltersRefusal is what V2Query.Filters refuses. A route that reads a V2Query declares it.
 var V2FiltersRefusal = apicode.Refusal{Condition: apicode.OwnHistoryFiltersInvalid, Code: apicode.InvalidQuery}
@@ -83,10 +84,18 @@ func (query V2Query) Filters() (Filters, error) {
 	if query.From != nil && query.To != nil && query.From.After(*query.To) {
 		return Filters{}, apicode.Refuse(apicode.InvalidQuery, "from must not be after to")
 	}
-	return Filters{
-		projects: query.Project, root: query.Root, throughToken: query.ThroughToken, tokenName: query.TokenName,
-		since: query.From, before: query.To,
-	}, nil
+	filters := Filters{projects: query.Project, throughToken: query.ThroughToken, since: query.From, before: query.To}
+	if query.Root != nil {
+		if filters.root = *query.Root; strings.TrimSpace(filters.root) == "" {
+			return Filters{}, apicode.Refuse(apicode.InvalidQuery, "root must name an issue key")
+		}
+	}
+	if query.TokenName != nil {
+		if filters.tokenName = *query.TokenName; strings.TrimSpace(filters.tokenName) == "" {
+			return Filters{}, apicode.Refuse(apicode.InvalidQuery, "token_name must name a token")
+		}
+	}
+	return filters, nil
 }
 
 func requireProjectKeys(projects []string) error {
@@ -165,24 +174,16 @@ func (filters Filters) Where(args *[]any, columns Columns, under func(root strin
 		predicates = append(predicates, columns.TokenName+" = "+bind(filters.tokenName))
 	}
 	if filters.since != nil {
-		predicates = append(predicates, columns.At+" >= "+bind(nextMicrosecond(*filters.since)))
+		predicates = append(predicates, columns.At+" >= "+bind(store.MicrosecondCeiling(filters.since)))
 	}
 	if filters.until != nil {
 		predicates = append(predicates, columns.At+" <= "+bind(filters.until.Truncate(time.Microsecond)))
 	}
 	if filters.before != nil {
-		predicates = append(predicates, columns.At+" < "+bind(nextMicrosecond(*filters.before)))
+		predicates = append(predicates, columns.At+" < "+bind(store.MicrosecondCeiling(filters.before)))
 	}
 	if len(predicates) == 0 {
 		return ""
 	}
 	return " and " + strings.Join(predicates, " and ")
-}
-
-func nextMicrosecond(at time.Time) time.Time {
-	whole := at.Truncate(time.Microsecond)
-	if whole.Before(at) {
-		return whole.Add(time.Microsecond)
-	}
-	return whole
 }

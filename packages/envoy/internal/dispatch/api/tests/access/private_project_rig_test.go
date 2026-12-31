@@ -1256,8 +1256,12 @@ func TestTheRootOfAPersonsOwnAnswersOnV2StopsAtAnIssueTheyMayNotRead(t *testing.
 		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/answers?root="+tc.root, nil, tc.login)
-			apitest.RequireTaken(t, "the answers under "+tc.root, response, http.StatusOK)
+			target := "/api/v2/me/answers"
+			if tc.root != "" {
+				target += "?root=" + tc.root
+			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, tc.login)
+			apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
 			listed := apitest.DecodeBody[struct {
 				Items []struct {
 					Owner struct{ Issue struct{ Key string } }
