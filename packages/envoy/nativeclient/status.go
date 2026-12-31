@@ -120,6 +120,12 @@ func (h *holder) endSilence(key string, now time.Time) {
 func (h *holder) endSilences(isLost bool, now time.Time) {
 	l := &h.lease
 	isNew, isWanted := l.known.order == l.orders, l.isWanted() && !l.isBarred()
+	if isLost || isWanted != h.isActive {
+		h.isActive, h.anewAt = isWanted, now
+		if isLost || !isWanted {
+			h.still.key, h.still.service = "", h.still.service && h.movedAt.After(h.still.at)
+		}
+	}
 	if l.heard.kind != heardHeld {
 		h.endSilence(native.RoleCallVerbCatchup, now)
 	}
@@ -198,7 +204,11 @@ func (h *holder) watch(now, due time.Time) {
 	noRights := h.link == nil && h.offline.IsZero()
 	if !noRights {
 		w = h.longest(now, due)
-		for _, x := range []wait{w, h.unheard(now), {silence: h.silences[catchup], verb: catchup, key: catchup}} {
+		waits := []wait{w, h.unheard(now)}
+		if h.lease.heard.kind == heardHeld {
+			waits = append(waits, wait{silence: h.silences[catchup], verb: catchup, key: catchup})
+		}
+		for _, x := range waits {
 			if !x.since.IsZero() && (oldest.since.IsZero() || x.since.Before(oldest.since)) {
 				oldest = x
 			}
@@ -222,6 +232,7 @@ func (h *holder) watch(now, due time.Time) {
 	case since.IsZero() && h.lacksAConnection(), waits.Before(since) && !h.movedAt.After(waits):
 		since, isAnswered = waits, false
 	}
+	since = h.sinceAnew(since)
 	_, isSilent := h.silences[h.still.key]
 	isSilent = isSilent && (h.still.key == native.RoleCallVerbCatchup || slices.Contains(leaseVerbs, h.still.key))
 	still := over(since) || h.still.service && (isSilent || !h.movedAt.After(h.still.at))
@@ -240,7 +251,7 @@ func (h *holder) watch(now, due time.Time) {
 			h.row.say(Word{Kind: WordStill, Role: h.role, Since: since})
 		}
 	}
-	if unheard := h.silences[h.still.key].unheard; h.still.answered && over(unheard) {
+	if unheard := h.sinceAnew(h.silences[h.still.key].unheard); h.still.answered && over(unheard) {
 		h.still.answered = false
 		h.log().Error("the role stands still", "waits_for", waitsFor, "since", unheard)
 	}
@@ -262,6 +273,13 @@ func (h *holder) watch(now, due time.Time) {
 
 func (h *holder) lacksAConnection() bool {
 	return h.link == nil && (h.lease.isWanted() && !h.lease.isBarred() || h.isBusy(h.now(), native.RoleCallVerbRelease))
+}
+
+func (h *holder) sinceAnew(at time.Time) time.Time {
+	if at.IsZero() {
+		return at
+	}
+	return later(at, h.anewAt)
 }
 
 func (h *holder) waitsForAConnection() time.Time {

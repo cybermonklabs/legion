@@ -740,6 +740,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
   A role stands still once a call of it has had no definite answer for two minutes, or once the host wants it, no epoch of it is held, and the host has heard nothing of any answer for as long (`unheard` in `status.go`): what holds a claim up need not be a call without an answer.
+  The two minutes begin anew whenever the session begins or stops having something to do for the role (`anewAt`), and where it stops, a standing still ends in that moment, also while a wait that the service named goes on.
   Only a page of its mail ends the silence of a role that wants to read: a `held` or a `claim_again` is no step of the mail, so a role whose claims go round without a page is told and logged after two minutes (`silences` in `status.go`).
   What only describes the session never costs it its presence: the contracts' rule fits each such text (`native.FitPresence`), and the log names the field and its length, never its text.
   An id of the session or of its process is never changed, so a session with one that does not fit does not start.

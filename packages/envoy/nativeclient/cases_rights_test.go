@@ -1676,6 +1676,176 @@ func TestCase_A1_ALateEpochGoesAsTheHostSaidAfterNotAllowed(t *testing.T) {
 	}
 }
 
+func TestCase_A2_AStandingStillEndsWithTheWish(t *testing.T) {
+	t.Parallel()
+	const claim = native.RoleCallVerbClaim
+	for name, run := range map[string]struct {
+		ends, comesBack func(t *testing.T, r *rig)
+		word            nativeclient.WordKind
+	}{
+		"another session has the role": {
+			ends: func(_ *testing.T, r *rig) { r.svc.take(planner) },
+			comesBack: func(t *testing.T, r *rig) {
+				r.svc.with(func() { r.svc.leases[planner].free = true })
+				tenureClaim(t, r, planner, false)
+			},
+			word: nativeclient.WordLost,
+		},
+		"the rights do not reach the role": {
+			ends:      func(_ *testing.T, r *rig) { r.SetRights(rights("narrow")) },
+			comesBack: func(_ *testing.T, r *rig) { r.SetRights(rights("full")) },
+			word:      nativeclient.WordNotAllowed,
+		},
+		"the host lets the role go": {
+			ends:      func(_ *testing.T, r *rig) { r.Release(planner) },
+			comesBack: func(t *testing.T, r *rig) { tenureClaim(t, r, planner, false) },
+		},
+	} {
+		for _, isBack := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, and comes back %t", name, isBack), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t)
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == claim && n == 1 {
+							return &treatment{answer: unavailable(claim, time.Hour)}
+						}
+						return nil
+					}
+					r.start(t)
+					after(time.Second)
+					tenureClaim(t, r, planner, false)
+					after(3 * time.Minute)
+					wantHeard(t, r, planner, nativeclient.WordStill)
+
+					over := time.Now()
+					run.ends(t, r)
+					after(4 * time.Minute)
+					want := []nativeclient.WordKind{nativeclient.WordStill}
+					if run.word != "" {
+						want = append(want, run.word)
+						over = wordsOf(r, planner, run.word)[0].At
+					}
+					want = append(want, nativeclient.WordMoves)
+					wantHeard(t, r, planner, want...)
+					if moves := wordsOf(r, planner, nativeclient.WordMoves); len(moves) != 1 || !moves[0].At.Equal(over) {
+						t.Errorf("the host hears that the role moves again in %+v, want it once at %s, when the standing still ends", moves, over)
+					}
+
+					if !isBack {
+						after(2 * time.Hour)
+						wantHeard(t, r, planner, want...)
+						return
+					}
+					asked := time.Now()
+					run.comesBack(t, r)
+					after(2*time.Minute - time.Second)
+					wantHeard(t, r, planner, want...)
+					after(2 * time.Second)
+					wantHeard(t, r, planner, append(want, nativeclient.WordStill)...)
+					if still := wordsOf(r, planner, nativeclient.WordStill); len(still) == 2 && still[1].Since.Before(asked) {
+						t.Errorf("the role stands still since %s, want not before %s, when there was something to do again", still[1].Since, asked)
+					}
+					tenureCount(t, r, claim, planner, 1)
+				})
+			})
+		}
+	}
+}
+
+func TestCase_A2_AHeldRoleStandsStillAndTheHostLetsItGo(t *testing.T) {
+	t.Parallel()
+	const catchup, release = native.RoleCallVerbCatchup, native.RoleCallVerbRelease
+	for name, run := range map[string]struct {
+		before, ends func(r *rig)
+		says         []nativeclient.WordKind
+	}{
+		"the release has to wait": {
+			before: func(*rig) {},
+			ends:   func(*rig) {},
+			says:   []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves},
+		},
+		"there is no connection": {
+			before: func(r *rig) { r.svc.lose(errors.New("the server is not there")) },
+			ends:   func(r *rig) { r.svc.with(func() { r.svc.refuse = nil }) },
+			says:   []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == catchup && n > 1:
+						return &treatment{loseRequest: true}
+					case q.Verb == release && n == 1 && name == "the release has to wait":
+						return &treatment{answer: unavailable(release, 20*time.Minute)}
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				r.svc.store(reviewer, "one")
+				r.svc.push(reviewer)
+				run.before(r)
+				after(3 * time.Minute)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+
+				let := time.Now()
+				r.Release(reviewer)
+				after(2*time.Minute - time.Second)
+				wantHeard(t, r, reviewer, run.says...)
+				if moves := wordsOf(r, reviewer, nativeclient.WordMoves); len(moves) == 1 && !moves[0].At.Equal(let) {
+					t.Errorf("the host hears that the role moves again at %s, want it at %s, when it lets the role go", moves[0].At, let)
+				}
+
+				after(time.Minute)
+				wantHeard(t, r, reviewer, append(run.says, nativeclient.WordStill)...)
+				if still := wordsOf(r, reviewer, nativeclient.WordStill); len(still) == 2 && still[1].Since.Before(let) {
+					t.Errorf("the release stands still since %s, want not before %s", still[1].Since, let)
+				}
+				run.ends(r)
+				after(25 * time.Minute)
+				wantHeard(t, r, reviewer, append(run.says, nativeclient.WordStill, nativeclient.WordMoves)...)
+				if l := r.svc.leaseOf(reviewer); !l.free {
+					t.Errorf("the lease is %+v, want it given up", l)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_A2_TheMailWaitsAndTheRoleIsLost(t *testing.T) {
+	t.Parallel()
+	for _, minutes := range []time.Duration{1, 3} {
+		t.Run(fmt.Sprintf("after %d minutes", minutes), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbCatchup {
+						return &treatment{answer: unavailable(q.Verb, 30*time.Minute)}
+					}
+					return nil
+				}
+				r.start(t)
+				after(minutes * time.Minute)
+				r.svc.take(reviewer)
+				after(time.Hour)
+				want := []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost}
+				if minutes > 2 {
+					want = []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordLost, nativeclient.WordMoves}
+				}
+				wantHeard(t, r, reviewer, want...)
+				if lost, moves := wordsOf(r, reviewer, nativeclient.WordLost), wordsOf(r, reviewer, nativeclient.WordMoves); len(moves) == 1 && !moves[0].At.Equal(lost[0].At) {
+					t.Errorf("the host hears that the role moves again at %s, want it with the word that it is lost, at %s", moves[0].At, lost[0].At)
+				}
+			})
+		})
+	}
+}
+
 func TestCase_A2_NoPageComesWhateverTheClaimsBring(t *testing.T) {
 	t.Parallel()
 	for _, isNew := range []bool{true, false} {

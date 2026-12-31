@@ -64,6 +64,8 @@ type holder struct {
 	savedGap   time.Time
 
 	unheardAt time.Time
+	isActive  bool
+	anewAt    time.Time
 
 	movedAt  time.Time
 	lastCall lastCall

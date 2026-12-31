@@ -124,7 +124,8 @@ const (
 	// WordStill says that nothing of the role, or the session's heartbeat, has had an answer since
 	// Word.Since, two minutes ago or longer.
 	WordStill WordKind = "still"
-	// WordMoves ends a WordStill.
+	// WordMoves ends a WordStill. WordLost, WordNotAllowed and the host's own Release or HandBack end it as well:
+	// WordMoves then comes in the same moment or not at all.
 	WordMoves WordKind = "moves"
 	// WordNoRights says that the session was given no rights, so no role of it gets mail until SetRights
 	// gives it some.
