@@ -5165,6 +5165,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
   if (!Number.isFinite(SLOW_SECONDS) || ![HOOK_BESIDE, HOOK_RESTART].every((each) => ["0", "1"].includes(each)))
     throw new Refusal(`The row does not know this setting: ${process.env.HOST_RECORDS_HOOK_SECONDS} ${HOOK_BESIDE} ${HOOK_RESTART}`);
   const { model, relay } = scenarios;
+  const shows = SLOW_SECONDS * 1_000 + COMES_AGAIN_MS;
   const own = join(dir, "the-session");
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
@@ -5215,7 +5216,13 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     void watching.catch(() => undefined);
     const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
     const refusals: string[] = [];
-    let toTheSecond = null as { words: string; readAfterMs: number | null } | null;
+    const toTheSecond: { which: string; words: string; at: number }[] = [];
+    const sendsToTheSecond = async (which: string, to: Host): Promise<void> => {
+      const words = tag(`${which}-to-the-second-terminal-after-a-resume`);
+      toTheSecond.push({ which, words, at: Date.now() });
+      await relay.publish(to.id, words);
+      await soon(() => readBy(words).length > 0, shows);
+    };
     const sent: { name: string; words: string; at: number }[] = [];
     const ids = new Map<string, string>();
     const sends = async (when: string): Promise<void> => {
@@ -5223,29 +5230,30 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       const person = { name: `${when}-of-a-person`, words: tag(`${when}-of-a-person-after-${name}`), at: Date.now() };
       sent.push(agent, person);
       await relay.publish(session, agent.words);
-      await sentByAPerson(relay, { to: session, body: person.words, end: Date.now() + COMES_AGAIN_MS }, () => readBy(person.words).length > 0, {
+      await sentByAPerson(relay, { to: session, body: person.words, end: Date.now() + shows }, () => readBy(person.words).length > 0, {
         refused: (reason) => refusals.push(reason),
         taken: (id) => ids.set(person.name, id),
       });
-      await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + COMES_AGAIN_MS - Date.now()));
+      await soon(() => readBy(agent.words).length > 0, Math.max(0, agent.at + shows - Date.now()));
     };
     try {
+      // While a long hook runs, the first plugin may still take the second terminal's session for its own.
+      const second = beside;
+      const meanwhile =
+        name === "a-resume" && second !== null && SLOW_SECONDS > 30 ? Bun.sleep(Math.max(0, namedAt + 25_000 - Date.now())).then(() => sendsToTheSecond("meanwhile", second)) : Promise.resolve();
+      void meanwhile.catch(() => undefined);
       await sends("at-once");
       await Bun.sleep(Math.max(0, namedAt + (SLOW_SECONDS + 15) * 1_000 - Date.now()));
       await sends("later");
-      if (name === "a-resume" && beside !== null) {
-        const words = tag("to-the-second-terminal-after-a-resume");
-        await relay.publish(beside.id, words);
-        await soon(() => readBy(words).length > 0, COMES_AGAIN_MS);
-        toTheSecond = { words, readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - namedAt };
-      }
+      if (name === "a-resume" && beside !== null) await sendsToTheSecond("later", beside);
+      await meanwhile;
       await Bun.sleep(QUIET_MS);
     } finally {
       isOver = true;
     }
     await watching;
     await host.capture(`after-${name}`);
-    if (toTheSecond !== null) await beside!.capture("after-the-resume");
+    if (toTheSecond.length > 0) await beside!.capture("after-the-resume");
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
     of.pluginData = host.pluginData;
     let missing: string | null = null;
@@ -5255,25 +5263,25 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     });
     writeFileSync(join(own, `after-${name}-transcript.txt`), transcript);
     const isSettled = (words: string): boolean => relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
-    let ofTheSecond = null as Json | null;
-    if (toTheSecond !== null) {
-      const { words, readAfterMs } = toTheSecond;
-      let unread: string | null = null;
-      const theirs = await beside!.stored("transcript").catch((error: unknown) => {
-        unread = String(error).slice(0, 200);
-        return "";
-      });
-      writeFileSync(join(own, `after-${name}-transcript-of-the-second.txt`), theirs);
-      ofTheSecond = {
-        words,
-        readAfterMs,
-        unread,
-        rows: { first: transcript === "" ? 0 : matching(transcript, session, words).length, second: theirs === "" ? 0 : matching(theirs, beside!.id, words).length },
-        screens: { first: unspaced(await host.file("output")).includes(words), second: unspaced(await beside!.file("output")).includes(words) },
-        most: whatTheAgentHad(scenarios, words, asked),
-        isDone: isSettled(words),
-      };
-    }
+    let unread: string | null = null;
+    const theirs =
+      toTheSecond.length === 0
+        ? ""
+        : await beside!.stored("transcript").catch((error: unknown) => {
+            unread = String(error).slice(0, 200);
+            return "";
+          });
+    if (toTheSecond.length > 0) writeFileSync(join(own, `after-${name}-transcript-of-the-second.txt`), theirs);
+    const screens = toTheSecond.length === 0 ? null : { first: unspaced(await host.file("output")), second: unspaced(await beside!.file("output")) };
+    const ofTheSecond = toTheSecond.map(({ which, words, at }) => ({
+      which,
+      sentAfterMs: at - namedAt,
+      readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
+      rows: { first: transcript === "" ? 0 : matching(transcript, session, words).length, second: theirs === "" ? 0 : matching(theirs, beside!.id, words).length },
+      screens: { first: screens!.first.includes(words), second: screens!.second.includes(words) },
+      most: whatTheAgentHad(scenarios, words, asked) as { itself: number; quotes: number },
+      isDone: isSettled(words),
+    }));
     const events = switches().slice(before).map(({ hook_event_name, source, reason, session_id }) => ({ hook_event_name, source, reason, session_id }));
     const change = {
       name,
@@ -5288,6 +5296,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       sockets,
       socketsBefore,
       beside: beside === null ? null : serverStandings(beside),
+      unread,
       ofTheSecond,
       refusals: [...new Set(refusals)],
       messages: sent.map(({ name: which, words, at }) => ({
@@ -5301,33 +5310,37 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     };
     record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, ...change });
     const said = JSON.stringify(change);
-    if (HOOK_RESTART === "1" && name === "a-resume") {
-      const hidden = sent.filter(({ words }) => readBy(words).length === 0);
-      const inDispatch = async (): Promise<Json> => Object.fromEntries(await Promise.all([...ids].map(async ([which, id]) => [which, (await relay.messageThread(id)).message.deliveries])));
-      const answersTo = (words: string): string[] => relay.deliveries.filter(({ data }) => String(data).includes(words)).flatMap((copy) => relay.answers(copy).map(({ data }) => String(data).slice(0, 200)));
-      const beforeTheRestart = { inDispatch: await inDispatch(), toTheListener: Object.fromEntries(hidden.map(({ name: which, words }) => [which, answersTo(words)])) };
-      const restartedAt = Date.now();
-      await host.kill();
-      await host.start(true);
-      await soon(() => hidden.every(({ words }) => readBy(words).length > 0), SLOW_SECONDS * 1_000 + COMES_AGAIN_MS);
-      await Bun.sleep(QUIET_MS);
-      await host.capture("after-the-restart");
-      const again = await host.stored("transcript").catch((error: unknown) => String(error).slice(0, 200));
-      writeFileSync(join(own, "after-the-restart-transcript.txt"), again);
-      record(join(dir, "restart-after-a-resume.jsonl"), {
-        at: Date.now(),
-        session,
-        hiddenForMs: restartedAt - namedAt,
-        beforeTheRestart,
-        hidden: hidden.map(({ name: which, words }) => ({
-          which,
-          readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - restartedAt,
-          rows: matching(again, session, words).length,
-          most: whatTheAgentHad(scenarios, words, asked),
-          toTheListener: answersTo(words),
-        })),
-        inDispatch: await inDispatch(),
-      });
+    const hidden = sent.filter(({ words }) => readBy(words).length === 0);
+    if (HOOK_RESTART === "1" && name === "a-resume" && hidden.length > 0) {
+      try {
+        const inDispatch = async (): Promise<Json> => Object.fromEntries(await Promise.all([...ids].map(async ([which, id]) => [which, (await relay.messageThread(id)).message.deliveries])));
+        const answersTo = (words: string): string[] => relay.deliveries.filter(({ data }) => String(data).includes(words)).flatMap((copy) => relay.answers(copy).map(({ data }) => String(data).slice(0, 200)));
+        const beforeTheRestart = { inDispatch: await inDispatch(), toTheListener: Object.fromEntries(hidden.map(({ name: which, words }) => [which, answersTo(words)])) };
+        const restartedAt = Date.now();
+        await host.kill();
+        await host.start(true, scenarios.rig.plugin, false);
+        await soon(() => hidden.every(({ words }) => readBy(words).length > 0), shows);
+        await Bun.sleep(QUIET_MS);
+        await host.capture("after-the-restart");
+        const again = await host.stored("transcript").catch((error: unknown) => String(error).slice(0, 200));
+        writeFileSync(join(own, "after-the-restart-transcript.txt"), again);
+        record(join(dir, "restart-after-a-resume.jsonl"), {
+          at: Date.now(),
+          session,
+          hiddenForMs: restartedAt - namedAt,
+          beforeTheRestart,
+          hidden: hidden.map(({ name: which, words }) => ({
+            which,
+            readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - restartedAt,
+            rows: matching(again, session, words).length,
+            most: whatTheAgentHad(scenarios, words, asked),
+            toTheListener: answersTo(words),
+          })),
+          inDispatch: await inDispatch(),
+        });
+      } catch (error) {
+        record(join(dir, "restart-after-a-resume.jsonl"), { at: Date.now(), session, error: String(error).slice(0, 400) });
+      }
     }
     const named = new Set(events.filter(({ hook_event_name }) => hook_event_name === "SessionStart").map(({ session_id }) => session_id as string));
     const isRight = named.size === 1 && (name === "a-resume" ? session === host.id : !known.has(session));
@@ -5339,13 +5352,12 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
-    if (ofTheSecond !== null) {
-      const { unread, rows, readAfterMs, most, isDone } = ofTheSecond as { unread: string | null; rows: { first: number; second: number }; readAfterMs: number | null; most: Json; isDone: boolean };
-      if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
-      assert(rows.first === 0, `A message to the second terminal's session shows in the first one: ${said}`);
-      assert(readAfterMs !== null && rows.second > 0, `A message to the second terminal's session never shows there: ${said}`);
-      assert((most.itself as number) <= 1 && (most.quotes as number) <= 1, `The agent has the second terminal's message twice: ${said}`);
-      assert(isDone, `The second terminal's message shows and is never settled: ${said}`);
+    if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
+    for (const { which, rows, readAfterMs, most, isDone } of ofTheSecond) {
+      assert(rows.first === 0, `A message to the second terminal's session shows in the first one (${which}): ${said}`);
+      assert(readAfterMs !== null && rows.second > 0, `A message to the second terminal's session never shows there (${which}): ${said}`);
+      assert(most.itself <= 1 && most.quotes <= 1, `The agent has the second terminal's message twice (${which}): ${said}`);
+      assert(isDone, `The second terminal's message shows and is never settled (${which}): ${said}`);
     }
     if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
     if (name === "a-resume" && beside !== null && !sockets.some(({ listens }) => listens.some((each) => !socketsBefore.includes(each))))
@@ -5370,12 +5382,14 @@ export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isT
 }
 
 const SLEEPS_MS = 12_000;
+const SLEEP_BESIDE = process.env.HOST_RECORDS_SLEEP_BESIDE ?? "0";
 
 /**
  * The computer sleeps for twelve seconds just after a `/clear`, when the plugin's own hook has not named the new session to its server yet. After the
  * wake the server goes on first, then the terminal, then the hook. A message that came meanwhile, and those after the wake, show once in the new session.
  */
 async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<void> {
+  if (!["0", "1"].includes(SLEEP_BESIDE)) throw new Refusal(`The row does not know this setting: ${SLEEP_BESIDE}`);
   const { model, relay } = scenarios;
   const own = join(dir, "the-session");
   const host = scenarios.host(own, true);
@@ -5383,6 +5397,17 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   reportsItsSessions(host, own);
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
+  if (SLEEP_BESIDE === "1") {
+    // The first server learns that another terminal had its session, and from then on it compares its session with its plugin's.
+    const second = scenarios.host(join(own, "beside"), true, host.id, undefined, host.root);
+    second.isBeside = true;
+    second.pluginData = host.pluginData;
+    await second.start(true, scenarios.rig.plugin, false);
+    await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+    await Bun.sleep(QUIET_MS);
+    await second.kill();
+    await Bun.sleep(QUIET_MS);
+  }
   const before = serverStandings(host);
   const asked = model.requests.length;
   const servers = serversOf(host).map(({ pid }) => pid);
