@@ -107,11 +107,11 @@ func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
-	code := apicode.AskNotFound
-	if r.PathValue("kind") == "thread" {
-		code = apicode.ThreadNotFound
+	if id := r.PathValue("id"); r.PathValue("kind") == "thread" {
+		core.WriteError(w, r, apicode.ThreadNotFound, core.NoThreadText(id))
+	} else {
+		core.WriteError(w, r, apicode.AskNotFound, askroutes.NoAsk(id).Message)
 	}
-	core.WriteError(w, r, code, askroutes.NoAsk(r.PathValue("id")).Message)
 }
 
 func markPathIDHidden(r *http.Request) (*http.Request, bool) {

@@ -315,6 +315,8 @@ type HeldRequestKey struct {
 	ChargedSession   string                            `json:"-" dispatch:"private"`
 	Writer           string                            `json:"-" dispatch:"private"`
 
+	// AnsweredBeforeReadCheck is whether the answer went to somebody who had not been let through to the row of the
+	// path, or from whom the gate had marked it as hidden, so that it tells nothing of that row.
 	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
 

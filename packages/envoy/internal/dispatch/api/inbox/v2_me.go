@@ -196,7 +196,7 @@ func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 		select exists (select 1 from `+askrows.Judged(askrows.ID)+` a where a.id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
-	`, core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
+	`, core.Errorf(apicode.ThreadNotFound, "%s", core.NoThreadText(id)))
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
