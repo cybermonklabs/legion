@@ -22,7 +22,7 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	recorded := &recordingTransport{base: base, record: record}
 	if o.Bearer != "" {
 		record.add(o.Bearer)
-		return &bearerTransport{base: recorded, bearer: o.Bearer}, "", false, nil
+		return recorded, "", false, nil
 	}
 	get := o.Lookup
 	if get == nil {
@@ -78,17 +78,6 @@ func tradedCredential(ctx context.Context, get func(string) string, owner, userA
 	}
 	record.add(token.AccessToken)
 	return broker, session, nil
-}
-
-type bearerTransport struct {
-	base   http.RoundTripper
-	bearer string
-}
-
-func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+t.bearer)
-	return t.base.RoundTrip(r)
 }
 
 type recordingTransport struct {

@@ -18,7 +18,7 @@ type RoleLookup struct {
 
 // Role reads a role, treating a 404 with a role refusal as a successful lookup.
 func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
-	result, fault := c.request(ctx, http.MethodGet, c.target("/v1/roles/"+url.PathEscape(role)), nil, "")
+	result, fault := c.request(ctx, http.MethodGet, "/v1/roles/"+url.PathEscape(role), nil, "")
 	if fault != nil {
 		var refusal listenerwire.RoleRefusal
 		if result.Status == http.StatusNotFound && json.Unmarshal(result.Raw, &refusal) == nil && refusal.Reason != "" {
@@ -38,11 +38,11 @@ func (c *Caller) Role(ctx context.Context, role string) (RoleLookup, error) {
 // the selectors keep; an answer without a readable total is INVALID_SESSION_TOTAL. Without a
 // Limit, the answer is the whole matching array, with no total.
 func (c *Caller) Sessions(ctx context.Context, q listenerwire.SessionsQuery) (Result[[]listenerwire.SessionInfo], error) {
-	target := c.target("/v1/sessions")
+	path := "/v1/sessions"
 	if query := q.Values().Encode(); query != "" {
-		target += "?" + query
+		path += "?" + query
 	}
-	result, err := call[[]listenerwire.SessionInfo](ctx, c, http.MethodGet, target, nil, "")
+	result, err := call[[]listenerwire.SessionInfo](ctx, c, http.MethodGet, path, nil, "")
 	if err != nil || q.Limit == 0 {
 		return result, err
 	}
