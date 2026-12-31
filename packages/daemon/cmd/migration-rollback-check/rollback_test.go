@@ -2050,13 +2050,30 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
-const removed = "\x00removed"
+type fixtureFile struct {
+	content    string
+	executable bool
+	removed    bool
+}
 
-const executablePrefix = "\x00executable\x00"
-
-func executable(content string) string { return executablePrefix + content }
+func fixtureFiles(contents map[string]string) map[string]fixtureFile {
+	files := make(map[string]fixtureFile, len(contents))
+	for name, content := range contents {
+		files[name] = fixtureFile{content: content}
+	}
+	return files
+}
 
 func gitRepository(t *testing.T, commits ...map[string]string) string {
+	t.Helper()
+	files := make([]map[string]fixtureFile, len(commits))
+	for i, contents := range commits {
+		files[i] = fixtureFiles(contents)
+	}
+	return gitRepositoryOf(t, files...)
+}
+
+func gitRepositoryOf(t *testing.T, commits ...map[string]fixtureFile) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -2072,20 +2089,19 @@ func gitRepository(t *testing.T, commits ...map[string]string) string {
 	}
 	run("init", "-q")
 	for i, files := range commits {
-		for name, content := range files {
+		for name, file := range files {
 			path := filepath.Join(dir, name)
-			if content == removed {
+			if file.removed {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 				continue
 			}
-			content, isExecutable := strings.CutPrefix(content, executablePrefix)
 			mode := os.FileMode(0o644)
-			if isExecutable {
+			if file.executable {
 				mode = 0o755
 			}
-			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), mode), os.Chmod(path, mode)); err != nil {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(file.content), mode), os.Chmod(path, mode)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2394,27 +2410,29 @@ func TestTheRecordsCheckFailsOnlyWhenAReleaseOfMainHasAStaleRecord(t *testing.T)
 	const stale = "record 20990101000000 names " + recordedProbe + ", which previous release HEAD~1 (<previous>) already has: delete the record"
 	differs := "record 20990101000000 names " + recordedProbe + ", whose SHA-256 at candidate <candidate> is " + fileSum(edited) +
 		", not the record's " + fileSum(probeSQL) + ": delete the record"
+	reader := fixtureFiles(claimsReader)
+	recorded := func(file fixtureFile) map[string]fixtureFile { return map[string]fixtureFile{recordedProbe: file} }
 	for _, tc := range []struct {
 		name                string
-		previous, candidate map[string]string
+		previous, candidate map[string]fixtureFile
 		want                []string
 	}{
-		{"the candidate adds the recorded file", claimsReader, map[string]string{recordedProbe: probeSQL}, nil},
-		{"the candidate adds the recorded file with mode 100755", claimsReader, map[string]string{recordedProbe: executable(probeSQL)}, nil},
-		{"the candidate lacks the recorded file", claimsReader, nil, []string{lacks}},
-		{"the candidate adds the recorded file with one changed byte", claimsReader, map[string]string{recordedProbe: edited}, []string{differs}},
-		{"the previous release has the recorded file", map[string]string{recordedProbe: probeSQL}, claimsReader, []string{stale}},
-		{"the previous release has the recorded file with mode 100755", map[string]string{recordedProbe: executable(probeSQL)}, claimsReader, []string{stale}},
-		{"the previous release holds the recorded path as a directory", map[string]string{recordedProbe + "/probe.sql": probeSQL}, nil, []string{lacks}},
-		{"the previous release has the recorded file with one changed byte", map[string]string{recordedProbe: edited},
-			map[string]string{recordedProbe: probeSQL}, []string{stale}},
-		{"the candidate changes one byte of the recorded file that the previous release has", map[string]string{recordedProbe: probeSQL},
-			map[string]string{recordedProbe: edited}, []string{differs, stale}},
-		{"the candidate deletes the recorded file that the previous release has", map[string]string{recordedProbe: probeSQL},
-			map[string]string{recordedProbe: removed}, []string{lacks, stale}},
+		{"the candidate adds the recorded file", reader, recorded(fixtureFile{content: probeSQL}), nil},
+		{"the candidate adds the recorded file with mode 100755", reader, recorded(fixtureFile{content: probeSQL, executable: true}), nil},
+		{"the candidate lacks the recorded file", reader, nil, []string{lacks}},
+		{"the candidate adds the recorded file with one changed byte", reader, recorded(fixtureFile{content: edited}), []string{differs}},
+		{"the previous release has the recorded file", recorded(fixtureFile{content: probeSQL}), reader, []string{stale}},
+		{"the previous release has the recorded file with mode 100755", recorded(fixtureFile{content: probeSQL, executable: true}), reader, []string{stale}},
+		{"the previous release holds the recorded path as a directory", fixtureFiles(map[string]string{recordedProbe + "/probe.sql": probeSQL}), nil, []string{lacks}},
+		{"the previous release has the recorded file with one changed byte", recorded(fixtureFile{content: edited}),
+			recorded(fixtureFile{content: probeSQL}), []string{stale}},
+		{"the candidate changes one byte of the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
+			recorded(fixtureFile{content: edited}), []string{differs, stale}},
+		{"the candidate deletes the recorded file that the previous release has", recorded(fixtureFile{content: probeSQL}),
+			recorded(fixtureFile{removed: true}), []string{lacks, stale}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gitRepository(t, tc.previous, tc.candidate)
+			gitRepositoryOf(t, tc.previous, tc.candidate)
 			useRecords(t, probeRecord(probeSQL))
 			names := strings.NewReplacer("<previous>", commitAt(t, "HEAD~1"), "<candidate>", commitAt(t, "HEAD"))
 			want := names.Replace(strings.Join(tc.want, "\n"))

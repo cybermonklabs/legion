@@ -129,24 +129,24 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, release bool)
 		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so its records are not checked; a record applies only to a new file at its path with its SHA-256\n", candidate)
 		return nil
 	}
-	previous, err := commit(previousRef)
+	previousCommit, err := commit(previousRef)
 	if err != nil {
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
 	}
-	previousRelease := previousRef + " (" + previous + ")"
-	if err := staleRecords(previousRelease, previous, candidate); err != nil {
+	previousLabel := previousRef + " (" + previousCommit + ")"
+	if err := staleRecords(previousLabel, previousCommit, candidate); err != nil {
 		return err
 	}
 	if len(acceptedMigrations) == 0 {
-		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s against previous release %s: no accepted-migration records\n", candidate, previousRelease)
+		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s against previous release %s: no accepted-migration records\n", candidate, previousLabel)
 		return nil
 	}
 	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the recorded bytes of each of %d accepted-migration records, and previous release %s has none of them\n",
-		candidate, len(acceptedMigrations), previousRelease)
+		candidate, len(acceptedMigrations), previousLabel)
 	return nil
 }
 
-func staleRecords(previousRelease, previous, candidate string) error {
+func staleRecords(previousLabel, previousCommit, candidate string) error {
 	var problems []error
 	for _, record := range acceptedMigrations {
 		held, err := regularFileAt(candidate, record.path)
@@ -165,12 +165,12 @@ func staleRecords(previousRelease, previous, candidate string) error {
 					record.version, record.path, candidate, got, record.fileSHA256))
 			}
 		}
-		released, err := regularFileAt(previous, record.path)
+		released, err := regularFileAt(previousCommit, record.path)
 		if err != nil {
 			return err
 		}
 		if released {
-			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previousRelease))
+			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previousLabel))
 		}
 	}
 	return errors.Join(problems...)
