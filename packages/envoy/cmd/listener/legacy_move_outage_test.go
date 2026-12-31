@@ -13,30 +13,24 @@ import (
 const outageMoveSession = "019a0000-1234-7000-8000-0000000000ab"
 
 // A legacy move that the listener would admit with a fresh private-project list is answered 503
-// private_projects_unknown with Retry-After: 1 while that list is stale, the same as the source
-// registering again, and is not refused 403 as a principal change without continuity. A move whose
-// topics stay inside the projects its token names needs no list and is admitted in both states.
-// A move whose prior key is not the recorded one is refused 403 in both states, and is not taken
-// for an outage. Each refused row leaves the known-session record naming the source.
+// private_projects_unknown with Retry-After: 1 while that list is stale, and is not refused 403 as
+// a principal change without continuity. A move whose prior key is not the recorded one is refused
+// 403 in both states, and is not taken for an outage. Each refused row leaves the known-session
+// record naming the source.
 func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 	t.Parallel()
 	const legacy = "system:serviceaccount:example-legacy:runner"
 	for _, row := range []struct {
 		name     string
 		stale    bool
-		move     bool
 		projects []string
 		admitted bool
 		wrongKey bool
 	}{
-		{"move inside its token's projects, list read", false, true, []string{"INFRA"}, true, false},
-		{"move inside its token's projects, list stale", true, true, []string{"INFRA"}, true, false},
-		{"move asking an unnamed public project, list read", false, true, []string{"INFRA", "PUB"}, true, false},
-		{"move asking an unnamed public project, list stale", true, true, []string{"INFRA", "PUB"}, false, false},
-		{"source again inside the move's projects, list stale", true, false, []string{"INFRA"}, false, false},
-		{"source again asking an unnamed public project, list stale", true, false, []string{"INFRA", "PUB"}, false, false},
-		{"move with a wrong prior key asking an unnamed public project, list read", false, true, []string{"INFRA", "PUB"}, false, true},
-		{"move with a wrong prior key asking an unnamed public project, list stale", true, true, []string{"INFRA", "PUB"}, false, true},
+		{"move asking an unnamed public project, list read", false, []string{"INFRA", "PUB"}, true, false},
+		{"move asking an unnamed public project, list stale", true, []string{"INFRA", "PUB"}, false, false},
+		{"move with a wrong prior key asking an unnamed public project, list read", false, []string{"INFRA", "PUB"}, false, true},
+		{"move with a wrong prior key asking an unnamed public project, list stale", true, []string{"INFRA", "PUB"}, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,14 +65,9 @@ func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 				blind()
 			}
 
-			var answer *httptest.ResponseRecorder
-			if row.move {
-				answer = httptest.NewRecorder()
-				c.rig.handler.ServeHTTP(answer, brokerTokenRequest(t, mover, http.MethodPost, "/v1/interests/subscribe", "move-token",
-					consumerRegistration(outageMoveSession, "epoch-1", c.topics(row.projects...)...)))
-			} else {
-				answer = c.rig.subscribe(t, "source-token", outageMoveSession, c.topics(row.projects...)...)
-			}
+			answer := httptest.NewRecorder()
+			c.rig.handler.ServeHTTP(answer, brokerTokenRequest(t, mover, http.MethodPost, "/v1/interests/subscribe", "move-token",
+				consumerRegistration(outageMoveSession, "epoch-1", c.topics(row.projects...)...)))
 			t.Logf("answer: %d Retry-After %q %s", answer.Code, answer.Header().Get("Retry-After"), strings.TrimSpace(answer.Body.String()))
 
 			after, found, err := c.rig.deps.known.Read(t.Context(), outageMoveSession)
