@@ -173,7 +173,10 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
       <li
         className={`flex h-9 items-center rounded-md px-2 any-pointer-coarse:h-11 ${surfaceMutedBg}`}
       >
-        <h2 className={`min-w-0 text-xs font-semibold ${textMutedOnSurfaceMuted}`}>
+        <h2
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurfaceMuted}`}
+        >
           <DisclosureButton
             data-list-group-toggle=""
             dense
