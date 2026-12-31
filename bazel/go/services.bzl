@@ -153,6 +153,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_replicas_first_migrated": struct(
+        label = "//bazel/clickhouse:replicas_first_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+        },
+        data = [],
+    ),
     "clickhouse_volume": struct(
         label = "//bazel/clickhouse:server_volume",
         env = {
@@ -242,6 +253,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_public_views_events_quota": struct(
+        label = "//bazel/clickhouse:server_before_public_views_events_quota",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
         },
         data = [],
     ),

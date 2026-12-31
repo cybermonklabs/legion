@@ -150,6 +150,35 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 	})
 }
 
+func TestARaiseOfTheHolderEpochsWaitsForItsScansHeldStop(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
+		defer roles.end()
+		timers := clocktest.New(registryClockStart)
+		registry := &Registry{roleKV: roles.kv, log: slog.New(slog.DiscardHandler), now: timers.Now, timers: timers}
+		answered := make(chan error, 1)
+		go func() {
+			_, err := registry.RaiseHolderEpochs(context.Background())
+			answered <- err
+		}()
+		testwait.Receive(t, "the raise's scan to stop its watch", roles.entered)
+		synctest.Wait()
+		select {
+		case err := <-answered:
+			t.Fatalf("the raise returned (%v) while its scan's Stop was still held: raise-holder-epochs closes its client once the raise returns, so the scan's consumer delete would fail on a stopped client", err)
+		default:
+		}
+		roles.releaseStop()
+		if err := testwait.Receive(t, "the raise to return once its scan's Stop was released", answered); err != nil {
+			t.Fatalf("raise the holder epochs of a bucket with no claim: %v", err)
+		}
+		if !roles.stopReturned() {
+			t.Fatal("the raise returned before its scan's Stop returned")
+		}
+	})
+}
+
 type heldStopBucket struct {
 	kv   bus.KeyValue
 	conn *natsgo.Conn

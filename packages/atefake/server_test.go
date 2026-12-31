@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const giveUp = 10 * time.Second
@@ -39,10 +42,16 @@ func eventually(holds func() bool) bool {
 	return true
 }
 
+var readProcessFile = os.ReadFile
+
 func frozen(t *testing.T, pid int) bool {
 	t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	if runtime.GOOS != "linux" {
+		state := processState(t, pid)
+		return state == 'T' || state == 't'
+	}
+	stat, err := readProcessFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
@@ -56,8 +65,8 @@ func frozen(t *testing.T, pid int) bool {
 	case 'Z', 'X':
 		return false
 	}
-	membership, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	membership, err := readProcessFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
@@ -70,9 +79,23 @@ func frozen(t *testing.T, pid int) bool {
 	return false
 }
 
+func processState(t *testing.T, pid int) byte {
+	t.Helper()
+	out, err := exec.Command("ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
+	state := bytes.TrimSpace(out)
+	var exit *exec.ExitError
+	if len(state) == 0 && errors.As(err, &exit) {
+		return 0
+	}
+	must(t, err)
+	if len(state) == 0 {
+		t.Fatalf("ps printed no state for process %d", pid)
+	}
+	return state[0]
+}
+
 func exited(pid int) bool {
-	_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-	return errors.Is(err, os.ErrNotExist)
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func waitCallReturned(t *testing.T, s *Server, ref *ateapi.ObjectRef) {
@@ -80,7 +103,7 @@ func waitCallReturned(t *testing.T, s *Server, ref *ateapi.ObjectRef) {
 	if !eventually(func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return !s.actors[refID(ref)].lease.active
+		return s.actorLeases[refID(ref)] == nil
 	}) {
 		t.Fatal("the canceled call did not return on the server")
 	}
@@ -155,6 +178,14 @@ func code(t *testing.T, err error, want codes.Code) {
 	}
 }
 
+func statusMessage(t *testing.T, err error, wantCode codes.Code, wantMessage string) {
+	t.Helper()
+	st := status.Convert(err)
+	if st.Code() != wantCode || st.Message() != wantMessage {
+		t.Fatalf("got %v, want %s: %q", err, wantCode, wantMessage)
+	}
+}
+
 func actor(t *testing.T, c ateapi.ControlClient, selector map[string]string) (*ateapi.ObjectRef, string) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: "test", Name: "counter"}
@@ -183,7 +214,9 @@ func suspend(ctx context.Context, c ateapi.ControlClient, ref *ateapi.ObjectRef,
 }
 
 func TestUIDGuards(t *testing.T) {
-	_, c := fixture(t, Config{})
+	s, _ := fixture(t, Config{})
+	conn := serve(t, s)
+	c := ateapi.NewControlClient(conn)
 	ref, old := actor(t, c, nil)
 	_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: old}})
 	must(t, err)
@@ -207,6 +240,15 @@ func TestUIDGuards(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) { code(t, row.call(old), codes.Aborted) })
+	}
+	for name, crash := range map[string]func() (*ateapi.Actor, error){
+		"crash":        func() (*ateapi.Actor, error) { return s.Crash(ref, old) },
+		"remote crash": func() (*ateapi.Actor, error) { return CrashRemote(t.Context(), conn, ref, old) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := crash()
+			code(t, err, codes.Aborted)
+		})
 	}
 	_, err = resume(t.Context(), c, ref, uid)
 	must(t, err)
@@ -489,6 +531,411 @@ func TestPolicySingleton(t *testing.T) {
 	must(t, err)
 	_, err = c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	code(t, err, codes.NotFound)
+}
+
+func updateActor(t *testing.T, c ateapi.ControlClient, ref *ateapi.ObjectRef, change func(*ateapi.Actor)) (*ateapi.Actor, *ateapi.Actor, error) {
+	t.Helper()
+	before := readActor(t, c, ref)
+	in := proto.CloneOf(before)
+	change(in)
+	_, err := c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: in})
+	return before, readActor(t, c, ref), err
+}
+
+func TestUpdateActorMatchesTheFork(t *testing.T) {
+	_, c := fixture(t, Config{})
+	missing := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "actor-missing"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+	}
+	_, err := c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: missing})
+	statusMessage(t, err, codes.InvalidArgument, "while updating actor test/actor-missing: persistence: precondition required: uid")
+	missing.Metadata.Uid, missing.Metadata.Version = "00000000-0000-0000-0000-000000000001", 1
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: missing})
+	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "actor test/actor-missing not found" {
+		t.Fatalf("guarded UpdateActor of a missing actor = %v, want the fork's NotFound \"actor test/actor-missing not found\"", err)
+	}
+	ref, uid := actor(t, c, nil)
+	stale := readActor(t, c, ref).GetMetadata().GetVersion()
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if readActor(t, c, ref).GetMetadata().GetVersion() == stale {
+		t.Fatalf("resume kept version %d, so no version is stale", stale)
+	}
+	for _, row := range []struct {
+		name  string
+		guard func(*ateapi.ResourceMetadata)
+		msg   string
+	}{
+		{"stale uid", func(m *ateapi.ResourceMetadata) { m.Uid = missing.Metadata.Uid }, "Actor test/counter does not have uid " + missing.Metadata.Uid},
+		{"stale version", func(m *ateapi.ResourceMetadata) { m.Version = stale }, "concurrent update conflict, please retry"},
+	} {
+		before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) { row.guard(a.Metadata) })
+		if st := status.Convert(err); st.Code() != codes.Aborted || st.Message() != row.msg {
+			t.Fatalf("UpdateActor with a %s = %v, want Aborted %q", row.name, err, row.msg)
+		}
+		if !proto.Equal(before, after) {
+			t.Fatalf("UpdateActor with a %s changed the actor:\nbefore %s\nafter  %s", row.name, before, after)
+		}
+	}
+}
+
+func holdActorUpdate(t *testing.T, s *Server, c ateapi.ControlClient, a *ateapi.Actor) func() error {
+	t.Helper()
+	gate := s.Hold("UpdateActor")
+	t.Cleanup(gate.Release)
+	ctx, cancel := context.WithTimeout(t.Context(), giveUp)
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: a})
+		done <- err
+	}()
+	select {
+	case <-gate.Entered():
+	case err := <-done:
+		t.Fatalf("held UpdateActor returned before entering the gate: %v", err)
+	case <-ctx.Done():
+		t.Fatal("UpdateActor did not reach the gate")
+	}
+	return func() error {
+		gate.Release()
+		return <-done
+	}
+}
+
+func TestResumeRunningActorDuringUpdate(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	r, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	runningActor := r.GetActor()
+	update := proto.CloneOf(runningActor)
+	update.WorkerSelector = selectorOf(map[string]string{"tier": "1"})
+	finish := holdActorUpdate(t, s, c, update)
+	r, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if r.GetResumed() || !proto.Equal(r.GetActor(), runningActor) {
+		t.Fatalf("ResumeActor during update = %v, want the same running actor with resumed=false", r)
+	}
+	_, err = c.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref, Options: &ateapi.ResumeActorRequest_Options{Uid: uid, Version: runningActor.GetMetadata().GetVersion() + 1}})
+	statusMessage(t, err, codes.Aborted, fmt.Sprintf("Actor test/counter is not at version %d, please retry", runningActor.GetMetadata().GetVersion()+1))
+	must(t, finish())
+}
+
+func TestResumeCrashedActorDuringUpdate(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	a, err := s.Crash(ref, uid)
+	must(t, err)
+	finish := holdActorUpdate(t, s, c, a)
+	_, err = resume(t.Context(), c, ref, uid)
+	statusMessage(t, err, codes.FailedPrecondition, "Actor test/counter cannot be resumed from ACTOR_STATE_CRASHED")
+	must(t, finish())
+}
+
+func TestUpdateMissingActorUsesTheLease(t *testing.T) {
+	s, c := fixture(t, Config{})
+	missing := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "actor-missing", Uid: "00000000-0000-0000-0000-000000000001", Version: 1},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+	}
+	finish := holdActorUpdate(t, s, c, missing)
+	_, err := c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: missing})
+	statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	unguarded := proto.CloneOf(missing)
+	unguarded.Metadata.Version = 0
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: unguarded})
+	statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	_, err = c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "actor-missing"}})
+	statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	otherSpace := proto.CloneOf(missing)
+	otherSpace.Metadata.Atespace = "other"
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: otherSpace})
+	statusMessage(t, err, codes.NotFound, "actor other/actor-missing not found")
+	statusMessage(t, finish(), codes.NotFound, "actor test/actor-missing not found")
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: unguarded})
+	statusMessage(t, err, codes.InvalidArgument, "while updating actor test/actor-missing: persistence: precondition required: version")
+}
+
+func TestDeleteActorLeaseAndStoreConflicts(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	before := readActor(t, c, ref)
+	staleVersion := &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: uid, Version: before.GetMetadata().GetVersion() + 1}}
+	t.Run("contended", func(t *testing.T) {
+		update := proto.CloneOf(before)
+		update.WorkerSelector = selectorOf(map[string]string{"tier": "1"})
+		finish := holdActorUpdate(t, s, c, update)
+		_, err := c.DeleteActor(t.Context(), staleVersion)
+		must(t, finish())
+		statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	})
+	t.Run("stale version", func(t *testing.T) {
+		req := proto.CloneOf(staleVersion)
+		req.Options.Version = before.GetMetadata().GetVersion() + 2
+		_, err := c.DeleteActor(t.Context(), req)
+		statusMessage(t, err, codes.Aborted, "concurrent update conflict, please retry")
+	})
+	t.Run("stale uid and version", func(t *testing.T) {
+		_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: "00000000-0000-0000-0000-000000000001", Version: before.GetMetadata().GetVersion() + 2}})
+		statusMessage(t, err, codes.Aborted, "Actor test/counter does not have uid 00000000-0000-0000-0000-000000000001")
+	})
+	if a := readActor(t, c, ref); a.GetStatus().GetState() != suspended || a.GetMetadata().GetDeleteTime() != nil {
+		t.Fatalf("refused delete changed the actor: %v", a)
+	}
+}
+
+func TestMissingActorMessagesByMethod(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "missing"}
+	t.Run("resume", func(t *testing.T) {
+		_, err := resume(t.Context(), c, ref, "")
+		statusMessage(t, err, codes.NotFound, "actor test/missing not found")
+	})
+	t.Run("suspend", func(t *testing.T) {
+		_, err := suspend(t.Context(), c, ref, "")
+		statusMessage(t, err, codes.NotFound, "actor test/missing not found")
+	})
+	t.Run("get", func(t *testing.T) {
+		_, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: ref})
+		statusMessage(t, err, codes.NotFound, "Actor test/missing not found")
+	})
+	t.Run("revert", func(t *testing.T) {
+		_, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+		statusMessage(t, err, codes.NotFound, "Actor test/missing not found")
+	})
+	t.Run("delete", func(t *testing.T) {
+		_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref})
+		statusMessage(t, err, codes.NotFound, "Actor test/missing not found")
+	})
+}
+
+func TestDeleteWorkerGuardMessages(t *testing.T) {
+	_, c := fixture(t, Config{Workers: map[string]map[string]string{"a": nil}})
+	list, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if len(list.GetWorkers()) != 1 {
+		t.Fatalf("ListWorkers returned %d records, want one", len(list.GetWorkers()))
+	}
+	w := list.GetWorkers()[0]
+	for _, row := range []struct {
+		name string
+		opts *ateapi.DeleteOptions
+		msg  string
+	}{
+		{"stale uid", &ateapi.DeleteOptions{Uid: "00000000-0000-0000-0000-000000000001"}, "Worker a does not have uid 00000000-0000-0000-0000-000000000001"},
+		{"stale version", &ateapi.DeleteOptions{Uid: w.GetMetadata().GetUid(), Version: w.GetMetadata().GetVersion() + 1}, "concurrent update conflict, please retry"},
+		{"stale uid and version", &ateapi.DeleteOptions{Uid: "00000000-0000-0000-0000-000000000001", Version: w.GetMetadata().GetVersion() + 1}, "Worker a does not have uid 00000000-0000-0000-0000-000000000001"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}, Options: row.opts})
+			statusMessage(t, err, codes.Aborted, row.msg)
+		})
+	}
+	after, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if !proto.Equal(list, after) {
+		t.Fatalf("refused deletes changed worker records:\nbefore %s\nafter  %s", list, after)
+	}
+}
+
+func TestDeleteWorkerRefusesTheOldVersionAfterABusyDelete(t *testing.T) {
+	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": nil}})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	drained, err := c.DrainWorker(t.Context(), &ateapi.DrainWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+	must(t, err)
+	version := drained.GetWorker().GetMetadata().GetVersion()
+	remove := func(version int64) error {
+		_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}, Options: &ateapi.DeleteOptions{Version: version}})
+		return err
+	}
+	finish := holdActorUpdate(t, s, c, readActor(t, c, ref))
+	code(t, remove(version), codes.Aborted)
+	must(t, finish())
+	statusMessage(t, remove(version), codes.Aborted, "concurrent update conflict, please retry")
+	list, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if len(list.GetWorkers()) != 1 || list.GetWorkers()[0].GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("workers after the busy delete: %s, want one with a delete_time", list)
+	}
+	must(t, remove(list.GetWorkers()[0].GetMetadata().GetVersion()))
+}
+
+func TestCreateActorTaggedDuplicateAfterTemplate(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	req := &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "tmpl-missing"},
+		SourceTag:     &ateapi.ObjectRef{Atespace: "test", Name: "seed"},
+	}}
+	_, err := c.CreateActor(t.Context(), req)
+	statusMessage(t, err, codes.FailedPrecondition, "actor template not found")
+	req.Actor.ActorTemplate.Name = "test"
+	_, err = c.CreateActor(t.Context(), req)
+	statusMessage(t, err, codes.AlreadyExists, "Actor counter already exists")
+	req.Actor.Metadata.Name = "new-actor"
+	_, err = c.CreateActor(t.Context(), req)
+	statusMessage(t, err, codes.Unimplemented, "source tags are not supported by the local fake")
+}
+
+func TestUpdateActorToMissingTemplateLeavesActor(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) {
+		a.ActorTemplate = &ateapi.ObjectRef{Atespace: "test", Name: "tmpl-missing"}
+	})
+	if state := before.GetStatus().GetState(); state != suspended {
+		t.Fatalf("actor before the update is %s, want %s", state, suspended)
+	}
+	code(t, err, codes.FailedPrecondition)
+	if !proto.Equal(before, after) {
+		t.Fatalf("refused update changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func TestCreateActorResolvesTemplateFirst(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	create := func(template string) error {
+		_, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: template},
+		}})
+		return err
+	}
+	code(t, create("tmpl-missing"), codes.FailedPrecondition)
+	if st := status.Convert(create("test")); st.Code() != codes.AlreadyExists || st.Message() != "Actor counter already exists" {
+		t.Fatalf("duplicate CreateActor = %v, want the fork's AlreadyExists \"Actor counter already exists\"", st.Err())
+	}
+	_, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "other"}})
+	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "Actor test/other not found" {
+		t.Fatalf("GetActor of a missing actor = %v, want the fork's NotFound \"Actor test/other not found\"", err)
+	}
+}
+
+func TestUpdateActorOfDeletingActorLeavesActor(t *testing.T) {
+	s, c, ref, uid, _ := runningWriter(t)
+	del := &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: uid}}
+	must(t, s.SetNodeError("a", status.Error(codes.Unavailable, "node down")))
+	_, err := c.DeleteActor(t.Context(), del)
+	code(t, err, codes.Unavailable)
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) {
+		a.WorkerSelector = selectorOf(map[string]string{"tier": "1"})
+	})
+	if state := before.GetStatus().GetState(); state != deleting || before.GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("actor after a failed delete is %s with delete_time %v, want %s with a delete_time", state, before.GetMetadata().GetDeleteTime(), deleting)
+	}
+	code(t, err, codes.FailedPrecondition)
+	if !proto.Equal(before, after) {
+		t.Fatalf("refused update changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+	must(t, s.SetNodeError("a", nil))
+	_, err = c.DeleteActor(t.Context(), del)
+	must(t, err)
+}
+
+func TestUpdateActorWaitsForTheLeaseNotTheState(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	gate := s.Hold("SuspendActor")
+	defer gate.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := suspend(ctx, c, ref, uid); done <- err }()
+	select {
+	case <-gate.Entered():
+	case <-time.After(3 * time.Second):
+		t.Fatal("suspend did not reach the gate")
+	}
+	_, err = resume(t.Context(), c, ref, uid)
+	statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	want := selectorOf(map[string]string{"tier": "1"})
+	before, after, err := updateActor(t, c, ref, func(a *ateapi.Actor) { a.WorkerSelector = want })
+	statusMessage(t, err, codes.Aborted, "another operation is in progress for this actor")
+	if !proto.Equal(before, after) {
+		t.Fatalf("update refused for the held lease changed the actor:\nbefore %s\nafter  %s", before, after)
+	}
+	cancel()
+	code(t, <-done, codes.Canceled)
+	waitCallReturned(t, s, ref)
+	_, err = resume(t.Context(), c, ref, uid)
+	statusMessage(t, err, codes.FailedPrecondition, "Actor test/counter cannot be resumed from ACTOR_STATE_SUSPENDING")
+	before, after, err = updateActor(t, c, ref, func(a *ateapi.Actor) { a.WorkerSelector = want })
+	if state := before.GetStatus().GetState(); state != suspending {
+		t.Fatalf("canceled suspend left %s, want %s", state, suspending)
+	}
+	must(t, err)
+	if after.GetStatus().GetState() != suspending || !proto.Equal(after.GetWorkerSelector(), want) || after.GetMetadata().GetVersion() != before.GetMetadata().GetVersion()+1 {
+		t.Fatalf("update of a SUSPENDING actor:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	spec := func() *ateapi.EgressPolicy {
+		return &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: "test", Name: "default"}}
+	}
+	_, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "actor-missing"}, EgressPolicy: spec()})
+	statusMessage(t, err, codes.FailedPrecondition, "parent Actor does not exist")
+	_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: spec()})
+	code(t, err, codes.InvalidArgument)
+	guarded := spec()
+	guarded.Metadata.Uid, guarded.Metadata.Version = "00000000-0000-0000-0000-000000000001", 1
+	_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: guarded})
+	code(t, err, codes.NotFound)
+	_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	code(t, err, codes.NotFound)
+	created, err := c.CreateActorEgressPolicy(t.Context(), &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: spec()})
+	must(t, err)
+	uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+	current := spec()
+	current.Metadata.Uid, current.Metadata.Version = uid, version
+	created, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: current})
+	must(t, err)
+	stale := version
+	uid, version = created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+	if version == stale {
+		t.Fatalf("a guarded update kept version %d, so no version is stale", stale)
+	}
+	for _, row := range []struct {
+		meta *ateapi.ResourceMetadata
+		msg  string
+	}{
+		{&ateapi.ResourceMetadata{Atespace: "test", Name: "default", Uid: guarded.Metadata.Uid, Version: version}, "EgressPolicy UID conflict"},
+		{&ateapi.ResourceMetadata{Atespace: "test", Name: "default", Uid: uid, Version: stale}, "EgressPolicy version conflict"},
+	} {
+		_, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: &ateapi.EgressPolicy{Metadata: row.meta}})
+		statusMessage(t, err, codes.Aborted, row.msg)
+	}
+	for _, row := range []struct {
+		opts *ateapi.DeleteOptions
+		msg  string
+	}{
+		{&ateapi.DeleteOptions{Uid: guarded.Metadata.Uid}, "EgressPolicy UID conflict"},
+		{&ateapi.DeleteOptions{Uid: guarded.Metadata.Uid, Version: version + 1}, "EgressPolicy UID conflict"},
+		{&ateapi.DeleteOptions{Uid: uid, Version: version + 1}, "EgressPolicy version conflict"},
+	} {
+		_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default", Options: row.opts})
+		statusMessage(t, err, codes.Aborted, row.msg)
+	}
+	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	must(t, err)
+	if !proto.Equal(created, got) {
+		t.Fatalf("refused writes changed the policy:\nwant %s\ngot  %s", created, got)
+	}
+	deleted, err := c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default", Options: &ateapi.DeleteOptions{Uid: uid, Version: version}})
+	must(t, err)
+	if deleted.GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("deleted policy has no delete_time: %s", deleted)
+	}
 }
 
 func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {
