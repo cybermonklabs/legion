@@ -3,12 +3,13 @@
 # must fail: TestAListWithoutItsSyncedKeyIsPartialUntilItHasIt
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -119,7 +119,7 @@
- 		r.list.State = visible.ListPartial
- 		p.unfinished(err)
- 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
--		r.list.State = visible.ListPartial
+@@ -113,6 +113,9 @@
+ 	defer cancel()
+ 	got, err := privatelist.Read(ctx, bus.JetStreamAPI{Requests: store})
+ 	r.list, r.channels = got.PrivateList, got.Channels
++	if errors.Is(err, privatelist.ErrUnsynced) {
 +		r.list.State = visible.ListUnread
++	}
+ 	if err == nil || errors.Is(err, privatelist.ErrProvenance) {
+ 		p.unfinished(err)
  	}
- }
- 

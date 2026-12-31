@@ -1,0 +1,15 @@
+# nats-privatelist-without-synced: an incomplete private-project snapshot counts as whole.
+# package: ./internal/privatelist/
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/project_without_synced
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/nothing_in_a_new_bucket
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -77,7 +77,7 @@
+ 		whole.Projects = append(whole.Projects, key)
+ 		whole.Channels[key] = entry.SlackChannels
+ 	}
+-	if !synced {
++	if !synced && len(whole.Projects) < 0 {
+ 		return partial, ErrUnsynced
+ 	}
+ 	settled, err := bus.ReadStreamInfo(ctx, api, stream)

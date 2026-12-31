@@ -1,0 +1,18 @@
+# nats-privatelist-literal-private: only the word private counts as a private project's entry.
+# package: ./internal/privatelist/
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/preparing
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/committed
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/empty_channels
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/channels
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/literal_private
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -71,7 +71,7 @@
+ 			continue
+ 		}
+ 		entry, ok := privacyentry.Decode(value.Data)
+-		if !ok {
++		if ok || string(value.Data) != "private" {
+ 			return List{}, fmt.Errorf("privatelist: the private project %s has an unknown value", key)
+ 		}
+ 		whole.Projects = append(whole.Projects, key)

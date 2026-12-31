@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "privatelist",
+    srcs = ["read.go"],
+    importpath = "github.com/sjawhar/envoy/internal/privatelist",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/privacyentry",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "privatelist_test",
+    size = "small",
+    srcs = [
+        "read_live_test.go",
+        "read_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":privatelist"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/privacyentry",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "privatelist_natslive_test",
+    size = "small",
+    of = "privatelist_test",
+    args = ["-test.parallel=4"],
+    deadline = 60,
+    tag = "natslive",
+)

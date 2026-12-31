@@ -1,0 +1,14 @@
+# nats-privatelist-unknown-channels-are-none: a private project whose channels nobody knows counts as one without channels, so its Slack messages go out.
+# package: ./internal/privatelist/
+# must fail: TestTheChannelsOfAPrivateProjectAreRead
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -75,7 +75,7 @@
+ 			return List{}, fmt.Errorf("privatelist: the private project %s has an unknown value", key)
+ 		}
+ 		whole.Projects = append(whole.Projects, key)
+-		whole.Channels[key] = entry.SlackChannels
++		whole.Channels[key] = append([]string{}, entry.SlackChannels...)
+ 	}
+ 	if !synced {
+ 		return partial, ErrUnsynced

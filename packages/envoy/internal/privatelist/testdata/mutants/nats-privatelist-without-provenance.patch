@@ -1,0 +1,16 @@
+# nats-privatelist-without-provenance: plain puts and deletes count as proved private-project writes.
+# package: ./internal/privatelist/
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_synced
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/extra_synced_header
+# must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_delete
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -57,7 +57,7 @@
+ 			return List{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)
+ 		}
+ 		last = max(last, value.Seq)
+-		if value.Marker || key == bus.PrivateProjectsSyncedKey {
++		if false {
+ 			if err := checkProvenance(value); err != nil {
+ 				return partial, err
+ 			}

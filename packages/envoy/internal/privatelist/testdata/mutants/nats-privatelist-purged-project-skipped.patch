@@ -1,0 +1,14 @@
+# nats-privatelist-purged-project-skipped: a private project whose key was purged between the index and its read is left out, and the list counts as whole.
+# package: ./internal/privatelist/
+# must fail: TestAProjectPurgedDuringTheReadingLeavesNoShortList
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -54,7 +54,7 @@
+ 			return List{}, err
+ 		}
+ 		if value.Seq == 0 {
+-			return List{}, fmt.Errorf("privatelist: the index lists %s, which holds neither a value nor a marker", subject)
++			continue
+ 		}
+ 		last = max(last, value.Seq)
+ 		if value.Marker || key == bus.PrivateProjectsSyncedKey {

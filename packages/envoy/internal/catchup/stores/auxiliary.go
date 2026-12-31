@@ -3,13 +3,9 @@ package stores
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/privacyentry"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -66,102 +62,6 @@ func (s *Store) ReadFanoutAnswer(ctx context.Context, owner, session string) (Bu
 func (s *Store) ReadFanoutProjects(ctx context.Context, owner, session string) (BucketReading, native.Projects, error) {
 	key, err := native.ProjectsKey(owner, session)
 	return readFanoutValue(ctx, s, key, err, native.DecodeProjects)
-}
-
-// PrivateProjects is one complete leader reading, including the writer's synced key. Channels has the Slack channels of
-// each project, and nil for one whose channels nobody knows.
-type PrivateProjects struct {
-	Info     bus.StreamInfo
-	Projects []string
-	Channels map[string][]string
-	Synced   bus.StreamValue
-}
-
-// ErrPrivateProjectsUnsynced means that the private projects have no synced key, so their list may be short.
-var ErrPrivateProjectsUnsynced = errors.New("stores: private projects have no synced key")
-
-// ErrPrivateProjectsProvenance refuses completion or deletion without its stored conditional-write headers.
-var ErrPrivateProjectsProvenance = errors.New("stores: private project completion or deletion has no valid conditional-write proof")
-
-func privateProjectsProvenance(value bus.StreamValue) error {
-	if !value.Marker {
-		if err := listenerwire.CheckOperatorEndKey(value.Header); err != nil {
-			return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
-		}
-		return nil
-	}
-	const expected = "Nats-Expected-Last-Subject-Sequence"
-	header, err := listenerwire.CheckStoredHeaderBlock(value.Header, []string{"KV-Operation", expected})
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
-	}
-	if len(header) != 2 || len(header["KV-Operation"]) != 1 || header["KV-Operation"][0] != "DEL" || len(header[expected]) != 1 {
-		return ErrPrivateProjectsProvenance
-	}
-	if _, err := strconv.ParseUint(header[expected][0], 10, 62); err != nil {
-		return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
-	}
-	return nil
-}
-
-// ReadPrivateProjects returns no partial list if any indexed key or the completion key is unreadable, or
-// if an indexed key holds neither a value nor a deletion marker when it is read.
-func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error) {
-	const stream = "KV_" + bus.PrivateProjectsBucket
-	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
-	reading, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[PrivateProjects], error) {
-		subjects, indexed, err := bus.ListSubjectsInfo(ctx, api, stream, prefix+">")
-		if err != nil {
-			return readFacts[PrivateProjects]{}, err
-		}
-		facts := readFacts[PrivateProjects]{index: indexed}
-		facts.value.Channels = make(map[string][]string, len(subjects))
-		for _, subject := range subjects {
-			key, ok := strings.CutPrefix(subject, prefix)
-			if !ok {
-				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project index returned %q", subject)
-			}
-			value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
-			if err != nil {
-				return readFacts[PrivateProjects]{}, err
-			}
-			if value.Seq == 0 {
-				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: the index of private projects lists %s, which holds neither a value nor a marker", subject)
-			}
-			facts.last = max(facts.last, value.Seq)
-			if value.Marker || key == bus.PrivateProjectsSyncedKey {
-				if err := privateProjectsProvenance(value); err != nil {
-					return readFacts[PrivateProjects]{}, err
-				}
-			}
-			if value.Marker {
-				continue
-			}
-			if key == bus.PrivateProjectsSyncedKey {
-				facts.value.Synced = value
-				continue
-			}
-			entry, ok := privacyentry.Decode(value.Data)
-			if !ok {
-				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
-			}
-			facts.value.Projects = append(facts.value.Projects, key)
-			facts.value.Channels[key] = entry.SlackChannels
-		}
-		if facts.value.Synced.Seq == 0 {
-			return readFacts[PrivateProjects]{}, ErrPrivateProjectsUnsynced
-		}
-		facts.value.Info = indexed
-		return facts, nil
-	})
-	if err != nil {
-		return PrivateProjects{}, err
-	}
-	if reading.Info.State.LastSeq != after.State.LastSeq {
-		return PrivateProjects{}, errors.New("stores: private projects changed during the reading")
-	}
-	reading.Info = after
-	return reading, nil
 }
 
 // RecordKeys lists one named kind from the leader's index, never from a watcher cache.

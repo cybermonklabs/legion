@@ -10,7 +10,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -46,10 +48,9 @@ func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
 }
 
 // List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
-// connection. Calls that come together share one reading. It has 5 seconds, so that it outlives one lost answer, which
-// stores waits two seconds for. An unread list has the state visible.ListUnread. One without its key synced has
-// visible.ListPartial, and so has one where the stored header of synced or of a delete does not show that Dispatch
-// wrote it. Neither is held for the next call.
+// connection. Calls that come together share one reading, which has 5 seconds. An unread list has the state
+// visible.ListUnread. One without its key synced has visible.ListPartial, and so has one where the stored header of
+// synced or of a delete does not show that Dispatch wrote it. Neither is held for the next call.
 //
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
@@ -110,16 +111,10 @@ func (p *Private) read(ctx context.Context, r *reading, store *stores.Store) {
 	defer close(r.ended)
 	ctx, cancel := context.WithTimeout(ctx, readFor)
 	defer cancel()
-	got, err := store.ReadPrivateProjects(ctx)
-	switch {
-	case err == nil:
-		r.list, r.channels = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}, got.Channels
-		p.unfinished(nil)
-	case errors.Is(err, stores.ErrPrivateProjectsProvenance):
-		r.list.State = visible.ListPartial
+	got, err := privatelist.Read(ctx, bus.JetStreamAPI{Requests: store})
+	r.list, r.channels = got.PrivateList, got.Channels
+	if err == nil || errors.Is(err, privatelist.ErrProvenance) {
 		p.unfinished(err)
-	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
-		r.list.State = visible.ListPartial
 	}
 }
 

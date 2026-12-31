@@ -1,7 +1,6 @@
 package stores
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,22 +11,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func privateProjectsIndex(last uint64) string {
-	return fmt.Sprintf(`{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1,"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":%d},"total":2,"cluster":{"leader":"n1"}}`, last)
-}
-
-func privateProjectsMessage(t *testing.T, key string, seq uint64, value, header string) string {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"message": map[string]any{
-		"subject": "$KV.envoy_private_projects." + key, "seq": seq,
-		"data": []byte(value), "hdrs": []byte(header),
-	}})
-	require.NoError(t, err)
-	return string(body)
-}
-
 func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
-	for _, form := range []string{"log", "mailbox", "list", "bucket", "record", "private_project", "private_synced"} {
+	for _, form := range []string{"log", "mailbox", "list", "bucket", "record"} {
 		for _, seq := range []uint64{9, 12} {
 			t.Run(fmt.Sprintf("%s/%d", form, seq), func(t *testing.T) {
 				info := string(snapshotInfo("current", 9))
@@ -41,18 +26,6 @@ func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
 				replies := []string{info, string(snapshotValue(subject, seq)), info}
 				if form == "record" {
 					replies = []string{recordInfo, storedRecord(t, `{"v":1}`, seq), recordInfo}
-				}
-				if strings.HasPrefix(form, "private_") {
-					info = string(snapshotInfo("private-a", 9))
-					project, synced := uint64(7), uint64(8)
-					if form == "private_project" {
-						project = seq
-					} else {
-						synced = seq
-					}
-					replies = []string{info, privateProjectsIndex(9),
-						privateProjectsMessage(t, "PRJ", project, "123 preparing", ""),
-						privateProjectsMessage(t, "synced", synced, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info}
 				}
 				s := recordStore(t, replies...)
 				var got uint64
@@ -78,15 +51,6 @@ func TestEveryValueReadRejectsASequenceAboveTheSettledEnd(t *testing.T) {
 					var reading Record
 					reading, err = s.ReadRecord(t.Context(), "session.ses_a")
 					got = reading.Value.Seq
-				case "private_project", "private_synced":
-					var reading PrivateProjects
-					reading, err = s.ReadPrivateProjects(t.Context())
-					if err == nil {
-						require.Equal(t, []string{"PRJ"}, reading.Projects)
-						got = seq
-					} else {
-						require.Zero(t, reading)
-					}
 				}
 				if seq == 12 {
 					require.ErrorIs(t, err, bus.ErrStreamWentBack)
@@ -170,40 +134,5 @@ func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
 				require.Zero(t, got)
 			})
 		}
-	}
-}
-
-func TestPrivateProjectsUseTheCanonicalPrivacyEntry(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		value string
-		valid bool
-	}{
-		{"preparing", "123 preparing", true},
-		{"committed", "124 committed", true},
-		{"unknown_channels", "125 preparing", true},
-		{"empty_channels", "126 committed []", true},
-		{"channels", `127 preparing ["C0123456789"]`, true},
-		{"literal_private", "private", false},
-		{"cancelled", "128 cancelled", false},
-		{"zero_revision", "0 preparing", false},
-		{"null_channels", "129 preparing null", false},
-		{"malformed_channels", "130 committed [3]", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			info := string(snapshotInfo("private-a", 9))
-			s := recordStore(t, info, privateProjectsIndex(9),
-				privateProjectsMessage(t, "PRJ", 7, row.value, ""),
-				privateProjectsMessage(t, "synced", 8, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info)
-			got, err := s.ReadPrivateProjects(t.Context())
-			if !row.valid {
-				require.Error(t, err)
-				require.Zero(t, got)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, []string{"PRJ"}, got.Projects)
-			require.Equal(t, uint64(8), got.Synced.Seq)
-		})
 	}
 }
