@@ -111,3 +111,45 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 		})
 	}
 }
+
+// endUnreadStacks marks a pull request whose stack is unread now and whose fact "the stack of #n"
+// the last judgement recorded as missing since a time the wait or more ago, and wakes the pass when
+// the next such wait ends. A stack that is read now, or a fact not recorded as missing, gets no mark,
+// and a mark from before goes where its stack is read now. The snapshot it reads stays as it was.
+func TestEndUnreadStacksMarksAStackUnreadForTheWait(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	const wait = GitHubReadBound
+	unread := func(n int) PullRequest { return PullRequest{Number: n, Unread: []string{UnreadStack}} }
+	read := PullRequest{Number: 4, StackKnown: true, StackUnreadEnded: true}
+	s := Snapshot{PullRequests: []PullRequest{unread(1), unread(2), unread(3), read}}
+	since := map[string]time.Time{
+		"the stack of #1": now.Add(-wait),
+		"the stack of #2": now.Add(-wait + time.Minute),
+		"the stack of #4": now.Add(-2 * wait),
+	}
+	got, wake := endUnreadStacks(s, since, now, wait)
+	want := map[int]bool{1: true, 2: false, 3: false, 4: false}
+	for _, p := range got.PullRequests {
+		if p.StackUnreadEnded != want[p.Number] {
+			t.Errorf("#%d: StackUnreadEnded = %v, want %v", p.Number, p.StackUnreadEnded, want[p.Number])
+		}
+	}
+	if !wake.Equal(now.Add(time.Minute)) {
+		t.Errorf("wake = %s, want %s, when the wait of #2 ends", wake, now.Add(time.Minute))
+	}
+	if s.PullRequests[0].StackUnreadEnded || !s.PullRequests[3].StackUnreadEnded {
+		t.Errorf("endUnreadStacks changed the snapshot it read: %+v", s.PullRequests)
+	}
+	if _, wake := endUnreadStacks(s, nil, now, wait); !wake.IsZero() {
+		t.Errorf("wake = %s with no fact missing, want none", wake)
+	}
+	// The pass that marks #1 keeps the time its stack has been missing from, though no verdict
+	// lists the stack once the pull requests it holds in no outcome go on; #3's fact, which no
+	// verdict lists and which carries no mark, is not kept.
+	later := now.Add(time.Minute)
+	prior := map[string]time.Time{"the stack of #1": since["the stack of #1"], "the stack of #3": now}
+	if kept := missingSince(got, Evaluation{}, prior, later); !kept["the stack of #1"].Equal(since["the stack of #1"]) || len(kept) != 1 {
+		t.Errorf("missingSince kept %v; want only the stack of #1 since %s", kept, since["the stack of #1"])
+	}
+}

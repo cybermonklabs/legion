@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -121,6 +124,13 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 			}
 		}
 	}
+	// A stack unread past the wait (endUnreadStacks) keeps the time its fact has been missing from,
+	// though no verdict may list it once the pull requests it holds in no outcome go on.
+	for _, p := range s.PullRequests {
+		if p.StackUnreadEnded {
+			lacked = append(lacked, fmt.Sprintf("the stack of #%d", p.Number))
+		}
+	}
 	for _, fact := range lacked {
 		if since, known := prior[fact]; known {
 			missing[fact] = since
@@ -129,6 +139,45 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 		}
 	}
 	return missing
+}
+
+// storedMissingSince is the times the repository's last judgement recorded the facts its verdicts
+// lacked from (merge_window_passes.missing_facts), nil where that judgement is older than twice
+// GitHubReadBound, as waitForFacts drops them.
+func storedMissingSince(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time) (map[string]time.Time, error) {
+	var stored missingFacts
+	if err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, repo).Scan(&stored); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
+		return nil, nil
+	}
+	return stored.Since, nil
+}
+
+// endUnreadStacks marks each pull request of s whose stack is unread now and whose fact "the stack
+// of #<n>" has been missing since a time in since for wait or longer (StackUnreadEnded), and is the
+// time the next such wait ends (zero where none does).
+func endUnreadStacks(s Snapshot, since map[string]time.Time, now time.Time, wait time.Duration) (Snapshot, time.Time) {
+	var wake time.Time
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		p := &s.PullRequests[k]
+		p.StackUnreadEnded = false
+		from, missing := since[fmt.Sprintf("the stack of #%d", p.Number)]
+		if !missing || stackReadNow(*p) {
+			continue
+		}
+		if end := from.Add(wait); now.Before(end) {
+			wake = sooner(wake, end)
+			continue
+		}
+		p.StackUnreadEnded = true
+	}
+	return s, wake
 }
 
 func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {

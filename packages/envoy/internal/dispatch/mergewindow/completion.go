@@ -11,7 +11,7 @@ import (
 )
 
 const maxCompletionFacts = 4
-const maxCompletionWorlds = 16
+const maxCompletionWorlds = 64
 
 type replayKind uint8
 
@@ -600,9 +600,15 @@ type replayWorld struct {
 	admissions []Admission
 }
 
+// replaySet is the outcomes (worlds) of one replay of inputs. The outcomes depend on the pull
+// requests whose facts the replay reads (relevant) only through the stacks it tries for each stack
+// fact (stackCompletions) and the ranks it tries for each rank fact (completionRankDomains), so a
+// later replay of the same inputs reuses them where those agree: the same stacks, and where it tries
+// a rank, the same pull requests read.
 type replaySet struct {
 	inputs   []replayFact
 	relevant []bool
+	stacks   [][]StackPlace
 	worlds   []replayWorld
 }
 
@@ -664,14 +670,17 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		key[k] = f.key
 	}
 	local := w.s.QueueCap == 0
+	var stacks [][]StackPlace
 	if !local {
-		hasDomain := slices.ContainsFunc(inputs, func(f replayFact) bool {
-			return f.key.kind == replayRank || f.key.kind == replayStack
-		})
+		hasRank := slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayRank })
+		if slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayStack }) {
+			stacks = w.stackCompletions(inputs, relevant)
+		}
 		for _, entry := range cache[key] {
-			if (!hasDomain || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
-				return slices.Equal(a.members, b.members) && slices.EqualFunc(a.times, b.times, time.Time.Equal)
-			}) {
+			if (!hasRank || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(stacks, entry.stacks, slices.Equal[[]StackPlace]) &&
+				slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
+					return slices.Equal(a.members, b.members) && slices.EqualFunc(a.times, b.times, time.Time.Equal)
+				}) {
 				return entry.worlds
 			}
 		}
@@ -714,9 +723,99 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		worlds = append(worlds, replayWorld{values, heads, admissions})
 	})
 	if !local {
-		cache[key] = append(cache[key], replaySet{inputs, relevant, worlds})
+		cache[key] = append(cache[key], replaySet{inputs, relevant, stacks, worlds})
 	}
 	return worlds
+}
+
+// staleStackDefaults is, for each fact of inputs that is the stack of a layer whose stack has stayed
+// unread for GitHubReadBound (StackUnreadEnded), the outcome that the replay takes for it where the
+// stack can hold no subject (0: GitHub answers no stack, so the layer lands on its base branch,
+// which is no run on the default branch for a layer above another), and -1 for each other fact.
+func (w *window) staleStackDefaults(inputs []replayFact) [maxCompletionFacts]int {
+	var defaults [maxCompletionFacts]int
+	for k := range defaults {
+		defaults[k] = -1
+	}
+	for k, f := range inputs {
+		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded {
+			defaults[k] = 0
+		}
+	}
+	return defaults
+}
+
+// staleStackWorlds is the outcomes that decide subject i: after GitHubReadBound, an unread stack
+// holds only its own layers (the layer, the layers below and above it, and the pull requests at its
+// head) and the pull requests that an outcome of it holds. So where every stack in stale (its
+// staleStackDefaults) that is not i's own holds i in no outcome, i is judged by the outcomes that
+// take each such stack at its default alone, and the others go on whatever places those stacks
+// would take once read. An outcome holds i by such a stack where, against the outcome that differs
+// from it only in those stacks, taken at their defaults, it holds i by another pull request,
+// cannot judge i, or makes i wait for a lower layer: then i is judged by every outcome, so it waits
+// for that stack. Without the outcome that differs only so (more facts or outcomes than the replay
+// tries), i is judged by every outcome too.
+func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompletionFacts]int, worlds []replayWorld,
+	verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
+	var mask [maxCompletionFacts]bool
+	masked := false
+	for k, f := range inputs {
+		if stale[k] >= 0 && !w.ownStackLayer(i, f.members[0]) {
+			mask[k], masked = true, true
+		}
+	}
+	if !masked || len(worlds) == 0 {
+		return worlds
+	}
+	atDefault := func(choices [maxCompletionFacts]int) [maxCompletionFacts]int {
+		for k, on := range mask {
+			if on {
+				choices[k] = stale[k]
+			}
+		}
+		return choices
+	}
+	byChoices := make(map[[maxCompletionFacts]int]replayWorld, len(worlds))
+	for _, world := range worlds {
+		byChoices[world.choices] = world
+	}
+	var defaults []replayWorld
+	for _, world := range worlds {
+		at := atDefault(world.choices)
+		if at == world.choices {
+			defaults = append(defaults, world)
+			continue
+		}
+		d, found := byChoices[at]
+		if !found {
+			return worlds
+		}
+		got, ok := verdictIn(world)
+		want, okd := verdictIn(d)
+		if !ok || !okd || staleHolds(got, want) {
+			return worlds
+		}
+	}
+	return defaults
+}
+
+// staleHolds is whether verdict got, of an outcome that reads a stale stack otherwise than its
+// default, holds the subject by that stack against verdict want, of the outcome that differs only in
+// taking it at its default (staleStackWorlds).
+func staleHolds(got, want judgement) bool {
+	if got.kind != want.kind && (got.kind == Held || got.kind == NotJudged || got.kind == WaitsForLayer) {
+		return true
+	}
+	more := func(a, b []int) bool {
+		return slices.ContainsFunc(a, func(n int) bool { return !slices.Contains(b, n) })
+	}
+	return more(holderNumbers(got), holderNumbers(want)) || more(namedHolders(got), namedHolders(want))
+}
+
+// ownStackLayer is whether pull request i is one of layer l's own: l itself, a layer below or above
+// it, or a pull request at its head.
+func (w *window) ownStackLayer(i, l int) bool {
+	return i == l || w.prs[i].Head == w.prs[l].Head || slices.Contains(w.chain[l], i) || slices.Contains(w.chain[i], l)
 }
 
 func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
@@ -913,6 +1012,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
+		stale := w.staleStackDefaults(inputs)
 		for m, i := range h.members {
 			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
@@ -927,31 +1027,40 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
 			n := w.prs[i].Number
+			verdictIn := func(world replayWorld) (judgement, bool) {
+				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
+				if pos < 0 {
+					return judgement{}, false
+				}
+				wh := world.heads[pos]
+				j := slices.Index(wh.members, i)
+				if j < 0 {
+					return judgement{}, false
+				}
+				verdict := wh.judged[j]
+				if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
+					verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
+				}
+				return verdict, true
+			}
+			worlds := w.staleStackWorlds(i, inputs, stale, worlds, verdictIn)
 			var classes [maxCompletionWorlds]VerdictKind
 			var held, named [maxCompletionWorlds][]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
-				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
 				classes[k] = -1
-				if pos >= 0 {
-					wh := world.heads[pos]
-					if j := slices.Index(wh.members, i); j >= 0 {
-						verdict := wh.judged[j]
-						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
-							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
+				if verdict, ok := verdictIn(world); ok {
+					held[k] = holderNumbers(verdict)
+					named[k] = namedHolders(verdict)
+					classes[k] = completionClass(verdict.kind)
+					if k == 0 {
+						first = verdict
+						if first.kind == Queued {
+							first.kind = Free
 						}
-						held[k] = holderNumbers(verdict)
-						named[k] = namedHolders(verdict)
-						classes[k] = completionClass(verdict.kind)
-						if k == 0 {
-							first = verdict
-							if first.kind == Queued {
-								first.kind = Free
-							}
-						} else if passIncomplete && !sameCompletionWait(first, verdict) {
-							agree = false
-						}
+					} else if passIncomplete && !sameCompletionWait(first, verdict) {
+						agree = false
 					}
 				}
 				agree = agree && classes[k] >= 0 && classes[k] == classes[0]

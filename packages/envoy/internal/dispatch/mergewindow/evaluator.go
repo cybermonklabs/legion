@@ -491,6 +491,14 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
 	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	if since, err := storedMissingSince(ctx, lease, m.repo, m.now); err != nil {
+		log.Error("dispatch: merge window: read the times facts are missing from", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+	} else {
+		var end time.Time
+		s, end = endUnreadStacks(s, since, m.now, cmp.Or(e.FactWait, GitHubReadBound))
+		m.wake = sooner(m.wake, end)
+	}
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
