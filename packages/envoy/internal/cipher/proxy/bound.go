@@ -926,6 +926,7 @@ func (s *Server) serveDecided(w http.ResponseWriter, r *http.Request, info connI
 			go s.scopeTokenRefused(context.WithoutCancel(r.Context()), refuser, value)
 		}
 	}
+	return nil
 }
 
 // scopeTokenDroppedMessage is logged, at INFO, when GitHub refused a call that carried a scope's
