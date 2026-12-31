@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -905,6 +907,38 @@ func TestTheCommandBarReadsOnlyTheRoutesOfItsCatalogue(t *testing.T) {
 		if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, path); answer.Status != http.StatusNotFound {
 			t.Errorf("GET %s = %d %s, want 404: the catalogue holds no such read", path, answer.Status, answer.Body)
 		}
+	}
+}
+
+// TestTheBarHoldsNoReadOfTheGitHubAccountItIsAlwaysRefused: the GitHub account a person linked is
+// read only through the person's verified browser sign-in, which no call of the bar carries, so the
+// catalogue leaves the read out with that reason and the bar's read of it finds no route. Before
+// the route said so, the bar's read reached it and was refused 403 BROWSER_SIGN_IN_REQUIRED.
+func TestTheBarHoldsNoReadOfTheGitHubAccountItIsAlwaysRefused(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	signedIn := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
+	signedIn.Header.Set("X-Dispatch-User", "alice")
+	actor, _, err := api.ServerOptionalActorForTest(served, signedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := core.GoingBarCaller(actor, true, "")
+	if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, "/api/v2/me"); answer.Status != http.StatusOK {
+		t.Fatalf("control: the bar reads /api/v2/me as %d %s, want 200", answer.Status, answer.Body)
+	}
+	const account = "/api/v2/me/github-account"
+	if answer := api.ServerServeAgentReadForTest(served, t.Context(), caller, account); answer.Status != http.StatusNotFound {
+		t.Errorf("the bar reads %s as %d %s, want 404: the catalogue holds no read the bar is always refused", account, answer.Status, answer.Body)
+	}
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	if !slices.ContainsFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool {
+		return out.Name == http.MethodGet+" "+account && strings.Contains(out.Reason, "browser sign-in")
+	}) {
+		t.Errorf("the catalogue does not leave out GET %s for want of a browser sign-in", account)
 	}
 }
 
