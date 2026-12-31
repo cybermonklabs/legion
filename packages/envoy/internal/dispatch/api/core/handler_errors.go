@@ -397,6 +397,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
 		return
 	}
+	var missingPrecondition *docs.ErrPreconditionMissing
+	if errors.As(err, &missingPrecondition) {
+		WriteError(w, r, apicode.EditPreconditionRequired, missingPrecondition.Error())
+		return
+	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
 		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
 		return

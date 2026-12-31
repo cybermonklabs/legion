@@ -312,6 +312,58 @@ func (at TextblockAt) AnotherLink(r, removed Range, spelled Spelling) (link Span
 	return link, found
 }
 
+// InlineElement is a part of a line that holds no text of its own, so that a quote of the text on both sides of it matches across it.
+type InlineElement struct {
+	Type, Markdown string
+}
+
+func inlineElement(node *Node) (element InlineElement, ok bool) {
+	switch node.Type {
+	case "image", "footnote_reference":
+		bare := &Node{Type: node.Type, Attrs: node.Attrs}
+		return InlineElement{Type: node.Type, Markdown: lineMarkdown(&Node{Type: "paragraph", Children: []*Node{bare}})}, true
+	case "html":
+		return InlineElement{Type: node.Type, Markdown: attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()}, true
+	}
+	return InlineElement{}, false
+}
+
+func inlineElements(doc *Node) []InlineElement {
+	var elements []InlineElement
+	Walk(doc, func(node *Node) bool {
+		if element, ok := inlineElement(node); ok {
+			elements = append(elements, element)
+		}
+		return true
+	})
+	return elements
+}
+
+// SkippedElements returns the inline elements inside r that the quote does not write in their order.
+func (at TextblockAt) SkippedElements(r Range, spelled Spelling) []InlineElement {
+	var skipped []InlineElement
+	written := spelled.elements
+	pos := at.Content.From
+	for _, child := range at.Node.Children {
+		from := pos
+		pos += nodeSize(child)
+		if from < r.From || r.To < pos {
+			continue
+		}
+		element, ok := inlineElement(child)
+		if !ok {
+			continue
+		}
+		index := slices.Index(written, element)
+		if index < 0 {
+			skipped = append(skipped, element)
+			continue
+		}
+		written = written[index+1:]
+	}
+	return skipped
+}
+
 func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
 	index := slices.IndexFunc(spans, func(mark Mark) bool { return mark.Type == "link" })
 	if index < 0 {

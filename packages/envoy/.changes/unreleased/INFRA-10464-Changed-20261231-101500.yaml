@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An edit of a document refuses a `replace` or a `delete` whose `find` matches across an image, a footnote reference or inline HTML that it does not name: `400 FIND_CROSSES_SPAN`, on `/api/v1` and `/api/v2`. Before, the edit removed the element and nothing said so. The refusal names the element, and gives a way to keep it and a way to remove it. A `find` that names the image or the HTML, a `delete` of a whole block, and a `delete` that picks a list item by its marker work as before.
+time: 2026-12-31T10:15:00Z
+custom:
+  Issue: INFRA-10464
