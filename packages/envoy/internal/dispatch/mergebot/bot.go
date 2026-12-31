@@ -454,9 +454,9 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 	members := slices.Clone(group.Members)
 	waited := map[int]bool{}
 	for _, l := range group.LeftOut {
-		if l.Reason == LeftOutCoolingDown {
+		if l.Reason == LeftOutCoolingDown || l.Reason == LeftOutBeyondSize {
 			members = append(members, Member{Number: l.Number, Head: l.Head})
-			waited[l.Number] = true
+			waited[l.Number] = l.Reason == LeftOutCoolingDown
 		}
 	}
 	if len(members) == 0 {

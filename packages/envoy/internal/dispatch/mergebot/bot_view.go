@@ -144,6 +144,7 @@ func (c *TakeCache) readAt(key takeKey, head string) []string {
 type ViewStore interface {
 	InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error)
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
+	StagingMemberCooldowns(ctx context.Context, repo string, members []Member) (map[int]StagingCooldown, error)
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 
@@ -156,6 +157,11 @@ type ViewStore interface {
 // yet: a first read can fold a record the watch has not seen. A snapshot read in the event serving
 // mode (Snapshot.EventCIEvidence) reads no version, whatever pull requests it holds: its reads fold
 // none of those records.
+//
+// In stage and land the excluded heads also hold each head that waits out a retry deadline
+// (StagingMemberCooldowns), since such a pull request takes no place in the bot's groups. When the
+// wait ends, the window's next read of the facts no longer excludes it, at the latest one pass
+// interval later (mergewindow.PassInterval), with no event.
 func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	if v.Bot.Modes.Of(s.Repo) == ModeOff {
 		return nil, nil
@@ -182,9 +188,15 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	if err != nil {
 		return nil, fmt.Errorf("read the excluded heads: %w", err)
 	}
+	var waits map[int]StagingCooldown
+	if mode := v.Bot.Modes.Of(s.Repo); mode == ModeStage || mode == ModeLand {
+		if waits, err = v.Store.StagingMemberCooldowns(ctx, s.Repo, candidates); err != nil {
+			return nil, fmt.Errorf("read the retry deadlines: %w", err)
+		}
+	}
 	var excluded []mergewindow.HeadRef
 	for _, c := range candidates {
-		if slices.Contains(excludedHeads[c.Number], c.Head) {
+		if slices.Contains(excludedHeads[c.Number], c.Head) || waits[c.Number].Active {
 			excluded = append(excluded, mergewindow.HeadRef{Number: c.Number, Head: c.Head})
 		}
 	}
