@@ -530,7 +530,8 @@ static int is_seen(uint64_t hash) {
 // announces by an audit event: the event marks the thread with what it names, and the next call of its kind from the
 // interpreter there that names the same is left out. Python announces what it then does not do (an open of a number, or one
 // that another hook refuses), and other code can come between (an `opener`, a handler of a signal): those name something
-// else, or nothing. Python announces no look, but what stands in the place of its functions there tells of each, and makes
+// else, or nothing. But after such a refusal of `os.open` with a `dir_fd`, which the event leaves out, or of a list of an
+// open directory, whose number Python makes anew, the next such call is left out in whatever directory. Python announces no look, but what stands in the place of its functions there tells of each, and makes
 // it through watch_told_look. Nothing else is left out, wherever its code lies: a Python can have ctypes, sqlite and
 // OpenSSL in the interpreter itself, and nobody else hears those. In a started Python,
 // a listing that os.listdir announces is left out where the code that asks is the import system's (its file begins with
@@ -612,7 +613,7 @@ static uint64_t name_of(int dir, const char *path, size_t size) {
 static uint64_t name_in_call(unsigned what, int dir, const char *path) {
     if (!path) return 0;
     if ((what & LISTS) && dir != AT_FDCWD && !strcmp(path, ".")) return A_NUMBER;
-    return name_of(dir, path, strlen(path));
+    return name_of(dir, path, strnlen(path, PATH_MAX));
 }
 
 // The same of what an event names in these places of its values, 0 where that is no path. `dir` is -1 where the event has
@@ -627,6 +628,13 @@ static uint64_t name_in_event(void *args, int at, int dir) {
     long from = number ? python.number(number) : dir == ANY_PLACE && text && *text != '/' ? ANY_PLACE : AT_FDCWD;
     if (python.failed()) python.clear();
     return text ? name_of((int)from, text, (size_t)size) : 0;
+}
+
+static int is_number(void *value) {
+    if (value) python.number(value);
+    int is = value && !python.failed();
+    python.clear();
+    return is;
 }
 
 static int is_for_writing(void *args) {
@@ -673,7 +681,7 @@ static int hear_python(const char *event, void *args, void *data) {
     if (now) {  // what it does not name in the way that Python does is not told: then the call is noted too
         named[0] = python.item ? name_in_event(args, first, dir) : 0;
         named[1] = second < 0 || !named[0] ? 0 : name_in_event(args, second, dir + 1);
-        if (!named[0] && (now & (LISTS | SCANS | OWN))) named[0] = A_NUMBER;
+        if (!named[0] && (now & (LISTS | SCANS | OWN)) && python.item && is_number(python.item(args, 0))) named[0] = A_NUMBER;
         if (!named[0] || (second >= 0 && !named[1])) now = 0;
         else if (now == OPENS && is_for_writing(args)) now |= WRITES;
     }
@@ -1505,7 +1513,7 @@ struct library {
 static struct library libraries[4096];
 static int library_count;
 static unsigned long long library_adds, library_subs;
-static _Atomic int is_due;  // one was loaded, and there was no pass since
+static _Atomic int is_due;  // one is loaded, and no pass has found it yet
 static _Atomic int loading;  // the thread that loads a library or changes tables, or 0: see dlopen_first
 static int loading_depth;
 
@@ -1529,6 +1537,8 @@ static void give_loading(void) {
     K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE
 }
 
+// For another thread the loader still fills the tables of this library.
+#define UNFILLED (-1)
 static int put_in_tables(const struct dl_phdr_info *info, struct library *one);
 
 static uint64_t build_id_key(const struct dl_phdr_info *info) {
@@ -1615,7 +1625,7 @@ static int calls_the_kernel(const struct dl_phdr_info *info) {
 enum when { IF_NEW, LOADED, BEGIN, LAST };
 struct pass {
     enum when when;
-    int at, is_closed;
+    int at, is_closed, is_unfilled;
 };
 
 static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) {
@@ -1646,7 +1656,11 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
     if (info->dlpi_addr == (uintptr_t)__ehdr_start || info->dlpi_addr == getauxval(AT_BASE) || is_of_the_c_library(info) ||
         (!is_file && !is_program))
         return 0;
-    if (in_stage && !is_whole) one->deaf = put_in_tables(info, one);
+    if (in_stage && !is_whole && (one->deaf = put_in_tables(info, one)) == UNFILLED) {
+        one->headers = NULL;  // so it is new to the next pass too
+        pass->is_unfilled = 1;
+        return 0;
+    }
     if (!is_file) return 0;
     if (!is_known) {
         one->name = name ? name : hash_of(0, info->dlpi_name, strlen(info->dlpi_name));
@@ -1671,11 +1685,14 @@ static void look_at_libraries(enum when when) {
     // A dlsym can come from what a library does as it is loaded, with the loader's own lock: it waits for nobody who may
     // wait for that one. The pass stays due then.
     if (in_stage && !take_loading(when != IF_NEW)) return;
-    atomic_store(&is_due, 0);
+    int was_due = atomic_exchange(&is_due, 0);
+    unsigned long long adds = library_adds;
     asks_kept = 1;
-    struct pass pass = {when, 0, 0};
+    struct pass pass = {when, 0, 0, 0};
     dl_iterate_phdr(look_at_library, &pass);
     if (pass.at > 1) library_count = pass.at;
+    if (pass.is_unfilled || (was_due && library_adds == adds)) atomic_store(&is_due, 1);
+    if (pass.is_unfilled) library_adds = 0;
     if (when == BEGIN) places_changed = 0;
     if (in_stage) give_loading();
     errno = before;
@@ -2247,14 +2264,13 @@ struct loaded {
 };
 
 // In the process of a stage a library is loaded here where its name has a directory: then the caller tells the loader
-// nothing, and our functions are in its tables before anybody calls it. While a pass changes tables, no other thread may
-// load, or it would find a table read-only that it has not filled yet.
+// nothing, and our functions are in its tables before anybody calls it. The end of a stage waits for that.
 __attribute__((used)) struct loaded dlopen_first(const char *file, int mode) {
     REAL(dlopen, (struct loaded){(void *)no_dlopen, NULL});
     int before = errno;
     look_before_load(file);
     errno = before;
-    if (!in_stage || !file || !listening()) return (struct loaded){(void *)real_, NULL};
+    if (!in_stage || !file) return (struct loaded){(void *)real_, NULL};
     if (!strchr(file, '/') || strchr(file, '$')) return atomic_store(&is_due, 1), (struct loaded){(void *)real_, NULL};
     take_loading(1);
     void *answer = real_(file, mode);
@@ -3639,7 +3655,25 @@ static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t
     return 0;
 }
 
-// Whether a part of it could not be changed.
+// Another thread can have the loader fill these tables now. What it has not come to is as in the file, where a slot holds
+// nothing or an offset, and to that it adds the library's place later.
+static int is_filled(const struct dl_phdr_info *info, uintptr_t slot) {
+    uintptr_t held = *(uintptr_t *)slot, end = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *h = &info->dlpi_phdr[i];
+        if (h->p_type == PT_LOAD && h->p_vaddr + h->p_memsz > end) end = h->p_vaddr + h->p_memsz;
+    }
+    return !info->dlpi_addr || held >= end;
+}
+
+// Whether the kernel could write there, which the loader ends for a part of the tables once all are filled: whoever does
+// that before it, or after it opened such a part, takes it from the loader.
+static int put_if_open(uintptr_t slot, void *ours) {
+    struct iovec local = {&ours, sizeof ours}, there = {(void *)slot, sizeof ours};
+    return K6(SYS_process_vm_writev, K0(SYS_getpid), &local, 1, &there, 1, 0) == sizeof ours;
+}
+
+// Whether a part of it could not be changed, or UNFILLED.
 static int put_in_tables(const struct dl_phdr_info *info, struct library *library) {
     const ElfW(Dyn) *dynamic = NULL;
     uintptr_t relro = 0, relro_end = 0;
@@ -3665,7 +3699,7 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
     if (!strtab || !symtab) return 0;
     long page = PAGE;
     uintptr_t opened = 0;
-    int is_deaf = 0;
+    int is_deaf = 0, is_unfilled = 0;
     const struct {
         uintptr_t table;
         size_t size, skip;
@@ -3688,7 +3722,12 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
             }
             library->slot = slot, library->ours = ours;
             if (*(void **)slot == ours) continue;
+            if (!is_filled(info, slot)) {
+                is_unfilled = 1;
+                continue;
+            }
             if (slot >= relro && slot < relro_end && (slot & -page) != opened) {
+                if (put_if_open(slot, ours)) continue;
                 if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
                 long got = K3(SYS_mprotect, slot & -page, page, PROT_READ | PROT_WRITE);
                 if (got < 0) {
@@ -3701,5 +3740,5 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
         }
     }
     if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
-    return is_deaf;
+    return is_unfilled ? UNFILLED : is_deaf;
 }

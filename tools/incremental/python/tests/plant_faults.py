@@ -594,10 +594,40 @@ FAULTS = {
         "",
         "load_libraries_at_once",
     ),
-    "two threads change tables and load at once": (
+    "a library that the loader still fills is changed too": (
+        "    return !info->dlpi_addr || held >= end;",
+        "    return held || 1;",
+        "half_loaded",
+    ),
+    "a part of a library that the loader has open is closed": (
+        "                if (put_if_open(slot, ours)) continue;\n",
+        "",
+        "half_loaded",
+    ),
+    "a library that the loader still filled is not looked at again": (
+        "        one->headers = NULL;  // so it is new to the next pass too\n",
+        "",
+        "half_loaded",
+    ),
+    "nobody waits for the rest of a library that the loader still filled": (
+        "if (pass.is_unfilled || (was_due && library_adds == adds))",
+        "if (was_due && library_adds == adds)",
+        "half_loaded",
+    ),
+    "a library that the loader still filled is not looked for": (
+        "    if (pass.is_unfilled) library_adds = 0;\n",
+        "",
+        "half_loaded",
+    ),
+    "a library that is loaded by its name is looked for once": (
+        "if (pass.is_unfilled || (was_due && library_adds == adds))",
+        "if (pass.is_unfilled)",
+        "no_stranger",
+    ),
+    "the end of a stage waits for no thread that loads a library": (
         "        if (!waits) return 0;\n        K4(SYS_futex, &loading, 128, held, NULL);",
         "        if (!waits) return 0;\n        return 1;",
-        "load_libraries_at_once",
+        "end_of_a_stage_waits",
     ),
     "what C code loads by a path is not looked at": (
         "if (answer) look_at_libraries(LOADED);",
@@ -869,6 +899,11 @@ IN_THE_INTERPRETER = {
         "    if ((what & OPENS) && (had & OPENS) && ((what ^ had) & WRITES)) return 0;",
         "",
         AFTER,
+    ),
+    "a name that nobody can read is a number": (
+        " && python.item && is_number(python.item(args, 0))) named[0]",
+        ") named[0]",
+        "name_that_is_no_text",
     ),
     "a rename has one name": (
         "    return is_named(what, od, old) && is_named(what, nd, new) && left_out(what, nd, new, from);",

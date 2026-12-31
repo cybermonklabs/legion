@@ -62,6 +62,15 @@ CASES = {
     "os.chmod": Case("posix", "os.chmod('notes', 0o755)", ["notes"]),
     "open": Case("_io", "open('words.txt').read()", ["words.txt"]),
     "nothing": Case("posix", "0", []),
+    "a quiet look at a path that is no text": Case(
+        "posix",
+        "asks()",
+        [],
+        "",
+        "import pathlib\nimport incremental_watch as watch\ndef asks():\n    with watch.quiet():\n"
+        "        [pathlib.Path(name).exists() for name in ('words.txt', 'none')]\n"
+        "        pathlib.Path('led').lstat()",
+    ),
     "a removal": Case("posix", "os.mkdir('new'), os.mkdir('new/in'), shutil.rmtree('new')", []),
     # Past `os`.
     "posix.stat": Case("posix", "posix.stat('words.txt')", ["words.txt"], "", "import posix"),
@@ -555,6 +564,17 @@ def test_what_other_code_asks_after_a_call_that_python_announced_is_in_the_recor
     record = record_of(case, root, library)
     assert names_in(record) == {*case.asks}
     assert (record["missed"], record["unheard"]) == ([], [])
+
+
+@pytest.mark.parametrize("function", ["listdir", "scandir"])
+def test_a_list_of_a_name_that_is_no_text_hides_no_later_list(
+    function: str, root: pathlib.Path, library: str
+) -> None:
+    """The library can't read such a name, and a list by the number of a directory has none either."""
+    imports = f"{MARK}lists = c.fdopendir\nlists.restype = ctypes.c_void_p\n"
+    line = f"tried(lambda: os.{function}('no\\udcff')), lists(os.open('notes', 0))"
+    record = record_of(Case("_ctypes", line, [], "", imports), root, library)
+    assert "notes" in record["dirs"]
 
 
 @pytest.mark.parametrize("name", SAID)

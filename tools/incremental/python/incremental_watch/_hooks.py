@@ -814,11 +814,11 @@ def _put_before(name: str) -> None:
 
     @functools.wraps(pythons)
     def look(path: Any, *args: Any, **named: Any) -> Any:
-        if (told := listening()) is None:
-            return real(path, *args, **named)
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
+        if (told := listening()) is None:
+            return real(path, *args, **named)
         if not is_path or args[1:] or (0 in path if type(path) is bytes else "\0" in path):
             return real(path, *args, **named)  # which fails, but for a file by its number
         place = None
