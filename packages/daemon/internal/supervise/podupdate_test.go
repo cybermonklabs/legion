@@ -705,9 +705,16 @@ func TestThePodEndAsksTellALatticeRoleToPushWhatItsLastSaveDidNotCover(t *testin
 			if !strings.Contains(lattice[0], "`LEGION_LATTICE_SERVER`") {
 				t.Errorf("the %s ask's Lattice paragraph does not say that it applies when LEGION_LATTICE_SERVER is set:\n%s", name, lattice[0])
 			}
-			for _, word := range []string{"lattice save:", "not covered:", "tool result", "change", "fail", "local", "restore", "delay", "push"} {
+			for _, word := range []string{"lattice save:", "not covered:", "tool result", "read-only", "most recent", "no such line", "change", "fail", "local", "restore", "delay", "push"} {
 				if !strings.Contains(on, word) {
 					t.Errorf("the %s ask's Lattice paragraph lacks %q:\n%s", name, word, lattice[0])
+				}
+			}
+			// A read-only tool result carries no save line, so no ask may say that each tool result
+			// has one or send the role to its last tool result.
+			for _, wording := range []string{"each tool result", "every tool result", "last tool result"} {
+				if strings.Contains(on, wording) {
+					t.Errorf("the %s ask's Lattice paragraph says %q, but a read-only tool result has no save line:\n%s", name, wording, lattice[0])
 				}
 			}
 			rest := strings.ToLower(strings.Join(off, "\n\n"))

@@ -12,18 +12,19 @@ const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if 
 	"Read the lease head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`. Use `absent` for a new branch. Record the GitHub head the publish prints."
 
 // latticeSaveResults tells a role in a Lattice pod what a save promises. A save starts after files
-// change and can fail, stay local or leave paths out, so the role reads how far its last save
-// reached from the save line of its last tool result and pushes the rest.
+// change and can fail, stay local or leave paths out. Only a tool that can write gets a save line,
+// so the role reads how far its saves reached from its most recent save line and pushes the rest.
 const latticeSaveResults = "The launcher starts a save after files change. A save can fail, stay `local` or leave paths not covered. " +
-	"Each tool result carries a line `Lattice save: <state> ... Not covered: ...`. " +
-	"Use the state and the not-covered list in your last tool result to decide which edits the next pod can restore: " +
-	"only a `recorded` save reaches it, and no path that the line names as not covered does. Push the rest."
+	"A tool result from a tool that can write can end with a line `Lattice save: <state> ... Not covered: ...`; a read-only tool result has none. " +
+	"Use the most recent such line from after your last edit to decide which edits the next pod can restore: " +
+	"only a `recorded` save reaches it, and no path that the line names as not covered does. " +
+	"If there is no such line, treat every edit as not covered. Push the rest."
 
 func ReleaseTask(round string, deletesAt time.Time) string {
 	at := deletesAt.UTC().Format(time.RFC3339)
 	return fmt.Sprintf(`The daemon releases every pod of this project. It deletes the pod that runs this issue's roles at %[1]s (UTC), and the disk goes with the pod. The disk holds your workspace. The daemon pushes nothing for you. Work that you do not push before %[1]s is lost with the pod.
 
-When `+"`LEGION_LATTICE_SERVER`"+` is set, the next pod restores the workspace from the last recorded Lattice save. `+latticeSaveResults+` A save can still be delayed or fail when the daemon deletes the pod, so push all work that your last tool result does not show as covered. If the project turns Lattice off, the next pod starts from a Git checkout and reads only what you pushed.
+When `+"`LEGION_LATTICE_SERVER`"+` is set, the next pod restores the workspace from the last recorded Lattice save. `+latticeSaveResults+` A save can still be delayed or fail when the daemon deletes the pod, so push all work that the most recent save line does not show as covered. If the project turns Lattice off, the next pod starts from a Git checkout and reads only what you pushed.
 
 The ask is %[2]s. If every asked role of this pod answers, the daemon can delete the pod before that moment. It then deletes the pod once no role is in a turn and each role's last report names no subagent and no background job that runs. Your plugin sends that report at the end of each turn. A turn in progress does not delay that moment.
 
