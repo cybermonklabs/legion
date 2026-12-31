@@ -43,7 +43,7 @@ export function dialogOpen(): boolean {
 
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
-export interface ReturnTarget {
+interface ReturnTarget {
   readonly element: HTMLElement;
   readonly fromPlace: (within: Element | null) => boolean;
   readonly readLoss: (() => boolean) | null;
@@ -57,14 +57,6 @@ function returnTarget(element: HTMLElement): ReturnTarget {
     readLoss: focusLossOwnerOf(element),
     row: element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`) ?? null,
   };
-}
-
-export function pressedControl(): ReturnTarget | null {
-  const focused = document.activeElement;
-  if (!(focused instanceof HTMLElement) || focused === document.body || takesText(focused)) {
-    return null;
-  }
-  return returnTarget(focused);
 }
 
 interface FocusRecord {
@@ -90,7 +82,7 @@ function openDialog(): HTMLElement | null {
   return modal !== null && focusRecords.has(modal) ? modal : null;
 }
 
-export function focusReturnTarget(target: ReturnTarget | null): void {
+function focusReturnTarget(target: ReturnTarget | null): void {
   const modal = openDialog();
   const kept = [target?.element, target?.row].find(
     (element) =>
@@ -467,6 +459,9 @@ export function usePackageDialog({
       dropFrame?.();
       if (!awayRef.current) giveFocusBack(container, record, undefined);
       else if (openDialog() !== null) focusReturnTarget(record?.giveBackTo ?? null);
+      else if (container.contains(document.activeElement)) {
+        (document.activeElement as HTMLElement | null)?.blur();
+      }
     };
   }, [container]);
 

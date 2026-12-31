@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
+import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -153,7 +154,8 @@ export function NewTokenDialog({
   const [projects, setProjects] = useState<string[]>([]);
   const [choosingProjects, setChoosingProjects] = useState(false);
   const projectRequired = limited && projects.length === 0;
-  const createHeld = minting || callerPending || projectRequired;
+  const choicesWait = usePanelParts() === undefined;
+  const createHeld = minting || callerPending || projectRequired || choicesWait;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
   const [dateRead, setDateRead] = useState(false);
@@ -297,7 +299,9 @@ export function NewTokenDialog({
               ? "Dispatch has not checked which projects the new token needs."
               : projectRequired
                 ? "The new token needs a project."
-                : undefined
+                : choicesWait
+                  ? "The expiry choices have not loaded."
+                  : undefined
           }
           type="submit"
           variant="primary"

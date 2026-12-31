@@ -246,7 +246,7 @@ for (const { field, kept, key, name, role } of dialogs) {
     await user.keyboard("ab");
     const typedIn = box();
     await fails();
-    expect(screen.getByRole("alert")).toHaveTextContent(`Could not open “${name}”.`);
+    expect(screen.getByRole("alert")).toHaveTextContent(`Could not open ${name}.`);
     expect(screen.getByRole("button", { name: "Reload" })).toHaveAccessibleDescription(LOST);
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(box(), "another field took the place of the one in use").toBe(typedIn);

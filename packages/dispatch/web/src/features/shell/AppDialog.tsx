@@ -1,31 +1,51 @@
-import { type ReactNode, useContext, useState } from "react";
+import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
+import {
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useState,
+} from "react";
 
-import { usePanelParts } from "../../components/panel-parts-store";
-import { AppDialogBody, type AppDialogProps } from "./AppDialogBody";
-import { PanelShown } from "./KeptPanel";
-import { pressedControl } from "./useDialog";
-import { WaitingDialog } from "./WaitingDialog";
+import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
+import { usePackageDialog } from "./useDialog";
 
-export function AppDialog(props: AppDialogProps): ReactNode {
-  const shown = useContext(PanelShown);
+export interface AppDialogProps
+  extends Omit<ComponentPropsWithoutRef<"div">, "aria-label" | "hidden">,
+    Pick<EarlyDialogPopupProps, "backdrop" | "placement" | "render" | "width"> {
+  readonly initialFocusRef?: RefObject<HTMLElement | null>;
+  readonly label: string;
+  readonly onClose: () => void;
+}
+
+export function AppDialog({
+  initialFocusRef,
+  label,
+  onClose,
+  ...popup
+}: AppDialogProps): ReactNode {
   const parts = usePanelParts();
-  const [waiting, setWaiting] = useState(parts === undefined);
-  const [opener] = useState(() => (waiting ? pressedControl() : null));
-  const [tabCameBack, setTabCameBack] = useState(false);
-  if (!shown && waiting && !tabCameBack) setTabCameBack(true);
-  if (parts !== undefined && !waiting) return <AppDialogBody {...props} parts={parts} />;
-  if (!shown) return null;
-  const { backdrop, label, onClose, placement, width } = props;
+  const [openedWith] = useState(parts);
+  useEffect(() => {
+    if (openedWith === undefined) loadPanelParts().catch(() => {});
+  }, [openedWith]);
+  const dialog = usePackageDialog({ initialFocusRef, onClose });
+  if (openedWith === undefined) {
+    const { hidden, ref } = dialog.popup;
+    return (
+      <EarlyDialogPopup
+        {...popup}
+        aria-label={label}
+        hidden={hidden}
+        onPressBackdrop={onClose}
+        ref={ref}
+      />
+    );
+  }
+  const { Dialog, DialogPopup } = openedWith;
   return (
-    <WaitingDialog
-      backdrop={backdrop}
-      label={label}
-      onArrive={() => setWaiting(false)}
-      onClose={onClose}
-      opener={opener}
-      placement={placement}
-      tabCameBack={tabCameBack}
-      width={width}
-    />
+    <Dialog {...dialog.root}>
+      <DialogPopup {...popup} {...dialog.popup} aria-label={label} />
+    </Dialog>
   );
 }
