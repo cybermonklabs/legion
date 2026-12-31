@@ -80,7 +80,7 @@ class RowError(Exception):
 
 
 class Unavailable(Exception):
-    """The upstream did not serve the bytes."""
+    """ci_tools_curl did not fetch the bytes."""
 
 
 @dataclass(frozen=True)
@@ -202,13 +202,13 @@ def sha256(path):
 
 
 def fetch(url, dest, max_time):
-    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it gives up."""
+    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it fails."""
     ran = subprocess.run(["bash", "-c", '. "$1"; shift; ci_tools_curl "$@"', "fetch",
                           str(CI_TOOLS), str(dest), str(max_time), url, *CURL_ARGS],
                          check=False, capture_output=True, text=True)
     if ran.returncode != 0:
         said = (ran.stderr.strip().splitlines() or [""])[-1]
-        raise Unavailable(f"{url} did not serve the bytes (curl exit {ran.returncode}: {said})")
+        raise Unavailable(f"ci_tools_curl could not fetch {url} (curl exit {ran.returncode}: {said})")
 
 
 def extract(archive, member, url, dest):

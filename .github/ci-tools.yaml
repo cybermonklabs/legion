@@ -44,9 +44,8 @@
 #
 # `ghcr-mirror` names an archive or binary stored in the public package below, under the row's
 # digest. .github/workflows/tool-mirrors.yaml stores it (.github/scripts/publish-tool-mirrors.py):
-# on the push to main that adds the row, or before that with
-# `gh workflow run tool-mirrors.yaml -f ref=<the pull request's head>`. Its check on the pull
-# request says which copies are missing and whether `mirror_from` serves the pinned bytes.
+# on the push to main that adds the row, or before that, for a pull request's head you reviewed,
+# with `gh workflow run tool-mirrors.yaml --ref main -f ref=<that head>`.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
