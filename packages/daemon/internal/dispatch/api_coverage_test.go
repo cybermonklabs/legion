@@ -252,17 +252,7 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"ArtifactChanges":      nil,
-	"CheckIssueAdmission":  nil,
-	"DeliveryRank":         {"NOT_FOUND"},
-	"HandOver":             nil,
-	"PutDesignGates":       {dispatch.IssueNotFound},
-	"PutGatedSteps":        nil,
-	"PutProjectController": nil,
-	"ReleaseClaim":         {dispatch.IssueClaimed, dispatch.ClaimContended},
-	"SetStatusAt":          {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
-	"SetStatusAtKeyed":     nil,
-	"UploadArtifact":       nil,
+	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
 }
 
 const directRepliesPath = "/api/v2/comments/{id}/direct-replies"

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -52,7 +53,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		}{
 			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
 			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
-				return issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
+				return issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
