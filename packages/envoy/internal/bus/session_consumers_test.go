@@ -1587,7 +1587,7 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 
 func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	var info *jetstream.ConsumerInfo
 	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d messages awaiting an ack", sessionID, want), func() (bool, string) {
 		if err := madeAgainOnceBack(ctx, func() (err error) {

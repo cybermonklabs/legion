@@ -212,6 +212,9 @@ func TestAnAdoptingRestartKeepsItsConsumerWhileNATSNamesAnOldEnd(t *testing.T) {
 					taken = append(taken, seq)
 				}
 				waitForAckPending(t, r.consumers, r.session, len(taken))
+				for _, seq := range taken {
+					a.awaitCopy(t, seq, 1)
+				}
 				held = floor + uint64(len(taken))
 			}
 			if row.oldEnd {
@@ -599,7 +602,7 @@ func TestAnAdoptedPullAsksAgainAfterTheMessageTheLostRelayGaveBack(t *testing.T)
 
 func waitForWaiting(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	var info *jetstream.ConsumerInfo
 	waitUntil(t, fmt.Sprintf("%d pull requests to wait on the consumer of %s", want, sessionID), func() (bool, string) {
 		if err := madeAgainOnceBack(ctx, func() (err error) {
