@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -29,7 +30,7 @@ type core struct {
 	ctx     context.Context
 	stop    context.CancelCauseFunc
 	workers sync.WaitGroup
-	reads   nats.JetStreamContext
+	mail    copywrite.Mailboxes
 
 	owner            state.Owner
 	logID, mailboxID string
@@ -92,11 +93,11 @@ func (c *core) run(parent context.Context, start Start) error {
 	c.ctx, c.stop = context.WithCancelCause(parent)
 	defer c.workers.Wait()
 	defer c.stop(nil)
-	reads, err := bus.JetStreamOn(c.d.Mailboxes.Conn())
+	mail, err := copywrite.NewMailboxes(c.d.Mailboxes, native.MailboxStream, c.d.Mailboxes.Options().DefaultTimeout)
 	if err != nil {
 		return err
 	}
-	c.reads = reads
+	c.mail = mail
 	c.load(start)
 	c.hold(c.taken)
 	c.workers.Add(1)

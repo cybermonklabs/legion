@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
@@ -135,7 +136,12 @@ func (r replaced) Replaced(_ context.Context, session string) (Replaced, error) 
 }
 
 func (r *rig) handovers(served Served, records ReplacedReader) Handovers {
-	return Handovers{Served: served, Records: records, Mailboxes: r.raw, Owed: func(mark native.FanoutBehind) uint64 { return mark.LogSeq }}
+	r.t.Helper()
+	mail, err := copywrite.NewMailboxes(r.js, native.MailboxStream, r.js.Options().DefaultTimeout)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return Handovers{Served: served, Records: records, Mailboxes: mail, Owed: func(mark native.FanoutBehind) uint64 { return mark.LogSeq }}
 }
 
 func TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled(t *testing.T) {

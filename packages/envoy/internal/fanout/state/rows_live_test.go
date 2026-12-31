@@ -41,6 +41,17 @@ func rowsReader(t *testing.T, js nats.JetStreamContext, slice int, keys ...strin
 	}
 }
 
+func awaitPending(t *testing.T, js nats.JetStreamContext, slice, keys int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the reader of slice %d to have %d keys before it", slice, keys), func() (uint64, bool) {
+		info, err := js.ConsumerInfo("KV_envoy_fanout", topology.FanoutRowsReaderName(slice))
+		if err != nil {
+			return 0, false
+		}
+		return info.NumPending, info.NumPending == uint64(keys)
+	})
+}
+
 func readRows(ctx context.Context, s *State, slice int) (map[string]Entry, error) {
 	read := make(map[string]Entry)
 	for entry, err := range s.Rows(ctx, slice) {
@@ -95,6 +106,7 @@ func TestRowsGivesEachRowAndMarkOfTheSlice(t *testing.T) {
 	if answer, err := s.WriteRow(ctx, 2, "session-1", copyRow(), 0); err != nil || answer.Outcome != Stored {
 		t.Fatalf("row of another slice: %+v, %v", answer, err)
 	}
+	awaitPending(t, js, 0, sessions+4)
 	for pass := range 2 {
 		read, err := readRows(ctx, s, 0)
 		if err != nil || len(read) != sessions+4 {
@@ -143,9 +155,10 @@ func TestRowsReportsAPassCutShort(t *testing.T) {
 			second = answer.Seq
 		}
 	}
+	awaitPending(t, js, 0, 3)
 	real := s.js
 	reader := topology.FanoutRowsReaderName(0)
-	taken := func(batch int) func(context.Context, string, string, uint64) (*jetstream.ConsumerResetResponse, error) {
+	taken := func(batch int, wait time.Duration) func(context.Context, string, string, uint64) (*jetstream.ConsumerResetResponse, error) {
 		return func(ctx context.Context, stream, consumer string, sequence uint64) (*jetstream.ConsumerResetResponse, error) {
 			answer, err := real.ResetConsumerToSequence(ctx, stream, consumer, sequence)
 			if err != nil {
@@ -160,21 +173,21 @@ func TestRowsReportsAPassCutShort(t *testing.T) {
 			if err == nil && len(messages) != batch {
 				err = fmt.Errorf("another reader took %d messages, want %d", len(messages), batch)
 			}
+			s.readWait = wait
 			return answer, err
 		}
 	}
 	for _, cut := range []struct {
 		name, says string
-		wait       time.Duration
 		reset      func(context.Context, string, string, uint64) (*jetstream.ConsumerResetResponse, error)
 	}{
-		{"another reader takes the first row", "delivery 2, number 2, came after delivery 0", defaultReadWait, taken(1)},
-		{"another reader takes every row", "a pull brought nothing", 50 * time.Millisecond, taken(3)},
-		{"the reader starts above the first row", "the first newest.0.first", defaultReadWait, func(ctx context.Context, stream, consumer string, _ uint64) (*jetstream.ConsumerResetResponse, error) {
+		{"another reader takes the first row", "delivery 2, number 2, came after delivery 0", taken(1, defaultReadWait)},
+		{"another reader takes every row", "a pull brought nothing", taken(3, 50*time.Millisecond)},
+		{"the reader starts above the first row", "the first newest.0.first", func(ctx context.Context, stream, consumer string, _ uint64) (*jetstream.ConsumerResetResponse, error) {
 			return real.ResetConsumerToSequence(ctx, stream, consumer, second)
 		}},
 	} {
-		s.js, s.readWait = &resets{JetStream: real, reset: cut.reset}, cut.wait
+		s.js, s.readWait = &resets{JetStream: real, reset: cut.reset}, defaultReadWait
 		if read, err := readRows(ctx, s, 0); !errors.Is(err, ErrReadCutShort) || !strings.Contains(err.Error(), cut.says) || !strings.Contains(err.Error(), reader) {
 			t.Errorf("%s: gave %d keys and %v, want ErrReadCutShort that names %s and says %q", cut.name, len(read), err, reader, cut.says)
 		}

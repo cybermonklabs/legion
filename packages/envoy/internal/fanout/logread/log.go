@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -284,6 +285,9 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	info := stream.CachedInfo()
+	if info.Config.Name != r.stream {
+		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
+	}
 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {
 		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
@@ -372,17 +376,22 @@ func (r *Reader) api(request string) string {
 
 func (r *Reader) place(ctx context.Context) error {
 	if r.durable {
-		_, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
+		reset, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
 			return r.js.ResetConsumerToSequence(ctx, r.stream, r.consumer, r.next)
 		})
+		if err == nil && (reset.Stream != r.stream || reset.Name != r.consumer || reset.ResetSeq != r.next) {
+			err = fmt.Errorf("%w: it sets back %s on %s to %d", bus.ErrOtherAnswer, reset.Name, reset.Stream, reset.ResetSeq)
+		}
 		if err != nil {
 			return fmt.Errorf("set the log reader %s back to %d: %w", r.consumer, r.next, err)
 		}
 		r.placed, r.deliverySeq = true, 0
 		return nil
 	}
+	name := nuid.Next()
 	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
 		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
+			Name:          name,
 			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
 			AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
 			Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
@@ -392,7 +401,10 @@ func (r *Reader) place(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.consumer, r.placed, r.deliverySeq = handle.CachedInfo().Name, true, 0
+	if made := handle.CachedInfo(); made.Stream != r.stream || made.Name != name {
+		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
+	}
+	r.consumer, r.placed, r.deliverySeq = name, true, 0
 	return nil
 }
 
@@ -453,6 +465,9 @@ func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	}
 	if response.Message.Header == nil {
 		response.Message.Header = []byte{}
+	}
+	if response.Message.Sequence != seq {
+		return nil, fmt.Errorf("%w: the read of message %d was answered with message %d", bus.ErrOtherAnswer, seq, response.Message.Sequence)
 	}
 	return response.Message, nil
 }

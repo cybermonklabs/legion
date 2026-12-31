@@ -4,12 +4,16 @@ package slice
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -168,6 +172,56 @@ func TestTheNextOwnerFindsTheCopyBelowAGap(t *testing.T) {
 	}
 	if row, _ := rig.row(session); row.LogSeq != underWay || !row.Gap {
 		t.Fatalf("the row is at message %d, a gap: %t, want the gap with message %d", row.LogSeq, row.Gap, underWay)
+	}
+}
+
+func TestAWrongAnswerHidesNoEntryOfAMailbox(t *testing.T) {
+	rig := newRig(t)
+	session, other := rig.name(0), rig.name(1)
+	rig.list(session)
+	first := rig.runner(rig.take("first"), nil)
+	first.begin()
+	one := rig.mail(session, "one")
+	rig.passed(one)
+	first.stop()
+	two := rig.mail(session, "two")
+	late := rig.storedCopy(session, rig.copies(session)[0].seq, two, strings.Repeat("ab", 32))
+	word := rig.storedKind(native.SessionMailCopyKindProjectRemoved, session, late, one, strings.Repeat("cd", 32))
+	rig.storedCopy(other, 0, one, strings.Repeat("ef", 32))
+
+	const prefix, get = "standin.API", "$JS.API.STREAM.MSG.GET." + native.MailboxStream
+	var tailRead, crossed, missed atomic.Bool
+	sub, err := rig.conn.Subscribe(prefix+".>", func(req *nats.Msg) {
+		target, asked := "$JS.API"+strings.TrimPrefix(req.Subject, prefix), string(req.Data)
+		switch {
+		case target == get && strings.Contains(asked, session+".") && !(crossed.Load() && tailRead.Load()):
+			crossed.Store(true)
+			_ = rig.conn.PublishRequest(get, req.Reply, []byte(strings.ReplaceAll(asked, session+".", other+".")))
+		case target == get && asked == fmt.Sprintf(`{"seq":%d}`, late) && !tailRead.CompareAndSwap(false, true) && missed.CompareAndSwap(false, true):
+			_ = req.Respond([]byte(`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`))
+		default:
+			_ = rig.conn.PublishRequest(target, req.Reply, req.Data)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	mailboxes, err := jetstream.NewWithAPIPrefix(rig.conn, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := rig.runner(rig.take("second"), func(_ *Config, d *Dependencies) { d.Mailboxes = mailboxes })
+	reading := make(chan struct{})
+	defer close(reading)
+	second.holds.beforeMail = func(uint64) { <-reading }
+	second.begin()
+	rig.passed(two)
+	if made := rig.madeOf(session, two); made != 1 || !crossed.Load() || !missed.Load() {
+		t.Errorf("a read of the newest entry got another session's (%t), the first read of the copy below it found nothing (%t), and the slice left %d copies of its message, want one", crossed.Load(), missed.Load(), made)
+	}
+	if row, _ := rig.row(session); row.Copy != word || row.LogSeq != two {
+		t.Fatalf("the row is at entry %d with message %d, want the word's entry %d with message %d", row.Copy, row.LogSeq, word, two)
 	}
 }
 

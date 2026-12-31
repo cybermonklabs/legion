@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -55,6 +56,7 @@ func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
 }
 
 func TestRowConditionAndLeaderRead(t *testing.T) {
+	t.Parallel()
 	s, _, _ := clusterState(t)
 	ctx := context.Background()
 	first := native.FanoutRow{LogID: "log"}
@@ -80,6 +82,7 @@ func TestRowConditionAndLeaderRead(t *testing.T) {
 }
 
 func TestOwnerConditionAndLeaderRead(t *testing.T) {
+	t.Parallel()
 	s, _, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -125,6 +128,7 @@ func TestOwnerConditionAndLeaderRead(t *testing.T) {
 }
 
 func TestPlaceConditionFencesFormerOwner(t *testing.T) {
+	t.Parallel()
 	s, kv, js := clusterState(t)
 	ctx := context.Background()
 	old, answer, err := s.TakeOwner(ctx, 0, "old", 0)
@@ -167,6 +171,7 @@ func TestPlaceConditionFencesFormerOwner(t *testing.T) {
 }
 
 func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -207,6 +212,7 @@ func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
 }
 
 func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := context.Background()
 	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
@@ -253,6 +259,7 @@ func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
 type lostAnswer struct {
 	jetstream.JetStream
 	lose      error
+	instead   *jetstream.PubAck
 	published map[string]int
 }
 
@@ -261,10 +268,9 @@ func (j *lostAnswer) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jets
 		j.published[msg.Subject]++
 	}
 	ack, err := j.JetStream.PublishMsg(ctx, msg, opts...)
-	if err == nil && j.lose != nil {
-		lose := j.lose
-		j.lose = nil
-		return nil, lose
+	if err == nil && (j.lose != nil || j.instead != nil) {
+		ack, err = j.instead, j.lose
+		j.instead, j.lose = nil, nil
 	}
 	return ack, err
 }
@@ -295,6 +301,7 @@ func lossValue(digit string) native.FanoutLoss {
 }
 
 func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := testwait.Context(t)
 	lost := &lostAnswer{JetStream: s.js, published: make(map[string]int)}
@@ -303,11 +310,13 @@ func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
 	for slice, answered := range []struct {
 		name    string
 		err     error
+		instead *jetstream.PubAck
 		outcome Outcome
 	}{
-		{"no answer", nats.ErrTimeout, Unknown},
-		{"a refusal with a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 1000000"), Refused},
-		{"a refusal without a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence"), Refused},
+		{"no answer", nats.ErrTimeout, nil, Unknown},
+		{"a refusal with a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 1000000"), nil, Refused},
+		{"a refusal without a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence"), nil, Refused},
+		{"the answer of a write to another stream", nil, &jetstream.PubAck{Stream: "ENVOY_MAILBOXES", Sequence: 77}, Unknown},
 	} {
 		var owner, renewed Owner
 		var sign uint64
@@ -332,22 +341,22 @@ func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
 			{"mark end", "behind." + n + ".session", func() (Answer, error) { return s.EndBehind(ctx, slice, "session", owner) }, nil},
 			{"sign note", "sign." + n, func() (Answer, error) { return s.WriteSign(ctx, slice, signAt(4), owner) }, func(revision uint64) { sign = revision }},
 			{"sign end", "sign." + n, func() (Answer, error) { return s.DeleteSign(ctx, slice, sign) }, nil},
-			{"loss value", []string{"loss.log", "loss.mailboxes", "loss.log"}[slice], func() (Answer, error) {
+			{"loss value", []string{"loss.log", "loss.mailboxes", "loss.log", "loss.log"}[slice], func() (Answer, error) {
 				if slice == 1 {
 					return s.WriteLoss(ctx, native.FanoutLossStoreMailboxes, lossValue("b"), 0)
 				}
 				return s.WriteLoss(ctx, native.FanoutLossStoreLog, lossValue(n), lossLog)
 			}, func(revision uint64) {
-				if slice == 0 {
+				if slice != 1 {
 					lossLog = revision
 				}
 			}},
 			{"release", "owner." + n, func() (Answer, error) { return s.ReleaseOwner(ctx, slice, owner) }, nil},
 		} {
 			clear(lost.published)
-			lost.lose = answered.err
+			lost.lose, lost.instead = answered.err, answered.instead
 			first, err := step.write()
-			if first.Outcome != answered.outcome || (first.Outcome == Unknown && err == nil) {
+			if first.Outcome != answered.outcome || unanswered.Is(err) != (first.Outcome == Unknown) {
 				t.Fatalf("%s after %s was not left open: %+v, %v", step.name, answered.name, first, err)
 			}
 			latest, err := kv.GetLatestFromLeader(ctx, step.key)
@@ -376,6 +385,7 @@ func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
 }
 
 func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
 	ctx := testwait.Context(t)
 	for name, write := range map[string]func(Owner) (Answer, error){
@@ -401,6 +411,7 @@ func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
 }
 
 func TestRowCarriesItsOwn144HourTTL(t *testing.T) {
+	t.Parallel()
 	s, _, js := clusterState(t)
 	ctx := context.Background()
 	row := native.FanoutRow{Copy: 7, StoredAt: 123456789, MailboxID: "mailbox", LogID: "log", LogSeq: 11, LogTime: 123456000, MessageID: rowMessageID, Change: 2, FromChange: 1, Steps: []uint64{3, 0}}

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -310,7 +310,11 @@
+ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
+ 	entry := storedEntry{Result: c.sourceUnderPresent(r)}
+ 	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) {
+-		return c.mail.At(ctx, seq)
++		reads, err := bus.JetStreamOn(c.d.Mailboxes.Conn(), nats.APIPrefix(c.d.Mailboxes.Options().APIPrefix))
++		if err != nil {
++			return nil, err
++		}
++		return reads.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
+ 	})
+ 	entry.gaps = gaps
+ 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {

@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/fanout/unanswered",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
@@ -84,6 +85,10 @@ go_test_part(
 
 # keep
 _CONTROLS = [
+    ("another-messages-answer-taken", ":logread_natslive_test", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
+    ("another-readers-consumer-taken", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
+    ("another-readers-reset-taken", ":logread_durable_natslive_test", "TestLiveDurableTakesNoOtherAnswerForItsReset", "OpenDurable got the answer to another reader's reset and answers"),
+    ("another-stream-taken-for-the-log", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
     ("deletion-waited-for", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
     ("ended-lane-message-waited-for", ":logread_natslive_test", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
     ("foreign-delivery-accepted", ":logread_durable_natslive_test", "TestLiveDurableEndsTheEarlierReading", "the earlier reading returned message"),

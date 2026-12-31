@@ -190,6 +190,9 @@ func (s *State) send(ctx context.Context, w write) (Answer, error) {
 		return s.js.PublishMsg(ctx, &nats.Msg{Subject: s.subject(w.key), Header: s.header(w), Data: w.body}, jetstream.WithRetryAttempts(0))
 	})
 	if err == nil {
+		err = unanswered.Acked(ack, "KV_"+s.kv.Bucket(), w.revision)
+	}
+	if err == nil {
 		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
 	}
 	named, numbered, refused := refusal(err)

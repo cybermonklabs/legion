@@ -24,6 +24,7 @@ All reads that decide something go to the log's leader.
 
 ## Errors that the reader waits out
 
+An answer that names another stream, message number or consumer than the one asked for, or another start for a durable, counts as no answer.
 No request waits longer than the client's own limit, whatever deadline the caller of `Next` has.
 `Next` ends with its caller, with `Close`, and with the few errors that no further request mends.
 Those are a log that is gone, a missing right, a closed connection, a stored header that nobody can read, a `Hole` and `ErrSetBack`.

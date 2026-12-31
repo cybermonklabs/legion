@@ -26,6 +26,7 @@ A stored place whose `began` is absent or malformed gets number 0 of the current
 
 No request waits longer than the bucket client's own limit, five seconds by default, whatever deadline its caller has.
 Each write returns `Stored`, `Refused` with the revision NATS names (zero when none is named), or `Unknown` with its error.
+An answer that names another stream, or a number that is not above the condition's, belongs to another request: that write is unknown.
 Refused and unknown writes are remembered until the next write of that key.
 That next call first reads the leader, and counts as stored without a second publish where its own value and headers stand there.
 Among these headers is the number of its condition, so an owner who claims a slice again with the same value still gets a new revision, which refuses every write that is on its way under the one before.

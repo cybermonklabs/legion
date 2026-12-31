@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -184,11 +184,6 @@
+@@ -185,11 +185,6 @@
  		if r.pending.Seq != 0 {
  			if copyrules.OnEnvoyLane(r.pending.Subject) {
  				raw, err := r.raw(ctx, r.pending.Seq)

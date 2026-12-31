@@ -19,6 +19,9 @@ An ordinary success's `Result.At` is the writer's publish-start time, a conserva
 When settlement finds an already stored copy, `At` is that copy's server metadata time.
 
 A write or a read that no server answers, or that a server cannot take for now (`unanswered.Is`), ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
+The answer to another request counts as none too: it names another stream, session or number, or holds nothing of what was asked for.
+The answer to a write counts only where it names the mailbox stream and a number above the newest one that the writer knows of the session.
+The answer to a write into another session's mailbox can pass that test, and nothing in it shows that; the writer does not read each copy back for it, since that would double the requests of every copy.
 Meanwhile the session's next copy waits.
 After each such pause `Owned` says whether the session is still this process's; its error ends the copy with `Unknown` and nothing is written after it.
 A refusal asks `Owned` nothing by itself: the number that it names leads to the copy of another writer, which proves or allows the copy.
@@ -112,7 +115,9 @@ Before that the caller establishes what stands, and after it sends again each co
 `TakeBack` ends a session's waiting copies on the caller's goroutine and leaves the hold.
 
 The server answers "not found" for an entry that it let go and for one that it holds and cannot read.
-So after such an answer the writer asks the stream's leader for its state (`bus.HoldsSequence`): a number outside the stream, or in its list of removed ones, is the mailbox's end, and any other one is read once more and then ends the copy with `RecoveryRequired`.
+So after such an answer `Mailboxes`, through which the writer and the slices read, asks the stream's leader for its state (`bus.HoldsSequence`): a number outside the stream, or in its list of removed ones, is the mailbox's end.
+Any other one is read once more, and then ends the writer's copy with `RecoveryRequired`.
+The read of a session's newest entry has no number to ask about, so there the leader's list of the session's subjects decides in the same way.
 The state that another server gives counts as no answer, and the writer asks again: a server that has just come back can lack the newest entries.
 Where a stream cannot read its own first entry, that entry stays the first one, and everything behind it that ends by its age comes into the list.
 With more than 100,000 removed entries the writer asks for no list, and an entry below the first one that the server can read is gone: the worst is a notice that stands twice, and the other answer would hold every session with old mail.
@@ -140,7 +145,7 @@ Any other number below the own one ends the copy again with `LowerNumber`.
 
 `Close` stops new admission and waits for queued work within its context.
 
-A session with no known time, or a newest copy older than two minutes, is quiet.
+A session with no known time, or a newest copy older than two minutes, is quiet, unless it is on hold: its copies end unwritten and need no place.
 Quiet copies wait in encounter order once `QuietOpen` is reached; nonquiet sessions pass them.
 
 ## Live checks and control
@@ -192,11 +197,18 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`known-entry-read-again`: keeps the entry that `Known` named once more after each write that was not accepted|`TestAWriteThatIsTriedAgainKeepsNoEntryTwice`|
 |`queue-goes-on-behind-a-failed-copy`: writes the copy that waits behind a failed one|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
 |`held-session-writes`: writes a copy that is sent while its session is held|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
+|`held-copy-skips-its-turn`: ends a copy of a held session inside `Send`|`TestACopyOfAHeldSessionEndsInTheSessionsTurn`|
+|`held-session-waits-for-a-quiet-place`: a session on hold can be quiet|`TestACopyOfAHeldSessionNeedsNoQuietPlace`|
 |`known-before-the-last-result`: `Known` takes effect while a copy waits for its result|`TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult`|
 |`unread-entry-counts-as-gone`: takes each "not found" for the mailbox's end|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`removed-entry-counts-as-held`: takes an entry that was removed inside the stream for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`missed-entry-read-once`: takes an entry that one read misses for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
-|`another-server-counts-as-the-leader`: takes the state that another server gives for the leader's|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-server-counts-as-the-leader`: takes an entry for gone where another server than the leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-streams-state-counts`: takes an entry for gone where another stream's leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-entrys-answer-taken`: takes the entry of another number for the one that it asked for|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
+|`another-writes-answer-taken`: takes each answer to a write for its own|`TestAWriteThatGetsAnotherWritesAnswerIsSettled`|
+|`another-sessions-newest-taken`: takes another session's entry for the newest one|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
+|`missed-newest-counts-as-none`: takes a newest entry that one read misses for an empty mailbox|`TestANewestEntryThatOneReadMissesIsReadAgain`|
 |`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
 |`refused-does-not-hold`: a refused session's next copy goes out|`TestFullStoreEndsTheCopyAndHoldsItsSession`|

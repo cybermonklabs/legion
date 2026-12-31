@@ -164,6 +164,9 @@ func TestTakeBackEndsEachWaitingCopyOnce(t *testing.T) {
 	enqueue("writing", 2)
 	enqueue("writing", 3)
 	enqueue("braked", 1)
+	c, m := copyFor("answered", contextID, 1)
+	w.Send(c, m, func(Result) { w.TakeBack("answered") })
+	enqueue("answered", 2)
 	var callers sync.WaitGroup
 	for range 4 {
 		callers.Go(func() {
@@ -178,14 +181,14 @@ func TestTakeBackEndsEachWaitingCopyOnce(t *testing.T) {
 	enqueue("closed", 1)
 	mu.Lock()
 	defer mu.Unlock()
-	want := map[string]Outcome{"writing/1": Stored, "writing/2": NotSent, "writing/3": NotSent, "braked/1": NotSent, "closed/1": NotSent}
+	want := map[string]Outcome{"writing/1": Stored, "writing/2": NotSent, "writing/3": NotSent, "braked/1": NotSent, "answered/2": NotSent, "closed/1": NotSent}
 	for name, outcome := range want {
 		if got := ended[name]; len(got) != 1 || got[0] != outcome {
 			t.Fatalf("%s ended with %v, want %d once", name, got, outcome)
 		}
 	}
-	if copies := mailboxCopies(t, reads); copies != 1 {
-		t.Fatalf("copies = %d, want only the one being written", copies)
+	if copies := mailboxCopies(t, reads); copies != 2 {
+		t.Fatalf("copies = %d, want the one being written and the one that took back what waited behind it", copies)
 	}
 }
 

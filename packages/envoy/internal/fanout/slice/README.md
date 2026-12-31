@@ -45,6 +45,7 @@ Each standing mark reaches the old-log pass before the first log message is read
 
 A copy of the former owner can land as late as 1,180 seconds after the claim, in the mailbox of any session.
 So for `Config.Hold` the slice reads the mailbox stream onward from the place, by single reads at its leader.
+The slice reads the mailboxes through `copywrite.Mailboxes`, as the copy writer does: an entry that a read does not find is gone only where the stream's leader says so.
 Until the hold ends, the mailbox place never passes what the slice has read there.
 A copy found this way gets its row, and `Dependencies.Stored` hears of it.
 The log place does not wait for the hold.

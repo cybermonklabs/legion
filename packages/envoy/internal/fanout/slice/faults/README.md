@@ -130,6 +130,9 @@ Each must fail in the case named below; the release source contains no fault swi
 `late-word-hides-copy.patch` does the same where the newest entry is a word that was written late.
 `TestTheNextOwnerFindsWhatStandsBelowALateWord` must fail: the message below the word is copied again.
 
+`mailbox-miss-ends-the-chain.patch` takes an entry that one read does not find for gone.
+`TestAWrongAnswerHidesNoEntryOfAMailbox` must fail: the message of the copy below a late word is copied again.
+
 `late-word-lowers-number.patch` gives the row the number of a word that was written late.
 `TestALateWordLeavesTheRowAtTheHigherNumber` must fail.
 

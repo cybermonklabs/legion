@@ -470,6 +470,7 @@ _CONTROLS = [
     ("literal-old-mark-position", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),
     ("log-later-resume-wins", ":recovery_live_test", "TestTheLowerResumePointOfTheTwoKeysWins", "want the log's own point", ":slice"),
     ("log-place-kept", ":recovery_live_test", "TestTheLowerResumePointOfTheTwoKeysWins", "want the log's own point", ":slice"),
+    ("mailbox-miss-ends-the-chain", ":late_copy_live_test", "TestAWrongAnswerHidesNoEntryOfAMailbox", "the first read of the copy below it found nothing (true), and the slice left 2 copies of its message", ":slice"),
     ("mailbox-resume-kept", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "under the new identities", ":slice"),
     ("mark-before-place", ":handover_live_test", "TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished", "a mark and a later place that came between the two reads gave waiting mail = false", ":slice"),
     ("mark-kept-above-through", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),

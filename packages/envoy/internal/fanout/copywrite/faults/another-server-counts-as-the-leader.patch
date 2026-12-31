@@ -1,9 +1,9 @@
-diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
---- a/packages/envoy/internal/fanout/copywrite/copywrite.go
-+++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -795,6 +795,8 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+--- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
++++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+@@ -65,6 +65,8 @@
  		}
- 		held, stateErr := bus.HoldsSequence(w.ctx, w.leader, w.cfg.Stream, seq)
+ 		held, stateErr := holds(leader)
  		switch {
 +		case errors.Is(stateErr, bus.ErrNotFromLeader):
 +			return nil, err

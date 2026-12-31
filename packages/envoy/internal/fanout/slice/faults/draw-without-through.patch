@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -224,7 +224,7 @@
+@@ -229,7 +229,7 @@
  		return 0, 0, err
  	}
  	last, err := s.standing(ctx, through)

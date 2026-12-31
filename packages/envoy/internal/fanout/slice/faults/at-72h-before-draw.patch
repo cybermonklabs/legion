@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -272,7 +272,7 @@
+@@ -277,7 +277,7 @@
  	if newest == 0 {
  		return s.info.At.Add(-noPlaceTells), nil
  	}

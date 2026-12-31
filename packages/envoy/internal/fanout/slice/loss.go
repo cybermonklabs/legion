@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -109,8 +110,12 @@ func (s *lossOf) readInfo(ctx context.Context) error {
 
 func (l *losses) readCopies(ctx context.Context) error {
 	m := l.mailboxes
+	mail, err := copywrite.NewMailboxes(l.d.Mailboxes, native.MailboxStream, l.d.Mailboxes.Options().DefaultTimeout)
+	if err != nil {
+		return err
+	}
 	for seq := m.info.Last; seq > 0 && seq >= m.info.First; seq-- {
-		raw, err := m.leader.Get(ctx, seq)
+		raw, err := mail.At(ctx, seq)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			continue
 		}
