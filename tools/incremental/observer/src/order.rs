@@ -349,6 +349,10 @@ impl Heard {
     /// Whether the kernel can still be at it.
     pub fn is_on_its_way(&self) -> bool {
         let is_seen = || self.done.get().is_some_and(Done::is_seen);
+        #[cfg(test)]
+        if scene::is_in(self.call.tid) && !is_seen() {
+            return !self.is_over();
+        }
         if !self.is_over() && (is_seen() || self.way.get_or_init(|| Way::of(&self.call)).is_over()) {
             self.is_over.store(true, SeqCst);
         }
@@ -360,19 +364,26 @@ impl Heard {
     pub fn ends(&self) -> bool {
         const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
-        while self.is_on_its_way() {
+        let is_in_time = loop {
+            if !self.is_on_its_way() {
+                break true;
+            }
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
-                return false;
+                break false;
             }
+            #[cfg(test)]
+            scene::waits_for(self.call.tid, Some(began));
             if waited < SOON {
                 std::thread::yield_now();
             } else {
                 aside.get_or_insert_with(notify::stands_aside);
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
-        }
-        true
+        };
+        #[cfg(test)]
+        scene::waits_for(self.call.tid, None);
+        is_in_time
     }
 
     /// More of it is known, or it is over.
@@ -386,26 +397,31 @@ impl Heard {
     fn until(&self, is_so: impl Fn() -> bool) -> bool {
         const ALONE: Duration = Duration::from_millis(5);
         let (began, mut aside) = (Instant::now(), None);
-        loop {
+        let is_in_time = loop {
             {
                 // Under this lock, so that whoever says more of it afterwards finds this thread here.
                 let mut asleep = self.asleep.lock().unwrap_or_else(PoisonError::into_inner);
                 if self.is_over() || is_so() {
-                    return true;
+                    break true;
                 }
                 asleep.push(std::thread::current());
             }
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
-                return false;
+                break false;
             }
+            #[cfg(test)]
+            scene::waits_for(self.call.tid, Some(began));
             if waited < ALONE {
                 std::thread::park_timeout(ALONE - waited);
             } else {
                 aside.get_or_insert_with(notify::stands_aside);
                 std::thread::park_timeout(mem::MADE_WITHIN - waited);
             }
-        }
+        };
+        #[cfg(test)]
+        scene::waits_for(self.call.tid, None);
+        is_in_time
     }
 }
 
@@ -480,6 +496,43 @@ fn changes_names(call: &Call) -> bool {
         | SYS_symlinkat | SYS_mkdir | SYS_mkdirat | SYS_mknod | SYS_mknodat | SYS_unlink | SYS_unlinkat | SYS_rmdir
         | SYS_chmod | SYS_fchmodat | SYS_fchmodat2 | SYS_chown | SYS_lchown | SYS_fchownat => true,
         _ => false,
+    }
+}
+
+/// For the scenes, in which a thread of the work stands in the recorder's own code while its call is on its way, and not in the kernel.
+#[cfg(test)]
+pub mod scene {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+
+    static IN: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Mutex::default);
+    /// Since when a call waits for the one of such a thread.
+    static WAITS: LazyLock<Mutex<HashMap<i32, Instant>>> = LazyLock::new(Mutex::default);
+
+    pub fn is_in_its_call(tid: i32, is_in: bool) {
+        let mut all = IN.lock().unwrap();
+        if is_in {
+            all.insert(tid)
+        } else {
+            all.remove(&tid)
+        };
+    }
+
+    pub fn is_in(tid: i32) -> bool {
+        IN.lock().unwrap().contains(&tid)
+    }
+
+    pub fn waits_for(tid: i32, since: Option<Instant>) {
+        let mut all = WAITS.lock().unwrap();
+        match since {
+            Some(since) => drop(all.entry(tid).or_insert(since)),
+            None => drop(all.remove(&tid)),
+        }
+    }
+
+    pub fn has_waited_for(tid: i32, long: Duration) -> bool {
+        WAITS.lock().unwrap().get(&tid).is_some_and(|since| since.elapsed() >= long)
     }
 }
 

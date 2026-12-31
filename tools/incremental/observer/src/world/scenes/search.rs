@@ -806,12 +806,14 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                     }
                     in_two_calls.store(matches!(op, Op::List(_)), SeqCst);
                     let said = op.run(&root, &|nr, args| {
+                        order::scene::is_in_its_call(tid, true);
                         take(tid, nr, args);
                         stand(b"", Moment::Answered);
                         if n == last {
                             make_late();
                         }
                     });
+                    order::scene::is_in_its_call(tid, false);
                     in_two_calls.store(false, SeqCst);
                     saw.lock().unwrap().push((op.clone(), said));
                 }
@@ -853,9 +855,19 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                 let _ = done.send(());
             });
             // A change of the work that waits for the lock is told by a short wait; any other waits out the limit only on a fault.
+            // So is one of the unit itself that waits until the call which came first is over.
+            let began = Instant::now();
+            let waits = || case.by == Changer::Itself && order::scene::has_waited_for(tid, Duration::from_millis(20));
             let limit = if is_locked && case.by != Changer::Stranger { Duration::from_millis(100) } else { LIMIT };
-            let is_in = is_done.recv_timeout(limit).is_ok();
-            if !is_in && limit == LIMIT {
+            let is_in = loop {
+                if is_done.recv_timeout(Duration::from_millis(2)).is_ok() {
+                    break true;
+                }
+                if waits() || began.elapsed() >= limit {
+                    break false;
+                }
+            };
+            if !is_in && limit == LIMIT && !waits() {
                 timed_out.store(true, SeqCst);
             }
             let came = is_in && hold.still_stands();
@@ -878,7 +890,7 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                 (held, changes) = (came, Some(those));
                 if !came {
                     impossible = Some(
-                        "impossible: the change waited for the lock that the look held, so it came after the look",
+                        "impossible: the change waited for the lock that the look held, or for its call, so it came after the look",
                     );
                 }
             } else {
