@@ -58,6 +58,9 @@ This package has no `AGENTS.md`.
   A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
+- The row of an open `Menu` that has the focus is the row drawn grey.
+  Base UI counts the rows only when one of them takes the focus, so after its rows change, `MenuPopup` sends `focusin` again from the row that has it.
+
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
@@ -66,6 +69,7 @@ This package has no `AGENTS.md`.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
   A ref or a function that gives `null` says that the button is missing.
   A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
+  A menu with `staysInWindow` does the same, but its change says no `anchorGone`, and a submenu does not look for its button.
   The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
@@ -95,6 +99,8 @@ This package has no `AGENTS.md`.
 
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
+
+- The name of a `ToggleIconButton` says what a press does, such as "Pin issue" and "Unpin issue": the button announces no pressed state, so a fixed name would tell a screen reader nothing about it.
 
 - The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 
