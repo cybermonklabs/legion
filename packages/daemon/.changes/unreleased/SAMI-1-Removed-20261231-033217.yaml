@@ -11,9 +11,11 @@ body: |-
     closes its check as not run; and a check's close ends none of the team's claims
     or Dispatch tasks. At each boot the daemon closes as not run each open check,
     which only an earlier release opened; a check whose look task cannot be retired
-    still closes, and so does the issue or tree that closes it; a tree past its
-    linger that such a check put off closes again, whether its member verifies or
-    runs again. A check whose worker
+    still closes, and so does the issue or tree that closes it; the close of a tree
+    past its linger that an earlier release put off to a check's bound is due at
+    once, whether its member verifies or runs again and whether the check was still
+    open at the boot or had closed before it, while a close a retro put off stays
+    put off. A check whose worker
     cannot be named holds no linger, and the close of a check suspends no pod of a
     member the root's park left running. A checker's wake that an earlier release
     queued resumes nothing, and a close's notice to a kept worker names only the

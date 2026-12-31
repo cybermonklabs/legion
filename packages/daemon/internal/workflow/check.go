@@ -254,6 +254,19 @@ func (e *Engine) closeOpenChecks(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// closeTreesPastLinger makes due, at each boot, the saved close of each tree of the project past its
+// linger that a release before SAMI-1 put off to a production check's bound. The close is due also
+// when that check closed before this release: a check that closed while its issue ran again queued
+// no close of its tree.
+func (e *Engine) closeTreesPastLinger(ctx context.Context, tx pgx.Tx) error {
+	moved, err := e.store.ExpediteLingerClosesPastLinger(ctx, tx, e.cfg.Project, e.now())
+	if err != nil || len(moved) == 0 {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the boot made due the close of each tree past its linger that an earlier release put off", "trees", moved)
+	return nil
+}
+
 func (e *Engine) closeOpenCheck(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
 	e.logOnCommit(ctx, "workflow: the boot closed as not run an open production check an earlier release opened",
 		"issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks, "bound", check.BoundAt)

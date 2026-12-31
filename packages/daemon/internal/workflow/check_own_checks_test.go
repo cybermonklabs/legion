@@ -195,22 +195,26 @@ func applyEarlierReleaseRows(rig checkRig, id string, check record.ProductionChe
 }
 
 // The boot closes as not run each open check, which only a release before SAMI-1 opened, and the wake
-// and bound rows that release queued start nothing. A tree past its linger that the check kept open
-// closes again: that release put the tree's close off to the check's bound, and the boot queues it
-// again whether the child verifies or runs again.
+// and bound rows that release queued start nothing. A tree past its linger closes again: that release
+// put the tree's close off to a check's bound, and the boot makes it due whether the child verifies or
+// runs again, and whether the check was still open at the boot or had closed before it. The close a
+// retro put off to the hour after it ended stays put off.
 func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name               string
-		rootPastItsLinger  bool
-		implementingChild  bool
-		wakeBeforeTheBoot  bool
-		noBound            bool
-		wantLingerCloseRow bool
+		name                     string
+		rootPastItsLinger        bool
+		implementingChild        bool
+		checkClosedBeforeTheBoot bool
+		wakeBeforeTheBoot        bool
+		noBound                  bool
+		wantLingerCloseRow       bool
 	}{
 		{name: "a check of a verifying child of a running root"},
 		{name: "a check of a verifying child of a root past its linger", rootPastItsLinger: true, wantLingerCloseRow: true},
 		{name: "a check of an implementing child of a root past its linger", rootPastItsLinger: true, implementingChild: true, wantLingerCloseRow: true},
+		{name: "a check of an implementing child of a root past its linger that closed before the boot", rootPastItsLinger: true, implementingChild: true,
+			checkClosedBeforeTheBoot: true, wantLingerCloseRow: true},
 		{name: "a check whose wake comes due before the boot", wakeBeforeTheBoot: true},
 		{name: "a check with no bound", noBound: true},
 	} {
@@ -234,20 +238,29 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			if check.BoundAt.After(check.OpenedAt) == tc.noBound || check.Looks != 2 {
 				t.Fatalf("premise: the seeded check %+v is not open at look 2 with a bound %t", check, !tc.noBound)
 			}
+			wantOutcome := record.CheckNotRun
+			if tc.checkClosedBeforeTheBoot {
+				passed := lookBootWoken
+				check.ClosedAt, check.Outcome, wantOutcome = &passed, record.CheckRecorded, record.CheckRecorded
+			}
 			rig.clock.now = lookBootWoken.Add(time.Hour)
 			seedAt(t, rig.pool, root, root.Phase)
 			seedAt(t, rig.pool, child, child.Phase)
 			putProductionCheck(t, rig.pool, check)
 			queueEarlierReleaseRows(t, rig, check)
 			lingerClosesBefore := 0
+			ended, retroDue := rig.clock.now.Add(-30*time.Minute), rig.clock.now.Add(30*time.Minute)
 			if tc.rootPastItsLinger {
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, check.BoundAt)
+					if err := rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, check.BoundAt); err != nil {
+						return err
+					}
+					return rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, retroDue)
 				})
-				lingerClosesBefore = 1
+				lingerClosesBefore = 2
 			}
 			if got := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose)); len(got) != lingerClosesBefore {
-				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: the one an earlier release put off to the check's bound where the root is past its linger",
+				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: where the root is past its linger, the one an earlier release put off to the check's bound and a retro's",
 					root.Key, got, lingerClosesBefore)
 			}
 
@@ -267,22 +280,31 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 				t.Fatalf("the boot = %+v, want it applied", result.Refusal)
 			}
 			closed := productionCheck(t, rig.pool, child.Key)
-			if closed == nil || closed.Open() || closed.Outcome != record.CheckNotRun || closed.LookOpen || closed.Looks != check.Looks {
-				t.Fatalf("the check after the boot = %+v, want it closed as not run at look %d", closed, check.Looks)
+			if closed == nil || closed.Open() || closed.Outcome != wantOutcome || closed.LookOpen || closed.Looks != check.Looks {
+				t.Fatalf("the check after the boot = %+v, want it closed as %s at look %d", closed, wantOutcome, check.Looks)
 			}
 			lingerCloses := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose))
-			due := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool { return row.nextAt.Before(check.BoundAt) })
+			due := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
+				return !strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Before(check.BoundAt)
+			})
 			if due != tc.wantLingerCloseRow {
 				t.Fatalf("linger_close rows of %s after the boot = %+v, want one due before the check's bound %s = %t: a tree past its linger closes again once no check is open",
 					root.Key, lingerCloses, check.BoundAt, tc.wantLingerCloseRow)
+			}
+			retroPutOff := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
+				return strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Equal(retroDue)
+			})
+			if retroPutOff != tc.rootPastItsLinger {
+				t.Fatalf("linger_close rows of %s after the boot = %+v, want the retro's close still put off to %s = %t: the boot makes due no close a retro put off",
+					root.Key, lingerCloses, retroDue, tc.rootPastItsLinger)
 			}
 
 			applyEarlierReleaseRows(rig, "earlier", check)
 			if starts := lookStarts(t, rig.pool, child.Key); len(starts) != 0 {
 				t.Fatalf("look starts after the earlier release's wake and bound = %+v, want none", starts)
 			}
-			if after := productionCheck(t, rig.pool, child.Key); after == nil || after.Open() || after.Outcome != record.CheckNotRun || after.Looks != check.Looks {
-				t.Fatalf("the check after the earlier release's wake and bound = %+v, want it still closed as not run at look %d", after, check.Looks)
+			if after := productionCheck(t, rig.pool, child.Key); after == nil || after.Open() || after.Outcome != wantOutcome || after.Looks != check.Looks {
+				t.Fatalf("the check after the earlier release's wake and bound = %+v, want it still closed as %s at look %d", after, wantOutcome, check.Looks)
 			}
 		})
 	}
