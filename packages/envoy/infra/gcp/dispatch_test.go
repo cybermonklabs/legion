@@ -2808,6 +2808,9 @@ func TestDispatchRefusesAnAccessValueDispatchWouldRefuseAtBoot(t *testing.T) {
 		{"repository settings with no producer", "repositorySettings", func(a *gcp.DispatchArgs) {
 			a.RepositorySettings = `{"example-org/example-repo": {"id": 4242, "default_branch": "main", "publisher": ".github/workflows/test-report.yaml"}}`
 		}},
+		{"repository settings whose default branch Git refuses", "repositorySettings", func(a *gcp.DispatchArgs) {
+			a.RepositorySettings = strings.Replace(dispatchRepositorySettings, `"main"`, `"bad..branch"`, 1)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
