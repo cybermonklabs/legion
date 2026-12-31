@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -1224,6 +1225,53 @@ test.each([
     expect(shown).toHaveLength(1)
   },
 )
+
+test("a row that is away is looked for less and less often, and another message's row starts at the short pause", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  await f.row("row", await f.runtime.card(card("first"), "envoy:\n  id: first\n  from: github"))
+  const effect = await f.runtime.row(card("first"), () => undefined)
+  const looks = new Map<string, number>()
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async findRow(_address, { eventId }) {
+        looks.set(eventId, (looks.get(eventId) ?? 0) + 1)
+        return { kind: "found", value: effect.row }
+      },
+      confirmRow: async () => (isAway ? { kind: "absent" } : { kind: "found", value: effect }),
+    },
+  })
+  runtimes.add(runtime)
+  const answers: unknown[] = []
+  const look = async (eventId: string): Promise<void> => {
+    const answer = await runtime.find(card(eventId)).catch((error: unknown) => error)
+    answers.push(answer)
+  }
+  const step = { each: () => void jest.advanceTimersByTime(250) }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void look("first")
+    await settled()
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    void look("second")
+    await settled()
+    jest.advanceTimersByTime(250)
+    await settled()
+    expect(Object.fromEntries(looks)).toEqual({ first: 16, second: 2 })
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("both answers", () => answers.length === 2, step)
+    expect(answers).toEqual([effect, effect])
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()

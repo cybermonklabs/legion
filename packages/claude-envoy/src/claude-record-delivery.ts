@@ -109,6 +109,7 @@ import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
 import type { UserTurnState } from "./user-turn-state"
 
 const STORE_RETRY_MS = 250
+const ABSENT_ROW_RETRY_MAX_MS = 30_000
 const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
@@ -346,7 +347,7 @@ export function createClaudeRecordRuntime(
   if (projected.kind !== "found") throw new Error("the empty record projection is unavailable")
   const empty = projected.value
 
-  const { opened, knowsTakes = false } = options
+  const { opened, knowsTakes = false, storeRetryMs = STORE_RETRY_MS } = options
   const handedOverBefore = opened === undefined ? [] : openHandOvers(opened, knowsTakes, now())
   const tags = new Map<string, string>()
   const carried: HandledIdentity[] = []
@@ -377,12 +378,12 @@ export function createClaudeRecordRuntime(
   let rowWake = Promise.withResolvers<void>()
   let outageLine: { readonly reason: string; readonly at: number } | undefined
 
-  const outageWait = async (reason: string): Promise<void> => {
+  const outageWait = async (reason: string, pauseMs = storeRetryMs): Promise<void> => {
     if (outageLine?.reason !== reason || now() - outageLine.at >= OUTAGE_LINE_MS) {
       outageLine = { reason, at: now() }
       options.log?.(`durable delivery waits for this session's records — ${reason}`)
     }
-    await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
+    await delay(pauseMs, undefined, { signal })
   }
 
   const silence = createStoreSilence(now)
@@ -472,6 +473,7 @@ export function createClaudeRecordRuntime(
     retrying: AbortSignal = signal,
     isHeld = false,
   ): Promise<DurableEffect | undefined> => {
+    let pauseMs = storeRetryMs
     for (;;) {
       const row = await taggedRow(
         () =>
@@ -483,7 +485,8 @@ export function createClaudeRecordRuntime(
       if (row === undefined) return undefined
       const effect = await ask(() => records.confirmRow(binding, row))
       if (effect.kind === "found") return effect.value
-      await untilAborted(outageWait("the found row left the transcript"), retrying)
+      await untilAborted(outageWait("the found row left the transcript", pauseMs), retrying)
+      pauseMs = Math.min(pauseMs * 2, ABSENT_ROW_RETRY_MAX_MS)
     }
   }
 
