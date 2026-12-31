@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func workerRead(t *testing.T, w testserver.CommandWitness, says, words string, saved bool, between func(), paths ...string) (string, []string) {
@@ -131,12 +130,12 @@ func TestAnIssueMovedToAProjectItsReaderCannotSeeWithholdsWhatWasReadOfIt(t *tes
 	apitest.SeedExec(t, w.Db, "an issue no event names, so that it can move", `insert into issues (key, project_key, number, title, created_by, rank)
 		values ($1, $2, 50, $3, '{"kind":"user","id":"alice@d.example"}', 'U00050')`, moving, apitest.CommandWitnessProject, title)
 	unseenIssue(t, w)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "what is the moon launch", "planner-moved")
 	if issue, found, err := work.Issue(ctx, moving); err != nil || !found || issue.Title != title {
 		t.Fatalf("control: the planner reads %s as %+v, found %t, %v; want the title %q", moving, issue, found, err, title)
 	}
-	if err := core.ChangeWorkReplyForTest(work, ctx, title); err != nil {
+	if err := work.Reply(ctx, title); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)
@@ -263,16 +262,12 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 	renamed := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	private := w.VaultIssue(t)
 	apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, name)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "rename the ferry work after the harbour", "planner-named")
 	if projects, err := work.Projects(ctx); err != nil || !slices.Contains(projects, "VAULT "+name) {
 		t.Fatalf("control: the planner lists the projects %q, %v; want VAULT with its name", projects, err)
 	}
-	request := core.ChangeWorkRequestForTest(work, agentwire.KindPlan)
-	request.Proposal = &agentwire.PlanProposal{Summary: "Rename it for the " + name, Changes: []agentwire.PlanChange{apitest.E4Rename(t, renamed, "Ferry work renamed")}}
-	if _, refusal := core.ChangeWorkRetriedForTest(work, ctx, request); refusal != nil {
-		t.Fatal(refusal)
-	}
+	work.propose(t, &agentwire.PlanProposal{Summary: "Rename it for the " + name, Changes: []agentwire.PlanChange{apitest.E4Rename(t, renamed, "Ferry work renamed")}})
 	endPlanned(t, planner, run, agentwire.StateWaiting)
 	if code, said := runTells(t, w, path, false); code != http.StatusOK || !strings.Contains(said, name) {
 		t.Fatalf("control: while alice sees VAULT the plan answers HTTP %d and the run tells %s; want %q", code, said, name)

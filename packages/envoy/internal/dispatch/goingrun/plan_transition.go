@@ -74,8 +74,9 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 	return err
 }
 
-// ParkPlan accepts a worker's waiting result only when there is a waiting plan.
-func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
+// ParkPlan accepts a worker's waiting result only when there is a waiting plan, and adds what the
+// turn spent to the run's budget, as an end does.
+func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, used Used) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -91,6 +92,10 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
 	}
 	if !waiting {
 		return fmt.Errorf("the run has no waiting plan")
+	}
+	if _, err := tx.Exec(ctx, `update going_runs set budget_used = `+usedAdded(2)+` where id = $1::uuid`,
+		id, used.Calls, used.WorkingMS, used.Tokens, used.ModelMS, used.PaceMS, used.ToolMS); err != nil {
+		return err
 	}
 	if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
 		return err

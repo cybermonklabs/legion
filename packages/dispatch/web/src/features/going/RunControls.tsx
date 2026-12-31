@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { DisplayMenu } from "../../components/DisplayMenu";
@@ -123,7 +124,8 @@ export function RunControls({
           ]}
           trigger={
             <>
-              Approvals: {MODE_LABELS[controls.mode]} <span aria-hidden="true">▾</span>
+              Approvals: {MODE_LABELS[controls.mode]}
+              <Icon name="chevron-down" />
             </>
           }
           triggerClassName={TRIGGER}

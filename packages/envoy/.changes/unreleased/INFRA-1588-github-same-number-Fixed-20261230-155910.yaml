@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A request that names a repository's issue and a pull request or issue of the current project with the same number offers both to the command bar's agent, not only the repository's.
+time: 2026-12-30T15:59:10Z
+custom:
+  Issue: INFRA-1588

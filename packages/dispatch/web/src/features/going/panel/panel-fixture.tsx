@@ -13,11 +13,13 @@ import { whoAmIQuery } from "../../../api/queries";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { GoingOnPage } from "../page/GoingOnPage";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
+import { usePanelOpen } from "./side-panel-loader";
 
 export const ASKER = "ana@example.com";
 
@@ -72,7 +74,8 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
         }}
         open={barOpen}
       />
-      <SidePanel />
+      {usePanelOpen() ? <SidePanel /> : null}
+      <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
     </>
   );
 }
@@ -81,12 +84,18 @@ export function openShell({
   asks = true,
   canChange = true,
   path = PAGE,
+  saved = [],
+  tab = new Map(),
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
+  readonly saved?: readonly ChangeRun[];
+  readonly tab?: ReadonlyMap<string, string>;
 } = {}): Shell {
-  const runs = new Map<string, ChangeRun>();
+  resetPanel();
+  for (const [key, value] of tab) window.sessionStorage.setItem(key, value);
+  const runs = new Map<string, ChangeRun>(saved.map((run) => [run.id, run]));
   const sent: Sent[] = [];
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {

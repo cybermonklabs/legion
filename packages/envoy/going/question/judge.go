@@ -92,7 +92,9 @@ var knowledgeAspects = map[string]string{
 	aspectGeneral: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part for what general knowledge answers and no record of Dispatch or GitHub holds, such as what a term or an idea means, how something works or a fact about the world, " +
 		"or for text written for the person to read, such as a draft, a rewrite or a translation? Answer no when it asks only what Dispatch or GitHub holds or how the person's work goes.",
 	aspectRecords: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part about what Dispatch or GitHub holds or how the person's work goes, such as an issue, a project, a document, a comment, an ask, an agent, a person's work or a pull request, " +
-		"or can it be read as such a question, as words such as this, here or it can on the page of `this_issue`? Answer no when it asks only what general knowledge answers, or for text to read that needs nothing of Dispatch.",
+		"or can it be read as such a question: as words such as this, here or it can on the page of `this_issue`, or as a question about a particular person, team, place, product or thing that is not widely known and that the person's own records could hold, such as who runs one or what became of it? " +
+		"Answer yes as well when it asks for text about a particular piece of work, product or team, such as a release note, a status update or a summary of one, since that text needs what the records hold of it. " +
+		"Answer no when it asks only what general knowledge answers, such as what a term or an idea means, how something works or a fact about something widely known, or for text to read that needs nothing of Dispatch, such as a translation of words it gives.",
 }
 
 type firstLook struct {
