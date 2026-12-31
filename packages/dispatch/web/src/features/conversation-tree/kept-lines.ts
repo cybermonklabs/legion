@@ -24,8 +24,10 @@ const MADE_KEPT = 50;
 
 type MadeRow = readonly [key: string, stored: StoredNode];
 
+const MADE_ENDING = ":made";
+
 function madeRowsEntry(login: string, issueKey: string): string {
-  return `${keptLinesEntry(login, issueKey)}:made`;
+  return `${keptLinesEntry(login, issueKey)}${MADE_ENDING}`;
 }
 
 function madeRows(login: string, issueKey: string): readonly MadeRow[] {
@@ -35,7 +37,8 @@ function madeRows(login: string, issueKey: string): readonly MadeRow[] {
 
 export function keepMadeRow(login: string, issueKey: string, key: string, made: StoredNode): void {
   try {
-    const rows = [...madeRows(login, issueKey), [key, { id: made.id, kind: made.kind }]];
+    const others = madeRows(login, issueKey).filter(([row]) => row !== key);
+    const rows = [...others, [key, { id: made.id, kind: made.kind }]];
     const entry = madeRowsEntry(login, issueKey);
     window.localStorage.setItem(entry, JSON.stringify(rows.slice(-MADE_KEPT)));
   } catch {
@@ -51,8 +54,11 @@ export function madeRowOf(login: string, issueKey: string, key: string): StoredN
   }
 }
 
-export function dropMadeRows(login: string, issueKey: string): void {
-  removeEntry(window.localStorage, madeRowsEntry(login, issueKey));
+export function dropMadeRows(login: string): void {
+  const storage = window.localStorage;
+  for (const entry of entryNames(storage, prefixOf(login))) {
+    if (entry.endsWith(MADE_ENDING)) removeEntry(storage, entry);
+  }
 }
 
 const trimmed = (words: string | undefined) => (words ?? "").trim();

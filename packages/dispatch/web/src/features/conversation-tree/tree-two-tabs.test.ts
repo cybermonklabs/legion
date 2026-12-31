@@ -22,7 +22,17 @@ const STORED = {
 } as const satisfies Record<LineKind, StoredNode["kind"]>;
 const KINDS = Object.keys(STORED) as LineKind[];
 
-const IN_A_TAB = ["type", "restore", "leave", "reopen", "delete", "hear", "read", "load"] as const;
+const IN_A_TAB = [
+  "type",
+  "retype",
+  "restore",
+  "leave",
+  "reopen",
+  "delete",
+  "hear",
+  "read",
+  "load",
+] as const;
 const TABS = ["A", "B"] as const;
 const OUTSIDE = ["answer", "answer", "answer", "cut", "lose", "wait"] as const;
 
@@ -109,20 +119,25 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const applied = new Map<string, unknown>();
   const flights: Flight[] = [];
   let sends = 0;
+  let half: string | undefined;
+  let sentHalf = false;
+  const wordsOf = ({ body, ops = [], question }: SentBody) =>
+    body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
   const send = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
     { key }: { readonly key: string }
   ) => {
     const settle = Promise.withResolvers<unknown>();
     sends += 1;
+    if (wordsOf(request.body as SentBody) === half) sentHalf = true;
     flights.push({ key, request, settle });
     return settle.promise;
   }) as never);
 
   const store = ({ key, request }: Flight): unknown => {
     if (applied.has(key)) return applied.get(key);
-    const { body, ops = [], question } = request.body as SentBody;
-    const text = body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
+    const { ops = [] } = request.body as SentBody;
+    const text = wordsOf(request.body as SentBody);
     const isCreate = request.method === "POST" && (!isNode || ops[0]?.op === "create");
     const id = isCreate ? `n${rows.size}` : "n0";
     const row = rows.get(isCreate ? id : ([...rows.keys()][0] ?? ""));
@@ -234,16 +249,23 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   let typings = 0;
   let last: string | undefined = "";
   let sendsAtDelete: number | undefined;
+  const typedAgain = new Set<string>();
+  const openedOver = new Set<string>();
 
   const type = (tab: Tab, words?: string) => {
     const drawn = isNew ? undefined : tab.drawn();
-    if (tab.line() === undefined && drawn !== undefined) tab.kept.open(drawn);
+    if (tab.line() === undefined && drawn !== undefined) {
+      tab.kept.open(drawn);
+      openedOver.add(drawn.text);
+    }
     const line = tab.line();
     if (line === undefined) return;
     tab.show(line.key);
     typings += 1;
     const next = words ?? `${line.text}.${typings}`;
-    last = next === line.savedText ? undefined : next;
+    const shownNow = tab.page.current.treeNow.current.rows.get(savedRow)?.text;
+    last = next === shownNow || openedOver.has(next) ? undefined : next;
+    half = words === undefined ? next : undefined;
     sendsAtDelete = undefined;
     tab.kept.type(line.key, next);
   };
@@ -251,11 +273,13 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     const { live } = tab.page.current;
     if (live === null) return;
     tab.show(null);
+    half = undefined;
     tab.kept.leave(live);
   };
   const remove = (tab: Tab) => {
     const line = tab.line();
     if (line === undefined || line.stored !== undefined) return;
+    typedAgain.add(line.text);
     tab.kept.type(line.key, "");
     tab.kept.remove(line.key);
     tab.show(null);
@@ -264,14 +288,23 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const act = async (step: Step) => {
     const [what, where] = step.split(" ") as [string, keyof typeof tabs | undefined];
     if (where === undefined) {
-      if (what === "wait") await pass(2_500);
-      else await settle(what as Outcome);
+      if (what === "wait") {
+        if (kind === "post") half = undefined;
+        await pass(2_500);
+      } else await settle(what as Outcome);
       return;
     }
     const tab = tabs[where];
     if (what === "type") type(tab);
-    else if (what === "restore") type(tab, isNew ? undefined : STORED_WORDS);
+    else if (what === "retype") {
+      const words = tab.line()?.text;
+      if (words === undefined || words === "") return;
+      typedAgain.add(words);
+      type(tab, "");
+      type(tab, words);
+    } else if (what === "restore") type(tab, isNew ? undefined : STORED_WORDS);
     else if (what === "load") {
+      half = undefined;
       tab.close();
       tabs[where] = openTab();
     } else if (what === "leave") leave(tab);
@@ -290,6 +323,8 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     for (const step of steps) {
       await act(step);
       await turns();
+      const isGone = ({ page, line }: Tab) => page.current.live !== null && line() === undefined;
+      if (both().some(isGone)) return "a row that is open is gone";
     }
     for (let round = 0; round < 6; round += 1) {
       for (const tab of both()) tab.hear();
@@ -300,15 +335,18 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       for (const tab of both()) tab.read();
       await turns();
     }
+    if (sentHalf) return "words still being typed were sent";
     const shown = both().flatMap((tab) => tab.kept.snapshot().lines.map(({ text }) => text));
     const stored = [...rows.values()].map(({ text }) => text);
     if (sendsAtDelete !== undefined) {
       if (sends > sendsAtDelete) return "a deleted row was sent again";
       return shown.length > 0 ? "a deleted row is still shown" : undefined;
     }
-    if (new Set(stored).size < stored.length) return "the same words were written as a second row";
+    const madeOnce = stored.filter((text) => !typedAgain.has(text));
+    if (new Set(madeOnce).size < madeOnce.length)
+      return "the same words were written as a second row";
     const over = [...rows.values()].flatMap(({ was }) =>
-      was.filter((text) => text !== STORED_WORDS)
+      was.filter((text) => text !== STORED_WORDS && !typedAgain.has(text))
     );
     if (new Set(over).size < over.length) return "words written over were written again";
     if (last === undefined || [...stored, ...shown].includes(last)) return undefined;
@@ -327,7 +365,10 @@ for (const kind of KINDS) {
     test(`two tabs of one person, in whatever order they type, leave, delete, hear of each other and get answers, neither lose the last words of a ${isNew ? "new" : "saved"} ${kind} nor send a deleted row again`, async () => {
       jest.useFakeTimers();
       try {
-        const shortest = new Map<string, readonly Step[]>();
+        const shortest = new Map<
+          string,
+          { readonly seed: number; readonly steps: readonly Step[] }
+        >();
         for (let seed = FIRST_SEED; seed < FIRST_SEED + WALKS; seed += 1) {
           const roll = dice(seed * 7_919);
           let steps = Array.from({ length: 4 + roll(14) }, () => STEPS[roll(STEPS.length)] as Step);
@@ -339,9 +380,14 @@ for (const kind of KINDS) {
             else at += 1;
           }
           const held = shortest.get(fault);
-          if (held === undefined || steps.length < held.length) shortest.set(fault, steps);
+          if (held === undefined || steps.length < held.steps.length) {
+            shortest.set(fault, { seed, steps });
+          }
         }
-        expect([...shortest].map(([fault, steps]) => `${fault}: ${steps.join(", ")}`)).toEqual([]);
+        const found = [...shortest].map(
+          ([fault, { seed, steps }]) => `seed ${seed}, ${fault}: ${steps.join(", ")}`
+        );
+        expect(found).toEqual([]);
       } finally {
         jest.useRealTimers();
       }
