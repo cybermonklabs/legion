@@ -1118,9 +1118,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if q.work.records == nil {
 		return nil
 	}
-	if err := q.retryWaitingNotices(ctx, scan); err != nil {
-		return err
-	}
 	local, err := q.readTaskIssue(ctx, "read the issue before recovering a stop it missed", snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
