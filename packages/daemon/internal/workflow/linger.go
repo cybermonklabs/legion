@@ -884,15 +884,21 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}
 		request := record.SuperviseRequest{Op: "end_session", CutsTurn: cutsTurn, Release: stops,
 			Reason: fmt.Sprintf("the tree of %s lingers", root.Key)}
+		closedHere := false
 		if status == record.DoneStatus && member.Key != root.Key && shown[member.Key] == record.DoneStatus {
 			// A member Dispatch shows done by its newest observation, the issue row's or the blockers
 			// mirror's (R41), as a done the daemon kept in verifying, has no work left once its root
 			// closed done, since Dispatch's verified close counted it done. Its claims are released now,
-			// as its own done close and stopMembers release them, not at the linger's expiry.
+			// as its own done close and stopMembers release them, not at the linger's expiry. A member
+			// the daemon already closed done here (ClosedHere) had that issue close at this generation
+			// from its own close, so the root's close writes none for its claims again.
 			request = record.SuperviseRequest{Op: "issue_close", Reason: leftReason(member.Key, record.DoneStatus)}
+			closedHere = ClosedHere(member)
 		}
-		if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
-			return err
+		if !closedHere {
+			if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
+				return err
+			}
 		}
 		if len(keep) > 0 {
 			continue

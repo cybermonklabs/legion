@@ -331,6 +331,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else {
 			name = string(podSlot)
 		}
+	} else {
+		placed, err := w.bootStore.TaskTeamTree(ctx, snapshot.Issue)
+		if err != nil || placed == "" {
+			return err
+		}
+		tree = placed
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
@@ -596,6 +602,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
 		}
 		defer unpin()
+	} else if held := m.View().Claim; !outsideTask && held.Tree != tree && held.RunsNothing() {
+		if err := m.Retree(ctx, tree); err != nil {
+			return err
+		}
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
