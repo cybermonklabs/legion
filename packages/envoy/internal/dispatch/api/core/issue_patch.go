@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -41,25 +42,22 @@ import (
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
-	Title          *string               `json:"title"`
-	Status         *string               `json:"status" closedset:"issue_status"`
-	FoldedInto     *string               `json:"folded_into,omitempty"`
-	FoldReason     *string               `json:"fold_reason,omitempty"`
-	Rank           *RankInput            `json:"rank"`
-	Labels         *[]string             `json:"labels"`
-	LabelsAdd      *[]string             `json:"labels_add"`
-	ExpectedSeq    *int64                `json:"expected_sequence"`
-	CheckAdmission bool                  `json:"check_admission"`
-	Priority       json.RawMessage       `json:"priority"`
-	Route          *string               `json:"route"`
-	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
-	Assignee       json.RawMessage       `json:"assignee"`
-	Parent         json.RawMessage       `json:"parent"`
-	Needs          json.RawMessage       `json:"needs"`
-	BlockedBy      json.RawMessage       `json:"blocked_by"`
-	Waits          IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd       *[]string             `json:"needs_add"`
-	NeedsRemove    *[]string             `json:"needs_remove"`
+	issues.Patch
+	Title         *string               `json:"title"`
+	FoldedInto    *string               `json:"folded_into,omitempty"`
+	FoldReason    *string               `json:"fold_reason,omitempty"`
+	Rank          *RankInput            `json:"rank"`
+	Labels        *[]string             `json:"labels"`
+	Priority      json.RawMessage       `json:"priority"`
+	Route         *string               `json:"route"`
+	ExternalLinks *[]model.ExternalLink `json:"external_links"`
+	Assignee      json.RawMessage       `json:"assignee"`
+	Parent        json.RawMessage       `json:"parent"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
+	NeedsAdd      *[]string             `json:"needs_add"`
+	NeedsRemove   *[]string             `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`

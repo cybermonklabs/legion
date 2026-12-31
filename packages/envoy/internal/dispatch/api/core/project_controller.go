@@ -11,16 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type ProjectControllerInput struct {
-	Session       json.RawMessage `json:"session" required:"true"`
-	StatusSession json.RawMessage `json:"status_session"`
-	Revision      json.RawMessage `json:"revision"`
-	Actor         *model.Actor    `json:"actor"`
+	legionwire.ProjectControllerWrite
+	Actor *model.Actor `json:"actor"`
 }
 
 func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
