@@ -1,0 +1,18 @@
+# nats-loss-one-statement-for-each-loss: each loss of a request has statements of its own, so the statements grow with the losses.
+# package: ./internal/cipher/api/
+# must fail: TestTheStatementsOfANoteDoNotGrowWithItsLosses
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -126,8 +126,10 @@
+ 	if len(limited) > 0 {
+ 		batch.Queue(limitMembers, limited, limitedAt)
+ 	}
+-	for _, statement := range endLost {
+-		batch.Queue(statement, ids, persons, projects)
++	for i := range losses {
++		for _, statement := range endLost {
++			batch.Queue(statement, ids[i:i+1], persons[i:i+1], projects[i:i+1])
++		}
+ 	}
+ 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+ 		return fmt.Errorf("end what a loss names: %w", err)
