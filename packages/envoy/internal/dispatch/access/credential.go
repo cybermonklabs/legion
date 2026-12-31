@@ -1,11 +1,14 @@
 package access
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 // Credential is what CredentialCovers reads of a caller, who may be a person or none: it holds no
-// person's own limit. Four places set Restricted, each from the person's member kind as the
-// request's viewer reads it: api's ListedCredential, which every other check builds its credential
-// with; readIssueCreate; createGoingRequestFrom; and withinProjectScope, which also sets it for a
+// person's own limit. CredentialOf builds it from the person's member kind as the request's viewer
+// reads it, for every check of internal/dispatch/api; withinProjectScope also sets Restricted for a
 // results token. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
@@ -13,12 +16,27 @@ import "slices"
 //
 // Unseen is whether the person the credential acts for does not see the project it lists, so its
 // list lets it reach no private project. It stays false for a credential of no person and for the
-// two that write by their list whoever their entry's person is: a Legion daemon's own token and a
-// results token (api's WritesByItsListAlone).
+// two that write by their list whoever their entry's person is (WritesByItsListAlone).
 type Credential struct {
 	Listed     []string
 	Restricted bool
 	Unseen     bool
+}
+
+// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
+// its entry names: a CI run's results token and a Legion daemon's own token.
+func WritesByItsListAlone(token *model.Credential) bool {
+	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
+}
+
+// CredentialOf is the credential of token, which lists the one project listed, for a person who
+// reads what viewer does.
+func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) Credential {
+	return Credential{
+		Listed:     []string{listed},
+		Restricted: viewer.Restricted,
+		Unseen:     !WritesByItsListAlone(token) && !viewer.Reads(listed),
+	}
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's

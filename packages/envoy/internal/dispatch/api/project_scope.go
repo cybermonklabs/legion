@@ -203,11 +203,8 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := access.Credential{
-		Listed:     []string{callerProject},
-		Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly,
-		Unseen:     !core.WritesByItsListAlone(token) && !reads.Reads(callerProject),
-	}
+	credential := access.CredentialOf(token, reads, callerProject)
+	credential.Restricted = credential.Restricted || (token != nil && token.ResultsOnly) || delegatedWrite || route.OwnProjectOnly
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()
