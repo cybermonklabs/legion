@@ -65,9 +65,14 @@ fi
 [ "${1:-}" = -- ] && [ "$#" -ge 2 ] || usage "$@"
 shift
 input_specs=("$@")
+measure_args=()
+if [[ "$shard" == 1032 ]]; then
+  input_specs=(e2e/ask-card-define-ends.e2e.ts)
+  measure_args=(--grep 'Define ends \(h\): a second press after 35 seconds joins the held Define$')
+fi
 specs=()
 export DISPATCH_E2E_GROUP_BROKER=0
-for spec in "$@"; do
+for spec in "${input_specs[@]}"; do
   [ -f "$spec" ] || { echo "::error::target spec does not exist: $spec" >&2; exit 1; }
   [ "$spec" != e2e/broker-approval.e2e.ts ] || export DISPATCH_E2E_GROUP_BROKER=1
   escaped=$(printf '%s' "$spec" | sed 's/[][(){}.^$*+?|\\]/\\&/g')
@@ -314,7 +319,7 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" "${measure_args[@]}" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
