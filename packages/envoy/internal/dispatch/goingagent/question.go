@@ -50,11 +50,7 @@ func (w *Work) answerSettled(ctx context.Context) (string, error) {
 // the run, and says what the answer does. A first line of do or file is do. A run with no line
 // whose words the judgment could not read goes on as do, and a run asked as ask stays ask.
 func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if page := w.run.Page; page != nil {
-		asked.Issue, asked.Project = page.Issue, page.Project
-	}
-	reading := changeplan.ReadLine(ctx, w.Decide, asked, w.survive)
+	reading := changeplan.ReadLine(ctx, w.Decide, w.lineRequest(), w.survive)
 	if err := ctx.Err(); err != nil {
 		return "", question.Settled{}, err
 	}
@@ -74,6 +70,14 @@ func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
 		return line, question.Settled{Answers: true}, nil
 	}
 	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
+}
+
+func (w *Work) lineRequest() changeplan.Request {
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		asked.Issue, asked.Project = page.Issue, page.Project
+	}
+	return asked
 }
 
 func (w *Work) survive(doing, _ string, then func()) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -305,6 +306,13 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 }
 
 func (w *Work) file(ctx context.Context) (string, error) {
+	first, decided := question.FirstLine(changeplan.ReadLine(ctx, w.Decide, w.lineRequest(), w.survive))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if decided && first == question.LineDo {
+		return w.propose(ctx, false)
+	}
 	asked, err := w.asked(ctx)
 	if err != nil {
 		return "", err
@@ -312,6 +320,9 @@ func (w *Work) file(ctx context.Context) (string, error) {
 	outcome, err := changeplan.File(ctx, w, asked)
 	if err != nil {
 		return "", err
+	}
+	if outcome.Proposal != nil {
+		outcome.Proposal.Filed = true
 	}
 	return w.keep(ctx, outcome)
 }

@@ -65,9 +65,15 @@ type LineAnswer struct {
 	Line string `json:"line"`
 }
 
+// PlanProposal is a plan the agent asks the server to keep. Filed says that it is the one new
+// issue of the File line, planned after the agent's own reading of the words did not find a
+// change that needs a plan. The server approves such a plan at once only in a run of the kind
+// RunNewIssue, and only when it is the run's first plan and exactly one plain create; every other
+// plan waits.
 type PlanProposal struct {
 	Summary string       `json:"summary"`
 	Changes []PlanChange `json:"changes"`
+	Filed   bool         `json:"filed,omitempty"`
 }
 
 type PlanChange struct {
