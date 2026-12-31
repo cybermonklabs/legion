@@ -54,8 +54,8 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 
 	lags := consumers.Lag(ctx)
 	kept := keptConsumerName(spec.Project)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake, kept}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
 	for _, name := range []string{dispatch, kept} {
 		if lag := lagNamed(t, lags, name); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
@@ -135,8 +135,8 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info = refused
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), wake, keptConsumerName(spec.Project)}) {
-			t.Fatalf("Lag = %+v, want the Dispatch, listener wake and stored notice consumers", lags)
+		if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+			t.Fatalf("Lag = %+v, want every consumer the daemon opens, %q", lags, fixedNames(spec.Project))
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -151,7 +151,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		defer func() { consumers.names = names }()
 		whole := clock.Now().Add(consumerLagBound)
 		lags := answerOnceArmed(t, clock, "Lag", fmt.Sprintf("every consumer's read armed at once at its bound of %s", consumerLagBound),
-			[]time.Time{whole, whole, whole}, func() []ConsumerLag { return consumers.Lag(ctx) })
+			slices.Repeat([]time.Time{whole}, len(fixedNames(spec.Project))), func() []ConsumerLag { return consumers.Lag(ctx) })
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+context.DeadlineExceeded.Error() {
 				t.Errorf("%s = %+v, want nothing known and the deadline named", lag.Name, lag)
@@ -210,6 +210,9 @@ func TestConsumerLagNeedsNoGrantOfTheStoredMessageGet(t *testing.T) {
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: OldestNotHeld},
 		{Name: wakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: OldestNotHeld},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: OldestNotHeld},
+	}
+	for _, quiet := range ownWakeNames(spec.Project) {
+		want = append(want, ConsumerLag{Name: quiet})
 	}
 	if lags := consumers.Lag(ctx); !slices.Equal(lags, want) {
 		t.Fatalf("Lag without a grant of the stored-message get =\n%+v\nwant\n%+v", lags, want)

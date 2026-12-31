@@ -3,10 +3,8 @@ package intake
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -66,56 +64,6 @@ func TestBothDaemonIntakeModesReceiveTheirPrivateDependencyWake(t *testing.T) {
 			assertAcknowledgedThrough(t, stream, durable, stored)
 			if !consumers.wantsDelivery(subject) {
 				t.Fatal("own-project private dependency wake was excluded after handoff")
-			}
-		})
-	}
-}
-
-func TestBothDaemonIntakeModesReceiveTheWakesOnTheirPrivateSubject(t *testing.T) {
-	t.Parallel()
-	const private = "private.CAPTURE." + legionWakeSubject
-	for _, scoped := range []bool{false, true} {
-		name := "default"
-		if scoped {
-			name = "scoped"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
-			spec := consumerSpec(&lockedBuffer{})
-			spec.Scoped = scoped
-			durable, privateDurable := wakeConsumerName(spec.Project), wakeConsumerName(spec.Project)
-			if scoped {
-				privateDurable = consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateWake)
-			}
-			if _, err := stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{
-				Durable: durable, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
-			}); err != nil {
-				t.Fatalf("create the wake consumer as an earlier daemon does: %v", err)
-			}
-			sessions := make(chan string, 4)
-			consumers := openIntake(t, js, migratedPool(t), spec)
-			defer consumers.Close()
-			stop := runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-				wake, _ := fact.(ListenerWake)
-				sessions <- wake.Session
-				return Result{}, nil
-			}))
-			defer stop()
-
-			publish(t, js, "private.OTHER."+legionWakeSubject, nativeWakeEnvelope(t, "ses_of_another_project"))
-			first := publish(t, js, private, nativeWakeEnvelope(t, "ses_private"))
-			assertAcknowledgedThrough(t, stream, privateDurable, first)
-			second := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "ses_shared"))
-			assertAcknowledgedThrough(t, stream, durable, second)
-			stop()
-			var got []string
-			for len(sessions) > 0 {
-				got = append(got, <-sessions)
-			}
-			if !slices.Equal(got, []string{"ses_private", "ses_shared"}) {
-				t.Fatalf("the daemon applied the wakes of %q, want its own project's two in the order they were stored", got)
 			}
 		})
 	}

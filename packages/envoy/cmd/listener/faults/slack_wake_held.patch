@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/followed_wake.go
++++ b/packages/envoy/cmd/listener/followed_wake.go
+@@ -218,7 +218,7 @@
+ 		scopes = []sessionScope{{noToken: unread == nil}}
+ 	}
+ 	for _, last := range scopes {
+-		switch privateNamedVerdict(last.stoppedMail(), cfg.private.current, published()).action {
++		switch privateFrameVerdict(last.stoppedMail(), cfg.private.current, cfg.private.present, published()).action {
+ 		case framePass:
+ 		case frameGiveBack:
+ 			return errPrivateProjectsUnknown

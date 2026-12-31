@@ -1,12 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/alonetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -104,24 +106,83 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	}
 }
 
+const (
+	privateWakeAllocsChildEnv = "ENVOY_TEST_PRIVATE_WAKE_ALLOCS_CHILD"
+	privateWakeFollowers      = 64
+	privateWakeEventFields    = 200
+)
+
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func TestAPrivateEventIsDecodedOnceForAllItsStoppedFollowers(t *testing.T) {
+	if !alonetest.Child(privateWakeAllocsChildEnv) {
+		alonetest.Run(t, privateWakeAllocsChildEnv, 1)
+		return
+	}
+	harness := newListenerDeliveryHarness(t)
+	putWakeFollower(t, harness, "ses_stopped_alone", "notifications.dispatch.issue.PRIV.PRIV-1.>", true)
+	for i := range privateWakeFollowers {
+		putWakeFollower(t, harness, fmt.Sprintf("ses_stopped_among_%d", i), "notifications.dispatch.issue.PRIV.PRIV-2.>", true)
+	}
+	cfg := harness.config
+	now := time.Now()
+	cfg.now = func() time.Time { return now }
+	// The wakes' own list is unset, so each follower is refused by what it may read, which stores nothing.
+	cfg.known, cfg.private = openKnownSessionsOn(t, harness.client.Conn, time.Now), privateList(harness, "PRIV")
+	allocations := func(issue string, fields int) float64 {
+		body := make(map[string]int, fields)
+		for i := range fields {
+			body[fmt.Sprintf("field_%d", i)] = i
+		}
+		event := issueEvent("PRIV", "comment.created", body)
+		event.IssueKey = &issue
+		subject := "notifications.dispatch.issue.PRIV." + issue + ".comment.created"
+		item := listenerTestEnvelope(subject, subject)
+		item.Source, item.Payload = "dispatch", payloadJSON(t, event)
+		message := deliveryMessage{frame: checkedStoredFrame(t, subject, marshalListenerEnvelope(t, item)), mode: coreDelivery, subject: subject}
+		return testing.AllocsPerRun(10, func() {
+			if end := reportFollowedWakes(cfg, message, item, nil, ""); end != followedWakesSettled {
+				t.Fatalf("the wakes of %s ended %d, want each follower refused", subject, end)
+			}
+		})
+	}
+	decoding := func(issue string) float64 {
+		return allocations(issue, privateWakeEventFields) - allocations(issue, 0)
+	}
+	one, all := decoding("PRIV-1"), decoding("PRIV-2")
+	alonetest.Measured(t, "%d fields of an event cost %v allocations with 1 stopped follower, %v with %d", privateWakeEventFields, one, all, privateWakeFollowers)
+	if one < privateWakeEventFields || all < privateWakeEventFields {
+		t.Fatalf("%d fields of an event cost %v allocations with 1 stopped follower and %v with %d; want one a field or more, since the wakes read the event", privateWakeEventFields, one, all, privateWakeFollowers)
+	}
+	if all > 2*one {
+		t.Errorf("%d fields of an event cost %v allocations with %d stopped followers and %v with 1; want no more for each follower, since the event is decoded once", privateWakeEventFields, all, privateWakeFollowers, one)
+	}
+}
+
 func TestAFailedDeliveryOfAPrivateEventIsNotReportedInPublic(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject, topic string
+		wakes                []string
 	}{
-		{"the subject alone is private", privateLaneEvent, privEvent},
-		{"the envelope's topic alone is private", followedTeamTopic, privateLaneEvent},
+		{"the subject alone is private", privateLaneEvent, privEvent, []string{"private.PRIV." + bus.LegionWakeTopic}},
+		{"the envelope's topic alone is private, on a subject that anyone publishes", followedTeamTopic, privateLaneEvent, nil},
+		{"the envelope's topic alone is private, on another issue's subject", infraEvent, privateLaneEvent, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			harness := newListenerDeliveryHarness(t)
-			putWakeFollower(t, harness, "ses_follows_everything", ">", true)
+			rig := newPrivateWakeRig(t, "PRIV")
+			harness := rig.harness
+			const follower = "ses_follows_everything"
+			rig.agentOf(t, follower, "priv")
+			registerScoped(t, rig.known, "of-priv", []string{"PRIV"}, follower)
+			putWakeFollower(t, harness, follower, ">", true)
 			putWakeFollower(t, harness, "ses_refuses_the_mode", issueWild, false)
-			handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+			handler := durableTestHandler(t, wireTestRoleForwarder(t, rig.cfg()))
 			item := listenerTestEnvelope(row.topic, "private-refused")
 			item.Payload = `{"delivery":{"mode":"bogus"}}`
 			stored := storeOnSubject(t, harness, row.subject, item)
 			requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
+			requireWakesOn(t, "a message on "+row.subject+" with the topic "+row.topic, everyWakeOf(t, harness.client, wakeKindFollowed, follower), row.wakes...)
 
 			if row.topic == privEvent {
 				exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + privEvent)

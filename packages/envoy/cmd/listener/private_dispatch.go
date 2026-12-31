@@ -51,8 +51,8 @@ func isTaskDependencyWake(subject string, data []byte) bool {
 	if decoder.Decode(&wake) != nil || wake.ID <= 0 || wake != report.NewTaskDependencyWake(wake.ID, issue, project) {
 		return false
 	}
-	var item contracts.Envelope
+	item, err := roleframe.DecodeEnvelope(data)
 	source := strconv.FormatInt(wake.ID, 10)
-	return json.Unmarshal(data, &item) == nil && item.EventID == "dispatch-"+source && item.SourceEventID == source &&
+	return err == nil && item.EventID == "dispatch-"+source && item.SourceEventID == source &&
 		item.TraceID == item.EventID && item.DedupeKey == item.EventID+":dependency:"+issue
 }

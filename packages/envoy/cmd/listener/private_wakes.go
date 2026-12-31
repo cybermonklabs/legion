@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -60,7 +61,8 @@ type wakeEvent struct {
 	unread   bool
 }
 
-func wakeEventOf(item contracts.Envelope, subject, origin string, data []byte) wakeEvent {
+func wakeEventOf(item contracts.Envelope, origin string, frame copyrules.StoredFrame) wakeEvent {
+	subject := frame.Subject()
 	projects := contracts.SubjectProjects(item.Topic)
 	if subject != item.Topic {
 		projects = append(projects, contracts.SubjectProjects(subject)...)
@@ -68,25 +70,33 @@ func wakeEventOf(item contracts.Envelope, subject, origin string, data []byte) w
 	if item.Role != "" {
 		projects = append(projects, roleWakeEvent(item.Role).projects...)
 	}
-	named, text, err := privateFrameProjects(copyScopeOf(sessionNamedBy(subject), subject, origin, data))
+	scope := checkedCopyScope(sessionNamedBy(subject), origin, frame)
+	if scope.refusal != "" {
+		return wakeEvent{projects: projects, unread: true}
+	}
+	named, text, err := privateFrameProjects(scope)
 	undelivered := undeliveredProjects(text)
 	return wakeEvent{projects: slices.Concat(projects, named, undelivered), unread: err != nil || slices.Contains(undelivered, "")}
 }
 
-func (message deliveryMessage) wakeEvent(item contracts.Envelope) wakeEvent {
-	origin := message.subject
-	if message.msg != nil {
-		origin = bus.KeepOf(message.subject, message.msg.Header).Origin
+func (message deliveryMessage) origin() string {
+	if message.msg == nil {
+		return message.frame.Subject()
 	}
-	return wakeEventOf(item, message.subject, origin, message.data)
+	return bus.KeepOf(message.frame.Subject(), message.msg.Header).Origin
 }
 
-func sentWakeEvent(item contracts.Envelope) wakeEvent {
+func (message deliveryMessage) wakeEvent(item contracts.Envelope) wakeEvent {
+	return wakeEventOf(item, message.origin(), message.frame)
+}
+
+func sentWakeEvent(subject string, item contracts.Envelope) wakeEvent {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return wakeEvent{unread: true}
 	}
-	return wakeEventOf(item, item.Topic, item.Topic, data)
+	frame, _ := copyrules.ReadStoredFrame(subject, data)
+	return wakeEventOf(item, subject, frame)
 }
 
 func roleWakeEvent(role string) wakeEvent {
@@ -378,7 +388,8 @@ func heldWakeDelay(delivered uint64) time.Duration {
 	return doublingDelay(privateProjectsRefresh, delivered)
 }
 
-func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage, subject string) {
+func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage) {
+	subject := message.frame.Subject()
 	project, public, private := contracts.SplitPrivate(subject)
 	if cfg.edge != nil || !private || bus.IsLegionWakeSubject(public) {
 		message.finalize(false)
@@ -392,7 +403,7 @@ func endPrivateEvent(cfg listenerDeliveryHandlerConfig, message deliveryMessage,
 		return
 	}
 	var item contracts.Envelope
-	if err := decodeStoredEnvelope(message.data, &item); err != nil {
+	if err := decodeStoredEnvelope(message.frame.Data(), &item); err != nil {
 		cfg.logger.Error("listener decode failed", slog.String("project", project), slog.String("error", err.Error()))
 		message.finalize(false)
 		return

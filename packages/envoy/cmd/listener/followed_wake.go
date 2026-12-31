@@ -218,7 +218,7 @@ func followedWakeRefusal(cfg listenerDeliveryHandlerConfig, project wakeProject,
 		scopes = []sessionScope{{noToken: unread == nil}}
 	}
 	for _, last := range scopes {
-		switch privateFrameVerdict(last.stoppedMail(), cfg.private.current, published()).action {
+		switch privateNamedVerdict(last.stoppedMail(), cfg.private.current, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return errPrivateProjectsUnknown
@@ -276,13 +276,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	var failed, held atomic.Int64
 	var withheld atomic.Pointer[unsentWake]
-	published := sync.OnceValue(func() copyScope {
-		read := bus.SessionMessage{Subject: subject, Data: message.data}
-		if message.msg != nil {
-			read.Header = message.msg.Header
-		}
-		return messageScope("", read)
-	})
+	published := sync.OnceValue(func() copyScope { return checkedCopyScope("", message.origin(), message.frame) })
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	wake := func(sessionID string) error {
