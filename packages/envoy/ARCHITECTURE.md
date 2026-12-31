@@ -97,12 +97,13 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A move of a session to the native path (`envoy-admin session move`) runs in steps, and each step stands in the session's record of moves before the command acts on it.
   A run that is cut, or whose write or request comes through late, leaves the session on one side or in an open move that the next run ends: a write names the revision that it read, and a request for a path names the move and the link of the path that it leaves.
+  The record is the one order for who serves the session: the command alone writes it, and a listener asks it before each act (`internal/sessionpath`).
   While a move is open nobody serves the session, and its mail is kept.
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
-  The command writes the record alone: it reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
+  The command reads the old side's place and topics from the listener's stores by the tool's own login (`natsgrant.SessionMove`), and a listener deletes the consumer.
   The place is the last message that the server has confirmed for the session.
   A place past the end of the log is none: a log with one copy that is lost starts again at 1, under the same consumer.
   Where the consumer owes nothing, it is the log's last number, since the confirmed one can lie below the log's first message.
