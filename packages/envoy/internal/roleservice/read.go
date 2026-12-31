@@ -155,7 +155,7 @@ func (r *reader) listPrivate(ctx context.Context) privateList {
 	for _, project := range named {
 		switch public(project) {
 		case rolelease.Unknown:
-			return privateList{}
+			continue
 		case rolelease.No:
 			list.projects = append(list.projects, project)
 		}
