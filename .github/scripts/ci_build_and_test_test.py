@@ -963,7 +963,8 @@ class RecorderTest(LocalBuildStep):
         not_started = (None, "not_started", None, "missing", [], None)
         for name, given, step_exit, want, message in (
             ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
-             {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
+             {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None),
+              "ci-failed-targets-build": not_started}, "while the tests ran"),
             ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 124,
              {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
               "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
@@ -1147,16 +1148,23 @@ class ExitTest(LocalBuildStep):
 
     def test_every_expiry_ends_the_step_with_124(self):
         no_time = '[[ ${ci_bazel_phase:-$1} != build ]] || ci_bazel_deadline=$SECONDS; '
+        no_test_time = '[[ ${ci_bazel_phase:-$1} != test ]] || ci_bazel_deadline=$SECONDS; '
         ran = self.builds((
             ("the first build ignores TERM", 6, dict(BAZEL_EXIT_test_build="ignores-term")),
             ("the build after failed tests", 3, dict(BAZEL_EXIT_test="3", BAZEL_EXIT_build="stops-on-term")),
             ("no time left for the build after failed tests", 3590, dict(before=no_time, BAZEL_EXIT_test="3")),
+            ("no time left for the tests", 3590, dict(before=no_test_time)),
         ))
         # Before this change: 137, 3 and 3.
         for name, step in ran.items():
             with self.subTest(name):
                 self.assertEqual(step.returncode, 124, step.stderr)
         self.assertNotIn("timeout: sending signal", ran["no time left for the build after failed tests"].stderr)
+        # Tests that never started were not judged, so the message must not say that the budget ended them.
+        self.assertNotIn("timeout: sending signal", ran["no time left for the tests"].stderr)
+        self.assertEqual(budget(ran["no time left for the tests"]), ["with no tests judged"])
+        self.assertFalse((self.temp / "no time left for the tests" / "test.args").exists(),
+                         "the tests started with no time left")
 
     def test_an_earlier_failure_outside_the_build_keeps_its_exit(self):
         # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's

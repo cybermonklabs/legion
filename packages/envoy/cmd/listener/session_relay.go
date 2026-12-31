@@ -1691,7 +1691,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 //
 // The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
+// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no consumer call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
 // as well.
 //
@@ -2681,7 +2681,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		case frameGiveBack:
 			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
-				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, a message to a role of a private project that the session still holds, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 			}
 			continue
@@ -2883,7 +2883,9 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.withholds(sessionID, streamID, msg, checked)
+		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.unnamedRole {
+			verdict = frameGivesBack()
+		}
 	}
 	return verdict, roleFrameResult{}
 }
