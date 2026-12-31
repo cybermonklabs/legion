@@ -34,6 +34,9 @@ func TestGroupRecordsReadBackAsWritten(t *testing.T) {
 		{"a move back to the listener", bus.RoleGroupRest,
 			`{"v":1,"side":"moving","from":"service","started_at":1798387200123,"leases_lost_at":null,"restored_at":null}`,
 			Group{Side: GroupMoving, From: GroupService, StartedAt: started}},
+		{"a number, the largest that is taken", bus.RoleGroupSmall,
+			`{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9007199254740991,"roles":["ACME.reviewer"]}`,
+			Group{Side: GroupService, Number: 9007199254740991, Roles: []string{"ACME.reviewer"}}},
 		{"the first and the last time that is taken", bus.RoleGroupRest,
 			`{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":1577836800000,"restored_at":4102444800000}`,
 			Group{Side: GroupService, LeasesLostAt: groupTimesFrom, RestoredAt: groupTimesTo}},
@@ -76,6 +79,11 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"a time before the first", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":1577836799999`},
 		{"a time after the last", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":4102444800001`},
 		{"a time as text", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":"1798387200123"`},
+		{"a number of 0", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":0`},
+		{"no number that says so", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":null`},
+		{"a number below 0", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":-1`},
+		{"a number above the largest", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":9007199254740992`},
+		{"a number as text", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":null,"number":"1"`},
 		{"an unknown side", bus.RoleGroupRest, rest, `"side":"moving"`, `"side":"dispatch"`},
 		{"a side that leaves one while it does not move", bus.RoleGroupSmall, small, `"from":null`, `"from":"service"`},
 		{"a move that leaves no side", bus.RoleGroupRest, rest, `"from":"listener"`, `"from":null`},
@@ -113,11 +121,31 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"no side", bus.RoleGroupSmall, Group{}},
 		{"a move with no start", bus.RoleGroupSmall, Group{Side: GroupMoving, From: GroupListener}},
 		{"a time in 1970", bus.RoleGroupSmall, Group{Side: GroupListener, LeasesLostAt: time.UnixMilli(1798387200)}},
+		{"a number above the largest", bus.RoleGroupRest, Group{Side: GroupListener, Number: 9007199254740992}},
 		{"a role with a space", bus.RoleGroupSmall, Group{Side: GroupListener, Roles: []string{"ACME.re viewer"}}},
 		{"roles in the other group", bus.RoleGroupRest, Group{Side: GroupListener, Roles: []string{"ACME.reviewer"}}},
 	} {
 		if text, err := EncodeGroup(bad.key, bad.group); err == nil {
 			t.Errorf("EncodeGroup of %s = %s, want a refusal", bad.name, text)
+		}
+	}
+}
+
+func TestARecordOfALaterReleaseIsToldApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		newer      bool
+	}{
+		{"the next version", `{"v":2}`, true},
+		{"a later version with fields that nobody knows", `{"v":7,"side":{"of":"dispatch"},"note":"x"}`, true},
+		{"this version with an unknown field", `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"note":"x"}`, false},
+		{"an earlier version", `{"v":0}`, false},
+		{"no version", `{"side":"listener"}`, false},
+		{"a version as text", `{"v":"2"}`, false},
+		{"a later version in half a value", `{"v":2`, false},
+	} {
+		if group, err := DecodeGroup(bus.RoleGroupRest, []byte(tc.text)); err == nil || errors.Is(err, ErrNewerGroup) != tc.newer {
+			t.Errorf("%s: DecodeGroup = %+v (%v), want a refusal, and one of a later release: %t", tc.name, group, err, tc.newer)
 		}
 	}
 }

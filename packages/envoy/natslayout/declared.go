@@ -96,6 +96,7 @@ func stores() []store {
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
 	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
+	bucket(bus.RoleGroupsCopyBucket, StoreAccount, noCalls)
 	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)

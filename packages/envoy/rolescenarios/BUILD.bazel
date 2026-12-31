@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_older_test": ["TestAnOlderLeaseIsNotBelieved"],
     "rolescenarios_order_test": [

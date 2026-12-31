@@ -43,6 +43,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_role_leases":        "ROLELEASES",
 	"KV_envoy_role_succession":    "ROLESUCCESSION",
 	"KV_envoy_role_groups":        "STORE",
+	"KV_envoy_role_groups_copy":   "STORE",
 	"KV_envoy_role_outcomes":      "STORE",
 	"KV_envoy_presence":           "PRESENCE",
 	"KV_envoy_webhook_redelivery": "REDELIVERY",
@@ -1233,6 +1234,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$KV.envoy_role_leases.>":                        "KV_envoy_role_leases",
 		"$KV.envoy_role_succession.>":                    "KV_envoy_role_succession",
 		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
+		"$KV.envoy_role_groups_copy.group.*":             "KV_envoy_role_groups_copy",
 		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
 		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.kept.daemon.>":              "ENVOY_NOTIFICATIONS",
@@ -1241,11 +1243,11 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
 	}
-	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups"} {
+	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
 	}
 	for _, stream := range []string{
-		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_outcomes",
+		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_role_outcomes",
 		"KV_envoy_presence", "KV_envoy_private_projects",
 	} {
 		want["$JS.API.STREAM.INFO."+stream] = stream
@@ -1254,6 +1256,8 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	owns := []string{
 		"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
 		"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
+		"$JS.API.*.*.KV_envoy_role_groups_copy", "$JS.API.*.*.KV_envoy_role_groups_copy.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups_copy",
+		"$JS.FC.KV_envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>",
 		"$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
 	}
 	for _, n := range []string{"0", "1", "2", "3"} {

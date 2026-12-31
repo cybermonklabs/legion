@@ -9,7 +9,7 @@ import (
 )
 
 // TestGroups runs the cases of the records that say who serves the roles. open gives them with a function
-// that writes both.
+// that writes both. To make them whole changes nothing that they say, and makes no record.
 func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.GroupRecords, serve func(roleservice.Groups))) {
 	lost, restored := time.UnixMilli(1_798_387_200_123).UTC(), time.UnixMilli(1_798_387_260_456).UTC()
 	named := map[string]bool{"ACME.reviewer": true, "legion-acme-acme-12-architect": true}
@@ -36,16 +36,21 @@ func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.Group
 		t.Run(name, func(t *testing.T) {
 			records, serve := open(t)
 			serve(want)
-			before := time.Now()
-			got, err := records.Read(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Small != want.Small || got.Rest != want.Rest || !maps.Equal(got.InSmall, want.InSmall) {
-				t.Errorf("the records are read as %+v, want %+v", got, want)
-			}
-			if got.StoreTime.Before(before) || got.StoreTime.After(time.Now()) {
-				t.Errorf("the store's clock says %s in an answer to a question of %s", got.StoreTime, before)
+			for _, when := range []string{"as they were written", "once they were made whole"} {
+				before := time.Now()
+				got, err := records.Read(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Small != want.Small || got.Rest != want.Rest || !maps.Equal(got.InSmall, want.InSmall) {
+					t.Errorf("%s the records are read as %+v, want %+v", when, got, want)
+				}
+				if got.StoreTime.Before(before) || got.StoreTime.After(time.Now()) {
+					t.Errorf("the store's clock says %s in an answer to a question of %s", got.StoreTime, before)
+				}
+				if err := records.MakeWhole(t.Context()); err != nil {
+					t.Errorf("make the records whole: %v", err)
+				}
 			}
 		})
 	}

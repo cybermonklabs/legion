@@ -226,6 +226,68 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 }
 
+// The service has taken the roles over from the listener, and nobody writes the records of the groups again.
+func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
+	t.Parallel()
+	stores := []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
+	for i, stream := range stores {
+		t.Run(stream, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.serve(groupOf(listener), groupOf(listener))
+			old := r.copyOf(stream)
+			r.serve(groupOf(service), groupOf(service))
+			r.clock.Pass(11 * time.Second)
+			holder, other, sender := r.agent("ses_holder").holds(), r.agent("ses_other"), r.agent("ses_sender").by
+			goesOn := func(when string) {
+				t.Helper()
+				r.clock.Pass(11 * time.Second)
+				holder.beat()
+				if got := r.triesToSend(sender, r.request(sender, reviewer, when, when)); got.Outcome != rolelease.SendDelivered {
+					t.Errorf("%s: a send to the role hears %+v", when, got)
+				}
+				if got := texts(t, holder.reads()); !slices.Equal(got, []string{when}) {
+					t.Errorf("%s: the holder reads %q", when, got)
+				}
+				holder.handles()
+				other.beat()
+				if got := other.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultRefused {
+					t.Errorf("%s: a soft claim of another agent hears %+v", when, got)
+				}
+			}
+			differ := func(when, want string) {
+				t.Helper()
+				const series = "envoy_role_service_group_stores_differ"
+				for n, p := range r.replicas {
+					if got := string(p.series.Text(series)); !strings.Contains(got, series+" "+want+"\n") {
+						t.Errorf("%s: replica %d says %q, want %s", when, n, got, want)
+					}
+				}
+			}
+			r.pass()
+			differ("both stores are there", "0")
+
+			rolestoretest.SetBack(t, r.cluster, r.admin, stream, old)
+			goesOn("one store is set back to the listener")
+			r.pass()
+			differ("after a pass", "0")
+
+			rolestoretest.Delete(t, r.admin, stream)
+			goesOn("one store is away")
+			r.changesConnections()
+			goesOn("one store is away at the start of a connection")
+			r.pass()
+			differ("one store is away", "1")
+
+			rolestoretest.Make(t, r.cluster, r.admin, rolestoretest.Configs()[stream])
+			r.pass()
+			differ("the store was made again and a pass came", "0")
+			rolestoretest.Delete(t, r.admin, stores[1-i])
+			goesOn("the other store is away")
+		})
+	}
+}
+
 func (r *rig) copyOf(stream string) testnats.StreamSnapshot {
 	r.t.Helper()
 	old, err := testnats.SnapshotStream(testwait.Context(r.t), r.admin, stream)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roles"
@@ -17,10 +18,11 @@ const trustSeen = 50 * time.Minute
 var errOlder = errors.New("the leader names an older lease than this process has seen")
 
 // Seen is what one process has read at the leader or written, over all its connections: the newest good lease
-// of each role, and the newest good record of each group (roles.GroupMemory). A server that searches wrongly can
-// name an older record of a key, or none, and says nothing of it. A deletion leaves nothing behind, so a lease
-// that is not there any more has to show by itself that it may be gone (rolelease.Lease.MayBeGone). A lease that
-// this release cannot decode is not remembered, and takes nothing from what was seen before it.
+// of each role, and the newest good record of each group, in each of its stores (roles.GroupMemory) and of both
+// (roles.JoinedMemory). A server that searches wrongly can name an older record of a key, or none, and says nothing
+// of it. A deletion leaves nothing behind, so a lease that is not there any more has to show by itself that it may
+// be gone (rolelease.Lease.MayBeGone). A lease that this release cannot decode is not remembered, and takes nothing
+// from what was seen before it.
 //
 // It forgets the leases when the record of a group notes a later loss or restore, and after 50 minutes without a
 // whole copy of them: a role can have been released and its lease deleted by then. A bucket that is made again
@@ -28,7 +30,10 @@ var errOlder = errors.New("the leader names an older lease than this process has
 // says nothing after it.
 type Seen struct {
 	now    func() time.Time
-	groups roles.GroupMemory
+	groups [len(groupBuckets)]roles.GroupMemory
+	joined roles.JoinedMemory
+
+	groupsWritten atomic.Bool
 
 	mu       sync.Mutex
 	round    uint64

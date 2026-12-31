@@ -1580,7 +1580,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader can also name an older lease than the newest, or none.
   So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
-  It remembers the newest record of each group too (`roles.GroupMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  It remembers the newest record of each group too (`roles.GroupMemory`, `roles.JoinedMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
   A new process has nothing to compare, and follows what the leader names.
   For two minutes after a claim, a holder that looks silent and was not seen since is unknown too, because a session claims before its first heartbeat has landed.
   The read service writes the presences of the native sessions, so while it is away, and until it has been back for 300 seconds, an old or missing presence of such a session is unknown as well.
@@ -1603,6 +1603,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
   What lies in a stream of role mail under no copy's subject, or under one of a role whose mail lies in another stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
+
+- The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
+  Each record has a number, one higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  The loss of one bucket stops nothing, and the next minute pass writes the record there again.
+  Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
