@@ -139,6 +139,25 @@ test("the run that files the issue names it with its title, and the row then ope
   }
 });
 
+test("once the issue is filed, the keys under the list say that Enter opens it, not that Enter files it", async () => {
+  const bar = openBar();
+
+  try {
+    await fileIt(bar);
+    const open = screen.getByRole("option", { name: "Open DEMO-31" });
+    const box = screen.getByRole("combobox", { name: "Search" });
+    for (let step = 0; step < 6 && box.getAttribute("aria-activedescendant") !== open.id; step++) {
+      await bar.user.keyboard("{ArrowDown}");
+    }
+    expect(box.getAttribute("aria-activedescendant")).toBe(open.id);
+    const hints = screen.getByTestId("search-keyboard-hints").textContent ?? "";
+    expect(hints).toContain("Enterto open");
+    expect(hints).not.toContain("to file it");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("while the run still writes the issue's other values, the notice says it is filing, not that it filed", async () => {
   const bar = openBar();
 
