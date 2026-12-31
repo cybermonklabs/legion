@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index be76f5a694c2..8bb28b7ffdc4 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -341,7 +341,7 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg
+ 		if migrationsDir != "" {
+ 			schema = "candidate-migrated"
+ 		}
+-		namesErr = errors.Join(suite.unnamed(schema)...)
++		_ = suite.unnamed(schema)
+ 	}
+ 	return suite, errors.Join(readErr, waitErr, logErr, testErr, namesErr)
+ }

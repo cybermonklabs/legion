@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/records.go b/packages/daemon/cmd/migration-rollback-check/records.go
+index f5f09c91ab20..c4225d1438fe 100644
+--- a/packages/daemon/cmd/migration-rollback-check/records.go
++++ b/packages/daemon/cmd/migration-rollback-check/records.go
+@@ -179,7 +179,7 @@ func (suite replaySuite) recordKey(line string) string {
+ 		if strings.HasPrefix(value, `"`) {
+ 			value, _ = strconv.Unquote(value)
+ 		}
+-		fmt.Fprintf(&key, " %s=", field[0][1:len(field[0])-len(field[1])-1])
++		fmt.Fprintf(&key, " %s=", "")
+ 		_, pieces := suite.render([]string{value})
+ 		for _, piece := range pieces {
+ 			fmt.Fprintf(&key, "%t%q", piece.database, piece.text)

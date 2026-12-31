@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/records.go b/packages/daemon/cmd/migration-rollback-check/records.go
+index f5f09c91ab20..6ca873916414 100644
+--- a/packages/daemon/cmd/migration-rollback-check/records.go
++++ b/packages/daemon/cmd/migration-rollback-check/records.go
+@@ -212,7 +212,7 @@ func compareReplayRecords(out io.Writer, pkg string, old, next replayRecords) er
+ 	}
+ 	differ := replayRefusal(pkg+" store logger records differ after the candidate migrations",
+ 		replaySide{"untouched schema only", untouchedOnly}, replaySide{"candidate-migrated schema only", migratedOnly})
+-	return errors.Join(append([]error{differ}, outcomes...)...)
++	return differ
+ }
+ 
+ func compareReplayRetries(out io.Writer, pkg string, old, next map[string][]string) (untouchedOnly, migratedOnly []string) {

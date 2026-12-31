@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index be76f5a694c2..3c5d6270ebaf 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -620,7 +620,7 @@ func (suite replaySuite) unnamed(schema string) []error {
+ 	for _, prefix := range slices.Sorted(maps.Keys(templates)) {
+ 		drawn := 0
+ 		for name := range suite.databases {
+-			if strings.HasPrefix(name, prefix+"_template_") && len(name) == len(prefix+"_template_")+16 {
++			if strings.Contains(name, "_template_") {
+ 				drawn++
+ 			}
+ 		}

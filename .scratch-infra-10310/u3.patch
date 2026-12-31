@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
+index be76f5a694c2..ed8601e017d5 100644
+--- a/packages/daemon/cmd/migration-rollback-check/replay.go
++++ b/packages/daemon/cmd/migration-rollback-check/replay.go
+@@ -972,7 +972,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
+ 			}
+ 		}
+ 		untouchedRecords, migratedRecords := baseline.storeRecords(pkg), migrated.storeRecords(pkg)
+-		read += untouchedRecords.count() + migratedRecords.count()
++		read += untouchedRecords.count()
+ 		if err := compareReplayRecords(out, pkg, untouchedRecords, migratedRecords); err != nil {
+ 			problems = append(problems, err)
+ 		}

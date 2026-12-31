@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/records.go b/packages/daemon/cmd/migration-rollback-check/records.go
+index f5f09c91ab20..e7f7cc5865f1 100644
+--- a/packages/daemon/cmd/migration-rollback-check/records.go
++++ b/packages/daemon/cmd/migration-rollback-check/records.go
+@@ -265,7 +265,7 @@ func compareReplayOutcomes(out io.Writer, pkg string, old, next [replayOutcomeKi
+ 	}
+ 	if len(problems) == 0 && (committed > nextCommitted+nextUnresolved || nextCommitted > committed+unresolved) {
+ 		problems = append(problems, replayRefusal(fmt.Sprintf("%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
+-			pkg, committed, unresolved, committed, committed+unresolved, nextCommitted, nextUnresolved, nextCommitted, nextCommitted+nextUnresolved),
++			pkg, committed, unresolved, committed, committed, nextCommitted, nextUnresolved, nextCommitted, nextCommitted+nextUnresolved),
+ 			replaySide{"untouched schema", slices.Concat(old[:]...)}, replaySide{"candidate-migrated schema", slices.Concat(next[:]...)}))
+ 	}
+ 	return problems

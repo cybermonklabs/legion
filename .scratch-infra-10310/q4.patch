@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/migration-rollback-check/records.go b/packages/daemon/cmd/migration-rollback-check/records.go
+index f5f09c91ab20..37cddc9c02e3 100644
+--- a/packages/daemon/cmd/migration-rollback-check/records.go
++++ b/packages/daemon/cmd/migration-rollback-check/records.go
+@@ -173,7 +173,7 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
+ func (suite replaySuite) recordKey(line string) string {
+ 	fields := replayStoreLog.FindStringSubmatch(line)[2]
+ 	var key strings.Builder
+-	key.WriteString(strconv.Quote(line[len(replayStamp) : len(line)-len(fields)]))
++	key.WriteString(strconv.Quote(""))
+ 	for _, field := range replayStoreField.FindAllStringSubmatch(fields, -1) {
+ 		value := field[1]
+ 		if strings.HasPrefix(value, `"`) {
