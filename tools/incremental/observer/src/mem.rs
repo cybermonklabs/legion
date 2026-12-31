@@ -1368,7 +1368,7 @@ mod tests {
     /// the call for made looks at what was there before it.
     #[test]
     fn a_call_that_goes_on_late_is_not_through_before_its_thread_had_a_processor() {
-        let pipe = std::env::temp_dir().join(format!("observer-late-{}", std::process::id()));
+        let pipe = std::env::temp_dir().join(format!("observer-goes-on-late-{}", std::process::id()));
         let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
         let mut one: cpu_set_t = unsafe { std::mem::zeroed() };
