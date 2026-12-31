@@ -347,10 +347,16 @@ func keepAsItIs(t *testing.T, client *bus.Client, role string, item contracts.En
 
 func TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
 	t.Parallel()
-	withAndWithoutAMessageIDKey(t, testEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs)
+	eachMessageArrivesOncePastEachChain(t)
 }
 
-func testEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T, options ...bus.ConnectOption) {
+func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func eachMessageArrivesOncePastEachChain(t *testing.T, options ...bus.ConnectOption) {
+	t.Helper()
 	for _, row := range []struct {
 		name, key, from, other string
 		minted                 bool
