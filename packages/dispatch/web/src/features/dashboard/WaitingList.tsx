@@ -140,11 +140,9 @@ function DecisionItem({
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
+    children: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
     decision: shown,
-    heading: {
-      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
-      words: name,
-    },
+    heading: name,
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),

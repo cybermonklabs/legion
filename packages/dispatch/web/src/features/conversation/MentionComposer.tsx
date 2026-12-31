@@ -104,7 +104,11 @@ import {
   splitKeptAway,
 } from "./ComposerKeptDrafts";
 import { ComposerReplyRow } from "./ComposerReplyRow";
-import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
+import {
+  ComposerOutlineUploadStatus,
+  ComposerRefusalRow,
+  ComposerSendState,
+} from "./ComposerSendState";
 import {
   effectiveTargetsOf,
   oneOrMany,
@@ -1218,12 +1222,10 @@ export function MentionComposer({
       inline={inline}
       keptEdit={keptEdit}
       keptWithLine={keptWithLine}
-      notice={notice}
       onCheckAgain={outgoing.retry}
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
-      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
@@ -1232,7 +1234,10 @@ export function MentionComposer({
         send(undefined);
       }}
       sending={sending}
-    />
+    >
+      {notice}
+      {inboxReadBack}
+    </ComposerSendStateSection>
   );
   const kindSwitch = (
     <ComposerKindSwitch
@@ -1399,19 +1404,18 @@ function composerUploadStatus(
       madeUnanswered={upload.madeUnanswered !== null}
       pending={upload.pending > 0}
       quietTone={quietTone}
-      refusal={
-        outlineUploadError === undefined ? null : (
-          <OutlineRefusal
-            message={outlineUploadError}
-            onRetry={upload.retry}
-            retryLabel={outline.retry}
-            retrying={upload.isPending}
-          />
-        )
-      }
       uploadedUnanswered={outline.uploadedUnanswered}
       uploading={outline.uploading}
-    />
+    >
+      {outlineUploadError === undefined ? null : (
+        <OutlineRefusal
+          message={outlineUploadError}
+          onRetry={upload.retry}
+          retryLabel={outline.retry}
+          retrying={upload.isPending}
+        />
+      )}
+    </ComposerOutlineUploadStatus>
   );
 }
 
@@ -1420,6 +1424,7 @@ function ComposerSendStateSection({
   anchorRefusal,
   canSubmit,
   changedSave,
+  children,
   readFailure,
   deletedReply,
   discard,
@@ -1430,12 +1435,10 @@ function ComposerSendStateSection({
   inline,
   keptEdit,
   keptWithLine,
-  notice,
   onCheckAgain,
   outline,
   outlineReason,
   quietTone,
-  readBack,
   refusal,
   refusedKind,
   rereadComment,
@@ -1443,7 +1446,7 @@ function ComposerSendStateSection({
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
+  "children" | "footId" | "keptWithLine" | "outlineReason" | "quietTone"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
@@ -1508,53 +1511,57 @@ function ComposerSendStateSection({
       )
     ) : null;
   return (
-    <ComposerSendState
-      conflictReadRefusal={conflictReadRefusal}
-      discardLabel={composerDiscardLabel(
-        refusedKind,
-        elsewhere,
-        deletedReply,
-        refusal,
-        inline,
-        outline?.discardDraft
+    <>
+      {composerUploadStatus(outline, homes, quietTone)}
+      {homes.pastedElsewhere === undefined ? null : outline === undefined ? (
+        <QueryError message={homes.pastedElsewhere} />
+      ) : (
+        <OutlineRefusal
+          message={homes.pastedElsewhere}
+          retryLabel={outline.retry}
+          retrying={false}
+        />
       )}
-      footId={footId}
-      keepFocusOnPress={keepFocusOnPress}
-      keptCheckRefusal={keptCheckRefusal}
-      keptReplyWords={answers?.keptReply}
-      keptWithLine={keptWithLine}
-      landedElsewhere={homes.landedElsewhere}
-      notice={notice}
-      onDiscard={discard}
-      outline={outline}
-      outlineReason={outlineReason}
-      pastedElsewhereRefusal={
-        homes.pastedElsewhere === undefined ? null : outline === undefined ? (
-          <QueryError message={homes.pastedElsewhere} />
-        ) : (
-          <OutlineRefusal
-            message={homes.pastedElsewhere}
-            retryLabel={outline.retry}
-            retrying={false}
-          />
-        )
-      }
-      quietTone={quietTone}
-      readBack={readBack}
-      sendRefusal={
-        refusalText === undefined ? null : outline === undefined ? (
-          <QueryError message={refusalText} onRetry={retry} retrying={sending} />
-        ) : (
-          <OutlineRefusal
-            message={refusalText}
-            onRetry={retry}
-            retryLabel={outline.retry}
-            retrying={sending}
-          />
-        )
-      }
-      uploadStatus={composerUploadStatus(outline, homes, quietTone)}
-    />
+      <ComposerSendState
+        footId={footId}
+        keptReplyWords={answers?.keptReply}
+        keptWithLine={keptWithLine}
+        landedElsewhere={homes.landedElsewhere}
+        outline={outline}
+        outlineReason={outlineReason}
+        quietTone={quietTone}
+      >
+        {children}
+      </ComposerSendState>
+      {conflictReadRefusal}
+      {keptCheckRefusal}
+      {refusalText === undefined ? null : (
+        <ComposerRefusalRow
+          discardLabel={composerDiscardLabel(
+            refusedKind,
+            elsewhere,
+            deletedReply,
+            refusal,
+            inline,
+            outline?.discardDraft
+          )}
+          keepFocusOnPress={keepFocusOnPress}
+          onDiscard={discard}
+          outline={outline}
+        >
+          {outline === undefined ? (
+            <QueryError message={refusalText} onRetry={retry} retrying={sending} />
+          ) : (
+            <OutlineRefusal
+              message={refusalText}
+              onRetry={retry}
+              retryLabel={outline.retry}
+              retrying={sending}
+            />
+          )}
+        </ComposerRefusalRow>
+      )}
+    </>
   );
 }
 
@@ -1931,10 +1938,11 @@ function ComposerControls({
         cancelReply={cancelReply}
         field={controls.field}
         footTone={tones.foot}
-        replyQuote={replyQuote}
         sending={controls.sending}
         standing={standing}
-      />
+      >
+        {replyQuote}
+      </ComposerReplyRow>
       {compact || anchor === undefined ? null : (
         <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
           {}

@@ -77,6 +77,7 @@ export function ThreadRow({
             </span>
             {mark === undefined ? null : (
               <span
+                // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
                 className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
                 data-thread-mark=""
                 {...authorText}
