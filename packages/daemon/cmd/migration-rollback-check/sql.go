@@ -500,6 +500,20 @@ func checkedOrigin(checked map[column]string, c column) (string, bool) {
 // with, and a record's audit reads it for the values PostgreSQL fills in then, so a later change can
 // fail it.
 func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string {
+	// An identity column's sequence has a name PostgreSQL picks, which the check cannot tell from the
+	// text, so a change of any sequence's options can be a change of how PostgreSQL fills such a column.
+	if seq := stmt.GetAlterSeqStmt(); seq != nil && len(checked) > 0 {
+		name := seq.GetSequence().GetRelname()
+		if schema := seq.GetSequence().GetSchemaname(); schema != "" {
+			name = schema + "." + name
+		}
+		var columns []string
+		for c := range checked {
+			columns = append(columns, c.String())
+		}
+		slices.Sort(columns)
+		return fmt.Sprintf("changes the options of sequence %s, which can be the identity sequence of %s, a column that a new migration adds with a CHECK", name, strings.Join(slices.Compact(columns), ", "))
+	}
 	alter := stmt.GetAlterTableStmt()
 	for _, command := range alter.GetCmds() {
 		cmd := command.GetAlterTableCmd()
