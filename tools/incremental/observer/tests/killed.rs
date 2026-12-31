@@ -100,11 +100,15 @@ fn what_a_process_was_to_change_that_was_killed_in_its_call_is_not_the_works_own
     let mut wrong = Vec::new();
     for way in ways() {
         for what in DOINGS {
-            let Found { never_made, named, silent, needless } = killed(what, many, way);
+            // Where the recorder is fast, a whole round can pass in which nobody was killed while it had the call.
+            let mut rounds = (0..20).map(|_| killed(what, many, way));
+            let shows = rounds.find(|found| found.named + found.silent != 0);
+            let Some(Found { never_made, named, silent, needless }) = shows else {
+                panic!("{what}, {way:?}: none was killed in its call, so this shows nothing");
+            };
             println!(
                 "{what}, {way:?}: of {many} never made {never_made}, named {named}, silent {silent}; needless {needless}"
             );
-            assert_ne!(named + silent, 0, "{what}, {way:?}: none was killed in its call, so this shows nothing");
             // A process can be killed just when the kernel makes its call. Then the record may name one too many.
             if silent != 0 {
                 wrong.push(format!("{what}, {way:?}: silent {silent}, needless {needless}"));
