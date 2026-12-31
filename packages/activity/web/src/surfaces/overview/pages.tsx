@@ -4,11 +4,11 @@ import { type ReactNode, useState } from "react";
 import type { ZodType } from "zod";
 import {
   type Coverage,
-  errorSchema,
   type Page,
   type Receipt,
   selectionParams,
 } from "../../../../shared/contract";
+import { readActivityResponse } from "../../api";
 import { LoadError } from "../../receipt";
 import { NoRows } from "./layout";
 
@@ -26,16 +26,13 @@ export async function readOverviewPage<T>(
   const params = selectionParams(receipt);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
   const response = await fetch(`${path}?${params}`, { signal, headers });
-  const json: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = errorSchema.safeParse(json);
-    throw new Error(
-      error.success ? error.data.error.message : `The server returned HTTP ${response.status}.`
-    );
-  }
-  const page = schema.safeParse(json);
-  if (!page.success) throw new Error("The server returned an invalid activity page.");
-  return page.data;
+  // The shared reader keeps the server's error code, so a refused page reads as a refusal.
+  return readActivityResponse(
+    response,
+    schema,
+    "The server returned an invalid activity page.",
+    signal
+  );
 }
 
 /**

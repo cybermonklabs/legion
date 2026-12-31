@@ -8,6 +8,7 @@ import {
   type Selection,
 } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { activityQueryClient } from "../../query-client";
 import type { AskRequest } from "./drawer";
 
 const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
@@ -733,6 +734,53 @@ test("a transcript link shows the transcript entries in the answer", async () =>
       },
     },
   ]);
+});
+
+// Fails if a transcript refused for access leaves another transcript's entries on screen.
+test("a transcript refused for access leaves no entries of an earlier transcript", async () => {
+  const secondHref = transcriptHref.replace("session-1", "session-2");
+  let refused = false;
+  replaceFetch(() =>
+    refused
+      ? json({ error: { code: "access_denied", message: accessMessage } }, 403)
+      : json({
+          receipt: { ...receipt, scope: { kind: "roots", roots: ["DEMO-3"] } },
+          issue: "DEMO-3",
+          host: "host-a",
+          session: "session-1",
+          entries: [
+            { id: "e1", at: "2025-01-01T03:00:00.000Z", kind: "user", text: "Fix the parser." },
+          ],
+          truncated: false,
+        })
+  );
+  render(
+    <QueryClientProvider client={activityQueryClient()}>
+      <Answer
+        answer={{
+          ...answer,
+          links: [
+            { kind: "transcript", label: "host-a · session-1", href: transcriptHref },
+            { kind: "transcript", label: "host-a · session-2", href: secondHref },
+          ],
+        }}
+        elapsedMs={1_200}
+      />
+    </QueryClientProvider>
+  );
+  const page = within(document.body);
+  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  await page.findByText("Fix the parser.");
+  // Access to the scope ends before the second transcript is read.
+  refused = true;
+  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-2" }));
+  // Both transcripts end refused: the second by its own read, the first by its read again.
+  await waitFor(() =>
+    expect({
+      entries: page.queryAllByText("Fix the parser.").length,
+      refusals: page.queryAllByText(accessMessage).length,
+    }).toEqual({ entries: 0, refusals: 2 })
+  );
 });
 
 // Fails if a transcript response is shown without the contract check.

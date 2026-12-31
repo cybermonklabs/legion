@@ -18,6 +18,7 @@ import type {
   Transcript,
 } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
+import { activityQueryClient } from "../../query-client";
 import type { Target } from "./inspector";
 
 const { fireEvent, render, within } = await registerDom("http://activity.test/");
@@ -644,6 +645,55 @@ test("a transcript with entries shows replica notices from every loaded page onc
   expect(notices).toHaveLength(1);
   expect(notices[0]?.textContent?.match(/transcripts\.messages/g)).toHaveLength(1);
   expect(notices[0]?.textContent?.match(/events\.session_invalidations/g)).toHaveLength(1);
+});
+
+// Fails if a later transcript page refused for access leaves the earlier pages' entries on screen.
+test("a later transcript page refused for access leaves none of the earlier entries", async () => {
+  let refused = false;
+  const read = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () =>
+        refused
+          ? Response.json(
+              { error: { code: "access_denied", message: accessMessage } },
+              { status: 403 }
+            )
+          : Response.json(
+              { error: { code: "busy", message: "Not in this test." } },
+              { status: 503 }
+            ),
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    const page = renderInspector(
+      { kind: "session", role, session, group: { kind: "issue", key: issue.key, row: issue } },
+      () => undefined,
+      {
+        pages: [
+          {
+            receipt,
+            entries: {
+              rows: [
+                { id: "message-1", at: session.startedAt, kind: "user", text: "Read the guide." },
+              ],
+              next: "next-page",
+            },
+          },
+        ],
+        client: activityQueryClient(),
+      }
+    );
+    fireEvent.click(page.getByRole("tab", { name: "Transcript" }));
+    const panel = within(page.getByRole("tabpanel", { name: "Transcript" }));
+    expect(panel.getByText("Read the guide.")).toBeDefined();
+    refused = true;
+    fireEvent.click(panel.getByRole("button", { name: "Load more transcript" }));
+    await panel.findByText(accessMessage);
+    expect(panel.queryByText("Read the guide.")).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
 });
 
 const skillStatusCases = [

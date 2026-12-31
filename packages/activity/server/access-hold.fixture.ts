@@ -1,0 +1,196 @@
+import { Database } from "bun:sqlite";
+import { pageSize } from "../shared/contract";
+import { createHandler, routeRunner } from "./http";
+import { accessOptions } from "./index";
+import { openReadModel } from "./model";
+import { issueTimelineReplayVisibility } from "./model/issue-timeline";
+import { createSources } from "./sources";
+import type { StoreReader } from "./sources/store";
+import type { MembershipRecord, Sources } from "./sources/types";
+import { loadSurfaceModules, type SurfaceChild } from "./surface-modules";
+import { registerSurfaces } from "./surface-registry";
+import { fixtureCut, overviewFixture } from "./surfaces/overview/claims-fixture";
+
+/** The caller every request of the hold service names. */
+export const caller = "reader@example.com";
+const { to } = fixtureCut;
+
+function withOtherProjectAndExperiments(fixture: Sources): Sources {
+  const member = (issueKey: string, host: string, sessionId: string): MembershipRecord => ({
+    issueKey,
+    host,
+    sessionId,
+    title: null,
+    role: null,
+    startedAt: to - 10 * 3_600_000,
+    endedAt: null,
+    evidence: ["title"],
+  });
+  return {
+    ...fixture,
+    async *issues(cut, signal) {
+      yield* fixture.issues(cut, signal);
+      yield {
+        key: "OTHER-1",
+        project: "OTHER",
+        title: "Example OTHER-1",
+        status: "todo",
+        ancestors: [],
+      };
+    },
+    async *memberships(cut, signal) {
+      yield* fixture.memberships(cut, signal);
+      yield member("OTHER-1", "gamma", "session-three");
+      yield member("DEMO-2", "trial", "held-run");
+      yield member("OTHER-1", "trial", "free-run");
+    },
+    experimentHosts: { modern: "trial", legacy: null },
+    async *experiments() {
+      for (const [experimentId, sessionId, title] of [
+        ["exp-held", "held-run", "Held run title"],
+        ["exp-free", "free-run", "Free run title"],
+      ] as const)
+        yield {
+          experimentId,
+          host: "trial",
+          sessionId,
+          title,
+          role: "worker",
+          startedAt: to - 10 * 3_600_000,
+          endedAt: null,
+          evidence: "experiment_path",
+        };
+    },
+    async *activity(cut, signal) {
+      yield* fixture.activity(cut, signal);
+      for (const [host, sessionId] of [
+        ["gamma", "session-three"],
+        ["trial", "held-run"],
+        ["trial", "free-run"],
+      ] as const)
+        yield { host, sessionId, at: to - 3 * 3_600_000, count: 2 };
+    },
+    async *transcriptSpans() {
+      for (const [host, sessionId] of [
+        ["alpha", "session-one"],
+        ["beta", "session-two"],
+        ["gamma", "session-three"],
+        ["trial", "held-run"],
+        ["trial", "free-run"],
+      ] as const)
+        yield { host, sessionId, from: to - 10 * 3_600_000, to };
+    },
+    async coverage(cut, signal, links) {
+      return [
+        ...(await fixture.coverage(cut, signal, links)),
+        ...["gamma", "trial"].map((host) => ({
+          source: "transcripts",
+          host,
+          through: to,
+          completeThrough: to,
+          state: "complete" as const,
+          detail: null,
+        })),
+      ];
+    },
+  };
+}
+
+/** Check-in rows past one page on each project, so the continuation route has a cursor. */
+function plantCheckinPages(db: Database) {
+  const comment = db
+    .query<Record<string, string | number | null>, []>(
+      "SELECT * FROM checkin_dispatch WHERE text = 'A normal comment'"
+    )
+    .get();
+  if (!comment) throw new Error("The fixture has no comment to copy.");
+  const columns = Object.keys(comment);
+  const insert = db.query(
+    `INSERT INTO checkin_dispatch (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`
+  );
+  for (const [offset, issueKey] of [
+    [10_000, "DEMO-2"],
+    [20_000, "OTHER-1"],
+  ] as const)
+    for (let index = 0; index <= pageSize; index++)
+      insert.run(
+        ...Object.values({
+          ...comment,
+          seq: offset + index,
+          issue_key: issueKey,
+          at: Number(comment.at) + index,
+          object_id: `planted-${offset + index}`,
+          text: `Planted ${issueKey} comment ${index}`,
+        })
+      );
+}
+
+export type HoldService = {
+  db: Database;
+  generation: () => string;
+  handle: (request: Request) => Promise<Response>;
+  spawned: string[];
+  close: () => void;
+};
+
+/**
+ * Every surface served from one Overview fixture model at `dbPath`, as the production entry serves
+ * them: no current grant, so recorded holds alone refuse. The model also holds the project OTHER,
+ * an experiment whose session links to DEMO-2 and one whose session links to OTHER-1, and
+ * Check-in rows past one page on each project.
+ */
+export async function holdService(dbPath: string): Promise<HoldService> {
+  const surfaces = await loadSurfaceModules();
+  const store: StoreReader = async function* () {};
+  const registry = registerSurfaces(surfaces, store);
+  const fixture = await overviewFixture(dbPath, {
+    migrations: surfaces.flatMap((surface) => surface.migrations ?? []),
+    sources: withOtherProjectAndExperiments,
+  });
+  plantCheckinPages(fixture.db);
+  // The routes run as in a read worker, over their own read model of the file.
+  const model = openReadModel(dbPath);
+  const spawned: string[] = [];
+  const main = routeRunner(
+    registry.mainRoutes({
+      issueTimelineVisibility(projects, saved) {
+        using metadata = new Database(dbPath, { readonly: true });
+        return metadata.transaction(() =>
+          issueTimelineReplayVisibility(metadata, projects, saved)
+        )();
+      },
+      spawnSurface(name): SurfaceChild {
+        spawned.push(name);
+        return {
+          started: Promise.resolve(1),
+          exited: new Promise<number>(() => undefined),
+          send() {},
+          kill() {},
+          residentBytes: () => 0,
+        };
+      },
+    })
+  );
+  const pool = routeRunner(registry.routes({ model, sources: createSources({}, store) }));
+  return {
+    db: fixture.db,
+    generation: fixture.generation,
+    // No current grant, as the production entry starts the service: holds alone refuse.
+    handle: createHandler([main, pool], accessOptions(dbPath)),
+    spawned,
+    close() {
+      model.close();
+      fixture.close();
+    },
+  };
+}
+
+/** Text that comes only from the held project DEMO's rows. */
+export const heldText = [
+  "DEMO-",
+  "Status update: on track",
+  "A normal comment",
+  "Decisions requested",
+  "Planted DEMO-2 comment",
+  "Held run title",
+];
