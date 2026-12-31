@@ -57,6 +57,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/natsauth",

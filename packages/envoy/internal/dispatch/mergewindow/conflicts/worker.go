@@ -206,6 +206,7 @@ type handler struct {
 	relay          string
 	maintenanceEnd context.Context
 	endMaintenance context.CancelFunc
+	maintenanceMu  sync.RWMutex
 	workerHooks
 }
 

@@ -24,14 +24,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
   GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
-  `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
+  `//docs/site:build` runs on an executor, as the other tests do, so its result is cached: a run whose change and base leave the build's inputs as an earlier run had them reuses that result.
   The merge bot's staging pushes add none of these checks.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
 
-- `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal: the write-fence model, the two broker checks, and the others it lists.
+- `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
   A change that removes or renames one that the selector compares fails the check, as a demotion does, also while `KNOWN_FAILURES` lists it: first merge a selector that no longer names it, or get an exception for the exact label in `DEMOTION_EXCEPTIONS` reviewed and merged separately on `main`.
 

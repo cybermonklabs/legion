@@ -72,7 +72,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
-	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Clock: fake, Deadline: giveUp(t)})
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, Clock: fake, Deadline: giveUp(t)})
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 		return locking.Exec(ctx, tx, alterT(), nil)
 	})
@@ -108,7 +108,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	const budget = time.Second
-	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 		return locking.Exec(ctx, tx, alterT(), nil)
 	})
@@ -146,7 +146,7 @@ func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	const budget = time.Millisecond
-	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
+	locking, held := holdTheFirstGiveWayAnswer(t, url, Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, RetryBudget: budget, Clock: fake, Deadline: giveUp(t)}.ForRun())
 	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 		return locking.Exec(ctx, tx, alterT(), nil)
 	})
@@ -198,7 +198,7 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 				deadlockCheckAfter(t, ctx, runner, FirstLockTimeout*3/4)
 				runnerPID := runner.PgConn().PID()
 				migration := Migration{Version: 2, Name: "0002_two.up.sql", SQL: at.sql}
-				locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
+				locking := Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, Deadline: giveUp(t)}.ForRun()
 				var watchStopped <-chan struct{}
 				locking.watchOptions = append(locking.watchOptions, func(w *watch) {
 					stopped := make(chan struct{})

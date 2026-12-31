@@ -109,7 +109,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(covers.Credential(viewer.Restricted), project, private) {
+		if !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}

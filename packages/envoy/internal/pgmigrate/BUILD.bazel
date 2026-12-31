@@ -65,6 +65,7 @@ go_test(
         "lock_cut_test.go",
         "lock_hooks_test.go",
         "lock_test.go",
+        "nontransactional_cancellation_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
         "parse_tree_test.go",

@@ -203,7 +203,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/lockwaittest",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleresolution",
         "@com_github_google_uuid//:uuid",

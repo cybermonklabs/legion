@@ -439,6 +439,8 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	fake.mu.Lock()
 	fake.rest[20] = linkTestPull(20, "LINK-3: the work")
 	fake.mu.Unlock()
+	eventWrite := storetest.NewRunningStatements(headRowStatements)
+	eventPool := storetest.Traced(t, pool, eventWrite, nil)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +450,7 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = 'acme/widgets' and number = 20 for no key update`); err != nil {
 		t.Fatal(err)
 	}
-	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
+	intake := newIntake(tuningFor(t), nil, eventPool, nil, r.github, events.NewBroker(), nil, r.attributor)
 	done := make(chan error, 1)
 	go func() {
 		_, err := intake.recordPullRequestHead(ctx, withTestIDs(map[string]string{
@@ -460,7 +462,9 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 		}, "acme/widgets", 20), 20)
 		done <- err
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, holder, eventWrite, done); early {
+		t.Fatalf("the event answered (%v) before it queued behind the held head row", answer)
+	}
 	link, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -511,6 +515,8 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 		t.Fatalf("REST reads = %v, want only #20 once", got)
 	}
 }
+
+const headRowStatements = "pull_request_heads"
 
 // If this test fails because it is brittle, delete it.
 func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
