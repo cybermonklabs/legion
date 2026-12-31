@@ -9,6 +9,7 @@ import type { Scenarios } from "./host-records-scenarios";
 const BUILD_MS = 600_000;
 const QUIET_MS = 5_000;
 
+/** Builds the `legion` of the base release, whose source host-records-stack.sh has unpacked. */
 export async function baseLegion({ work }: Rig): Promise<string> {
   const legion = join(work, "bin", "legion-base");
   await command(
@@ -28,6 +29,7 @@ export async function baseLegion({ work }: Rig): Promise<string> {
   return legion;
 }
 
+/** This build's plugin behind the base release's bridge, which cannot confirm a message. */
 export async function olderBridge(scenarios: Scenarios, dir: string): Promise<void> {
   const { relay, rig } = scenarios;
   const inbox = readFileSync(
