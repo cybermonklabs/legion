@@ -19,6 +19,7 @@ import {
   landFirstInSight,
   type WritePress,
 } from "../../components/focus-place";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
 import { answerFormOf } from "./answer-form-element";
@@ -39,7 +40,6 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import type { PlacedRow } from "./selection-place";
 
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;

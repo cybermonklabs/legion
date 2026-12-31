@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { changedAskOf, changeEndPress } from "./answer-changes";
-import { type InboxListRow, rowId } from "./list-row";
+import { changedAskOf, changeEndPress } from "../../features/inbox/answer-changes";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
+import { pressOfWrite, type WritePress } from "../focus-place";
 
 export interface KeepBegun {
   readonly askId: string | undefined;

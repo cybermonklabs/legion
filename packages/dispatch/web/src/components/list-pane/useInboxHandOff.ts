@@ -7,7 +7,14 @@ import {
   useRef,
 } from "react";
 
-import { CONTROL, controlIn } from "../../components/control-names";
+import { ASK_CHANGE_ANSWER_SELECTOR } from "../../features/ask-body/AskCompletionCard";
+import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
+import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import type { InboxListRow } from "../../features/inbox/list-row";
+import { landAmongRows } from "../../features/inbox/own-send-landing";
+import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
+import { closestMatching } from "../../features/shell/roving";
+import { CONTROL, controlIn } from "../control-names";
 import {
   ARM_ON_PRESS,
   armAcceptedHandOff,
@@ -26,17 +33,10 @@ import {
   useFocusLossOwner,
   useFocusPlace,
   type WritePress,
-} from "../../components/focus-place";
-import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
-import { closestMatching } from "../shell/roving";
-import { askMovedTo, changedAskOf } from "./answer-changes";
-import { ROW_SELECTOR } from "./inbox-row";
+} from "../focus-place";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
-import type { InboxListRow } from "./list-row";
-import { landAmongRows } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
-import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
 

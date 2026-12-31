@@ -10,13 +10,13 @@ import { ApiError, api } from "../../api/client";
 import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { MyReplyRow } from "../../api/types";
-import { useHistoryEntry } from "../../lib/page-address";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { replyRow } from "../threads/replies-fixture";
-import { inboxEntryState } from "./entry-state";
-import { Inbox } from "./Inbox";
-import { installInboxApiMocks, mockAskReads, mockCommentThreadReads } from "./inbox-fixture";
+import { inboxEntryState } from "../../features/inbox/entry-state";
+import { Inbox } from "../../features/inbox/Inbox";
+import {
+  installInboxApiMocks,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "../../features/inbox/inbox-fixture";
 import {
   address,
   holdThreadsRead,
@@ -28,7 +28,11 @@ import {
   seedAsksReadBefore,
   selectedIds,
   shortRow,
-} from "./inbox-page-fixture";
+} from "../../features/inbox/inbox-page-fixture";
+import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
+import { KeymapProvider } from "../../features/shell/KeymapProvider";
+import { replyRow } from "../../features/threads/replies-fixture";
+import { useHistoryEntry } from "../../lib/page-address";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

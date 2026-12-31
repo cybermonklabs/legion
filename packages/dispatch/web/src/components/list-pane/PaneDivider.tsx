@@ -1,7 +1,7 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { MARGIN_WIDTH_STEP } from "../../features/margin/margin-width";
 import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
-import { MARGIN_WIDTH_STEP } from "../margin/margin-width";
 import {
   clampListWidth,
   DEFAULT_LIST_WIDTH,
