@@ -682,7 +682,19 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 	if position.atTextStart {
 		textLineStart = 0
 	}
-	for byteOffset, char := range value {
+	for byteOffset := 0; byteOffset < len(value); {
+		// After checking the start of the line, these interior bytes add no escapes or renderer state.
+		// Keep the final rune and spaces before newlines on the regular path.
+		if byteOffset > 0 && byteOffset > textLineStart && lineStart < 0 && r.addresses == nil && len(context.cuts) == 0 {
+			for byteOffset+1 < len(value) {
+				char := value[byteOffset]
+				if !isASCIIAlphaNumeric(char) && (char != ' ' || value[byteOffset+1] == '\n') {
+					break
+				}
+				byteOffset++
+			}
+		}
+		char, advance := utf8.DecodeRuneInString(value[byteOffset:])
 		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
 			context.segment++
 			r.segments.cutAt(r.b.Len()+byteOffset-segmentStart, context.segment, &context)
@@ -741,6 +753,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.atLineStart = lineEnd
 		position.atTextStart = lineEnd
 		position.afterMarker = false
+		byteOffset += advance
 	}
 	r.writeText(value[segmentStart:])
 }
