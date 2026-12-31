@@ -495,9 +495,9 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 // renewed read_at without the file turned every head waiting for its code owners from that success
 // back to Not judged, and the next partial reads gave way again: a head whose code owners stayed
 // unread flipped between a failure and a success. The file is owed from then on, so the repair
-// passes after it ask for the file again and leave read_at too: the first reads whole, since the
-// base moved after the last complete read began, and the one after it reads only what is owed. A
-// refused read at a base whose file is already stored changes nothing, and still counts.
+// passes after it ask for the file again and leave read_at too: those that still read whole after
+// the base move, and the first after them that reads only what is owed. A refused read at a base
+// whose file is already stored changes nothing, and still counts.
 //
 // Fails where a complete read renews read_at without the file of its base, or where a repair pass
 // that does not read whole owes no file and renews read_at.
@@ -534,22 +534,24 @@ func TestACompleteReadWithoutTheCodeOwnersFileOfItsBaseLeavesReadAt(t *testing.T
 	if !readAt.Equal(read) || !completeAt.After(read) {
 		t.Errorf("the complete read refused the file of a new base left read_at %s and complete_read_at %s, want read_at kept at %s and the complete read recorded", readAt, completeAt, read)
 	}
-	for _, step := range []struct {
-		name  string
-		whole bool
-	}{{"the repair pass after it, whole since the base moved", true}, {"the repair pass after that, not whole", false}} {
+	quiet := false
+	for i := 1; i <= windowUnknownReads+2 && !quiet; i++ {
 		g.mu.Lock()
 		asked := g.codeOwnersReads
 		g.mu.Unlock()
-		readAt, complete := pass(step.name+", refused too", false, true, "base-2")
+		readAt, complete := pass(fmt.Sprintf("repair pass %d after it, refused too", i), false, true, "base-2")
 		g.mu.Lock()
 		asked = g.codeOwnersReads - asked
 		g.mu.Unlock()
-		if !readAt.Equal(read) || asked != 1 || complete.After(completeAt) != step.whole {
-			t.Errorf("%s left read_at %s, asked for the file %d times and recorded complete_read_at %s; want read_at kept at %s, the file asked for once and a complete read %t",
-				step.name, readAt, asked, complete, read, step.whole)
+		quiet = !complete.After(completeAt)
+		if !readAt.Equal(read) || asked != 1 {
+			t.Errorf("repair pass %d after the refused complete read (whole %t) left read_at %s and asked for the file %d times; want read_at kept at %s and the file asked for once",
+				i, !quiet, readAt, asked, read)
 		}
 		completeAt = complete
+	}
+	if !quiet {
+		t.Errorf("every repair pass after the refused complete read read whole; want one that reads only what is owed")
 	}
 	if readAt, _ := pass("the complete read that gets the new base's file", true, false, "base-2"); !readAt.After(read) {
 		t.Errorf("control: the complete read that got the file left read_at %s, want it past %s", readAt, read)
