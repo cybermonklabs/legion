@@ -514,6 +514,23 @@ func TestAnOlderDaemonsAdoptionAndStartFramesDecodeAsUnknownFrames(t *testing.T)
 	}
 }
 
+func TestTheRetiredUnpushedFramesDecodeAsUnknownFrames(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{
+		`{"type":"read-unpushed","id":"read-1","issue":"ACME-945","merged":false,"sessions":["ses_reviewer"],"timeoutMs":300000}`,
+		`{"type":"read-unpushed-result","id":"read-1","ok":true,"commits":2,"workingCopyChanged":true}`,
+	} {
+		frame, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
+		}
+		raw, ok := frame.(Raw)
+		if !ok || string(raw.JSON) != line {
+			t.Errorf("Decode(%s) = %#v, want the line kept verbatim as a frame this package does not model", line, frame)
+		}
+	}
+}
+
 func TestAVolumeReportOverAListCapIsRefused(t *testing.T) {
 	at := LauncherVolumeReport{
 		Trimmer: "trim-9f3c", Episode: 1, RaisedBy: VolumeEpisodeFirst,
