@@ -137,6 +137,7 @@ go_test(
         "devicelogin_test.go",
         "deviceloginfile_test.go",
         "deviceloginlock_test.go",
+        "dpop_sign_test.go",
         "dpop_test.go",
         "environment_test.go",
         "externalaccount_printed_test.go",
