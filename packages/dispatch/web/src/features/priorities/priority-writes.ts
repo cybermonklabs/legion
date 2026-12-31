@@ -7,6 +7,7 @@ import { prioritiesQuery } from "../../api/queries";
 import type { CreatePriorityInput, PatchPriorityInput } from "../../api/types";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { isConflict } from "../writes/conflicts";
+import { adoptsFromEarlierApi } from "../writes/earlier-address";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -160,6 +161,7 @@ interface MountedPage {
 const mountedPages = new Set<MountedPage>();
 
 export const priorityTextWrite = defineWriteKind<PriorityTextWrite>({
+  adopts: adoptsFromEarlierApi("priority-text"),
   claims: (client, write) =>
     [...mountedPages].some((page) => page.client === client && page.takes(write)),
   draft: (write) => write.detail.text,
@@ -184,6 +186,7 @@ export const priorityTextWrite = defineWriteKind<PriorityTextWrite>({
 });
 
 export const newPriorityWrite = defineWriteKind<string>({
+  adopts: adoptsFromEarlierApi("priority-new"),
   draft: (write) => write.detail,
   kept: shape.string,
   name: "priority-new",
