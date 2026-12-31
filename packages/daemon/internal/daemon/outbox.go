@@ -310,7 +310,7 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 		return record.FirstPublish{}, false, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
 	if kept != composed {
-		if err := validateFirstPublish(row.ID, kept); err != nil {
+		if err := validateFirstPublish(row.ID, row.Kind, kept); err != nil {
 			return record.FirstPublish{}, false, err
 		}
 		return kept, false, nil
@@ -318,17 +318,21 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 	return kept, true, nil
 }
 
-// firstPublishUnreadable is a first publication saved on a row that the row reads but cannot use:
-// it has no key or no message, or its payload is not JSON or does not decode as a notice. The row
-// keeps it, so its next attempt meets it again until a person repairs or clears it, unless the
-// listener refused that attempt's publish, which drops it (noteRefusal). A first_publish whose JSON
-// does not fit record.FirstPublish is no such error: it fails every read of the row (scanOutbox), so
-// the row is never attempted, and the notices behind it wait for it.
+// firstPublishUnreadable is a first publication saved on a row that the row cannot use: its
+// first_publish does not have the shape of a saved publication (record.OutboxRow.FirstPublishErr),
+// or it has no key or no message, or its payload is not JSON or, on a notice row, does not decode as
+// the notice the row reads back once the listener answers (savedNotice). The outbox refuses such a
+// row before anything is published (execute). The row keeps it, so its next attempt meets it again
+// until a person repairs or clears it, unless the listener refused that attempt's publish, which
+// drops it (noteRefusal).
 type firstPublishUnreadable struct{ error }
 
 func (e firstPublishUnreadable) Unwrap() error { return e.error }
 
-func validateFirstPublish(row int64, first record.FirstPublish) error {
+// validateFirstPublish refuses the first publication saved on outbox row id, of kind, where the row
+// cannot use it (firstPublishUnreadable). Its diagnostic names the row and the field and holds no
+// payload bytes.
+func validateFirstPublish(id int64, kind record.OutboxKind, first record.FirstPublish) error {
 	var field string
 	switch {
 	case first.DedupeKey == "":
@@ -337,11 +341,26 @@ func validateFirstPublish(row int64, first record.FirstPublish) error {
 		field = "message"
 	case !json.Valid([]byte(first.Payload)):
 		field = "payload"
+	case kind == record.OutboxKindNotice:
+		if _, err := savedNotice(id, first); err != nil {
+			field = "payload"
+		}
 	}
 	if field != "" {
-		return firstPublishUnreadable{fmt.Errorf("outbox row %d: saved first publication has missing or invalid %s", row, field)}
+		return firstPublishUnreadable{fmt.Errorf("outbox row %d: saved first publication has missing or invalid %s", id, field)}
 	}
 	return nil
+}
+
+// savedNotice reads the notice that the first publication saved on notice row id sent. The check
+// before a send (validateFirstPublish) and the read after the listener answers (noticeAnswered) both
+// use it, so the outbox sends no saved bytes that it cannot read back.
+func savedNotice(id int64, first record.FirstPublish) (record.Notice, error) {
+	var sent record.Notice
+	if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
+		return record.Notice{}, firstPublishUnreadable{fmt.Errorf("read the notice outbox row %d sent first: %w", id, err)}
+	}
+	return sent, nil
 }
 
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
@@ -968,7 +987,7 @@ const noticeFailsForItselfLine = "outbox notice fails for what it holds: it is r
 // that a later notice to the same architect would not meet: a publish that something on the way to
 // the listener refused as too large, with no reason of the listener's (notify.ErrRequestTooLarge; a
 // refusal the listener gives a reason for is ErrMessageRefused, which ends the row, or frees the
-// close of a task end), or a first publication saved on the row that the row reads but cannot use
+// close of a task end), or a first publication saved on the row that the row cannot use
 // (firstPublishUnreadable). The row is retried on its own, and the notices behind it skip it while
 // it would send the same thing again (sendStateMark). A refused publish drops the saved publication
 // (noteRefusal), so the row's next attempt composes its notice again under a new key. That attempt
@@ -1065,8 +1084,11 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
+	if row.FirstPublishErr != nil {
+		return firstPublishUnreadable{fmt.Errorf("outbox row %d: %w", row.ID, row.FirstPublishErr)}
+	}
 	if row.FirstPublish != nil {
-		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
+		if err := validateFirstPublish(row.ID, row.Kind, *row.FirstPublish); err != nil {
 			return err
 		}
 	}

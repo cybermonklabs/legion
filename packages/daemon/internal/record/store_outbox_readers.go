@@ -584,12 +584,29 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 		out.StateTx = *stateTx
 	}
 	if first != nil {
-		out.FirstPublish = new(FirstPublish)
-		if err := json.Unmarshal(first, out.FirstPublish); err != nil {
-			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
+		saved := new(FirstPublish)
+		if err := json.Unmarshal(first, saved); err != nil {
+			out.FirstPublishErr = firstPublishShapeError(err)
+		} else {
+			out.FirstPublish = saved
 		}
 	}
 	return out, nil
+}
+
+// firstPublishShapeError names the field of a first_publish that does not fit FirstPublish and the
+// JSON kind it holds, and no value: a person may have repaired the column by hand, and the payload it
+// carries is the notice's text.
+func firstPublishShapeError(err error) error {
+	var typed *json.UnmarshalTypeError
+	if !errors.As(err, &typed) {
+		return fmt.Errorf("first_publish does not read as a saved publication: %w", err)
+	}
+	kind, _, _ := strings.Cut(typed.Value, " ")
+	if typed.Field == "" {
+		return fmt.Errorf("first_publish is a JSON %s, not an object of a saved publication", kind)
+	}
+	return fmt.Errorf("first_publish has a JSON %s as its %s, not a %s", kind, typed.Field, typed.Type)
 }
 
 // StatePublication is how far the state lane has published a project.

@@ -136,9 +136,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	notice, key := payload.Published(row.ID)
 	if first := row.FirstPublish; first != nil {
-		var sent record.Notice
-		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
-			return firstPublishUnreadable{fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)}
+		sent, err := savedNotice(row.ID, *first)
+		if err != nil {
+			return err
 		}
 		// The saved bytes are what the holder was offered, and they predate any mark the row has
 		// taken since. A freed close is such a mark: taskFinishedHoldsClose reads closeFreed out

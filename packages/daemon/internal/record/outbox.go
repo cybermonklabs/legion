@@ -271,6 +271,10 @@ type OutboxRow struct {
 	StateAt        time.Time
 	StateTx        int64
 	FirstPublish   *FirstPublish
+	// FirstPublishErr says why the first_publish the row holds does not read as a FirstPublish
+	// (scanOutbox), where it does not; FirstPublish is nil then. The read of the row and of the
+	// rows beside it goes on, and the outbox refuses such a row before its executor runs.
+	FirstPublishErr error
 	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
 	FirstAttemptAt *time.Time
 }
