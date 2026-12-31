@@ -1528,6 +1528,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The daemon also reads every revision of an issue's history, and refuses a gap and a retraction that names no result.
   So an issue's list keeps the event of a check result that a hidden issue recorded, with the results' ids and without the rest of it, and gives the row `event.withheld` in place of an event of a hidden child.
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
+  An entry of `references_changed` can tell no project: a question on a project's document, or an agent's file.
+  Dispatch looks its item up and keeps it for a reader who sees it, where the listener, which cannot, leaves it out.
 
 - A page's live socket cuts its events by the same function as the lists (`eventCut.apply`, `internal/dispatch/api/core/event_names.go`).
   It asks one question about agents for all the events that it sends together, since an open page gets an event for each delivery.

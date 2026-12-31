@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type plantedEvent struct {
@@ -55,6 +56,14 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 		}
 	}
 	testserver.SettleServed(t, f.Rig.Served)
+}
+
+func plantQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
+	t.Helper()
+	id := uuid.NewString()
+	apitest.SeedExec(t, f.Rig.Database, "ask a question on a document", `insert into asks (id, artifact_id, author, question)
+		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'Which one?')`, id, document)
+	return id
 }
 
 func plantMessage(t *testing.T, f *testserver.SightFixture, author, target string) string {
@@ -376,10 +385,14 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 			"in_reply_to": message, "reply_body": words, "reply_block": map[string]any{"node": "message/" + message, "block_id": "b1", "text": words, "removed": false},
 		}}, hidden, append(kept, "An answer", message), instead}
 	}
+	question := plantQuestion(t, f, f.Hidden.Document)
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows = []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
 		{plantedEvent{name: "an issue that a document names", document: f.Seen.Document, kind: "artifact.version", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
+		{plantedEvent{name: "a question on a hidden document", kind: "references.published",
+			payload: map[string]any{"references_changed": []map[string]any{{"kind": "ask", "id": question, "artifact_id": f.Hidden.Document}}}},
+			[]string{question, f.Hidden.Document}, nil, ""},
 		{plantedEvent{name: "a result of a hidden issue", kind: model.CheckStateChangedEventType,
 			payload: map[string]any{"issue": f.Seen.Issue, "state": "yes", "results": []string{f.Hidden.Result}, "roles": []string{"tester"}}}, []string{f.Hidden.Result}, nil, ""},
 		{plantedEvent{name: "the followers of a question", kind: "comment.answered", payload: map[string]any{"ask_sessions": []string{f.HiddenSession, seen}}},
@@ -696,6 +709,24 @@ func TestAnEventGivesTheActorThatTheWorkflowAnswerGives(t *testing.T) {
 	}
 }
 
+func citedIDs(t *testing.T, row string) (ids []string) {
+	t.Helper()
+	var cited struct {
+		Payload struct {
+			Changed []struct {
+				ID string `json:"id"`
+			} `json:"references_changed"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(row), &cited); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range cited.Payload.Changed {
+		ids = append(ids, entry.ID)
+	}
+	return ids
+}
+
 // TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites plants, on a visible issue and on a visible document, an event that cites a
 // hidden and a visible document: once with the project that Dispatch stores beside each, and once in the older form without it. An
 // outsider, a limited member and an agent on another project get the visible one alone from the lists of that issue and that document.
@@ -739,21 +770,7 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 					t.Errorf("%s as %s does not hold %s", path, reader.name, event.name)
 					continue
 				}
-				var cited struct {
-					Payload struct {
-						Changed []struct {
-							ID string `json:"id"`
-						} `json:"references_changed"`
-					} `json:"payload"`
-				}
-				if err := json.Unmarshal([]byte(row), &cited); err != nil {
-					t.Fatal(err)
-				}
-				var ids []string
-				for _, entry := range cited.Payload.Changed {
-					ids = append(ids, entry.ID)
-				}
-				want := []string{f.Seen.Document}
+				ids, want := citedIDs(t, row), []string{f.Seen.Document}
 				if sees {
 					want = []string{f.Hidden.Document, f.Seen.Document}
 				}
@@ -763,6 +780,66 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAnEventKeepsTheVisibleItemsThatTellNoProject plants on a visible issue an event that cites items by their ids alone, each once of
+// the hidden and once of the visible side: a question on a project's document, the file of an agent and a passage of that file. An
+// outsider, a limited member and an agent on another project get the visible ones alone, from the lists of that issue and from an open
+// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it.
+func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	const agent = "session-in-seen-0001"
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, f.Seen.Key)
+	file := uuid.NewString()
+	apitest.SeedExec(t, f.Rig.Database, "store the visible agent's file", `insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1::uuid, $2, 'seen-png', 'SEEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`, file, agent)
+	cites := func(document, session, file string) []map[string]any {
+		address := "dispatch://agent/" + session + "/artifact/a-file"
+		return []map[string]any{
+			{"kind": "ask", "id": plantQuestion(t, f, document), "artifact_id": document},
+			{"kind": "artifact", "id": file, "ref": address},
+			{"kind": "block", "id": file + "#b-part", "ref": address + "#b-part", "artifact_id": file},
+		}
+	}
+	hidden, visible := cites(f.Hidden.Document, f.HiddenSession, f.HiddenFile), cites(f.Seen.Document, agent, file)
+	var seenIDs, everyID []string
+	for _, entry := range hidden {
+		everyID = append(everyID, entry["id"].(string))
+	}
+	for _, entry := range visible {
+		seenIDs = append(seenIDs, entry["id"].(string))
+	}
+	everyID = append(everyID, seenIDs...)
+	planted := []plantedEvent{{name: "an event that cites them", issue: f.Seen.Issue, kind: "references.published",
+		payload: map[string]any{"references_changed": slices.Concat(hidden, visible)}}}
+	after := apitest.EventHead(t, f.Rig.Database)
+	plantEvents(t, f, planted)
+	apitest.SeedExec(t, f.Rig.Database, "count the planted event", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
+	server := httptest.NewServer(f.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	require := func(reader eventReader, want []string) {
+		t.Helper()
+		rows := map[string]string{}
+		for _, base := range []string{"/api/v1", "/api/v2"} {
+			path := base + "/issues/" + f.Seen.Issue + "/events?after=999"
+			_, listed := eventRows(t, f, path, reader)
+			rows[path+" as "+reader.name] = listed[planted[0].id]
+		}
+		socket := openEventSocket(t, f, server, reader)
+		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+		rows[socket.reader] = socket.next(t, namingEvent{plantedEvent: planted[0]})
+		for place, row := range rows {
+			if ids := citedIDs(t, row); !slices.Equal(ids, want) {
+				t.Errorf("%s cites %v, want %v: %s", place, ids, want, row)
+			}
+		}
+	}
+	require(personReader(t, apitest.SightOutsider), seenIDs)
+	require(personReader(t, apitest.SightRestricted), seenIDs)
+	require(agentReader(t, f, f.Seen.Key), seenIDs)
+	require(personReader(t, apitest.SightControl), everyID)
+	require(agentReader(t, f, f.Hidden.Key), everyID)
 }
 
 // TestAHiddenChildLeavesItsPlaceInItsParentsList puts a hidden issue under a visible one, changes its status and takes it out again.

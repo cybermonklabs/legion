@@ -240,7 +240,7 @@ type pageNames struct {
 }
 
 func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
-	viewer, err := d.currentViewer(page)
+	viewer, err := d.currentViewer(page, hidden)
 	if err != nil {
 		return pageNames{}, err
 	}
@@ -266,7 +266,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results or answered messages, since it could not be read which of them the reader sees",
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
@@ -276,10 +276,11 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	return names, nil
 }
 
-func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
+func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent, hidden []int64) (model.Viewer, error) {
 	caller, _ := model.SocketReader(d.ctx)
 	related := func(event events.RelayedEvent) bool {
-		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+		_, skip := slices.BinarySearch(hidden, event.Event.ID)
+		return !skip && contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
 	}
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil

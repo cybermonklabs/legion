@@ -13,6 +13,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -122,7 +123,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 // another question did, and the server's log warns of it.
 func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 	t.Parallel()
-	const follower, result, words = "a new follower", "a result of a hidden issue", "an answer to a message to a hidden agent"
+	const follower, result, words, question = "a new follower", "a result of a hidden issue", "an answer to a message to a hidden agent", "a question on a hidden document"
 	for name, tc := range map[string]struct {
 		statement string
 		hides     []string
@@ -130,6 +131,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
 		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
+		"about cited items":       {"select a.id::text from asks a where a.id = any", []string{question}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -144,17 +146,57 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 			for _, event := range planted {
 				row := socket.next(t, event)
-				if slices.Contains([]string{follower, result, words}, event.name) {
+				if slices.Contains([]string{follower, result, words, question}, event.name) {
 					event.check(t, socket.reader+" while the question "+name+" fails", row, !slices.Contains(tc.hides, event.name))
 				}
 			}
 			if failing.Failed.Load() == 0 {
 				t.Errorf("no question %s failed", name)
 			}
-			if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "live events leave out agents, check results or answered messages") {
+			if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "live events leave out agents, check results, answered messages or cited items") {
 				t.Errorf("the server's log does not warn that the question %s failed: %s", name, lines)
 			}
 		})
+	}
+}
+
+// TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain counts how often a page of an agent's socket reads which projects the agent sees.
+// An event that the agent does not get adds no such read, though it can name another issue. Control: one that the agent gets adds one.
+func TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain(t *testing.T) {
+	t.Parallel()
+	reads := func(t *testing.T, issueOf func(*testserver.SightFixture) string) (count int) {
+		t.Helper()
+		statements := &apitest.PoolStatements{}
+		f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t,
+			testserver.TestServerOptions{TestHooks: true, Tracer: statements, LiveSocketClock: clocktest.Held()}), nil)
+		var planted []plantedEvent
+		if issueOf != nil {
+			planted = append(planted, plantedEvent{name: "an event that can name another issue", issue: issueOf(f), kind: "issue.updated", payload: map[string]any{}})
+		}
+		planted = append(planted, plantedEvent{name: "an event that names none", issue: f.Seen.Issue, kind: "references.published", payload: map[string]any{}})
+		after := apitest.EventHead(t, f.Rig.Database)
+		plantEvents(t, f, planted)
+		server := httptest.NewServer(f.Rig.Handler)
+		testcleanup.Add(t, server.Close)
+		socket := openEventSocket(t, f, server, agentReader(t, f, f.Seen.Key))
+		from, last := statements.Count(), strconv.FormatInt(planted[len(planted)-1].id, 10)
+		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+		for testserver.EventFeedEvent(t, socket.SocketClient, "events").ID != last {
+			continue
+		}
+		for _, statement := range statements.Since(from) {
+			if strings.Contains(statement.Sql, "VisibleProjectsSQL") {
+				count++
+			}
+		}
+		return count
+	}
+	alone := reads(t, nil)
+	if hidden := reads(t, func(f *testserver.SightFixture) string { return f.Hidden.Issue }); hidden != alone {
+		t.Errorf("a page with a hidden event read its reader %d times, want %d, as often as without it", hidden, alone)
+	}
+	if shown := reads(t, func(f *testserver.SightFixture) string { return f.Seen.Issue }); shown != alone+1 {
+		t.Errorf("a page with a visible event of the same kind read its reader %d times, want %d", shown, alone+1)
 	}
 }
 

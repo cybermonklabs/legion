@@ -46,11 +46,13 @@ func (cut eventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, and of the messages of direct conversations that they answer. The zero value shows none.
+// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. The
+// zero value shows none.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
+	Cited       map[string]bool
 }
 
 func (names EventNames) seesSession(session string) bool {
@@ -58,8 +60,8 @@ func (names EventNames) seesSession(session string) bool {
 }
 
 // ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, and reads which of
-// the check results and of the answered messages viewer may read. Where a part of that cannot be read, it answers the rest and the
-// failure.
+// the check results, of the answered messages and of the cited items viewer may read. Where a part of that cannot be read, it answers
+// the rest and the failure.
 func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, names EventNames, err error) {
 	var failures []error
 	cuts := make([]eventCut, 0, len(events))
@@ -78,7 +80,8 @@ func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events
 func (s *Server) readablePosts(ctx context.Context, viewer model.Viewer, cuts []eventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
-	return EventNames{Results: results, Answered: answered}, errors.Join(unread, unasked)
+	cited, unplaced := s.readableCitedItems(ctx, viewer, cuts)
+	return EventNames{Results: results, Answered: answered, Cited: cited}, errors.Join(unread, unasked, unplaced)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []eventCut) error {
@@ -120,7 +123,11 @@ func sessionsBesideAuthors(cuts []eventCut) ([]string, error) {
 
 func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
-	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesEveryProject)
+	seesCited := func(reference contracts.DispatchReference) bool {
+		ask, document := citedItem(reference)
+		return names.Cited[ask+document] || seesEveryProject()
+	}
+	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesCited)
 	if err != nil {
 		return err
 	}
@@ -208,20 +215,75 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.View
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
+	readable, err := s.readableIDs(ctx, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
 	}
-	readable := make(map[string]bool, len(ids))
-	var id string
-	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
-		readable[id] = true
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
+	return readable, nil
+}
+
+func citedItem(reference contracts.DispatchReference) (ask, document string) {
+	switch {
+	case reference.Kind == "ask":
+		return reference.ID, ""
+	case reference.Kind == "artifact":
+		return "", reference.ID
+	case reference.Kind == "block" && reference.ArtifactID != nil:
+		return "", *reference.ArtifactID
+	}
+	return "", ""
+}
+
+func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+	var asks, documents []string
+	for _, cut := range cuts {
+		raw := cut.payload["references_changed"]
+		if raw == nil {
+			continue
+		}
+		var references []contracts.DispatchReference
+		if err := json.Unmarshal(raw, &references); err != nil {
+			return nil, fmt.Errorf("decode the items that event %d cites: %w", cut.event.ID, err)
+		}
+		for _, reference := range references {
+			if !slices.Contains(reference.NamedProjects(), "") {
+				continue
+			}
+			ask, document := citedItem(reference)
+			if apiform.CanonicalUUID(ask) {
+				asks = append(asks, ask)
+			}
+			if apiform.CanonicalUUID(document) {
+				documents = append(documents, document)
+			}
+		}
+	}
+	if len(asks)+len(documents) == 0 {
+		return nil, nil
+	}
+	readable, err := s.readableIDs(ctx, `select a.id::text from asks a where a.id = any($1::uuid[]) and `+access.ItemClause("a", "$3")+`
+		union all
+		select d.id::text from artifacts d where d.id = any($2::uuid[]) and `+access.DocumentClause("d", "$3"),
+		asks, documents, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the items that the events cite: %w", err)
 	}
 	return readable, nil
+}
+
+func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any) (map[string]bool, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	readable := map[string]bool{}
+	var id string
+	_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+		readable[id] = true
+		return nil
+	})
+	return readable, err
 }
 
 func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]string, error) {

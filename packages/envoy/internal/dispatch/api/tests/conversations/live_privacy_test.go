@@ -563,10 +563,10 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 }
 
 // TestAPageAsksOnceForAllTheAgentsThatItsEventsName writes a hundred deliveries to an agent of a hidden project, two answers in a
-// conversation with a visible agent, two states of a check with their results and a comment that the hidden agent wrote. A page that
-// reads them all at once asks one question about agents, as many as for the comment alone, one about the messages that are answered
-// and one about the results, and shows the deliveries without the agent's title. Controls: while every project is public it asks
-// nothing, and shows the title.
+// conversation with a visible agent that each cite a question on a document, two states of a check with their results and a comment that
+// the hidden agent wrote. A page that reads them all at once asks one question about agents, as many as for the comment alone, one about
+// the messages that are answered, one about the cited questions and one about the results, and shows the deliveries without the agent's
+// title. Controls: while every project is public it asks nothing, and shows the title.
 func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	t.Parallel()
 	const title = "quarry survey"
@@ -578,17 +578,18 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	delivery := model.MessageDeliveryEventPayload{
 		MessageID: "2b1f6f0e-4d0c-4b7e-9a55-0c9b7d6e5f4a", Attempt: 1, Delivery: "steer", SessionID: vaultAgent, Target: "session:" + vaultAgent, Title: title, State: "delivered",
 	}
-	answer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, Message: model.Message{
+	cited := []model.ChangedReference{{Kind: "ask", ID: "1f7b2c90-6a3e-4d18-8c55-7e2a9d0b4c63", ArtifactID: new("6c9d0e41-3b7a-4f25-9e10-2a8c5b7d1f34")}}
+	answer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Message: model.Message{
 		ID: "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a10", Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new("5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"), Deliveries: []model.MessageDelivery{},
 	}}
 	for name, row := range map[string]struct {
-		open                                   func(*testing.T, pgx.QueryTracer, bool) *privacyRig
-		deliveries, answers, states            int
-		aboutAgents, aboutAnswer, aboutResults int
+		open                                               func(*testing.T, pgx.QueryTracer, bool) *privacyRig
+		deliveries, answers, states                        int
+		aboutAgents, aboutAnswer, aboutResults, aboutCited int
 	}{
-		"a hundred deliveries, two answers, two states and a comment": {newPrivacyRig, 100, 2, 2, 1, 1, 1},
-		"the comment alone":    {newPrivacyRig, 0, 0, 0, 1, 0, 0},
-		"everything is public": {newPublicRig, 100, 2, 2, 0, 0, 0},
+		"a hundred deliveries, two answers, two states and a comment": {newPrivacyRig, 100, 2, 2, 1, 1, 1, 1},
+		"the comment alone":    {newPrivacyRig, 0, 0, 0, 1, 0, 0, 0},
+		"everything is public": {newPublicRig, 100, 2, 2, 0, 0, 0, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -617,7 +618,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 			if got, want := len(page.through(t, last)), row.deliveries+row.answers+row.states+1; got != want {
 				t.Fatalf("carol got %d events, want %d", got, want)
 			}
-			aboutAgents, aboutAnswer, aboutResults := 0, 0, 0
+			aboutAgents, aboutAnswer, aboutResults, aboutCited := 0, 0, 0, 0
 			for _, statement := range statements.Since(from) {
 				switch {
 				case strings.Contains(statement.Sql, "as roster(id)"):
@@ -626,11 +627,13 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 					aboutAnswer++
 				case strings.Contains(statement.Sql, "r.role from check_results r"):
 					aboutResults++
+				case strings.Contains(statement.Sql, "from asks a where a.id = any"):
+					aboutCited++
 				}
 			}
-			if aboutAgents != row.aboutAgents || aboutAnswer != row.aboutAnswer || aboutResults != row.aboutResults {
-				t.Errorf("the page asked %d questions about agents, %d about answered messages and %d about check results, want %d, %d and %d",
-					aboutAgents, aboutAnswer, aboutResults, row.aboutAgents, row.aboutAnswer, row.aboutResults)
+			if aboutAgents != row.aboutAgents || aboutAnswer != row.aboutAnswer || aboutResults != row.aboutResults || aboutCited != row.aboutCited {
+				t.Errorf("the page asked %d questions about agents, %d about answered messages, %d about check results and %d about cited items, want %d, %d, %d and %d",
+					aboutAgents, aboutAnswer, aboutResults, aboutCited, row.aboutAgents, row.aboutAnswer, row.aboutResults, row.aboutCited)
 			}
 			if public := row.aboutAgents == 0; row.deliveries > 0 && page.names(title) != public {
 				t.Errorf("carol got the title of the agent of VAULT: %t, want %t", page.names(title), public)
