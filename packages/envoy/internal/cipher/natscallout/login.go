@@ -227,7 +227,7 @@ func (s *loginStatus) takeUnlogged() []loginAnswer {
 func (s *loginStatus) ready(now, keyRefused time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	first := cmp.Or(s.answered, keyRefused, now)
+	first := cmp.Or(now, s.answered, keyRefused)
 	switch {
 	case s.healthy || first.Sub(s.started) >= loginPendingBound:
 		s.healthy = true
