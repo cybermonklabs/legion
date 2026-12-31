@@ -670,12 +670,21 @@ func serverFromEnv() (raw string, set bool, err error) {
 // and clones what it answers (createFrom says when that comes true). A clone already running
 // when a drop starts finishes first: drop database waits for the lock the clone's create database
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
-func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
+func clone(t testing.TB, template string, again func() (string, error)) (usable *store.Store) {
 	t.Helper()
+	requested := time.Now()
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	requireTurns(t, name)
 	var timing cloneTiming
 	defer clones.record(&timing)
+	defer func() {
+		if usable != nil {
+			ready := time.Now()
+			t.Logf("storetest: clone usable name=%s from=%s start_ns=%d ready_ns=%d elapsed_ns=%d wait_ns=%d create_ns=%d open_ns=%d",
+				name, template, requested.UnixNano(), ready.UnixNano(), ready.Sub(requested).Nanoseconds(),
+				timing.wait.Nanoseconds(), timing.create.Nanoseconds(), timing.open.Nanoseconds())
+		}
+	}()
 	began := time.Now()
 	template = createTestDatabase(t, name, template, again, &timing)
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
