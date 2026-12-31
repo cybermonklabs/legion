@@ -872,3 +872,196 @@ func (c releasedImportForecastClient) IssueRow(_ context.Context, key string) (d
 	return dispatch.Issue{Key: key, Project: c.snapshot.Project, Status: c.snapshot.Status, LastSeq: c.snapshot.Revision,
 		HandedOver: c.snapshot.Labeled}, nil
 }
+
+// TestAHeldImportOfAQueuedArchitectLeavesItsOneStartToTheRoster imports the open run of a root architect that the
+// daemon stopped: queued on its kept session, with no process and no release's mark, and no project release after its
+// launch lists it. The import holds the captured launch for the claim, and since the claim has no process at the
+// captured generation, it records the launch at process generation 0. The release's forecast reads that launch as the
+// roster does: the next boot starts the architect, and nothing about the start is unknown. The boot's release restart
+// leaves the claim to task custody, and the roster resumes the kept session once, on the same launch, so the architect
+// keeps its task.
+func TestAHeldImportOfAQueuedArchitectLeavesItsOneStartToTheRoster(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.PendingTaskImport = func(ctx context.Context, c supervise.Claim) (bool, error) {
+		return pendingArchitectTaskImport(ctx, st, c)
+	}
+	owner := stoppedByRelease(t, claim.RoleArchitect)
+	owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
+	owner.ProjectReleaseStopped = false
+	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, owner.Tree, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.TreeEpoch = lifetime.Epoch
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
+		t.Fatal(err)
+	}
+	live := owner
+	live.State = supervise.StateIdle
+	live.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "1234:5678",
+		Tmux: &runtime.TmuxLocator{Window: "@101", Pane: "%101"}}
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: owner.Token, By: supervise.AskedByDaemon}); err != nil {
+		t.Fatal(err)
+	}
+	stopped, found, err := st.ReadClaim(ctx, owner.Token)
+	if err != nil || !found || stopped.State != supervise.StateQueued || stopped.ProjectReleaseStopped || stopped.Locator != nil ||
+		stopped.Generation != owner.Generation || stopped.Session != owner.Session || stopped.StopHolds() {
+		t.Fatalf("the premise: the daemon's stop leaves the architect queued on its kept session with no process, no mark and no held stop: %+v, found %t, %v",
+			stopped, found, err)
+	}
+
+	const repository = "acme/widgets"
+	const id = "7d0c9a4e-51b2-4f6a-8e3d-2c1b0a9f8e7d"
+	const binding = "c4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70"
+	team, err := store.ReserveImportedTaskTeam(ctx, st.Pool(), owner.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf(`{
+		"claims":[{"token":%q,"role":%q,"state":"queued","session":%q,"generation":%d}],
+		"runs":[{"task":"build","kind":"step","run":"open","generation":1,"entry":7,
+			"role":"implementer","claim":%q,"record":{"id":%q}}]
+	}`, owner.Token, owner.Role, owner.Session, owner.Generation, owner.Token, custodyTestAttempt)
+	payload := fmt.Sprintf(`{"import_id":%q,"plan":{"id":%q,"generation":1,
+		"tasks":[{"id":"build","block_id":"build","role":"implementer","agent_key":"owner","repository":%q}]},
+		"attempts":[{"id":%q,"task":"build","team_run":%q,"current":true,
+			"launches":[{"number":%d,"session":%q,"agent_key":%q,"binding_id":%q,"retired":false}]}]}`,
+		id, id, repository, custodyTestAttempt, team, owner.Generation, owner.Session, owner.Token, binding)
+	if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload)
+		values ($1, 'LEGION', $2::uuid, 1, '[]', $3::jsonb, $4::jsonb)`, owner.Issue, id, legacy, payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)`,
+		terminalSource, launchEventID(owner.Token, owner.Generation), time.Now().Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var imports atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+owner.Issue+"/workflow/import" {
+			http.NotFound(w, req)
+			return
+		}
+		imports.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: id, Plan: id})
+	}))
+	t.Cleanup(server.Close)
+	client := &heldImportRosterClient{HTTPClient: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), team: team, binding: binding}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
+	w.overSupervisor.Store(r.sup)
+	starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
+	task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}
+	slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true,
+		ReadinessRevision: 6}
+	snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Status: "in_progress", Revision: 1, Open: true,
+		Labeled: true, Repository: new(repository), Plan: &dispatch.WorkflowPlan{ID: id, Tasks: []dispatch.WorkflowTask{task}},
+		Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build",
+			TeamRun: team, Current: true, PlanID: id, Definition: task, Launches: []dispatch.WorkflowLaunch{{Number: owner.Generation,
+				Session: owner.Session, Agent: string(owner.Token), BindingID: binding}}}}}
+
+	for range 2 {
+		if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+			t.Fatalf("import the architect's open run: %v", err)
+		}
+	}
+	if got := imports.Load(); got != 1 {
+		t.Fatalf("writes of the import = %d, want one", got)
+	}
+	held, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+	if err != nil || !found || held.Launch != owner.Generation || held.Claim != owner.Token || held.Session != owner.Session ||
+		held.BindingID != binding || held.ProcessGeneration != 0 || held.ProcessLocator != nil || held.EndedAt != nil {
+		t.Fatalf("the premise: the import holds the captured launch for the architect at process generation 0, with no process and no end: %+v, found %t, %v",
+			held, found, err)
+	}
+	if pending, err := pendingArchitectTaskImport(ctx, st, machine.Claim()); err != nil || pending {
+		t.Fatalf("the finished import still holds the architect's start: pending %t, %v", pending, err)
+	}
+
+	forecaster := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
+		log: quietLogger(), dispatch: heldImportForecastClient{heldImportRosterClient: client, snapshot: snapshot}}
+	forecast, err := forecaster.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: owner.Token, Tree: owner.Tree,
+		Issue: owner.Issue, Role: owner.Role, Session: owner.Session, State: supervise.StateWorking}})
+	if err != nil {
+		t.Fatalf("forecast the next boot's start of the architect: %v", err)
+	}
+	if boots, unknown := forecast.starts(owner.Token); !boots || unknown != "" {
+		t.Fatalf("the release must forecast the roster's start of the architect whose held launch records no process: %t, %q", boots, unknown)
+	}
+
+	restart := supervise.RequestSpawn{Claim: owner.Token, ReleaseStart: &supervise.ReleaseStart{Generation: 0, Row: 12}}
+	if err := machine.Handle(ctx, restart); err != nil && !errors.Is(err, supervise.ErrLaunchWaits) || starts() != 0 {
+		t.Fatalf("the boot's release restart must leave the architect to task custody: %v, starts %d", err, starts())
+	}
+	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
+		t.Fatalf("resume the architect's held task: %v", err)
+	}
+	snapshot.Attempts[0].Launches[0].Placement, snapshot.Attempts[0].Launches[0].ReportWriteRoute = client.placement, report.DurableWriteRoute
+	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
+		t.Fatalf("read the task again while the architect registers: %v", err)
+	}
+	if err := machine.Handle(ctx, restart); err != nil {
+		t.Fatalf("repeat the boot's release restart: %v", err)
+	}
+	bound, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+	got := machine.Claim()
+	resumes := r.rt.CallsOf("Resume")
+	if err != nil || !found || bound.TaskLaunch != held.TaskLaunch || bound.BindingID != binding || bound.Claim != owner.Token ||
+		bound.Session != owner.Session || bound.EndedAt != nil || got.Generation != owner.Generation+1 ||
+		bound.ProcessGeneration != got.Generation || got.Session != owner.Session || got.Locator == nil || starts() != 1 ||
+		len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != owner.Session || client.retired != 0 || len(client.confirmed) == 0 {
+		t.Fatalf("the roster must resume the kept session once, on the held launch: launch %+v (found %t, %v), claim %+v, starts %d, retired %d, confirmed %v",
+			bound, found, err, got, starts(), client.retired, client.confirmed)
+	}
+	for _, confirmed := range client.confirmed {
+		if confirmed != held.Launch {
+			t.Fatalf("the roster confirmed launches %v, want only the held launch %d", client.confirmed, held.Launch)
+		}
+	}
+}
+
+type heldImportRosterClient struct {
+	*dispatch.HTTPClient
+	team      string
+	binding   string
+	retired   int
+	confirmed []uint64
+	placement *report.Placement
+}
+
+func (c *heldImportRosterClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	c.retired++
+	return report.Retirement{}, fmt.Errorf("retire launch %d of %s attempt %s, which the architect holds", number, issue, attempt)
+}
+
+func (c *heldImportRosterClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || binding.TeamRun != c.team || binding.BindingID != c.binding {
+		return report.Confirmation{}, fmt.Errorf("confirm launch %d of %s attempt %s with another binding: %+v", number, issue, attempt, binding)
+	}
+	c.confirmed = append(c.confirmed, number)
+	c.placement = &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository}
+	return report.Confirmation{Placement: c.placement, ReportWriteRoute: report.DurableWriteRoute}, nil
+}
+
+type heldImportForecastClient struct {
+	*heldImportRosterClient
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (c heldImportForecastClient) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return c.snapshot, nil
+}
+
+func (c heldImportForecastClient) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key, Project: c.snapshot.Project, Status: c.snapshot.Status, LastSeq: c.snapshot.Revision,
+		HandedOver: c.snapshot.Labeled}, nil
+}
