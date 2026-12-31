@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -500,22 +501,37 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	testserver.SafeHorizon(t, served)
 	cut := apitest.DatabaseCut(t, base)
 	apitest.FillTextVersionsPast(t, base, cut)
-	requireEnded := func(ctx context.Context, target string) {
+	requireEnded := func(target string, at *asof.Cut) {
 		t.Helper()
+		ctx := t.Context()
+		if at != nil {
+			ctx, target = asof.WithCut(ctx, *at), testserver.WithAsOf(t, target, *at)
+		}
 		path, query, _ := strings.Cut(target, "?")
 		apitest.RequireSearchTimedOut(t, apitest.SearchBeforeTheBinaryDeadline(t, handler, apitest.AliceSearch(context.Background(), path, query)), served.SearchSpan(ctx), issue.Key)
 	}
 	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(t.Context(), path+phrase)
-		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+		requireEnded(path+phrase, nil)
+		requireEnded(path+plain, &cut)
 		(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
-		requireEnded(t.Context(), path+plain)
+		requireEnded(path+plain, nil)
 		(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
 		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	records := testserver.SearchRecordsWhere(t, base, "words like '%quillmotor gearbox%'")
+	if len(records) != 5 {
+		t.Errorf("%d searches whose small read the server ended are on record, want 5: of each route the one at a past time and the one whose asks' states were read, and the answerer's", len(records))
+	}
+	for _, record := range records {
+		if record.Status != core.SearchOutcomeTimedOutForTest {
+			t.Errorf("the record of the search of %s from %s, with the steps %v, says %s, want %s: the server ended a small read of it",
+				record.Words, record.Source, searchStepNames(record.Steps), record.Status, core.SearchOutcomeTimedOutForTest)
+		}
 	}
 	apitest.SeedExec(t, base, "end the read of how far the keyword table is filled", `
 		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
@@ -527,7 +543,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create view public.search_text_versions_fill as
 			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+		requireEnded(path+plain, &cut)
 	}
 }
 
@@ -900,7 +916,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	checked := core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		healthy = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -910,7 +926,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := apitest.HoldMeaningStatements(t, database)
 	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		suggestions = api.ServerRelatedCheckForTest(srv, checked, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MBOUND", Text: text, Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -1022,7 +1038,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
+	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len((*core.SearchStatementsByKindsForTest))
 	texts, keywordTexts := map[string]string{}, map[string]bool{}
@@ -2023,11 +2039,11 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(core.SearchAsOfMeaningQueryForTest(versions, true, core.SearchKindsForTest(0)), cut)
+	meaningAtTheCut, err := asof.Bind(core.SearchAsOfMeaningQueryForTest(versions, true, 0), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}
-	const meaningShare = 100 * time.Millisecond
+	const meaningShare = time.Second
 	splitSearchStatementsAtACut(t, w.served, meaningShare, core.SearchKeywordBudgetAtACutForTest)
 	release := apitest.HoldMeaningStatements(t, w.database)
 	mark := len(trace.Recorded())

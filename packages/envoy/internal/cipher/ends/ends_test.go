@@ -1,0 +1,352 @@
+package ends_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
+)
+
+const (
+	link    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	podUID  = "0f7c1c0e-1111-4222-8333-444455556666"
+	account = "example-machine@example-project.iam.gserviceaccount.com"
+	by      = "system:serviceaccount:envoy-operator:envoy-operator"
+	part    = "hub"
+)
+
+func fixture(t *testing.T) ends.Store {
+	t.Helper()
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	pool, err := testpool.NewPool(t.Context(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	return ends.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}
+}
+
+func exec(t *testing.T, s ends.Store, sql string, args ...any) {
+	t.Helper()
+	_, err := s.Pool.Exec(t.Context(), sql, args...)
+	require.NoError(t, err)
+}
+
+func value[T any](t *testing.T, s ends.Store, sql string, args ...any) T {
+	t.Helper()
+	var got T
+	require.NoError(t, s.Pool.QueryRow(t.Context(), sql, args...).Scan(&got))
+	return got
+}
+
+func write(t *testing.T, s ends.Store, kind, record string) int64 {
+	t.Helper()
+	var number int64
+	require.NoError(t, logindb.InTx(t.Context(), s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+		var err error
+		number, err = s.Write(t.Context(), tx, kind, record, "a test")
+		return true, err
+	}))
+	return number
+}
+
+func open(t *testing.T, s ends.Store) []ends.Row {
+	t.Helper()
+	rows, err := s.Open(testwait.Context(t))
+	require.NoError(t, err)
+	return rows
+}
+
+func numbers(rows []ends.Row) []int64 {
+	var all []int64
+	for _, row := range rows {
+		all = append(all, row.Number)
+	}
+	return all
+}
+
+func foundAgo(t *testing.T, s ends.Store, number int64, ago time.Duration) {
+	t.Helper()
+	exec(t, s, `update nats_cuts set found_at = clock_timestamp() - $2::interval where number = $1`, number, ago)
+}
+
+func TestARowStandsOnlyWithTheTransactionThatEndsItsRecord(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	undone := errors.New("the end is undone")
+	require.ErrorIs(t, logindb.InTx(t.Context(), s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+		if _, err := s.Write(t.Context(), tx, "path", link, "a test"); err != nil {
+			return false, err
+		}
+		return true, undone
+	}), undone)
+	require.Empty(t, open(t, s))
+
+	number := write(t, s, "path", link)
+	rows := open(t, s)
+	require.Len(t, rows, 1)
+	require.Equal(t, ends.Row{Number: number, Kind: "path", Record: link, Cause: "a test", Age: rows[0].Age}, rows[0])
+}
+
+func TestManyEndsGetARowEach(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	want := []ends.End{{Kind: "token", Record: "one", Cause: "first"}, {Kind: "token", Record: "one", Cause: "first"}, {Kind: "path", Record: link, Cause: "second"}}
+	for _, commit := range []bool{false, true} {
+		require.NoError(t, logindb.InTx(t.Context(), s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+			return commit, s.WriteAll(t.Context(), tx, want)
+		}))
+		rows := open(t, s)
+		if !commit {
+			require.Empty(t, rows, "rows of ends that were rolled back")
+			continue
+		}
+		var got []ends.End
+		for _, row := range rows {
+			got = append(got, ends.End{Kind: row.Kind, Record: row.Record, Cause: row.Cause})
+		}
+		require.ElementsMatch(t, want, got)
+	}
+}
+
+func TestTheAgeOfARowCountsFromTheFirstLookThatFoundIt(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	number := write(t, s, "path", link)
+	testwait.Pause(200 * time.Millisecond)
+	before := value[time.Time](t, s, `select clock_timestamp()`)
+	first := open(t, s)
+	require.Len(t, first, 1)
+	found := value[time.Time](t, s, `select found_at from nats_cuts`)
+	require.False(t, found.Before(before), "the row was found at %s, before the look began at %s", found, before)
+	require.GreaterOrEqual(t, first[0].Age, time.Duration(0))
+
+	foundAgo(t, s, number, 3*time.Second)
+	found = value[time.Time](t, s, `select found_at from nats_cuts`)
+	again := open(t, s)
+	require.Len(t, again, 1)
+	require.GreaterOrEqual(t, again[0].Age, 3*time.Second)
+	require.Less(t, again[0].Age, time.Minute)
+	require.True(t, found.Equal(value[time.Time](t, s, `select found_at from nats_cuts`)), "a second look found the row anew")
+}
+
+func TestTwoProcessesFindARowOnce(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	number := write(t, s, "path", link)
+	faster, err := s.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = faster.Rollback(context.Background()) }()
+	_, err = faster.Exec(t.Context(), `update nats_cuts set found_at = clock_timestamp() - interval '4 seconds' where number = $1`, number)
+	require.NoError(t, err)
+	type answer struct {
+		rows []ends.Row
+		err  error
+	}
+	looked := make(chan answer, 1)
+	go func() {
+		rows, err := s.Open(testwait.Context(t))
+		looked <- answer{rows, err}
+	}()
+	storetest.AwaitLockWaiters(t, s.Pool, faster, 1)
+	require.NoError(t, faster.Commit(t.Context()))
+	got := testwait.Receive(t, "the slower process to read the row", looked)
+	require.NoError(t, got.err)
+	require.Len(t, got.rows, 1)
+	require.GreaterOrEqual(t, got.rows[0].Age, 4*time.Second, "the slower process found the row a second time")
+}
+
+func TestASecondEndOfOneRecordIsARowOfItsOwn(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	first := write(t, s, "service", account)
+	foundAgo(t, s, first, 3*time.Second)
+	second := write(t, s, "service", account)
+	rows := open(t, s)
+	require.Equal(t, []int64{first, second}, numbers(rows))
+	require.GreaterOrEqual(t, rows[0].Age, 3*time.Second)
+	require.Less(t, rows[1].Age, rows[0].Age)
+}
+
+func TestAFinishedRowIsReadNoMore(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	first, second := write(t, s, "path", link), write(t, s, "pod", podUID)
+	isFinished := func(number int64) bool {
+		t.Helper()
+		return value[bool](t, s, `select finished_at is not null from nats_cuts where number = $1`, number)
+	}
+	open(t, s)
+	require.False(t, isFinished(first))
+	require.NoError(t, s.Finish(t.Context(), []int64{first}))
+	require.Equal(t, []int64{second}, numbers(open(t, s)))
+	require.True(t, isFinished(first))
+	require.False(t, isFinished(second))
+
+	finished := value[time.Time](t, s, `select finished_at from nats_cuts where number = $1`, first)
+	require.NoError(t, s.Finish(t.Context(), []int64{first}))
+	require.True(t, finished.Equal(value[time.Time](t, s, `select finished_at from nats_cuts where number = $1`, first)), "a row was finished twice")
+}
+
+func TestARowStaysOpenUntilALookFinishesItHoweverLongThatTakes(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	number := write(t, s, "path", link)
+	for _, ago := range []time.Duration{15 * time.Minute, 30 * 24 * time.Hour} {
+		foundAgo(t, s, number, ago)
+		rows := open(t, s)
+		require.Equal(t, []int64{number}, numbers(rows), "the rows that are open %s after the find", ago)
+		require.GreaterOrEqual(t, rows[0].Age, ago)
+	}
+	require.NoError(t, s.Finish(t.Context(), []int64{number}))
+	require.Empty(t, open(t, s))
+}
+
+func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	kept := map[string]bool{}
+	for _, kind := range []string{"token", "path", "credential", "signin", "binding", "registration", "person", "service", "pod"} {
+		goes := kind == "token" || kind == "path"
+		for when, finishedAgo := range map[string]time.Duration{"a-day": 24*time.Hour + time.Minute, "months": 90 * 24 * time.Hour} {
+			record := kind + "-" + when
+			exec(t, s, `update nats_cuts set found_at = clock_timestamp() - $2::interval, finished_at = clock_timestamp() - $2::interval where number = $1`,
+				write(t, s, kind, record), finishedAgo)
+			kept[record] = !goes
+		}
+		recent := kind + "-recent"
+		exec(t, s, `update nats_cuts set found_at = clock_timestamp(), finished_at = clock_timestamp() - interval '23 hours' where number = $1`, write(t, s, kind, recent))
+		foundAgo(t, s, write(t, s, kind, kind+"-open"), 90*24*time.Hour)
+		kept[recent], kept[kind+"-open"] = true, true
+	}
+	require.NoError(t, s.Sweep(t.Context()))
+	left := value[[]string](t, s, `select coalesce(array_agg(record), '{}') from nats_cuts`)
+	for record, stays := range kept {
+		require.Equal(t, stays, slices.Contains(left, record), "%s stays after the sweep", record)
+	}
+}
+
+func TestTheSweepPassesOverARowThatAnotherTransactionHasLocked(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	locked, free := write(t, s, "path", link), write(t, s, "path", link)
+	exec(t, s, `update nats_cuts set found_at = clock_timestamp() - interval '2 days', finished_at = clock_timestamp() - interval '2 days'`)
+	holder, err := s.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(t.Context(), `select from nats_cuts where number = $1 for update`, locked)
+	require.NoError(t, err)
+	left := func() []int64 {
+		t.Helper()
+		return value[[]int64](t, s, `select coalesce(array_agg(number), '{}') from nats_cuts`)
+	}
+	require.NoError(t, s.Sweep(testwait.Context(t)), "the sweep waited for the locked row")
+	require.Equal(t, []int64{locked}, left(), "the rows after a sweep that could delete %d alone", free)
+
+	require.NoError(t, holder.Rollback(t.Context()))
+	require.NoError(t, s.Sweep(t.Context()))
+	require.Empty(t, left(), "the rows after the next sweep")
+}
+
+func TestAnEndedPodIsRefusedForEverAndAnAccountUntilItHasANewerToken(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	refused := func(pod, account string, issued time.Time) bool {
+		t.Helper()
+		ended, err := s.IsEnded(t.Context(), pod, account, issued)
+		require.NoError(t, err)
+		return ended
+	}
+	const otherPod, otherAccount = "0f7c1c0e-1111-4222-8333-777788889999", "example-other@example-project.iam.gserviceaccount.com"
+	require.False(t, refused(podUID, account, time.Now()))
+
+	pod, err := s.EndPod(t.Context(), podUID, "its token leaked", by)
+	require.NoError(t, err)
+	require.True(t, refused(podUID, "system:serviceaccount:example-ns:example-reader", pod.At.Add(48*time.Hour)))
+	require.False(t, refused(otherPod, "system:serviceaccount:example-ns:example-reader", pod.At.Add(-time.Hour)))
+	require.False(t, refused("", podUID, pod.At.Add(-time.Hour)), "a pod's end refuses an account of that name")
+
+	first, err := s.EndAccount(t.Context(), account, "its key leaked", by)
+	require.NoError(t, err)
+	require.True(t, refused("", account, first.At.Add(-time.Second)))
+	require.True(t, refused("", account, first.At))
+	require.False(t, refused("", account, first.At.Add(time.Microsecond)))
+	require.False(t, refused("", otherAccount, first.At.Add(-time.Second)))
+
+	second, err := s.EndAccount(t.Context(), account, "again", by)
+	require.NoError(t, err)
+	require.True(t, second.At.After(first.At))
+	require.True(t, refused("", account, second.At), "the second end refuses no token from between the two")
+
+	again, err := s.EndPod(t.Context(), podUID, "again", by)
+	require.NoError(t, err)
+	require.True(t, again.At.Equal(pod.At), "a pod's second end moved the time of its first one")
+
+	rows := open(t, s)
+	require.Equal(t, []int64{pod.Number, first.Number, second.Number, again.Number}, numbers(rows))
+	for i, want := range [][2]string{{"pod", podUID}, {"service", account}, {"service", account}, {"pod", podUID}} {
+		require.Equal(t, want, [2]string{rows[i].Kind, rows[i].Record})
+	}
+	require.Equal(t, fmt.Sprintf(`(pod,%s,"its token leaked",%s)`, podUID, by),
+		value[string](t, s, `select (kind, record, reason, ended_by)::text from nats_ended where kind = 'pod'`))
+}
+
+func TestAnEndAndItsRowAreStoredTogetherOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	exec(t, s, `alter table nats_cuts add constraint no_row check (cause = 'a test')`)
+	_, err := s.EndPod(t.Context(), podUID, "example", by)
+	require.Error(t, err)
+	_, err = s.EndAccount(t.Context(), account, "example", by)
+	require.Error(t, err)
+	require.Zero(t, value[int](t, s, `select count(*) from nats_ended`), "an end without the row that cuts its connections")
+}
+
+func TestASignInWaitsForOneAnswerToAskWhetherItsPodHasEnded(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	conn, err := s.Pool.Acquire(t.Context())
+	require.NoError(t, err)
+	defer conn.Release()
+	require.NoError(t, s.PrepareIsEnded(t.Context(), conn.Conn()))
+	var prepared int
+	require.NoError(t, conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%nats_ended%'`, pgx.QueryExecModeSimpleProtocol).Scan(&prepared))
+	require.Equal(t, 1, prepared)
+}
+
+func TestEachProcessReadsWhenAnyOfThemLastLooked(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	at, since, err := s.LastLook(t.Context(), part)
+	require.NoError(t, err)
+	require.Zero(t, at)
+	require.Zero(t, since)
+
+	before := value[time.Time](t, s, `select clock_timestamp()`)
+	require.NoError(t, s.Looked(t.Context(), part))
+	at, since, err = s.LastLook(t.Context(), part)
+	require.NoError(t, err)
+	require.False(t, at.Before(before))
+	require.Less(t, since, time.Minute)
+
+	exec(t, s, `update nats_cut_looks set done_at = done_at - interval '5 minutes'`)
+	_, since, err = s.LastLook(t.Context(), part)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, since, 5*time.Minute)
+	require.NoError(t, s.Looked(t.Context(), part))
+	_, since, err = s.LastLook(t.Context(), part)
+	require.NoError(t, err)
+	require.Less(t, since, time.Minute)
+}

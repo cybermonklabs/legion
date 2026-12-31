@@ -27,15 +27,27 @@ func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
 	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
 }
 
+func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, error) {
+	var held bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(pg_try_advisory_xact_lock($1, hashtext(named.session))), true)
+		from (select distinct unnest($2::text[]) as session) named`, SessionLockNamespace, sessions).Scan(&held); err != nil {
+		return false, fmt.Errorf("try the first-use locks of %d sessions: %w", len(sessions), err)
+	}
+	return held, nil
+}
+
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
 // Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
 // Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
-// its list names, and none where it has no list. Broker says that the secrets broker issued it, and not Dispatch.
+// its list names, and none where it has no list. Lost says that it has a list and may reach no project of it any more, so
+// that Projects is empty and it still sees less than its person. Broker says that the secrets broker issued it, and not
+// Dispatch.
 type SessionUse struct {
 	Session  string
 	Person   string
 	Project  string
 	Projects []string
+	Lost     bool
 	Broker   bool
 }
 
@@ -46,8 +58,9 @@ type SessionUse struct {
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
 // The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
-// no person (used_without_list_by), since such a use sees whatever that person sees. A row that the key fill or an older
-// build made keeps null, for no recorded use, until such a use.
+// no person (used_without_list_by), since such a use sees whatever that person sees. A row that the key fill or an
+// older build made keeps null, for no recorded use, until such a use. A credential that lost its whole list is a use
+// by its person and never one without a list.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -90,7 +103,7 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
 	}
 	var known bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1)`, use.Session).Scan(&known); err != nil {
+	if err := tx.QueryRow(ctx, sessionKnown, use.Session).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
 	if !known {
@@ -103,18 +116,21 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		projects = []string{}
 	}
 	var settled bool
-	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker).Scan(&settled); err != nil {
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, use.Lost).Scan(&settled); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
 	}
 	return settled, nil
 }
+
+const sessionKnown = `select exists (select from public.agent_sessions where id = $1)`
 
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
 
 const recordSessionUse = `
 	with credential as (
-		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects, held.project as named,
+		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects,
+			cardinality($4::text[]) = 0 and not $6::boolean as without_list, held.project as named,
 			(select p.key from public.projects p where p.key = held.project) as project
 		from (select case when $3::text <> '' then $3::text
 			when cardinality($4::text[]) = 1 and exists (
@@ -130,7 +146,7 @@ const recordSessionUse = `
 		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys, used_without_list_by)
 		select $1::text, case when first_use.is_first then c.person end, placed.project, case when placed.project is not null then c.broker end,
 			array(select distinct listed from unnest(c.projects) listed order by listed),
-			case when cardinality(c.projects) = 0 then array[coalesce(c.person, '')] else '{}' end
+			case when c.without_list then array[coalesce(c.person, '')] else '{}' end
 		from credential c left join first_use on true
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
@@ -138,12 +154,12 @@ const recordSessionUse = `
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
-			used_without_list_by = case when cardinality($4::text[]) = 0
+			used_without_list_by = case when cardinality($4::text[]) = 0 and not $6::boolean
 				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
 			or not held.target_project_keys @> $4::text[]
-			or cardinality($4::text[]) = 0 and not coalesce(held.used_without_list_by @> array[$2::text], false)
+			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person
 	)
@@ -153,3 +169,34 @@ const recordSessionUse = `
 			from public.agent_sessions s where s.id = $1::text), false)
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
+
+const sessionEvents = `
+	with named as (
+		select distinct writer.session, writer.project
+		from public.events e
+		cross join lateral (values
+			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
+			(e.actor -> 'act' ->> 'session', null)
+		) writer (session, project)
+		where e.ctid >= $1::tid and e.ctid < $2::tid
+			and writer.session <> '' and octet_length(writer.session) <= 1024
+			and not exists (select from public.agent_sessions known where known.id = writer.session and known.first_at <= e.created_at)
+	)`
+
+const newSessionsOfEvents = sessionEvents + `
+	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
+	where not exists (select from public.agent_sessions held where held.id = named.session)`
+
+const sessionsOfEvents = sessionEvents + `, stored as (
+		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+	), stale as materialized (
+		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
+		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
+	), written as (
+		insert into public.agent_sessions as held (id, target_project_keys)
+		select session, projects from stale
+		on conflict (id) do update set person = null,
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
+		returning 1
+	)
+	select (select count(*) from stale), (select count(*) from written), 0`

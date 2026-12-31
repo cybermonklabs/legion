@@ -112,9 +112,13 @@ func TestARegistrationThatTheSessionsKeyDoesNotProveChangesNothing(t *testing.T)
 				requireFrames(t, c.standIn.receive(t, 1), record)
 				c.requireNone(t)
 				if row.closed {
-					c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
-					if projects, _, _ := held(); !slices.Equal(projects, []string{"INFRA"}) {
-						t.Fatalf("the session's own registration left the projects %v, want its token's", projects)
+					want, left := http.StatusServiceUnavailable, both
+					if listener.edge {
+						want, left = http.StatusOK, []string{"INFRA"}
+					}
+					c.register(t, want, c.token("INFRA"), c.topics("INFRA")...)
+					if projects, _, _ := held(); !slices.Equal(projects, left) {
+						t.Fatalf("the session's own registration left the projects %v, want %v", projects, left)
 					}
 				}
 			})

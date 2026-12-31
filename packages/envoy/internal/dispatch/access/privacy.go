@@ -75,6 +75,11 @@ func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, w
 	return projects, nil
 }
 
+func newestSwitchSays(ctx context.Context, tx pgx.Tx, key, state string) (bool, error) {
+	projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
+	return cmp.Or(projects[key].NewestState, switchCancelled) == state, err
+}
+
 const revisionsAhead = 1_000_000
 
 func addSwitch(ctx context.Context, tx pgx.Tx, key, state string, by model.Actor) error {
@@ -195,6 +200,9 @@ func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPriva
 		}
 		if err == nil {
 			err = lost.restoreSwitches(ctx, tx, ProjectPrivacy{Lost: true})
+		}
+		if err == nil {
+			err = noteTurnedPrivate(ctx, tx, lost.Project)
 		}
 		if err == nil {
 			err = store.AnnounceAccessChange(ctx, tx)

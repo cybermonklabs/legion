@@ -7,11 +7,11 @@
  		return answer, err
  	}
  	if asks != noPath {
-+		hub, _ := p.introspect(ctx, token, p.paths.Hub, func(error) {})
++		hub, _, _ := p.introspect(ctx, token, p.paths.Hub, func(error) {})
 +		held := answer.Held
 +		answer.Held = held && hub.Active
  		answer = p.withStoredPath(ctx, answer, asks, asked)
 +		answer.Held = held
  	}
- 	return withValidity(answer, p.validityNow()), nil
- }
+ 	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+ 	p.mailProjects(ctx, answers)

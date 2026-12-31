@@ -1,0 +1,14 @@
+# nats-cut-operators-client-lacks-service-ended: the operator's client does not know the word service_ended, so an operator whose pod has ended reads of an unrecognized body.
+# package: ./internal/holdrecord/
+# must fail: TestTheClientKnowsEachWordThatTheHoldsRoutesRefuseWith
+--- a/packages/envoy/internal/holdrecord/client.go
++++ b/packages/envoy/internal/holdrecord/client.go
+@@ -368,7 +368,7 @@
+ 
+ var routeCodes = struct{ hold, broker map[string]bool }{
+ 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
+-		"not_operator": true, "service_ended": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
++		"not_operator": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
+ 		"clock_skew": true, "issuer_unavailable": true},
+ 	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true, "RATE_LIMITED": true},
+ }

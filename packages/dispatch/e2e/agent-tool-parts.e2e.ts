@@ -412,3 +412,117 @@ test("read, search, fetch, other and a call with no kind each read as one line a
     await context.close();
   }
 });
+
+function planFrames(at: number): AgentStreamFrame[] {
+  const entries = [
+    { content: "Read the notes", status: "completed" as const },
+    { content: "Count the files", status: "in_progress" as const },
+  ];
+  const call = (toolCallId: string, startedAt: number) => ({
+    argsText: JSON.stringify({ todos: entries }),
+    kind: "plan" as const,
+    startedAt,
+    status: "in_progress" as const,
+    toolCallId,
+    toolName: "todo_write",
+    type: "tool-call" as const,
+    view: { kind: "plan" as const },
+  });
+  return [
+    {
+      kind: "message",
+      message: {
+        at: at - 30_000,
+        id: "a3",
+        parts: [
+          call("todo-1", at - 30_000),
+          { text: "The notes are read; I count the files next.", type: "text" },
+          call("todo-2", at - 20_000),
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    },
+    {
+      kind: "tool-result",
+      result: {
+        at: at - 29_000,
+        endedAt: at - 29_000,
+        isError: false,
+        output: "To-do list updated",
+        status: "completed",
+        toolCallId: "todo-1",
+        toolName: "todo_write",
+        view: {
+          changes: [
+            { content: "Read the notes", from: "in_progress", to: "completed" },
+            { content: "Count the files", from: "pending", to: "in_progress" },
+          ],
+          kind: "plan",
+          plan: { entries },
+        },
+      },
+      seq: 2,
+      v: 1,
+    },
+    {
+      kind: "tool-result",
+      result: {
+        at: at - 19_000,
+        endedAt: at - 19_000,
+        isError: false,
+        output: "To-do list updated",
+        status: "completed",
+        toolCallId: "todo-2",
+        toolName: "todo_write",
+        view: { kind: "plan", plan: { entries } },
+      },
+      seq: 3,
+      v: 1,
+    },
+  ];
+}
+
+test("a to-do update with its change list reads as one plain line in the list's status words, and one without keeps its tool row", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: planFrames(Date.now()), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const rows = frontLiveView(page).getByTestId("agent-tool-call");
+    await expect(rows).toHaveCount(2);
+    const [line, row] = [rows.nth(0), rows.nth(1)];
+    await expect(line).toHaveText('To-do · "Read the notes" done · "Count the files" in progress');
+    await expect(line.getByTestId("agent-tool-header")).toHaveCount(0);
+    await expect(line.getByRole("button")).toHaveCount(0);
+    const lines = await line.evaluate((element) => {
+      const height = element.getBoundingClientRect().height;
+      return height / Number.parseFloat(getComputedStyle(element).lineHeight);
+    });
+    expect(lines, "the to-do line sits on one line").toBeLessThan(2.5);
+    await expect(row.getByTestId("agent-tool-header")).toBeVisible();
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

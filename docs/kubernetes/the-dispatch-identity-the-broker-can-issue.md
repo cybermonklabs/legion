@@ -31,6 +31,13 @@ An issued token carries these claims, among others:
 - `projects` — the token's list of projects: for a `named` token, the one project key its operator's entry names, or none for a `BROKER_EXCHANGE_ACCOUNTS` entry that names none (`<account>==<person>`, the shared public-session account's, and `<account>==`, an entry naming no person either); for a `person` or `consented` token, the keys its trade asked for in the `projects` form parameter, each one Dispatch said the token's person may see; for a job's token, its job entry's whole list, whatever its trade named: the one project of a `named` token, or the 0 to 16 private projects of a `public` one; for a `results` token, the one project key its result entry names, whose results alone it may write.
   A `person` or `consented` token whose trade named none, a machine's token that names a service and no person, a read entry's `none` token and a deploy entry's `deploys` token carry none.
 
+- `issued_projects` — an answer's member and no claim of the token: every project that the token's trade named, also one that the broker left out of `projects` at the trade already.
+  It grants nothing: a project that stands there and not in `projects` is one that the token lost, since its person or service may not reach it.
+  The broker sends it to a listener that asks with `envoy_projects=current`, and to nobody else yet.
+  Dispatch does not ask, and is ready for it: a token that names lost projects and lists none any more gains nothing by the loss.
+  It still refuses such a `named` token the writes of the whole deployment and such a `results` token every result, and a restricted member's token reaches no project at all.
+  A reader refuses an answer that has `issued_projects` and no `projects`, one that lists a project which `issued_projects` does not name, and one whose `issued_projects` is no list that the token could have had.
+
 - `project` — for a `named` token naming one project, that project again, under the name a broker before the list stored it by.
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.
   Every other token carries none.
@@ -54,6 +61,12 @@ An issued token carries these claims, among others:
 - `person_pod` — `true` on the token of a person's pod, which no exchange entry lists and which acts as the person its cluster says it acts for (the kubernetes provider's `personPod`), and introspection answers it as the member `person_pod`.
   Dispatch carries it on the credential it builds, and refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`.
   Every other token carries none.
+
+- `legion_owner` — `legion-<project token>` on the token of a session whose name a project's Legion daemon holds, where the project token is the project's key in lower case with every other character than a letter or a digit dropped.
+  The broker writes it when it mints the token, from the exchange entry of whoever holds the name, which must fix the session `legion-daemon:<its own project>`: the account that registered the pod's session, the machine that registered the pane's, or the daemon that asks for a registered session's token.
+  The project comes from that entry and never from the request, so a session that any other account or machine registered carries none.
+  It is a claim of its own beside an actor's `owner`, because a broker release that knows only `owner` refuses that claim without a binding generation.
+  Introspection answers it inside `authority` alone.
 
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
@@ -168,8 +181,10 @@ the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gi
 
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).
 Before it mints, the broker asks Dispatch, with its own projected ServiceAccount token, whether the token's person may see each one (`BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE`, `packages/envoy/internal/cipher/projectaccess`), and refuses `invalid_request` naming the first it may not see, in the same words whether Dispatch holds that project or not.
-A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them;
-a person's sign-in is taken as a full member's and asks no member kind, since the broker checked its Workspace domain itself.
+A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them.
+Their own sign-in that names none is refused only where it asks for a read token or a placeholder.
+Any other such trade of theirs keeps the launcher credential, and its token has already ended, which the answer says with `"projects_required": true`.
+The sign-in of a person that names projects asks no member kind, since the broker checked its Workspace domain itself.
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.
@@ -265,3 +280,39 @@ Other mounted routes, `GET /ws/live` and `GET /ws/doc/{room}` refuse it with `40
 The route-admission refusal lists the deploy and caller-introspection routes the server mounts, with the same message on `/api/v1`, `/api/v2` and both sockets.
 The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
+
+## A token's authority
+
+The answer of a trade and the answer of an introspection both carry `authority`, one JSON object that says what the token may do.
+A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session.
+Both sides read the same values (`oauthwire.Authority`), which come from the claims that the token was minted with, so a later change of a setting or of a registration moves neither until the next trade.
+
+```json
+{"scope":"named","read_only":false,"approve_only":false,"projects":["EXAMPLE"],"owner":"legion-example","binding_generation":0,"on_behalf_of":"person:ada@example.com"}
+```
+
+- `scope` — the token's `project_scope` without a narrowing: `named` for `read-named` and for a delegated token, `person` for `read-person` and for `consented`, `none` for `read-none`.
+  It is not the `scope` at the top of the answer, which is OAuth's.
+
+- `read_only` — whether the token holds the OAuth scope `read`.
+
+- `approve_only` — whether it holds `approve` without `person`.
+
+- `projects` — the token's projects, each once, in the order of their bytes, and `[]` for none.
+
+- `owner` — `legion_owner` where the token carries it, the binding's owner for an actor, and `theorem-session` for a person's pod.
+  It is left out for every other token, and never empty.
+
+- `binding_generation` — the generation of an actor's binding, and 0 for every other token.
+
+- `on_behalf_of` — who stands behind the session, and nothing about its rights: `person:<person>`, `service:<service>` for a token that names no person, or `consented:<person>:<sign-in>` for a token of a Dispatch sign-in that the person approved (`oauthwire.OnBehalfOf`).
+  It is always there, 1 to 512 bytes of visible ASCII (0x21 to 0x7e), and a reader compares it and reads nothing out of it.
+  It is personal data: nothing writes this member into a log line, a metric or an error text, or sends it to another session.
+  A trade never fails because of it: a token whose person or service does not fit is answered with no `authority`, and the broker logs one line that names the member and not its text.
+  Such a session connects and can send to no role.
+
+The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
+Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.
+Both clients keep the object with the token that came with it, so a renewed token brings its own, and only a caller that uses it sees that refusal: `Token.Authority` of the Go client (`packages/envoy/internal/cipherclient`) returns an error, and `authority` of the TypeScript client's token (`packages/cipher-client`) is `null`.
+A placeholder's answer carries none, nor does a machine login's own token, which no exchange decided.
+A broker of an earlier release answers none, and its sessions can send to no role until it is upgraded.

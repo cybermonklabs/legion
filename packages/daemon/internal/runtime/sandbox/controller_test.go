@@ -375,7 +375,7 @@ func TestAControllerPodIsNotStaleWhileTheBrokersAddressHolds(t *testing.T) {
 	r2 := secondRuntime(t, g, broker)()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
@@ -395,7 +395,7 @@ func TestARecordedSlackChannelsEntryMovesNoController(t *testing.T) {
 	r2 := secondRuntime(t, g, func(*Options) {})()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
@@ -507,8 +507,8 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.connectRunning(workerToken, issue.Sandbox.Generation)
 			g.eventually("both launchers to report their children to the restarted daemon", func() bool {
-				controller, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
-				worker, workerConnected := r2.launchers.state(workerToken, issue.Sandbox.PodUID)
+				controller, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
+				worker, workerConnected := r2.launchers.State(workerToken, issue.Sandbox.PodUID)
 				return connected && controller.Child != nil && workerConnected && worker.Child != nil
 			})
 			observed := map[runtime.Locator]runtime.Observation{}

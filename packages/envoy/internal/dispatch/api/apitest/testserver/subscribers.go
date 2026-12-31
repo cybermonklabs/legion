@@ -28,6 +28,9 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 	if interests == nil {
 		interests = map[string][]string{}
 	}
+	if sessions == nil {
+		sessions = []map[string]any{}
+	}
 	state := &apitest.FakeListener{Interests: interests, Sessions: sessions, Filters: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {

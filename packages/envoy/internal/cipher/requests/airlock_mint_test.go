@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -306,6 +307,7 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	slack := &secrets.SlackLogin{Chains: r.st.SecretStoreDatabase(), Sealer: openSealer{}}
 	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
+	tailscale := secrets.TailscaleFederation{TokenFile: r.tokenFile, TokenURL: r.elsewhere.URL}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
@@ -320,6 +322,7 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeSlackLogin:           {Mint: slack.Mint, Metadata: slack.Metadata},
 			policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
+			policy.TypeTailscaleFederation:  {Mint: tailscale.Mint, Metadata: tailscale.Metadata},
 		},
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack, policy.TypeGitHubAppKMS: app.GiveBackKMS},
 		AirlockProxyURL: "http://127.0.0.1:13381",
@@ -552,7 +555,7 @@ type metadataRow struct {
 	installations map[string]secrets.Installation
 }
 
-// metadataRows is a row for every type of policy.Types and for a stored object. AUTO_KMS_READ is
+// metadataRows is a row for every type a kind can take (policy.WayOf) and for a stored object. AUTO_KMS_READ is
 // first: its App is APP_KEY's, so after a github-app row its release would answer from the listing
 // that row left held, and sign nothing with Cloud KMS.
 var metadataRows = []metadataRow{
@@ -661,7 +664,7 @@ func pairDocument(t *testing.T, held requests.AirlockName) {
 	}
 }
 
-// TestEveryAirlockValueKindHasAMetadataRow: every type of policy.Types, and a stored object, has a
+// TestEveryAirlockValueKindHasAMetadataRow: every type a kind can take, and a stored object, has a
 // row of metadataRows, so TestSlotsComeFromEachTypesMetadata holds the slots of each; the rig's
 // broker has a minter and a metadata reader of each type, as cmd/cipherd's typeMinters does
 // (TestTheRequestMachineCarriesTheServicesByAccount); and the session's release of each row's name behind the airlock answers its
@@ -676,8 +679,8 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 		covered[row.secretType] = true
 	}
 	for _, secretType := range append([]string{""}, policy.Types...) {
-		if !covered[secretType] {
-			t.Errorf("metadataRows has no row of type %q; want one of every type and of a stored object", secretType)
+		if _, proxied := policy.WayOf(proxyrules.Kind{Ways: proxyrules.Ways}, secretType); covered[secretType] != proxied {
+			t.Errorf("metadataRows has a row of type %q: %t; want one of every type a kind can take, and of a stored object", secretType, covered[secretType])
 		}
 	}
 	r := newMintRig(t)

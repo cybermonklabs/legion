@@ -7,10 +7,12 @@ import (
 	"testing"
 )
 
+const taskWorkflowImportsVersion = 20261228153458
+
 func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, taskPreparationRemovedVersion-2)
+	migrateThrough(t, st, taskWorkflowImportsVersion-1)
 	ctx := t.Context()
 	if _, err := st.Pool().Exec(ctx, `
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -28,7 +30,7 @@ func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed legacy group: %v", err)
 	}
-	migrateThrough(t, st, taskPreparationRemovedVersion-1)
+	migrateThrough(t, st, taskWorkflowImportsVersion)
 	var raw []byte
 	var sourceCount int
 	if err := st.Pool().QueryRow(ctx, `select tasks, jsonb_array_length(legacy->'steps')
@@ -73,7 +75,7 @@ func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 
 func TestTaskCutoverRecoveryAfterTheLocalStageRollsBack(t *testing.T) {
 	t.Parallel()
-	const version = taskPreparationRemovedVersion - 1
+	const version = taskWorkflowImportsVersion
 	st := emptyStore(t)
 	ctx := t.Context()
 	migrateThrough(t, st, version-1)

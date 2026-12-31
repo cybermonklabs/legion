@@ -107,7 +107,7 @@ func init() {
 			synopsis: "[flags]",
 			description: "each route's offered and completed counts, p50, p95 and p99 of its lines' judged\n" +
 				"time (first_byte_ms where present, else elapsed_ms, with GET /api/v1/projects/{key}/artifacts\n" +
-				"and whole-read forms always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
+				"always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
 				"count (status 500 or more, or aborted=true) from Dispatch's\n" +
 				"access log, or under -issue-list or a mix of its forms the issue list's report;\n" +
 				"-judge holds each to the read limits and exits 1 on a route that fails",
@@ -214,9 +214,9 @@ func init() {
 		{
 			name:     "seed-finish",
 			synopsis: "(-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]",
-			description: "after seed: wait for the outbox, the block-index backfill and, with -url, for\n" +
-				"meaning search to embed the seed; delete every row of request_keys (all\n" +
-				"idempotency keys); vacuum, install the commit-time trigger",
+			description: "after seed: wait for the outbox, the block-index backfill, the search windows\n" +
+				"and, with -url, for meaning search to embed the seed; delete every row of\n" +
+				"request_keys (all idempotency keys); vacuum, install the commit-time trigger",
 			run: runSeedFinish,
 		},
 		{
@@ -396,7 +396,8 @@ func init() {
 			synopsis: "[flags]",
 			description: "hold a whole-number multiple of the reading file's documents open on a Dispatch,\n" +
 				"each of its row's size with its row's sockets, typing, for a warm-up and a\n" +
-				"measured time; writes open-docs.json",
+				"measured time; writes open-docs.json. With -markers it proves that each acknowledged\n" +
+				"edit is stored once, and -recount judges the files of such a run again",
 			detail: openDocsDriveHelp,
 			run:    openDocsDriveRun,
 		},

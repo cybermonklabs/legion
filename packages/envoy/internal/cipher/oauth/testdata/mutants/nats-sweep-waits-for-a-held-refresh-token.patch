@@ -1,0 +1,15 @@
+# nats-sweep-waits-for-a-held-refresh-token: the sweep of refresh tokens waits for a row that another transaction holds.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/another_broker
+# must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/a_request
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -87,7 +87,7 @@
+ 		and ` + refreshTokenOver + `
+ 		and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
+ 			and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
+-		for update of t skip locked),
++		for update of t),
+ 	gone as (delete from oauth_refresh_tokens t using spent where t.signature = spent.signature)
+ 	select count(*), max(expires_at), coalesce(max(signature) filter (where expires_at = (select max(expires_at) from page)), ''),
+ 		coalesce($4, (select max(expires_at) from oauth_refresh_tokens)) from page`

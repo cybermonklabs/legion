@@ -20,6 +20,7 @@ go_library(
         "large_arguments.go",
         "later_release.go",
         "leases.go",
+        "legacy_locks.go",
         "linked.go",
         "locks.go",
         "locks_testhooks.go",
@@ -45,6 +46,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "session_history.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",
@@ -66,6 +68,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -132,4 +135,10 @@ go_test(
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["outside_turn.txt"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )

@@ -1,0 +1,14 @@
+# nats-session-path-login-kept-standing-not-listed: the list of the tables that a sign-in reads leaves out the kept answers of Dispatch, which it reads while Dispatch does not answer, so a change of them may go over several trips.
+# package: ./cmd/cipherd/
+# must fail: TestASignInReadsNoOtherTableOfTheAuthServicesDatabase
+--- a/packages/envoy/internal/cipher/store/storetest/storetest.go
++++ b/packages/envoy/internal/cipher/store/storetest/storetest.go
+@@ -34,7 +34,7 @@
+ var SignInTables = []string{
+ 	"oauth_issuer_generation", "oauth_issuer_keys",
+ 	"oauth_access_tokens", "oauth_narrowed_access_tokens", "launcher_credentials",
+-	"access_counts", "person_standing",
++	"access_counts",
+ }
+ 
+ func serverURL(t testing.TB) string {

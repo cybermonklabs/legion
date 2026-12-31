@@ -10,7 +10,6 @@ import (
 
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -80,12 +79,8 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if token.Revoked {
-		return model.Actor{}, Errorf(apicode.TokenRevoked, "agent token has been revoked")
-	}
-	if token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy) {
-		return model.Actor{}, Errorf(apicode.TokenExpired,
-			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
+	if err := tokenEnded(token.Revoked, token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy), token.ExpiresAt); err != nil {
+		return model.Actor{}, err
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
 	// person's token, not the person at a browser. Its expiry rides on the credential to every
@@ -93,6 +88,39 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	// which no reader of a credential writes to.
 	owner := token.Owner
 	return model.Actor{Kind: "session", Owner: &owner, Credential: personalTokenCredential(token)}, nil
+}
+
+func tokenEnded(revoked, expired bool, expiresAt time.Time) error {
+	switch {
+	case revoked:
+		return Errorf(apicode.TokenRevoked, "agent token has been revoked")
+	case expired:
+		return Errorf(apicode.TokenExpired,
+			"agent token expired at %s; its owner mints a new one in Settings", expiresAt.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+func personalTokenStands(ctx context.Context, q Queryer, plaintext string) error {
+	hash := sha256.Sum256([]byte(plaintext))
+	var revoked, expired bool
+	var expiresAt time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_tokens
+		where token_hash = $1
+		union all
+		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
+		from agent_read_tokens
+		where token_hash = $1
+	`, hash[:]).Scan(&revoked, &expired, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Errorf(apicode.Unauthorized, "invalid bearer token")
+	}
+	if err != nil {
+		return fmt.Errorf("read the agent token of a write that commits: %w", err)
+	}
+	return tokenEnded(revoked, expired, expiresAt)
 }
 
 func personalTokenCredential(token identity.KeptToken) *model.Credential {
@@ -177,7 +205,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	return token, true, nil
 }
 
-// tokenExpiresHeader names, on each answer to a request a personal token makes, that token's
+// TokenExpiresHeader names, on each answer to a request a personal token makes, that token's
 // expires_at as an RFC 3339 time in UTC with every fractional digit it has: the text the token
 // lists answer for it (model.AgentToken.ExpiresAt). It is GitHub's answer,
 // GitHub-Authentication-Token-Expiration, which a script reads to warn as the date nears: the
@@ -186,24 +214,28 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 // other credential carries it.
 const TokenExpiresHeader = "Dispatch-Token-Expires"
 
-// nameTokenExpiry sets tokenExpiresHeader on w where the caller r carries resolved to a personal
-// token (model.Credential.TokenExpiresAt), and sets nothing for every other request: one that
-// presents no personal token, and one whose token did not resolve (revoked, expired or unknown),
-// for which resolvedCredential answers nil. It answers the writer r's answer goes through: w, or,
-// for a socket's upgrade, whose 101 is written to the connection it takes over and not from w's
-// header map, w with the header written into that 101 too (docs.WithUpgradeHeader). Each place
-// that resolves a personal token calls it once it has and before it answers anything, the
-// limited-token gate (refuseLimitedToken) and the page's admission (pageLogin), so a refusal there
-// or by any layer behind carries the header as a success does.
-func NameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+// SetTokenExpiryHeader sets TokenExpiresHeader on w where the caller r carries resolved to a
+// personal token (model.Credential.TokenExpiresAt), and answers the value it set. It sets nothing
+// and answers "" for every other request: one that presents no personal token, and one whose token
+// did not resolve (revoked, expired or unknown), for which resolvedCredential answers nil. Each
+// place that resolves a personal token names its expiry once it has and before it answers anything,
+// so a refusal there or by any layer behind carries the header as a success does.
+func SetTokenExpiryHeader(w http.ResponseWriter, r *http.Request) string {
 	credential := ResolvedCredential(r.Context())
 	if credential == nil || credential.TokenExpiresAt.IsZero() {
-		return w
+		return ""
 	}
 	expires := credential.TokenExpiresAt.Format(time.RFC3339Nano)
 	w.Header().Set(TokenExpiresHeader, expires)
-	if gws.IsWebSocketUpgrade(r) {
-		return docs.WithUpgradeHeader(w, TokenExpiresHeader, expires)
+	return expires
+}
+
+// nameTokenExpiry is SetTokenExpiryHeader for a mount behind which r may upgrade to a socket: the
+// writer it answers writes the header into that socket's 101 too (docs.WithUpgradeHeader).
+func nameTokenExpiry(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	expires := SetTokenExpiryHeader(w, r)
+	if expires == "" {
+		return w
 	}
-	return w
+	return docs.WithUpgradeHeader(w, r, TokenExpiresHeader, expires)
 }

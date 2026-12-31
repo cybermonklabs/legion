@@ -111,6 +111,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
 	env["DATABASE_URL"] = dsn.String()
+	env["DISPATCH_TEST_BOOT_PROBE_TIMEOUT"] = "2s"
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	p.awaitLoggedLine(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))
