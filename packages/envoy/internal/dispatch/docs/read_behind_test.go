@@ -211,7 +211,7 @@ func wholeHistory(t *testing.T, rows []storedRow) *crdt.Doc {
 			guarded = append(guarded, cut)
 		}
 	}
-	doc, err := documentThrough(t.Context(), nil, "the whole history", persistence.Version(len(rows)), memoryUpdates(t.Context(), kept), maxUpdateItems)
+	doc, err := documentThrough(t.Context(), nil, "the whole history", persistence.Version(len(rows)), memoryUpdates(kept), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the whole history: %v", err)
 	}
@@ -258,4 +258,13 @@ func TestACursorSaysWhatItsDocumentHoldsWhileAWriteWaitsToPublish(t *testing.T) 
 	require("with version 6 taken twice and published once", 6, 6)
 	takeUnpublishedVersion(cursor, 6)
 	require("with a version taken that the room holds", 6, 6)
+}
+
+func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
+	t.Helper()
+	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
+	if err != nil {
+		t.Fatalf("render the stored document's token: %v", err)
+	}
+	return token
 }

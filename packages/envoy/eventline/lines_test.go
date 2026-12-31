@@ -320,6 +320,7 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.ViaPublish), "publish"},
 		{string(eventline.ViaSend), "send"},
 		{string(eventline.ViaCoreLane), "core_lane"},
+		{string(eventline.ViaRoleService), "role_service"},
 		{string(eventline.CallerSession), "session"},
 		{string(eventline.CallerDaemon), "daemon"},
 		{string(eventline.CallerDispatch), "dispatch"},

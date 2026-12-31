@@ -235,6 +235,7 @@ export async function heightOf(locator: Locator): Promise<number> {
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
 const PHONE_ASK_BODY_TOP = 56;
+const PHONE_CARD_HEAD_HEIGHT = 36;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -284,11 +285,22 @@ async function expectPhoneWords(locator: Locator, where: string): Promise<void> 
 
 async function expectPhoneAskBody(card: Locator, question: string, where: string): Promise<void> {
   await expect(card.getByText(question, { exact: true }), where).toBeVisible();
+  const head = card.locator("[data-ask-card-head]").first();
   const body = card.locator("[data-ask-body]").first();
+  await expect(head, where).toBeVisible();
   await expect(body, where).toBeVisible();
+  const headTop = await topOf(head);
+  const headHeight = await heightOf(head);
+  expect(headTop, `${where}: card head at ${headTop}px`).toBeGreaterThanOrEqual(0);
+  expect(
+    Math.abs(headHeight - PHONE_CARD_HEAD_HEIGHT),
+    `${where}: card head ${headHeight}px high`
+  ).toBeLessThanOrEqual(1);
   const top = await topOf(body);
-  expect(top, `${where}: card body at ${top}px`).toBeGreaterThanOrEqual(0);
-  expect(top, `${where}: card body at ${top}px`).toBeLessThanOrEqual(PHONE_ASK_BODY_TOP);
+  expect(top, `${where}: card body at ${top}px`).toBeGreaterThanOrEqual(headTop + headHeight - 0.5);
+  expect(top, `${where}: card body at ${top}px`).toBeLessThanOrEqual(
+    PHONE_ASK_BODY_TOP + PHONE_CARD_HEAD_HEIGHT
+  );
 }
 
 async function expectPhoneFixedPart(page: Page, state: string): Promise<void> {
@@ -338,7 +350,6 @@ const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
   "Next item",
-  "More",
   "Clear selection",
   "More selection actions",
 ];
@@ -365,7 +376,7 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  const line = [...controls.slice(0, 3), words, ...controls.slice(3)];
   const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
   await test.info().attach(`${where}: ${count}`, {
     body: JSON.stringify({ bar, boxes, count: words }),
@@ -383,7 +394,7 @@ async function expectPhoneSelectionLine(
     `${where}: selection line overlaps or extends outside the bar: ${JSON.stringify(boxes)}`
   ).toEqual([]);
   const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
-    buttons.slice(0, 4).map((button) => {
+    buttons.slice(0, 3).map((button) => {
       const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
       const misses: string[] = [];
       for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
@@ -448,10 +459,11 @@ export async function expectPhoneInboxOneRow(
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
   await expect(strip).not.toContainText("HIGH");
   await expect(card).toHaveAccessibleName("Urgency: High");
-  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
+  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list"];
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
+  await expect(strip.getByRole("button", { name: /^More/ }), `${where}: strip More`).toHaveCount(0);
   await expectPhoneAskBody(card, scene.question, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
   await expect(view.getByRole("checkbox")).toHaveCount(0);
@@ -468,8 +480,8 @@ export async function expectPhoneInboxOneRow(
     await expect(selectionButton(name)).toBeVisible();
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
-  const more = selectionButton("More");
-  const itemMenu = view.locator("[data-inbox-more-menu]");
+  const more = card.locator("[data-ask-card-head] [data-ask-more]");
+  const itemMenu = view.locator("[data-ask-more-menu]");
   await more.click();
   await expect(itemMenu).toBeVisible();
   await more.click();
@@ -550,7 +562,11 @@ export async function expectPhoneInboxOneRow(
 async function expectPhoneNewMessage(bar: Locator, where: string): Promise<void> {
   const last = bar.getByRole("button").last();
   await expect(last, `${where}: the last button`).toHaveAccessibleName("New message");
-  await expect(last, `${where}: New message shows only its icon`).toHaveText("✎");
+  await expect(last, `${where}: New message shows no words`).toHaveText("");
+  await expect(
+    last.locator('svg[data-icon="pencil"]'),
+    `${where}: New message shows its icon`
+  ).toBeVisible();
   const fill = await last.evaluate((node) => getComputedStyle(node).backgroundColor);
   expect(fill, `${where}: New message is not filled`).not.toMatch(NO_FILL);
 }

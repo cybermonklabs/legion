@@ -389,10 +389,11 @@ func (s SessionEnd) Write() {
 type RoleSendPath string
 
 const (
-	ViaPublish  RoleSendPath = "publish"
-	ViaSend     RoleSendPath = "send"
-	ViaCoreLane RoleSendPath = "core_lane"
-	viaOutbox   RoleSendPath = "outbox"
+	ViaPublish     RoleSendPath = "publish"
+	ViaSend        RoleSendPath = "send"
+	ViaCoreLane    RoleSendPath = "core_lane"
+	ViaRoleService RoleSendPath = "role_service"
+	viaOutbox      RoleSendPath = "outbox"
 )
 
 // CallerClass is the kind of caller that sent a role message.

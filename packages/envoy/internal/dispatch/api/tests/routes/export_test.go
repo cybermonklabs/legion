@@ -28,9 +28,9 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	return declared
 }
 
-// EveryCreateStoresItsNode is TestEveryCreateStoresItsNode's walk.
-func EveryCreateStoresItsNode(t *testing.T, hooked []core.Route) {
-	everyCreateStoresItsNode(t, api.ComposedRoutesForTest(hooked, nil))
+// EveryEventStreamIsAsked is TestEveryEventStreamIsAskedForItsCaller's check.
+func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
+	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is

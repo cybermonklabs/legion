@@ -492,29 +492,29 @@ type Store struct {
 
 	logger *logging.Logger
 
-	clock           clock.Clock
-	verify          bool
-	own             []ownCheck
-	verdictApp      string
-	summaryObserver SummaryObserver
-	ttl             time.Duration
-	maxAge          atomic.Int64
-	casHook         func(key string)
-	queueHook       func(key string)
-	pendingJobs     sync.Map
-	direct          directReads
+	clock       clock.Clock
+	verify      bool
+	own         []ownCheck
+	verdictApp  string
+	ttl         time.Duration
+	maxAge      atomic.Int64
+	pendingJobs sync.Map
+	direct      directReads
+
+	storeTestHooks
 }
 
 type openOpts struct {
-	replicas        int
-	ttl             time.Duration
-	clock           clock.Clock
-	verify          bool
-	summaryObserver SummaryObserver
-	mergeWindowApp  string
-	mergeBotApp     string
-	verdictApp      string
-	verifyApps      []string
+	replicas       int
+	ttl            time.Duration
+	clock          clock.Clock
+	verify         bool
+	mergeWindowApp string
+	mergeBotApp    string
+	verdictApp     string
+	verifyApps     []string
+
+	storeTestHooks
 }
 
 // Option configures Open.
@@ -604,12 +604,6 @@ func WithVerificationApps(ids []string) Option {
 	return func(o *openOpts) { o.verifyApps = slices.Clone(ids) }
 }
 
-// WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
-// passes. It does not request or reschedule passes; nil leaves the loop unobserved.
-func WithSummaryObserver(observer SummaryObserver) Option {
-	return func(o *openOpts) { o.summaryObserver = observer }
-}
-
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
 // listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
 // (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
@@ -634,18 +628,18 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		direct:          directReads{slots: make(chan struct{}, directReadsAtOnce)},
-		combiners:       map[string]*keyCombiner{},
-		commits:         map[string]map[string]struct{}{},
-		rewatched:       make(chan struct{}),
-		changedWake:     make(chan struct{}, 1),
-		logger:          logger,
-		clock:           o.clock,
-		verify:          o.verify,
-		summaryObserver: o.summaryObserver,
-		ttl:             o.ttl,
-		own:             ownChecks(o.mergeWindowApp, o.mergeBotApp, o.verifyApps, true),
-		verdictApp:      o.verdictApp,
+		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
+		combiners:      map[string]*keyCombiner{},
+		commits:        map[string]map[string]struct{}{},
+		rewatched:      make(chan struct{}),
+		changedWake:    make(chan struct{}, 1),
+		logger:         logger,
+		clock:          o.clock,
+		verify:         o.verify,
+		storeTestHooks: o.storeTestHooks,
+		ttl:            o.ttl,
+		own:            ownChecks(o.mergeWindowApp, o.mergeBotApp, o.verifyApps, true),
+		verdictApp:     o.verdictApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -671,7 +665,7 @@ type Writer struct {
 }
 
 type writerOpts struct {
-	bucketWrap func(bus.KeyValue) bus.KeyValue
+	bucketWrap bus.KeyValueWrap
 
 	clock          clock.Clock
 	mergeWindowApp string
@@ -742,9 +736,8 @@ func WithWriterVerificationApps(ids []string) WriterOption {
 // same *nats.Conn under it.
 //
 // Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps,
-// WithWriterVerificationApps, WithWriterBucketWrap). The listener's Open owns the bucket's copies
-// and TTL, verify, the marking of the merge window's and the merge bot's runs and the summary
-// observer. No Option of Open's reaches a Writer.
+// WithWriterVerificationApps). The listener's Open owns the bucket's copies and TTL, verify, and
+// the marking of the merge window's and the merge bot's runs. No Option of Open's reaches a Writer.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -754,9 +747,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
-	if o.bucketWrap != nil {
-		kv = o.bucketWrap(kv)
-	}
+	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners: map[string]*keyCombiner{},
 		rewatched: make(chan struct{}),
@@ -766,13 +757,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
-}
-
-// WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
-// returns, so every call of the writer and each watch a listing of it makes (VerifyWatch,
-// ReadWatch) goes through that handle.
-func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) WriterOption {
-	return func(o *writerOpts) { o.bucketWrap = wrap }
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -1802,9 +1786,9 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
-	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-		return nil, unread
+	heads, unread, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
+		return nil, err
 	}
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
@@ -2847,9 +2831,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if err != nil {
 			return State{}, 0, false, err
 		}
-		if s.casHook != nil {
-			s.casHook(key)
-		}
+		s.beforeSwap(key)
 		revision, err := update(key, buf, entry.Revision())
 		if err == nil {
 			return state, revision, true, nil

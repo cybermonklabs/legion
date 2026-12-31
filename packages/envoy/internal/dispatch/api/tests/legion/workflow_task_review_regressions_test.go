@@ -230,7 +230,7 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	}{{"unrelated daemon", outsiderDaemon, false}, {"source daemon", source.Daemon, true}, {"taking daemon", taker.Daemon, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the public source's workflow", source.Call(t, http.MethodGet, "/workflow", tc.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 			if view.Issue != source.Issue.Key || len(view.Attempts) != 1 || view.Attempts[0].ID != grant.Attempt ||
 				apitest.TaskSlotIn(t, *view.TaskWorkflow, "work").Attempt != grant.Attempt {
 				t.Fatalf("workflow lost the original held attempt: %+v", view)
@@ -266,10 +266,10 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	hiddenRef := "dispatch://" + private.Issue.Key + "/tasks/default/" + privateTask
 	shownRef := "dispatch://" + other.Issue.Key + "/tasks/default/visible-input"
 	waiter.SetPlan(t, apitest.GraphTask("local"), apitest.GraphTask("waiting", "local", hiddenRef, shownRef))
-	read := func(caller testserver.TourCaller) (api.IssueWorkflowSnapshotForTest, string) {
+	read := func(caller testserver.TourCaller) (core.IssueWorkflowSnapshotForTest, string) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the waiter workflow", waiter.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 		if workflow.Issue != waiter.Issue.Key || workflow.Plan == nil || len(workflow.Plan.Tasks) != 2 {
 			t.Fatalf("read lost the visible issue or selected plan: %s", response.Body)
 		}
@@ -353,7 +353,7 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the original source and standing result", source.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
-			view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+			view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 			slot := apitest.TaskSlotIn(t, *view.TaskWorkflow, "work")
 			if view.Issue != source.Issue.Key || slot.Key != "default/work" || slot.Attempt != grant.Attempt || slot.Ready || len(view.Attempts) != 1 {
 				t.Fatalf("public source, task key or held attempt changed: %s", response.Body)
@@ -583,8 +583,8 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
 			client := socket(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); !start.ReplayComplete {
-				t.Fatalf("resumed event pulse did not reach the already written plan: %+v", start)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &replayAfter); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the project was private began with %+v, want a complete replay only for the reader who still sees it, approved=%t", start, authorized)
 			}
 			checkEvents(t, readSocket(t, client, replayAfter), authorized, original.ID, current.ID)
 		}
@@ -681,7 +681,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 	check := func(caller testserver.TourCaller, authorized bool) {
 		t.Helper()
 		response := apitest.WantStatus(t, "read the visible parent workflow", parent.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
-		view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, response)
+		view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
 		if view.Issue != parent.Issue.Key || view.Plan == nil || len(view.Plan.Tasks) != 3 {
 			t.Fatalf("parent or selected plan disappeared: %s", response.Body)
 		}
@@ -1356,7 +1356,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	}), http.StatusOK)
 	version := apitest.ApproveAdviceDocument(t, source.Handler, source.Issue.Document)
 	held := testserver.TakeOutsideTaskForRecovery(t, source, "work")
-	requireApproval := func(view api.IssueWorkflowSnapshotForTest, want bool) {
+	requireApproval := func(view core.IssueWorkflowSnapshotForTest, want bool) {
 		t.Helper()
 		basis := view.Approval
 		if !basis.Required || basis.Approved != want || len(basis.Cited) != 1 ||

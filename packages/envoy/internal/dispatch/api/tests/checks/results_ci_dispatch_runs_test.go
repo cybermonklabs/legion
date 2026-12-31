@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,7 +79,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 	if current := testserver.DocumentMarkdown(t, handler, verification.Artifact.ID); !strings.Contains(current, `ci_check="Legion merge order"`) {
 		t.Fatalf("verification.md after the reads = %q, want the browser's ci_check still stored", current)
 	}
-	answers, err := api.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
+	answers, err := delivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
 		*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: "acme/widgets", Sha: apitest.HeadCommit, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})},
 			Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k1", "unit-tests"), apitest.StateCheckBlock("k2", "Legion merge order")}}))
 	if err != nil {

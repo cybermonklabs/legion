@@ -34,7 +34,7 @@ func stateThrough(ctx context.Context, logger *slog.Logger, room string, version
 	}
 	logTo(logger).Warn(misreadWarning+"; serving them merged",
 		"room", room, "version", int64(version), "error", misread)
-	return mergedThrough(updates)
+	return mergedThrough(ctx, updates)
 }
 
 func documentThrough(ctx context.Context, logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) (*crdt.Doc, error) {
@@ -45,7 +45,7 @@ func documentThrough(ctx context.Context, logger *slog.Logger, room string, vers
 	case misread != nil:
 		logTo(logger).Warn(misreadWarning+"; serving them merged",
 			"room", room, "version", int64(version), "error", misread)
-		if state, err = mergedThrough(updates); err != nil {
+		if state, err = mergedThrough(ctx, updates); err != nil {
 			return nil, err
 		}
 	case readBack != nil:
@@ -64,9 +64,9 @@ func documentThrough(ctx context.Context, logger *slog.Logger, room string, vers
 	return doc, nil
 }
 
-func mergedThrough(updates updateSource) ([]byte, error) {
+func mergedThrough(ctx context.Context, updates updateSource) ([]byte, error) {
 	var stored [][]byte
-	if err := updates(func(update []byte) error {
+	if err := updates(ctx, func(update []byte) error {
 		stored = append(stored, update)
 		return nil
 	}); err != nil {
@@ -91,10 +91,8 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 		return nil
 	}
 	if bytes > p.foldBuffer() {
-		if p.beforeFold != nil {
-			p.beforeFold(room)
-		}
-		if err := use(storedUpdates(ctx, tx, room, version, cuts)); err != nil {
+		p.persistenceSeams.onFold(room)
+		if err := use(storedUpdates(tx, room, version, cuts)); err != nil {
 			return err
 		}
 		return commit()
@@ -115,10 +113,8 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	if err := commit(); err != nil {
 		return err
 	}
-	if p.beforeFold != nil {
-		p.beforeFold(room)
-	}
-	return use(memoryUpdates(ctx, updates))
+	p.persistenceSeams.onFold(room)
+	return use(memoryUpdates(updates))
 }
 
 func (p *PgVersioned) foldBuffer() int64 {
@@ -156,16 +152,16 @@ func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, erro
 
 var errUnfoldable = errors.New("apply a stored document update")
 
-type updateSource func(use func([]byte) error) error
+type updateSource func(ctx context.Context, use func([]byte) error) error
 
-func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
-	return func(use func([]byte) error) error {
+func storedUpdates(q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
+	return func(ctx context.Context, use func([]byte) error) error {
 		return eachUpdateThrough(ctx, q, room, version, cuts, use)
 	}
 }
 
-func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
-	return func(use func([]byte) error) error {
+func memoryUpdates(updates [][]byte) updateSource {
+	return func(ctx context.Context, use func([]byte) error) error {
 		for _, update := range updates {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -181,6 +177,9 @@ func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
 func fold(ctx context.Context, updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
 	var doc *crdt.Doc
 	apply := func(update []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if doc == nil {
 			doc = newCappedDocumentCopy(maxPending)
 		}
@@ -191,7 +190,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 	}
 	var first []byte
 	seen := 0
-	err = updates(func(update []byte) error {
+	err = updates(ctx, func(update []byte) error {
 		seen++
 		switch seen {
 		case 1:
@@ -217,7 +216,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 	made := doc.StateVector()
 	if parks(doc) {
 		parts := [][]byte{state}
-		if err := updates(func(update []byte) error {
+		if err := updates(ctx, func(update []byte) error {
 			rest, err := crdt.DiffUpdateV1(update, made)
 			if err != nil {
 				return fmt.Errorf("read parked document update: %w", err)
@@ -307,11 +306,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 		if err != nil || doc == nil {
 			return err
 		}
-		guarded, err := cuts.guarded()
-		if err != nil {
-			return err
-		}
-		return restoreGuardedScratch(doc, guarded)
+		return cuts.restore(ctx, doc)
 	})
 	if err != nil {
 		return LoadedDocument{}, err
@@ -325,11 +320,11 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, func(_ context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}
-		doc, err = editDocument(updates, client, min(p.maxPendingItems, maxUpdateItems))
+		doc, err = editDocument(ctx, updates, client, min(p.maxPendingItems, maxUpdateItems))
 		return err
 	})
 	if err != nil {
@@ -338,9 +333,9 @@ func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.
 	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
 }
 
-func editDocument(updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
+func editDocument(ctx context.Context, updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
 	doc := crdt.New(forkOptions(client)...)
-	err := updates(func(update []byte) error {
+	err := updates(ctx, func(update []byte) error {
 		if err := decodeStoredState(doc, update); err != nil {
 			return fmt.Errorf("%w: %w", errUnfoldable, err)
 		}

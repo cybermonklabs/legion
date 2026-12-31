@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -47,11 +48,15 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && testserver.NamesADocument(route)
+	})
+	table := apptest.Table(false)
 	for _, caller := range callers {
-		for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for _, route := range table {
 			if route.Method != http.MethodGet || !testserver.NamesADocument(route) {
 				continue
 			}
@@ -64,6 +69,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				inputs = append(inputs, struct{ name, number, query string }{"at version 0", "0", ""})
 			}
 			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), "", "")
+			visits.Add(route)
 			for _, spelling := range spellings {
 				for _, input := range inputs {
 					compared++
@@ -121,11 +127,15 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		return route.Method != http.MethodGet && testserver.NamesADocument(route)
+	})
+	table := apptest.Table(false)
 	for sent, caller := range callers {
-		for index, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		for index, route := range table {
 			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
@@ -144,6 +154,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			}
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
 			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), cmp.Or(taken, string(testserver.RouteProbeBody(route))), notFoundKey)
+			visits.Add(route)
 			for written, body := range bodies {
 				for spelled, spelling := range spellings {
 					compared++
@@ -361,8 +372,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 
 // TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
 // named by its id, answers the unlisted person a private project's document exactly as a document
-// that does not exist, before any model call, at both versions; the owner's Define of it is not
-// refused as one.
+// that does not exist, before any model call; the owner's Define of it is not refused as one.
 // If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
@@ -370,26 +380,25 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	define := func(path, document, login string) *httptest.ResponseRecorder {
+	const path = "/api/v2/definitions"
+	define := func(document, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"document": document, "words": []string{"handbook"}}, login)
 	}
-	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		before := len(stand.Requests())
-		hidden, missing := define(path, rig.Private.Document, apitest.UnlistedPerson), define(path, apitest.MissingDocument, apitest.UnlistedPerson)
-		for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
-			t.Errorf("POST %s of the private project's document: %s", path, difference)
-		}
-		if asked := len(stand.Requests()) - before; asked != 0 {
-			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
-		}
-		owned := apitest.WantStatus(t, "the owner's Define of the private document",
-			define(path, rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
-		id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-		apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
-			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
-			return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
-		})
+	before := len(stand.Requests())
+	hidden, missing := define(rig.Private.Document, apitest.UnlistedPerson), define(apitest.MissingDocument, apitest.UnlistedPerson)
+	for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
+		t.Errorf("POST %s of the private project's document: %s", path, difference)
 	}
+	if asked := len(stand.Requests()) - before; asked != 0 {
+		t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
+	}
+	owned := apitest.WantStatus(t, "the owner's Define of the private document",
+		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
+	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
+		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
+	})
 }
 
 func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.T) {
@@ -398,7 +407,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	const path = "/api/v1/definitions"
+	const path = "/api/v2/definitions"
 	const key = "define-before-project-revocation"
 	input := map[string]any{"document": rig.Private.Document, "words": []string{"handbook"}}
 	posted := apitest.WantStatus(t, "the listed person's Define",
@@ -447,7 +456,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
 	}
 	listed := apitest.WantStatus(t, "read the removed person's definition list",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
 	if strings.Contains(listed.Body.String(), id) {
 		t.Errorf("the list includes the removed person's private definition")
 	}

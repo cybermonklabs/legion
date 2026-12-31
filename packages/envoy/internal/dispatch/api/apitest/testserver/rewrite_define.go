@@ -140,6 +140,7 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
 		TestHooks:       options.TestHooks,
 		DocsTestOptions: options.DocsTestOptions,
+		Metrics:         options.Metrics, Tracer: options.Tracer,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -351,7 +352,7 @@ func (rig *RewriteRig) AsksOfDeletableDocuments() []apitest.DeletedAskSubject {
 
 func (rig *RewriteRig) Define(login string, body map[string]any) core.DefinitionReadForTest {
 	rig.T.Helper()
-	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/definitions", body, login)
+	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodPost, "/api/v2/definitions", body, login)
 	if response.Code != http.StatusCreated {
 		rig.T.Fatalf("%s's Define: %d %s", login, response.Code, response.Body.String())
 	}
@@ -363,7 +364,7 @@ func (rig *RewriteRig) CompletedDefinition(login string, read core.DefinitionRea
 	if read.State != core.DefinitionDefiningForTest {
 		return read
 	}
-	target := "/api/v1/definitions/" + read.ID
+	target := "/api/v2/definitions/" + read.ID
 	return testwait.Until(rig.T, "the completed Define (as last read)", func() (core.DefinitionReadForTest, bool) {
 		response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodGet, target, nil, login)
 		if response.Code != http.StatusOK {

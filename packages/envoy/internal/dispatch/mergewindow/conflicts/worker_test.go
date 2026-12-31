@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1731,5 +1732,97 @@ func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair confli
 	t.Helper()
 	if a.Pair != pair || !strings.Contains(a.Error, deadline.Format(time.RFC3339Nano)) || a.ForwardMergeOnly || a.ConflictMerges != nil {
 		t.Fatalf("the answer of a pair not finished by the deadline: %+v, want pair %+v with an error naming the deadline %s, not forward-merge-only, with no conflict merges", a, pair, deadline.Format(time.RFC3339Nano))
+	}
+}
+
+func TestFileListBaseProofUsesOnlyCachedHistory(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	old := o.Commit(t, work, o.SHA("main"), "old base", map[string]string{"protected.txt": "original\n"})
+	live := o.Commit(t, work, old, "live base incorporated the first pull commit", map[string]string{"protected.txt": "changed\n"})
+	reverted := o.Commit(t, work, live, "pull head reverts that change", map[string]string{"protected.txt": "original\n", "ordinary.txt": "new\n"})
+	independent := o.Commit(t, work, old, "pull head on independent history", map[string]string{"ordinary.txt": "new\n"})
+	orphaned := o.Commit(t, work, old, "previous rewritten base", map[string]string{"outdated.txt": "old\n"})
+	o.Git(t, work, "merge-base", "--is-ancestor", old, live)
+	if fromOld, fromLive := o.Git(t, work, "diff", "--name-only", old+"..."+reverted), o.Git(t, work, "diff", "--name-only", live+"..."+reverted); fromOld != "ordinary.txt" || fromLive != "ordinary.txt\nprotected.txt" {
+		t.Fatalf("protected-path control gave old paths %q and live paths %q", fromOld, fromLive)
+	}
+	tree := o.Git(t, work, "rev-parse", old+"^{tree}")
+	crossBase := o.Git(t, work, "commit-tree", tree, "-p", live, "-p", orphaned, "-m", "cross base")
+	crossHead := o.Git(t, work, "commit-tree", tree, "-p", orphaned, "-p", live, "-m", "cross head")
+	o.Push(t, work, crossBase)
+	o.Push(t, work, crossHead)
+	gitDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(gitDir, "o"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(gitDir, "o", "r")
+	o.Git(t, gitDir, "clone", "--quiet", "--mirror", o.Repository(), cache)
+	var contacted atomic.Int32
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer remote.Close()
+	missing := strings.Repeat("f", 40)
+	o.Git(t, cache, "config", "remote.origin.url", remote.URL+"/o/r.git")
+	o.Git(t, cache, "config", "remote.origin.promisor", "true")
+	o.Git(t, cache, "config", "remote.origin.partialclonefilter", "blob:none")
+	unprotected := exec.CommandContext(t.Context(), "git", "-C", cache, "merge-base", "--all", "--", live, missing)
+	unprotected.Env = o.Environment()
+	out, err := unprotected.CombinedOutput()
+	if attempts := contacted.Swap(0); err == nil || attempts == 0 {
+		t.Fatalf("an unguarded read of the missing commit must contact the promisor and fail: %v\n%s", err, out)
+	}
+	h := conflicts.NewHandler(gitDir, remote.URL, 1)
+	for _, tc := range []struct {
+		name, live, base, head, want string
+	}{
+		{"forward move preserves the merge base", live, old, independent, "same_merge_base"},
+		{"forward move changes the merge base and omits an owned path", live, old, reverted, "merge_base_changed"},
+		{"the returned base was rewritten away", live, orphaned, independent, "base_not_ancestor"},
+		{"the cached head is missing", live, old, missing, "git_unavailable"},
+		{"the cached returned base is missing", live, missing, independent, "git_unavailable"},
+		{"even an exact live tip needs a unique merge base", crossBase, crossBase, crossHead, "merge_base_ambiguous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			if err := json.NewEncoder(&body).Encode(map[string]any{
+				"repo": "o/r", "live_base": tc.live, "pulls": []map[string]string{{"base": tc.base, "head": tc.head}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/file-list-bases", &body))
+			if w.Code != http.StatusOK {
+				t.Fatalf("worker answered %d %s", w.Code, w.Body)
+			}
+			var answer struct {
+				Answers []struct {
+					Status string `json:"status"`
+				} `json:"answers"`
+			}
+			if err := json.NewDecoder(w.Body).Decode(&answer); err != nil {
+				t.Fatal(err)
+			}
+			if len(answer.Answers) != 1 || answer.Answers[0].Status != tc.want {
+				t.Fatalf("worker answered %+v, want one %q", answer, tc.want)
+			}
+		})
+	}
+	t.Run("a cache without the live base can retry later", func(t *testing.T) {
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := conflicts.NewClient(server.URL, server.Client())
+		_, err := client.FileListBases(t.Context(), conflicts.FileListBaseRequest{
+			Repo: "o/r", LiveBase: missing, Pulls: []conflicts.FileListBasePair{{Base: old, Head: independent}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("a missing live base returned %v, want a temporary request failure", err)
+		}
+	})
+	if n := contacted.Load(); n != 0 {
+		t.Fatalf("the worker contacted the remote %d times, want zero", n)
 	}
 }
