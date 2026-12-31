@@ -122,7 +122,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { errors, nkeys } from "@nats-io/nats-core";
+import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -160,6 +160,7 @@ import {
   rowShutdown,
   sessionContext,
   sessionRoleLines,
+  setNatsConnectForTests,
   settle,
   TIMER_HORIZON_MS,
   targetedDispatchEnvelope,
@@ -172,6 +173,7 @@ import {
   currentRow,
   fromEndedRow,
   heldUntilAborted,
+  natsStandIn,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -28454,12 +28456,27 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext(sessionID);
+    let natsOptions: ConnectionOptions | undefined;
+    setNatsConnectForTests((options) => {
+      const servers = options?.servers;
+      if (Array.isArray(servers) && servers.length === 1 && servers[0] === proxy.url) {
+        natsOptions = options;
+        return natsStandIn({ ...options, pingInterval: 2_000 });
+      }
+      return natsStandIn(options);
+    });
     try {
       await fixture.handlers.get("session_start")?.({}, context);
       await until(
         "the session's registration",
         async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
+      expect(natsOptions).toMatchObject({
+        pingInterval: 10_000,
+        maxPingOut: 2,
+        timeout: 10_000,
+        reconnectTimeWait: 2_000,
+      });
       const registration = {
         session_id: sessionID,
         plugin: "@sjawhar/pi-envoy",
@@ -28486,6 +28503,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         waitFor,
       });
     } finally {
+      setNatsConnectForTests(natsStandIn);
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await proxy.close();
       if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
