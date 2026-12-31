@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -108,6 +110,61 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	}
 	if shared != 0 || last != created.Key {
 		t.Fatalf("Q holds %d shared ranks and %s last, want none and %s", shared, last, created.Key)
+	}
+}
+
+// testCrossRankBesideAnEarlierCreate runs a write of this build beside a create of an earlier release,
+// such as aa4eb952, which production served when this test was written: that create takes its project's
+// owner lock and then waits for the project's board rank key. A write of this build that waits for the
+// project's owner lock must hold no rank key while it waits, or the two wait on each other until
+// PostgreSQL ends one of them with 40P01 and its request answers 500.
+func testCrossRankBesideAnEarlierCreate(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		r := testserver.NewCrossRankRig(t, nil)
+		r.Issue("QQ", "M", 1)
+		earlier := r.HoldProjectOwners("QQ")
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		create := r.Send(ctx, "create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "New in Q", "force": true})
+		r.AwaitBehind(earlier, "create", create)
+		requireEarlierCreateTakesRankKey(t, earlier, "QQ")
+		apitest.CreatedIssue(t, "create", requireCrossRank(t, "create", create, http.StatusCreated))
+	})
+	t.Run("move", func(t *testing.T) {
+		r := testserver.NewCrossRankRig(t, nil)
+		a, b, moved := r.Issue("TT", "A", 1), r.Issue("TT", "M", 2), r.Issue("TT", "z", 3)
+		earlier := r.HoldProjectOwners("TT")
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		move := r.Send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
+		r.AwaitBehind(earlier, "move", move)
+		requireEarlierCreateTakesRankKey(t, earlier, "TT")
+		requireCrossRank(t, "move", move, http.StatusOK)
+		r.Between(moved, a, b, false)
+	})
+	t.Run("equal move", func(t *testing.T) {
+		r := testserver.NewCrossRankRig(t, nil)
+		a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
+		earlier := r.HoldProjectOwners("PP")
+		ctx, cancel := crossRankContext(t)
+		defer cancel()
+		move := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
+		r.AwaitBehind(earlier, "equal move", move)
+		requireEarlierCreateTakesRankKey(t, earlier, "PP")
+		requireCrossRank(t, "equal move", move, http.StatusOK)
+		r.Between(moved, a, b, true)
+	})
+}
+
+// requireEarlierCreateTakesRankKey takes project's board rank key in earlier, which holds the project's
+// owner lock, as the earlier release's create does next, and commits.
+func requireEarlierCreateTakesRankKey(t *testing.T, earlier pgx.Tx, project string) {
+	t.Helper()
+	if _, err := earlier.Exec(testwait.Context(t), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+		t.Fatalf("the earlier release's create in %s took its owner lock and could not take the board rank key next: %v", project, err)
+	}
+	if err := earlier.Commit(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
