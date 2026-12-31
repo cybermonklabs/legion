@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -68,7 +68,7 @@ func LegionProjectOf(key string) string {
 	return project
 }
 
-const LegionDaemonSessionPrefix = ciphertoken.LegionDaemonSessionPrefix
+const LegionDaemonSessionPrefix = cipheroauth.LegionDaemonSessionPrefix
 
 func LegionDaemonSessionOf(key string) string {
 	return LegionDaemonSessionPrefix + LegionProjectOf(key)
