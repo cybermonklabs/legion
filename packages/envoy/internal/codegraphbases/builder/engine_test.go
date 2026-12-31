@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,10 +31,17 @@ const (
 
 // fixtureEngine stands in for the companion engine's Node runtime. It appends its verb and its
 // whole environment to <engine directory>/invocations for each command, for fixtureInvocations.
+// NODE_OPTIONS may only be the builder's heap limit for build and update: an ambient value fails.
 const fixtureEngine = `#!/bin/sh
 set -eu
 { printf 'invocation %s\n' "$3"; env; printf 'end\n'; } >> "$1/../invocations"
-[ -z "${CODEGRAPH_INHERITED_TEST+x}${CODEGRAPH_SHARED_DIR+x}${NODE_OPTIONS+x}" ]
+[ -z "${CODEGRAPH_INHERITED_TEST+x}${CODEGRAPH_SHARED_DIR+x}" ]
+case "$3:${NODE_OPTIONS-unset}" in
+  engine-id:unset|build:unset|update:unset) ;;
+  build:--max-old-space-size=*|update:--max-old-space-size=*)
+    case "${NODE_OPTIONS#--max-old-space-size=}" in ''|0*|*[!0-9]*) exit 1 ;; esac ;;
+  *) exit 1 ;;
+esac
 [ -f "$1/lib/fixture-data" ]
 shift
 [ "$1" = base ]
@@ -202,6 +210,39 @@ func TestPrepareEngineRefusesOtherSettingsBeforeDownload(t *testing.T) {
 				t.Fatalf("work directory after refusing %s = %v, %v; want it empty", refused, entries, err)
 			}
 		})
+	}
+}
+
+// Ruling 191 item 7: `codegraph base build` ran out of Node's default heap. Build and update
+// run with the builder's heap limit; engine-id runs with none, and the builder's own
+// NODE_OPTIONS never reaches the engine.
+func TestCodegraphBuildSetsTheNodeHeapLimit(t *testing.T) {
+	t.Setenv("NODE_OPTIONS", "--wrong-option")
+	cg := prepareEngineFixture(t)
+	full := buildFixtureInputs(t)
+	if _, err := cg.Build(t.Context(), full); err != nil {
+		t.Fatal(err)
+	}
+	update := buildFixtureInputs(t)
+	update.Parent, update.TracePath = fixtureParent, filepath.Join(t.TempDir(), "parse.trace")
+	if _, err := cg.Build(t.Context(), update); err != nil {
+		t.Fatal(err)
+	}
+	heapOption := regexp.MustCompile(`^--max-old-space-size=[1-9][0-9]*$`)
+	var verbs []string
+	for _, invocation := range fixtureInvocations(t, filepath.Join(cg.workDir, "invocations")) {
+		verbs = append(verbs, invocation.verb)
+		got := invocation.values("NODE_OPTIONS")
+		if invocation.verb == "engine-id" {
+			if len(got) != 0 {
+				t.Errorf("codegraph base engine-id ran with NODE_OPTIONS %q, want none", got)
+			}
+		} else if len(got) != 1 || !heapOption.MatchString(got[0]) {
+			t.Errorf("codegraph base %s ran with NODE_OPTIONS %q, want one --max-old-space-size=<MiB>", invocation.verb, got)
+		}
+	}
+	if want := []string{"engine-id", "build", "update"}; !slices.Equal(verbs, want) {
+		t.Fatalf("engine commands = %q, want %q", verbs, want)
 	}
 }
 
@@ -477,6 +518,12 @@ func fixtureInvocations(t *testing.T, path string) []fixtureInvocation {
 
 func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
 	t.Helper()
+	return writeReleaseArchive(t, fixtureEngine, maliciousName)
+}
+
+// writeReleaseArchive packs engine as the release bundle's Node runtime.
+func writeReleaseArchive(t *testing.T, engine, maliciousName string) []byte {
+	t.Helper()
 	var compressed bytes.Buffer
 	zip := gzip.NewWriter(&compressed)
 	archive := tar.NewWriter(zip)
@@ -485,7 +532,7 @@ func writeReleaseFixture(t *testing.T, maliciousName string) []byte {
 		mode       int64
 	}{
 		{"codegraph-linux-x64/bin/codegraph", "#!/bin/sh\nbase=$(cd \"$(dirname \"$0\")/..\" && pwd)\nexec \"$base/node\" \"$base\" \"$@\"\n", 0755},
-		{"codegraph-linux-x64/node", fixtureEngine, 0755},
+		{"codegraph-linux-x64/node", engine, 0755},
 		{"codegraph-linux-x64/lib/fixture-data", "used by the fixture runtime", 0644},
 	}
 	if maliciousName != "" {
