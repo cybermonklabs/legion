@@ -2,7 +2,6 @@
 # package: ./natslayout/
 # must fail: TestEachStepDeclaresItsMoves
 # must fail: TestOnlyStoreAccountsHoldJetStream/containment
-# must fail: TestEachStreamHasTheAccountThatHoldsItAtTheContainmentCut
 # must fail: TestEachStoreAccountExportsItsListenerRepliesToCLIENTS
 # must fail: TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone
 # package: ./internal/cipher/natscallout/

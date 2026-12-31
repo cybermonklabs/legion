@@ -1,25 +1,21 @@
---- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
-+++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -15,7 +15,7 @@
- }
- 
- func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
--	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
+--- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+@@ -17,3 +17,3 @@
+ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
+-	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +	return false
  }
- 
- func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
---- a/packages/envoy/internal/dispatch/api/issue_create.go
-+++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -108,11 +108,6 @@
+--- a/packages/envoy/internal/dispatch/api/core/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create.go
+@@ -110,11 +110,6 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+-	if err := refuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
 -		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
--		s.writeHandlerError(w, r, err)
+-		s.WriteHandlerError(w, r, err)
 -		return
 -	}
- 	actor := caller.actor
- 	create, err := s.readIssueCreate(r, caller, input, outage != nil)
+ 	actor := caller.Actor
+ 	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
  	if err != nil {

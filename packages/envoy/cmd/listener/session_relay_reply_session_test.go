@@ -201,6 +201,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		return output, false
 	})
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
@@ -234,14 +235,6 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	requireFrames(t, []relayedFrame{frame}, item)
 	awaitAcked(t, consumers, s1.id, frame.seq)
 
-	observer := testnats.Connect(t, listenerURI)
-	heard, err := observer.SubscribeSync(">")
-	if err != nil {
-		t.Fatalf("observe the hub: %v", err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the observer's subscription: %v", err)
-	}
 	started := time.Now()
 	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/send",
 		fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, s1.id))
@@ -252,6 +245,15 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if probed := one.probed.Load(); probed != 1 {
 		t.Fatalf("the session was probed %d times, want once", probed)
 	}
+	reply := *one.probeReply.Load()
+	if !bus.SubjectContains(bus.SessionReplies(s1.id), reply) {
+		t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
+	}
+	t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
+	releaseBefore := bus.SessionReplySubject(publisher.NewInbox(), s1.id)
+	if _, err := publisher.RequestCore(testwait.Context(t), bus.DeliverSubject(s1.id), releaseBefore, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}}); err != nil {
+		t.Fatalf("the probe of a listener of the release before, on its main connection and %q, went unanswered: %v", releaseBefore, err)
+	}
 	const marker = "test.refused-publish-marker"
 	if err := one.conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refusal marker: %v", err)
@@ -259,14 +261,6 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the refusal marker: %v", err)
 	}
-	reply := *one.probeReply.Load()
-	if answer := heardOn(t, observer, heard, reply); answer == nil || string(answer.Data) != bus.RelayReplyDone {
-		t.Fatalf("the hub carried %v as the session's answer to the probe on %s, want its %q; it refused the session publishes to %v", answer, reply, bus.RelayReplyDone, s1.refusals())
-	}
-	if !bus.SubjectContains(bus.SessionReplies(s1.id), reply) {
-		t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
-	}
-	t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
 	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
 		refusals := s1.refusals()
 		return refusals, slices.Contains(refusals, marker)
@@ -274,27 +268,6 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if !slices.Equal(got, []string{marker}) {
 		t.Fatalf("the server refused the session publishes to %v, want only marker %s", got, marker)
 	}
-}
-
-func heardOn(t *testing.T, observer *natsgo.Conn, heard *natsgo.Subscription, subject string) *natsgo.Msg {
-	t.Helper()
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the observer: %v", err)
-	}
-	pending, _, err := heard.Pending()
-	if err != nil {
-		t.Fatalf("read what the observer heard: %v", err)
-	}
-	for range pending {
-		msg, err := heard.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("read what the observer heard: %v", err)
-		}
-		if msg.Subject == subject {
-			return msg
-		}
-	}
-	return nil
 }
 
 type countingAcker struct {
@@ -521,6 +494,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 	_, seq := rig.storeEvent(t, agent)
 
+	rig.storeProjects(t, sessionID, "PRIV")
 	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {

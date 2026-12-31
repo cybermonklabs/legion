@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,12 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var listenerKVWatchers = map[string]string{
-	"interest registry":   "envoy-listener-legacy ",
-	"session registry":    "envoy-listener-legacy ",
-	"known session store": "envoy-listener-legacy ",
-	"role claims":         "envoy-listener-roleclaims ",
-}
+var listenerKVWatchers = []string{"interest registry", "role claims", "session registry", "known session store"}
 
 func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 	t.Parallel()
@@ -79,19 +73,22 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 			if test.frozen {
 				thaw := srv.Freeze(t)
 				t.Cleanup(thaw)
-				awaitLost := func(what string, connections ...string) {
-					testwait.Until(t, what, func() (string, bool) {
-						output := listener.Output.String()
-						return output, !slices.ContainsFunc(connections, func(name string) bool {
-							lost, _ := clientConnection(output, name)
-							return !lost
-						})
-					})
-				}
-				awaitLost("the listener's main and store connections to read as lost under the frozen server", listenerConnections(instance)...)
+				testwait.Until(t, "the listener's main connection to read as lost under the frozen server", func() (string, bool) {
+					output := listener.Output.String()
+					lostAtDrain, _ := mainConnection(output, instance)
+					return output, lostAtDrain
+				})
 				srv.Stop(t)
 				thaw()
-				awaitLost("the listener's session-consumer and role lane connections to read as lost once the server stopped", "envoy-session-consumers", "envoy-role-lane")
+				testwait.Until(t, "the listener's session-consumer and role lane connections to read as lost once the server stopped", func() (string, bool) {
+					output := listener.Output.String()
+					for _, client := range []string{"envoy-session-consumers", "envoy-role-lane"} {
+						if lost, _ := clientConnection(output, client); !lost {
+							return output, false
+						}
+					}
+					return output, true
+				})
 			}
 
 			listener.Terminate(t)
@@ -106,15 +103,13 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				}
 			}
 			everyRecord := func(map[string]any) bool { return true }
-			lostAtDrain, remade := false, false
+			lostAtDrain, remade := mainConnection(output, instance)
 			leftToServer := 0
-			for watcher, connection := range listenerKVWatchers {
-				lost, again := clientConnection(output, connection+instance)
-				lostAtDrain, remade = lostAtDrain || lost, remade || again
+			for _, watcher := range listenerKVWatchers {
 				ended := countRecords(listener, watcher+" watcher ended", everyRecord) > 0
 				left := countRecords(listener, watcher+" watcher's consumer was left to the server: the connection was lost before its delete", everyRecord) > 0
 				switch {
-				case left && lost:
+				case left && lostAtDrain:
 					leftToServer++
 				case ended && !left:
 				default:
@@ -122,34 +117,30 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				}
 			}
 			if test.frozen {
-				for _, name := range listenerConnections(instance) {
-					if countRecords(listener, "nats drain error", func(record map[string]any) bool {
-						text, _ := record["error"].(string)
-						return record["name"] == name && strings.HasSuffix(text, natsgo.ErrConnectionReconnecting.Error())
-					}) == 0 {
-						t.Fatalf("the drain did not find %s reconnecting:\n%s", name, output)
-					}
-				}
-				if leftToServer != len(listenerKVWatchers) {
-					t.Fatalf("a watcher's end did not say its consumer was left to the server:\n%s", output)
+				reconnecting := countRecords(listener, "nats drain error", func(record map[string]any) bool {
+					text, _ := record["error"].(string)
+					return strings.HasSuffix(text, natsgo.ErrConnectionReconnecting.Error())
+				})
+				if reconnecting == 0 || leftToServer != len(listenerKVWatchers) {
+					t.Fatalf("the drain did not find the connection reconnecting, or a watcher's end did not say its consumer was left to the server:\n%s", output)
 				}
 				return
 			}
 			if lostAtDrain {
-				t.Logf("a store connection of the listener was still lost at the drain, so the row reads only that each watcher's end said its consumer was left to the server")
+				t.Logf("the listener's main connection was still lost at the drain, so the row reads only that each watcher's end said its consumer was left to the server")
 				return
 			}
 			gone := func(watcher string) bool {
 				return countRecords(listener, watcher+" watcher's consumer was already gone at its end", everyRecord) > 0
 			}
 			if test.replaced {
-				if slices.ContainsFunc(slices.Collect(maps.Keys(listenerKVWatchers)), gone) {
+				if slices.ContainsFunc(listenerKVWatchers, gone) {
 					t.Fatalf("a watcher's consumer was still gone at its end, so no replacement stood in its place:\n%s", output)
 				}
 				return
 			}
 			if test.lost && remade {
-				t.Logf("a store connection of the listener was lost and made again before the drain, which made every watcher again: the row does not require its consumers found gone")
+				t.Logf("the listener's main connection was lost and made again before the drain, which made every watcher again: the row does not require its consumers found gone")
 			} else if test.lost {
 				for _, bucket := range buckets {
 					watcher := cacheWatcher[bucket]

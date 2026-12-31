@@ -22,7 +22,7 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	t.Parallel()
 	rig, _, client := mainHeldRig(t)
 	rig.deps.clock = clocktest.New(time.Unix(0, 0))
-	caches := listenerCaches(oneConnection(rig.harness.client), rig.harness.registry, rig.harness.sessions, nil, nil)
+	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
 	entered := make(chan struct{}, 1)
 	moveStores := make(chan struct{})
 	moved := make(chan error, 1)

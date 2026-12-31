@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var ErrRefused error = bus.ErrPublishDenied
@@ -41,20 +43,21 @@ type PrivateProjectsSync struct {
 	Unexplained  []UnexplainedProject
 }
 
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
-	return connectPrivateProjects(name, urls, environment)
-}
-
-func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, append(options, connectOptions(name, environment)...)...)
+// ConnectPrivateProjects connects in the background. It still tries each server once before it
+// returns, and a server that does not answer holds it for the connect timeout. An option of
+// bus.StartTries changes that.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
+	option, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
+	}
+	options = append(options, connectOptions(name, environment)...)
+	options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
 	if err != nil {
 		return nil, err
 	}
 	return &PrivateProjects{writer: writer}, nil
-}
-
-func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
-	return bus.ConnectsAsStaticUser(environment)
 }
 
 func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }

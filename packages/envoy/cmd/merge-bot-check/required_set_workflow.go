@@ -17,9 +17,9 @@ const (
 
 	ciPrepareJob       = "prepare-packages"
 	ciPartJob          = "package-part"
-	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection"
+	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')"
 	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
-	ciJoinCondition    = "always() && (" + ciReadyCondition + ")"
+	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
 )
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}

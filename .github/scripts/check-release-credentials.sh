@@ -33,22 +33,27 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Production planning and reservation, and the AWS provider's reservation, use
+# 4. release.yaml's planning call and the AWS provider's reservation job share
 #    release-production with queue: max and cancel-in-progress: false; pending releases keep their
 #    slots. Each signer's job 'publish' holds a queue of its own with the same settings
 #    (release-publish-worker, release-publish-listener, release-publish-infra) for its exact-tag
 #    guard and the writes that move a shared name: npm's latest, the release pin and the Listener's
-#    latest image. The worker's publish_worker and the Listener's publish_indexes hold no queue:
-#    they move no shared name, run their own exact-tag guard before each public write, require
-#    any later read of that guard in each write after it, and come after (worker) or before
-#    (Listener) the queued job. The worker's runs even when a plugin publication failed; the
-#    Listener's queued job runs only on the digest its indexes job pushed. No other job holds a
-#    signer's queue.
-#    release.yaml's own group covers a whole run. Every push run is in one fixed group, which
-#    never cancels the running run and, without queue: max, keeps only the newest waiting one, so
-#    a run that has started always finishes. Each manual run is in a group of its own, by run id,
-#    and holds no other queue. No other workflow and no job holds that group: a job would wait for
-#    its own run. The publisher of manual builds reads archives without checking out their source.
+#    latest image. The worker's publish_worker holds release-publish-legion with the same
+#    settings, because two release runs can publish at once (see the two push groups below): its
+#    second exact-tag guard and the Legion version tag and release after it are separate steps, so
+#    without that queue a run could publish a lower version from a newer commit between them. The
+#    Listener's publish_indexes holds no queue. Both move no shared name, run their own exact-tag
+#    guard before each public write, require any later read of that guard in each write after it,
+#    and come after (worker) or before (Listener) the job 'publish'. The worker's runs even when a
+#    plugin publication failed; the Listener's job 'publish' runs only on the digest its indexes
+#    job pushed. No other job holds a signer's queue or release-publish-legion.
+#    release.yaml's own group covers a whole run. A push run whose commit message ends with the
+#    line `Release-Lane: urgent` (then nothing, LF, CR or CRLF) is in one fixed group and every
+#    other push run in a second. Neither cancels its running run and, without queue: max, each
+#    keeps only its newest waiting one, so a run that has started always finishes. Each manual
+#    run is in a group of its own, by run id, and holds no other queue. No other workflow and no
+#    job holds that group: a job would wait for its own run. The publisher of manual builds reads
+#    archives without checking out their source.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -165,17 +170,27 @@ def _mapping_with_line(loader, node):
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
-PLAN_RESERVE = Path(".github/workflows/release-plan-reserve.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
 PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
+MANUAL_BACKFILL = "github.event_name == 'workflow_dispatch'"
 PRODUCTION_QUEUE = {"group": "release-production", "cancel-in-progress": False, "queue": "max"}
+PRODUCTION_RESERVERS = {(RELEASE, "plan_and_reserve"), (PROVIDER, "reserve")}
+BACKFILL_QUEUE = {
+    "group": "${{ github.event_name == 'workflow_dispatch' && 'dispatch-grant-backfill' || "
+             "format('dispatch-grant-backfill-release-{0}', github.run_id) }}",
+    "cancel-in-progress": False,
+}
 RELEASE_GROUP = "release-packages-"
+URGENT_TRAILER = "Release-Lane: urgent"
+URGENT_LINE_ENDS = ("", "\\n", "\\r", "\\r\\n")
 RELEASE_QUEUE = {
-    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && 'main' || github.run_id }}",
+    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && ((" + " || ".join(
+        "endsWith(github.event.head_commit.message, fromJSON('\"\\n" + URGENT_TRAILER + end + "\"'))"
+        for end in URGENT_LINE_ENDS) + ") && 'main-urgent' || 'main') || github.run_id }}",
     "cancel-in-progress": False,
 }
 # Each signer's job 'publish' holds its own queue; the signers never wait for each other or for
@@ -217,7 +232,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
-WORKFLOWS = [RELEASE, PLAN_RESERVE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -928,7 +943,7 @@ CREDENTIAL_FREE_BUILDS = {
     "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
     "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
-    "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
+    "infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
 
 
@@ -970,24 +985,41 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
     return None
 
 
-def check_atomic_planning() -> None:
-    if PLAN_RESERVE not in loaded:
+def check_backfill() -> None:
+    if BACKFILL not in loaded:
         return
-    doc, jobs = loaded[PLAN_RESERVE]
+    doc, jobs = loaded[BACKFILL]
     on = doc.get("on", doc.get(True))
     call = on.get("workflow_call") if isinstance(on, Mapping) else None
-    if not isinstance(call, Mapping) or any(key != "outputs" for key in call):
-        problem(PLAN_RESERVE, doc.lines.get("on", 1), "job 'plan_releases' planning may declare only workflow_call outputs, no inputs or secrets")
-    if doc.get("permissions") != {} or doc.get("concurrency") != PRODUCTION_QUEUE:
-        problem(PLAN_RESERVE, doc.lines.get("concurrency", 1), "job 'reserve_releases' planning must share release-production with cancel-in-progress: false and queue: max")
+    if not isinstance(call, Mapping) or set(call) != {"outputs"}:
+        problem(BACKFILL, doc.lines.get("on", 1), "job 'plan_releases' planning may declare only workflow_call outputs, no inputs or secrets")
+    if doc.get("permissions") != {}:
+        problem(BACKFILL, doc.lines.get("permissions", 1), "planning and backfill jobs must declare their own permissions")
+    if doc.get("concurrency") != BACKFILL_QUEUE:
+        problem(BACKFILL, doc.lines.get("concurrency", 1), "backfill must keep a single pending dispatch and a distinct group per release run")
+    ref_guards = ("needs.ref.result == 'success'", "needs.ref.outputs.main == 'true'")
+    manual = {
+        "ref": ({}, [], ()),
+        "render": ({"contents": "read"}, ["ref"], ("!cancelled()", *ref_guards)),
+        "upload": ({"contents": "write"}, ["ref", "render"],
+                   (*ref_guards, "needs.render.result == 'success'", "needs.render.outputs.count != '0'")),
+    }
     for name in jobs:
-        if name not in {"plan_releases", "reserve_releases"}:
-            problem(PLAN_RESERVE, jobs.lines.get(name, 1), f"job '{name}' is not part of read-only planning followed by reservation")
+        if name not in manual and name not in {"plan_releases", "reserve_releases"}:
+            problem(BACKFILL, jobs.lines.get(name, 1), f"job '{name}' is not part of manual backfill or read-only planning followed by reservation")
+    for name, (permissions, needs, guards) in manual.items():
+        target = required_job(BACKFILL, name, "belongs to the direct backfill")
+        if target is None:
+            continue
+        job, line = target
+        if job.get("permissions") != permissions or needs_of(job) != needs:
+            problem(BACKFILL, line, f"job '{name}' must retain its backfill permissions and dependencies")
+        check_job_guard(BACKFILL, name, job, line, (MANUAL_BACKFILL, *guards))
     for name, permissions in (
         ("plan_releases", {"contents": "read"}),
         ("reserve_releases", {"contents": "write"}),
     ):
-        target = required_job(PLAN_RESERVE, name, "plans read-only before reserving exact tags")
+        target = required_job(BACKFILL, name, "plans read-only before reserving exact tags")
         if target is None:
             continue
         job, line = target
@@ -996,16 +1028,24 @@ def check_atomic_planning() -> None:
         if job.get("permissions") != permissions or any(key in job for key in forbidden) or any(
             OTHER_SECRET.search(text) for _, _, text in texts
         ):
-            problem(PLAN_RESERVE, line, f"job '{name}' must retain its exact planning scope with no environment, secret or extra concurrency")
+            problem(BACKFILL, line, f"job '{name}' must retain its exact planning scope with no environment, secret or extra concurrency")
         expected_needs = ["plan_releases"] if name == "reserve_releases" else []
         if needs_of(job) != expected_needs:
-            problem(PLAN_RESERVE, job.lines.get("needs", line), f"job '{name}' must need {', '.join(expected_needs) or 'no other job'} only")
-        if name == "reserve_releases" and job.get("cache-mode") != "none":
-            problem(PLAN_RESERVE, job.lines.get("cache-mode", line), f"job '{name}' must reserve without restoring a cache")
-        if name == "plan_releases":
-            steps = job.get("steps") or []
-            if not steps or steps[-1].get("run", "").strip() != TRIPWIRE:
-                problem(PLAN_RESERVE, line, f"job '{name}' must end in the no-credential tripwire")
+            problem(BACKFILL, job.lines.get("needs", line), f"job '{name}' must need {', '.join(expected_needs) or 'no other job'} only")
+        steps = job.get("steps") or []
+        if name == "reserve_releases":
+            check_job_guard(BACKFILL, name, job, line, ("!cancelled()", "needs.plan_releases.result == 'success'"))
+            if job.get("cache-mode") != "none":
+                problem(BACKFILL, job.lines.get("cache-mode", line), f"job '{name}' must reserve without restoring a cache")
+            checkouts = [step.get("with") for step in steps if isinstance(step, Mapping) and is_checkout(step)]
+            if len(checkouts) != 1 or not isinstance(checkouts[0], Mapping) or checkouts[0].get("sparse-checkout") != ".github":
+                problem(BACKFILL, line, f"job '{name}' must use a single checkout scoped to .github")
+        else:
+            check_job_guard(BACKFILL, name, job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
+            if job.get("cache-mode") != "read":
+                problem(BACKFILL, line, f"job '{name}' must use read-only cache access")
+            if not steps or not isinstance(steps[-1], Mapping) or steps[-1].get("run", "").strip() != TRIPWIRE:
+                problem(BACKFILL, line, f"job '{name}' must end in the no-credential tripwire")
 
 
 def public_write(step: Mapping) -> bool:
@@ -1121,19 +1161,29 @@ SIGNER_PREFIXES = {
     WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
+LEGION_QUEUE = "release-publish-legion"
 # A signer's job that publishes outside its queue: its name, the release families its own guard
-# reads, and its exact scopes. It writes only names its commit or version fixes, so two runs never
-# write one name with different bytes.
-UNQUEUED_SIGNERS = {
+# reads, its exact scopes, and the queue it holds, if any. It writes only names its commit or
+# version fixes, so two runs never write one name with different bytes. The worker's holds
+# LEGION_QUEUE, so no other run publishes Legion between its second guard and its release.
+SECOND_SIGNER_JOBS = {
     WORKER: ("publish_worker", ("legion-v",),
-             {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}),
+             {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}, LEGION_QUEUE),
     LISTENER: ("publish_indexes", ("legion-envoy-v",),
-               {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}),
+               {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"}, None),
 }
+QUEUE_HOLDERS = {(path, "publish") for path in SIGNER_QUEUES} | {
+    (path, name) for path, (name, _, _, group) in SECOND_SIGNER_JOBS.items() if group}
 
 
 def signer_queue(path: Path) -> dict:
     return {"group": SIGNER_QUEUES[path], "cancel-in-progress": False, "queue": "max"}
+
+
+def in_group(item: Mapping, name: str) -> bool:
+    """Whether a workflow or a job names this concurrency group, in any capitals: GitHub ignores
+    them, so two spellings are one group."""
+    return name in str(item.get("concurrency", "")).lower()
 
 
 def shared_write(step: Mapping) -> bool:
@@ -1171,15 +1221,17 @@ def check_signer(path: Path) -> None:
         if job.get("concurrency") != queue:
             problem(path, job.lines.get("concurrency", line), f"job 'publish' must hold {queue['group']} with cancel-in-progress: false and queue: max")
         check_guarded_writes(path, "publish", job, line, SIGNER_PREFIXES[path])
-    if path not in UNQUEUED_SIGNERS:
+    if path not in SECOND_SIGNER_JOBS:
         return
-    name, prefixes, scopes = UNQUEUED_SIGNERS[path]
+    name, prefixes, scopes, group = SECOND_SIGNER_JOBS[path]
     target = required_job(path, name, "publishes what its commit or version fixes outside the signer's queue")
     if target is None:
         return
     job, line = target
-    if "concurrency" in job:
+    if group is None and "concurrency" in job:
         problem(path, job.lines["concurrency"], f"job '{name}' must hold no queue: it writes only names its commit or version fixes")
+    if group is not None and job.get("concurrency") != {"group": group, "cancel-in-progress": False, "queue": "max"}:
+        problem(path, job.lines.get("concurrency", line), f"job '{name}' must hold {group} with cancel-in-progress: false and queue: max, so no other run publishes between its source guard and its release")
     if (job.get("permissions") != scopes or job.get("cache-mode") != "none"
             or job.get("environment") != {"name": "release", "deployment": False}):
         problem(path, line, f"job '{name}' must retain the release environment, its exact scopes and no cache")
@@ -1262,7 +1314,7 @@ def check_release_calls() -> None:
     shapes = {
         "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
-        "infra_publish": (INFRA, ["infra_build", "nats_hub_build", "postgres_fixture_build"]),
+        "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }
     for name, (signer, builds) in shapes.items():
         target = required_job(RELEASE, name, "preserves the main signer graph after planning")
@@ -1296,7 +1348,7 @@ def check_production() -> None:
         INFRA: {"workflow_call"},
         WORKER: {"workflow_call"},
         PROVIDER: {"push"},
-        PLAN_RESERVE: {"workflow_call"},
+        BACKFILL: {"workflow_call", "workflow_dispatch"},
     }.items():
         if path not in loaded:
             continue
@@ -1324,7 +1376,7 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         if doc.get("concurrency") != RELEASE_QUEUE:
-            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for every push run, which never cancels the running one and keeps only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
+            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line " + URGENT_TRAILER + ", neither of which cancels the running one and each keeping only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
@@ -1359,18 +1411,20 @@ def check_production() -> None:
         elif reserve.get("concurrency") != PRODUCTION_QUEUE:
             problem(PROVIDER, reserve.lines.get("concurrency", jobs.lines.get("reserve", 1)), "job 'reserve' must reserve under release-production with cancel-in-progress: false and queue: max")
 
-    check_atomic_planning()
+    check_backfill()
     if RELEASE in loaded:
         target = required_job(RELEASE, "plan_and_reserve", "is the single local planning caller")
         if target:
             job, line = target
-            if job.get("uses") != f"./{PLAN_RESERVE}":
+            if job.get("uses") != f"./{BACKFILL}":
                 problem(RELEASE, job.lines.get("uses", line), "job 'plan_and_reserve' must call the local planning workflow directly")
             if (job.get("permissions") != {"contents": "write"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
-                    or any(key in job for key in ("secrets", "needs", "with", "concurrency"))
+                    or any(key in job for key in ("secrets", "needs", "with", "strategy"))
                     or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
-                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
-            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'", "!cancelled()"))
+                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or matrix")
+            if job.get("concurrency") != PRODUCTION_QUEUE:
+                problem(RELEASE, job.lines.get("concurrency", line), "job 'plan_and_reserve' must hold release-production with cancel-in-progress: false and queue: max")
+            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
@@ -1385,27 +1439,24 @@ def check_production() -> None:
         jobs = doc.get("jobs")
         if not isinstance(jobs, Mapping):
             continue
-        if "release-production" in str(doc.get("concurrency", "")) and path != PLAN_RESERVE:
-            problem(path, doc.lines.get("concurrency", 1), "only atomic planning may hold release-production at workflow level")
-        if "release-publish-" in str(doc.get("concurrency", "")):
+        if in_group(doc, "release-production"):
+            problem(path, doc.lines.get("concurrency", 1), "release-production may only be held by the release call and AWS provider reservation jobs")
+        if in_group(doc, "release-publish-"):
             problem(path, doc.lines.get("concurrency", 1), "a signer's queue is held by its job 'publish' alone, never by a whole workflow")
-        if RELEASE_GROUP in str(doc.get("concurrency", "")) and path != RELEASE:
+        if in_group(doc, RELEASE_GROUP) and path != RELEASE:
             problem(path, doc.lines.get("concurrency", 1), "only release.yaml may hold the group of its runs")
         for name, job in jobs.items():
             if not isinstance(job, Mapping):
                 continue
             uses = str(job.get("uses", "")).split("@", 1)[0]
-            if uses.lower().endswith(f"/{PLAN_RESERVE}"):
-                if path != RELEASE or name != "plan_and_reserve" or uses != f"./{PLAN_RESERVE}":
+            if uses.lower().endswith(f"/{BACKFILL}"):
+                if path != RELEASE or name != "plan_and_reserve" or uses != f"./{BACKFILL}":
                     problem(path, job.lines.get("uses", 1), f"job '{name}' must call the planning workflow only from release.yaml's local plan_and_reserve")
-            if "release-production" in str(job.get("concurrency", "")):
-                if job.get("concurrency") != PRODUCTION_QUEUE:
-                    problem(path, job.lines.get("concurrency", 1), f"job '{name}' must retain release-production with cancel-in-progress: false and queue: max")
-                if not (path == PROVIDER and name == "reserve"):
-                    problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
-            if "release-publish-" in str(job.get("concurrency", "")) and not (path in SIGNER_QUEUES and name == "publish"):
-                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own")
-            if RELEASE_GROUP in str(job.get("concurrency", "")):
+            if in_group(job, "release-production") and (path, name) not in PRODUCTION_RESERVERS:
+                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
+            if in_group(job, "release-publish-") and (path, name) not in QUEUE_HOLDERS:
+                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own, and the worker's publish_worker alone holds {LEGION_QUEUE}")
+            if in_group(job, RELEASE_GROUP):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold the group of release.yaml's runs, which only a whole run holds")
             for signer, names in signer_secrets.items():
                 if not uses.lower().endswith(f"/{signer}"):

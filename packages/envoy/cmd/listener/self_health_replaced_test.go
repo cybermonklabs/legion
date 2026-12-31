@@ -17,7 +17,7 @@ func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T)
 	rig := newListRig(t, listRigOptions{hookCaches: func(caches []listenerCache) []listenerCache {
 		unread := make([]listenerCache, len(caches))
 		for i, c := range caches {
-			unread[i] = listenerCache{name: c.name, client: c.client, cache: unreadRewatch{kvCache: c.cache, failed: failed}}
+			unread[i] = listenerCache{name: c.name, cache: unreadRewatch{kvCache: c.cache, failed: failed}}
 		}
 		return unread
 	}})
@@ -46,7 +46,7 @@ func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T)
 		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 		rig.client.Connected,
 		func() error {
-			return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
+			return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, nil)
 		},
 	)
 	rig.awaitServed(t, "both lists once the monitor moved the caches to the client's connection")

@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -21,20 +20,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 var update = flag.Bool("update", false, "write testdata/served-series.txt from what the probe serves now")
@@ -432,28 +426,10 @@ func TestTheProbeReceivesBothPathsThroughAListenerProcess(t *testing.T) {
 // a probe that read the environment's NATS credential would refuse at its dial.
 func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) {
 	t.Parallel()
-	const machine = "probe-broker"
-	dir := t.TempDir()
-	write := func(name, text string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	keys := testnats.NewCalloutKeys(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
-	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
-	url := testnats.StartWithCallout(t, keys,
-		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-	)
-	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
 	var calloutMu sync.Mutex
 	calloutSessions := map[string]bool{}
-	introspect := func(ctx context.Context, raw string) (ciphertoken.Introspection, error) {
+	s := startBrokerStack(t, "probe-broker", broker, natscallout.Deps{Introspect: func(ctx context.Context, raw string) (ciphertoken.Introspection, error) {
 		answer, err := broker.Introspect(ctx, raw)
 		calloutMu.Lock()
 		defer calloutMu.Unlock()
@@ -461,45 +437,12 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 			calloutSessions[answer.Session] = true
 		}
 		return answer, err
-	}
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine})
-	if err != nil {
-		t.Fatalf("build the protected-consumer inventory: %v", err)
-	}
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
-		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed),
-		Protected: protected,
-	}, natscallout.Deps{Introspect: introspect, Log: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatalf("start the auth service: %v", err)
-	}
-	t.Cleanup(service.Close)
-	if err := service.Ready(testwait.Context(t)); err != nil {
-		t.Fatalf("the auth service's readiness: %v", err)
-	}
-	token := id.New()
-	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token, PublicURL: true, Unprovisioned: true, Env: []string{
-		bus.NkeySeedEnvVar + "=" + listenerSeed,
-		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + write("account-token", "the listener's own account token"),
 	}})
-	listener.WaitForOutput(t, listenerReady)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's log:\n%s", listener.Output.String())
-		}
-	})
 
 	const session, sender = "ses_probe_broker", "ses_probe_broker_sender"
 	p := startProbe(t, probeOptions{
-		binary: probeBinary(t, true), listenerURL: listener.URL, natsURL: url, session: session, sender: sender, role: "probe-broker", observed: true,
-		env: []string{
-			cipherclient.BrokerURLVar + "=" + broker.Server.URL,
-			cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,
-			cipherclient.MachineTokenFileVar + "=" + write("pod-token", "pod-token"),
-			bus.NkeySeedEnvVar + "=not a seed",
-		},
+		binary: probeBinary(t, true), listenerURL: s.listener.URL, natsURL: s.natsURL, session: session, sender: sender, role: "probe-broker", observed: true,
+		env: append(tradesWith(t, broker.Server.URL), bus.NkeySeedEnvVar+"=not a seed"),
 	})
 	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
 	p.step(t, p.clock(t).Now.Add(probe.DefaultInterval))
@@ -525,26 +468,32 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	}
 }
 
-// A probe serves on /metrics exactly the series of its list: each # TYPE line of its /metrics is a
-// line of testdata/served-series.txt, and each line of the file is one it serves, from its start,
-// before any send. With -update the test writes the file from what it read.
+// A probe with a session on the native path serves on /metrics exactly the series of its list: each
+// # TYPE line of its /metrics is a line of testdata/served-series.txt, and each line of the file is
+// one it serves, from its start, before any send. A probe without that session, with either kind of
+// credential, serves the same list less that session's series. With -update the test writes the file from what the first one served.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
-	p := startProbe(t, probeOptions{
-		binary: probeBinary(t, false), listenerURL: "http://" + testport.Refused(t), natsURL: testnats.URL(t),
-		session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t),
-	})
-	body := p.scrape(t)
-	var served []string
-	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
-			served = append(served, line)
+	servedBy := func(options probeOptions) []string {
+		t.Helper()
+		options.binary, options.listenerURL, options.natsURL = probeBinary(t, false), "http://"+testport.Refused(t), testnats.URL(t)
+		body := startProbe(t, options).scrape(t)
+		var served []string
+		for line := range strings.Lines(body) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
+				served = append(served, line)
+			}
 		}
+		slices.Sort(served)
+		if len(served) == 0 {
+			t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+		}
+		return served
 	}
-	slices.Sort(served)
-	if len(served) == 0 {
-		t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
-	}
+	served := servedBy(probeOptions{
+		session: "ses_probe_series_all", sender: "ses_probe_series_all_sender", role: "probe-series-all",
+		env: append(tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL), probe.NativeSessionSetting+"=ses_probe_series_native"),
+	})
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
 			t.Fatalf("write %s: %v", servedSeriesFile, err)
@@ -562,8 +511,20 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		}
 	}
 	if !slices.Equal(listed, served) {
-		t.Fatalf("the probe's /metrics differs from %s (go test -run '^TestTheProbeServesEverySeriesOfItsList$' ./cmd/envoy-probe/ -update writes it again):\nlisted:\n%s\nserved:\n%s",
+		t.Errorf("the /metrics of the probe with a session on the native path differs from %s (go test -run '^TestTheProbeServesEverySeriesOfItsList$' ./cmd/envoy-probe/ -update writes it again):\nlisted:\n%s\nserved:\n%s",
 			servedSeriesFile, strings.Join(listed, "\n"), strings.Join(served, "\n"))
+	}
+	less := slices.DeleteFunc(slices.Clone(listed), func(line string) bool { return strings.HasPrefix(line, "# TYPE envoy_probe_native_") })
+	if len(less) == len(listed) {
+		t.Errorf("%s lists no series of the session on the native path", servedSeriesFile)
+	}
+	for credential, options := range map[string]probeOptions{
+		"a bearer file":      {session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t)},
+		"broker credentials": {session: "ses_probe_series_traded", sender: "ses_probe_series_traded_sender", role: "probe-series-traded", env: tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL)},
+	} {
+		if without := servedBy(options); !slices.Equal(less, without) {
+			t.Errorf("the /metrics of the probe with %s and without that session serves\n%s\nwant the list less that session's series:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
+		}
 	}
 }
 

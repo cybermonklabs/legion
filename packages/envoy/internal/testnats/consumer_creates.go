@@ -2,10 +2,15 @@ package testnats
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ConsumerCreate struct {
@@ -77,4 +82,31 @@ func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 		})
 	}
 	return creates
+}
+
+// AwaitHeard waits until each push consumer of the stream has a subscriber at the address that it
+// sends to, in whichever account, and has sent every message it holds.
+func (c *ConsumerCreates) AwaitHeard(t testing.TB) {
+	t.Helper()
+	js, err := jetstream.New(c.conn, jetstream.WithDefaultTimeout(left(t)))
+	if err != nil {
+		t.Fatalf("read the consumers of %s: %v", c.stream, err)
+	}
+	stream, err := js.Stream(Context(t), c.stream)
+	if err != nil {
+		t.Fatalf("read the consumers of %s: %v", c.stream, err)
+	}
+	testwait.Until(t, "each push consumer of "+c.stream+" to be heard", func() (string, bool) {
+		var unheard []string
+		consumers := stream.ListConsumers(Context(t))
+		for info := range consumers.Info() {
+			if info.Config.DeliverSubject != "" && (!info.PushBound || info.NumPending > 0) {
+				unheard = append(unheard, fmt.Sprintf("%s sends to %s: bound %t, %d messages to send", info.Name, info.Config.DeliverSubject, info.PushBound, info.NumPending))
+			}
+		}
+		if err := consumers.Err(); err != nil {
+			return fmt.Sprintf("list the consumers of %s: %v", c.stream, err), false
+		}
+		return strings.Join(unheard, "; "), len(unheard) == 0
+	})
 }

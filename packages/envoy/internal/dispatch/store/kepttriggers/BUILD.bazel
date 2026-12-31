@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "kepttriggers",
+    srcs = ["drop.go"],
+    embedsrcs = ["drop.sql"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

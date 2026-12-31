@@ -16,5 +16,5 @@ func TestTheReceiverIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	conn, err := bus.Dial(name, []string{hub.URL()}, hub.Environment, append(dialOptions(), bus.WithReconnectWait(time.Hour))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	hub.RequireBackAfterTwoCuts(t, conn.IsConnected)
+	hub.RequireBackAfterTwoCuts(t, name, conn.IsConnected)
 }

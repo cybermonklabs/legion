@@ -17,6 +17,9 @@
       ],
       "type": "string"
     },
+    "created": {
+      "type": "string"
+    },
     "fields": {
       "items": {
         "type": "string"
@@ -37,6 +40,9 @@
         "array",
         "null"
       ]
+    },
+    "reason": {
+      "type": "string"
     },
     "row": {
       "type": "integer"

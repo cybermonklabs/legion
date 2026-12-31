@@ -15,15 +15,6 @@ import (
 
 const silentCutBound = 5 * time.Second
 
-func listenerConnections(instance string) []string {
-	return []string{
-		"envoy-listener " + instance,
-		"envoy-listener-legacy " + instance,
-		"envoy-listener-roleclaims " + instance,
-		"envoy-listener-cistate " + instance,
-	}
-}
-
 func disconnectLine(output, name string) string {
 	field := "name=" + name
 	if strings.ContainsRune(name, ' ') {
@@ -47,17 +38,15 @@ func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	listener.waitHealthy(t)
 
 	beforeCut := silentCutProbeDate(t, listener)
-	_, _, lines := freezeUntilTheConnectionsReportTheCut(t, server, listener, listenerConnections(instance))
-	for _, line := range lines {
-		stamp, _, _ := strings.Cut(line, " INFO ")
-		disconnectedAt, err := time.Parse("2006/01/02 15:04:05", stamp)
-		if err != nil {
-			t.Fatalf("read the listener's disconnect timestamp: %v (%q)", err, line)
-		}
-		if elapsed := disconnectedAt.Sub(beforeCut); elapsed < 0 || elapsed >= silentCutBound {
-			t.Fatalf("the listener's clock reports the NATS disconnect %s after its pre-cut probe, want [0, %s): %s",
-				elapsed, silentCutBound, line)
-		}
+	_, _, line := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
+	stamp, _, _ := strings.Cut(line, " INFO ")
+	disconnectedAt, err := time.Parse("2006/01/02 15:04:05", stamp)
+	if err != nil {
+		t.Fatalf("read the listener's disconnect timestamp: %v (%q)", err, line)
+	}
+	if elapsed := disconnectedAt.Sub(beforeCut); elapsed < 0 || elapsed >= silentCutBound {
+		t.Fatalf("the listener's clock reports the NATS disconnect %s after its pre-cut probe, want [0, %s): %s",
+			elapsed, silentCutBound, line)
 	}
 }
 
@@ -83,26 +72,27 @@ func silentCutProbeDate(t *testing.T, listener *listenerProcess) time.Time {
 	return date
 }
 
-func freezeUntilTheConnectionsReportTheCut(t *testing.T, server *testnats.Server, listener *listenerProcess, names []string) (thaw func(), output func() string, disconnects []string) {
+func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, listener *listenerProcess, instance string) (thaw func(), output func() string, disconnect string) {
 	t.Helper()
 	logged := len(listener.Output.String())
 	output = func() string { return listener.Output.String()[logged:] }
 	thaw = server.Freeze(t)
 	t.Cleanup(thaw)
-	for _, name := range names {
-		testwait.Until(t, "the listener's NATS connection "+name+" to log its disconnect during the silent cut", func() (string, bool) {
-			logged := output()
-			if line := disconnectLine(logged, name); line != "" {
-				disconnects = append(disconnects, line)
-				return "", true
-			}
-			select {
-			case <-listener.Exited:
-				t.Fatalf("the listener exited without reporting the disconnect of %s during the silent cut:\n%s", name, listener.Output.String())
-			default:
-			}
-			return logged, false
-		})
-	}
-	return thaw, output, disconnects
+	name := "envoy-listener " + instance
+	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"
+	testwait.Until(t, fact, func() (string, bool) {
+		logged := output()
+		disconnect = disconnectLine(logged, name)
+		if disconnect != "" {
+			return "", true
+		}
+		select {
+		case <-listener.Exited:
+			t.Fatalf("the listener exited without reporting its main NATS client's disconnect during the silent cut:\n%s",
+				listener.Output.String())
+		default:
+		}
+		return logged, false
+	})
+	return thaw, output, disconnect
 }

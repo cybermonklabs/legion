@@ -1,0 +1,25 @@
+{
+  "type": "check.state_changed",
+  "payload": {
+    "issue": "ACME-1",
+    "check_artifact_id": "70000000-0000-4000-8000-000000000001",
+    "repo": "acme/widgets",
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pull_requests": [
+      42,
+      43
+    ],
+    "checks": [
+      "b-unit"
+    ],
+    "check": null,
+    "check_version": null,
+    "state": null,
+    "reason": "",
+    "roles": [],
+    "results": [],
+    "ci_case": "",
+    "serial": 22,
+    "quiet": true
+  }
+}

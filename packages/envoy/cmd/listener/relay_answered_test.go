@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -13,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -82,7 +83,7 @@ func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
-	rig.expire(t, lost)
+	rig.ageOut(t, lost)
 	back := expiryReturn{confirms: true}
 	told := expiryAnswerOf(t, rig.send(t, rig.registration(t, back)))
 	if !told.gap || told.key == nil {
@@ -96,13 +97,6 @@ func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	}
 	rig.listen(t, settings)
 	return rig
-}
-
-func (r *answerRig) expire(t *testing.T, through uint64) {
-	t.Helper()
-	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
-		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
-	}
 }
 
 func (r *answerRig) marked(t *testing.T) bool {
@@ -228,13 +222,22 @@ func (r *answerRig) acknowledged(t *testing.T) (deliveries []string) {
 	return deliveries
 }
 
-func (r *answerRig) stored(t *testing.T) int {
+// stored returns what the session's record holds of its expired mail after each write since the rig listens that took the
+// mark of a notice away. The judgement beside the relay's start writes the record too, and leaves the mark.
+func (r *answerRig) stored(t *testing.T) []string {
 	t.Helper()
-	subjects, _ := r.seen(t)
-	writes := 0
-	for _, subject := range subjects {
-		if subject == "$KV."+bus.KnownSessionBucket+"."+r.sessionID {
-			writes++
+	subjects, bodies := r.seen(t)
+	var writes []string
+	for i, subject := range subjects {
+		if subject != "$KV."+bus.KnownSessionBucket+"."+r.sessionID {
+			continue
+		}
+		var record session.KnownSession
+		if err := json.Unmarshal(bodies[i], &record); err != nil {
+			t.Fatalf("decode a write of the session's record: %v", err)
+		}
+		if !record.Expiry.Told {
+			writes = append(writes, string(mustJSON(t, record.Expiry)))
 		}
 	}
 	return writes
@@ -247,7 +250,7 @@ func (r *answerRig) requireLaterLossTold(t *testing.T, unread ...uint64) {
 	r.relays.setOwned(false)
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge+time.Hour)
-	r.expire(t, lost)
+	r.ageOut(t, lost)
 	r.requireLoss(t, "after a message expired unread behind the session's answer", expiryReturn{}, slices.Min(append(unread, lost)))
 }
 
@@ -379,7 +382,6 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	seq := rig.store(t, rig.inbox())
 	frame := firstFrame(t, rig)
 	rig.awaitStartJudged(t)
-	before := rig.stored(t)
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
@@ -387,8 +389,8 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	if got, want := rig.acknowledged(t), []string{fmt.Sprintf("message %d as delivery 2", seq)}; !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t) - before; writes != 1 {
-		t.Errorf("the session's record was written %d times, want once, at the repeat", writes)
+	if writes := rig.stored(t); len(writes) != 1 {
+		t.Errorf("the session's record was written %d times, want once, at the repeat:\n%s", len(writes), strings.Join(writes, "\n"))
 	}
 	if delivered := rig.consumer(t).Delivered.Consumer; delivered != 2 {
 		t.Errorf("the server delivered %d times, want the message and its one repeat", delivered)
@@ -425,7 +427,10 @@ func TestOneHeldAcknowledgementLeavesTheOtherPlacesToTheSessionsMail(t *testing.
 		t.Fatalf("%s after the answers, %d messages are unacknowledged above the floor %d after %d deliveries, want only the one at %d, which came again %d times",
 			answerSoon, info.NumAckPending, info.AckFloor.Stream, info.Delivered.Consumer, stored[0], repeats)
 	}
-	rig.awaitFailed(t, int32(len(stored)+repeats))
+	testwait.Until(t, "the write of each answer and of each repeat to fail", func() (int, bool) {
+		unsaved := len(linesIn(rig.harness.logs.String(), unsavedAnswerLine, map[string]any{"session_id": rig.sessionID}))
+		return unsaved, unsaved >= len(stored)+repeats
+	})
 	last := rig.store(t, rig.inbox())
 	requireSequences(t, rig.standIn.collect(t, 1, answerSoon), last)
 	rig.takeWrites()
@@ -475,7 +480,7 @@ func TestAnAnswerThatIsNotTheFirstAfterANoticeWaitsForNoWrite(t *testing.T) {
 
 func newOldMailRig(t *testing.T, settings answerSettings, messages int) (*answerRig, *testnats.Proxy, []uint64) {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	proxy := testnats.StartProxy(t, url)
 	client := relayRigClient(t, proxy.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
@@ -487,7 +492,7 @@ func newOldMailRig(t *testing.T, settings answerSettings, messages int) (*answer
 	}
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before the session reads it", stored[0])
-	rig.fake.Set(time.Now().Add(walkedAge))
+	rig.setClock(time.Now().Add(walkedAge))
 	return rig, proxy, stored
 }
 
@@ -590,10 +595,10 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
 	first := answerPaths[0].handOver(t, rig)
-	before := rig.stored(t)
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.awaitAnsweredByTheListener(t, second.seq)
@@ -601,8 +606,8 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	if got := rig.acknowledged(t); !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t) - before; writes != 1 {
-		t.Errorf("the session's record was written %d times, want once, at the second answer", writes)
+	if writes := rig.stored(t); len(writes) != 1 {
+		t.Errorf("the session's record was written %d times, want once, at the second answer:\n%s", len(writes), strings.Join(writes, "\n"))
 	}
 	rig.requireConsumerKept(t)
 	rig.requireLaterLossTold(t)
@@ -615,7 +620,8 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 	rig.failWrites(2)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
-	rig.expire(t, first.seq)
+	rig.requireHeld(t, 1, first.seq)
+	rig.ageOut(t, first.seq)
 	rig.fake.Advance(2 * bus.SessionConsumerAckWait)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
@@ -634,6 +640,7 @@ func TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWrite(t 
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, first.seq)
 	second := answerPaths[0].handOver(t, rig)
 	rig.standIn.reply(second, bus.RelayReplyDone)
 	rig.requireHeld(t, 1, first.seq)
@@ -656,6 +663,7 @@ func TestARelayThatStartsAgainAnswersTheMessageWhoseAcknowledgementIsHeld(t *tes
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, frame.seq)
 	if answer := expiryAnswerOf(t, rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))); answer.gap {
 		t.Fatalf("UNKNOWN: the registration that starts the relay again tells a gap: %s", answer.raw)
 	}
@@ -672,6 +680,7 @@ func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, frame.seq)
 	rig.stopListener(t)
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
 		t.Fatalf("%s after the listener's stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
@@ -708,4 +717,322 @@ func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	next.noneThroughMarker(t, rig.standIn, rig.sessionID)
 	next.requireConsumerKept(t)
+}
+
+// writesTogether lets the writes of one record go only once as many have come as answers still have to be written, so that
+// each round lands one of them and the others meet a conflict. Where they come one at a time it lets them all go.
+type writesTogether struct {
+	mu    sync.Mutex
+	want  int
+	come  int
+	round chan struct{}
+	apart bool
+}
+
+func (w *writesTogether) wait() {
+	w.mu.Lock()
+	if w.apart || w.want <= 1 {
+		w.mu.Unlock()
+		return
+	}
+	round := w.round
+	if w.come++; w.come == w.want {
+		w.want, w.come, w.round = w.want-1, 0, make(chan struct{})
+		close(round)
+	}
+	w.mu.Unlock()
+	if _, together := testwait.Within(round, 500*time.Millisecond); !together {
+		w.mu.Lock()
+		w.apart = true
+		w.mu.Unlock()
+	}
+}
+
+// A record owes one message for each project whose mail waits. Each answer takes its own off, so the writes of answers that
+// come together conflict. One message stays unanswered: the answer that leaves none waiting starts a judgement, and its
+// write takes off every message answered so far, which ends the conflicts.
+func TestAnswersThatComeTogetherAreEachWritten(t *testing.T) {
+	t.Parallel()
+	rig, frames := newOwedRig(t)
+	rig.markTold(t)
+	answered, waiting := frames[:len(frames)-1], frames[len(frames)-1]
+	together := &writesTogether{want: len(answered), round: make(chan struct{})}
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				together.wait()
+			}
+			return nil
+		}
+	})
+	for _, frame := range answered {
+		rig.standIn.reply(frame, bus.RelayReplyDone)
+	}
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 1 }) {
+		t.Errorf("%s after the session answered %d of %d messages together, %d are not acknowledged, want 1", answerSoon, len(answered), len(frames), rig.consumer(t).NumAckPending)
+	}
+	if lines := linesIn(rig.harness.logs.String(), unsavedAnswerLine, nil); len(lines) != 0 {
+		t.Errorf("the listener gave up the writes of %d answers of %d that came together, want none: %v", len(lines), len(answered), lines[0])
+	}
+	if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, []uint64{waiting.seq}) {
+		t.Errorf("after the session answered each message but the one at %d the record owes %v", waiting.seq, owed)
+	}
+}
+
+func newOwedRig(t *testing.T) (*answerRig, []relayedFrame) {
+	t.Helper()
+	settings := answerSettings{places: answerPlaces, answer: answerReceived}
+	rig := newAnswerRig(t, settings)
+	stored := make([]uint64, answerPlaces)
+	for i := range stored {
+		stored[i] = rig.storeProjectMail(t, fmt.Sprintf("P%c", 'A'+i))
+	}
+	rig.pass(t, walkedAge)
+	rig.listen(t, settings)
+	frames := rig.standIn.receive(t, len(stored))
+	rig.awaitStartJudged(t)
+	if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+		t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+	}
+	if owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed); !slices.Equal(owed, stored) {
+		t.Fatalf("UNKNOWN: with an old message of each of %d projects waiting for its answer the record owes %v, want each of %v", len(stored), owed, stored)
+	}
+	return rig, frames
+}
+
+func TestAnswersThatWaitForASlowWriteAreEachWritten(t *testing.T) {
+	t.Parallel()
+	rig, frames := newOwedRig(t)
+	slow, behind, streamID := frames[0], frames[1:len(frames)-1], rig.streamID(t)
+	writing, taken := make(chan struct{}), make(chan struct{})
+	begin, take := sync.OnceFunc(func() { close(writing) }), sync.OnceFunc(func() { close(taken) })
+	t.Cleanup(take)
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				begin()
+				<-taken
+			}
+			return nil
+		}
+	})
+	rig.standIn.reply(slow, bus.RelayReplyDone)
+	testwait.Receive(t, "the write of the first answer to begin", writing)
+	for _, frame := range behind {
+		rig.standIn.reply(frame, bus.RelayReplyDone)
+	}
+	testwait.Eventually(t, "the listener to have the answers behind it", func() bool {
+		answered := rig.relays.answeredExpiry(rig.sessionID, streamID)
+		return !slices.ContainsFunc(behind, func(frame relayedFrame) bool { return !answered(frame.seq) })
+	})
+	rig.fake.Advance(relayRestartCallBudget())
+	take()
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 1 }) {
+		t.Errorf("%s after the slow write ended, %d messages are not acknowledged, want 1", answerSoon, rig.consumer(t).NumAckPending)
+	}
+	owed := expirySequences(rig.readExpiry(t, rig.sessionID).Owed)
+	for _, frame := range behind {
+		if slices.Contains(owed, frame.seq) {
+			t.Errorf("the session answered the message at %d while an earlier answer's write was slow, and with that acknowledged its record owes %v", frame.seq, owed)
+		}
+	}
+}
+
+func TestACleanStopWaitsForAnAnswerWriteBeforeReleasingTheLease(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	answered, writing, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	released := make(chan bool, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() {
+		select {
+		case <-answered:
+			released <- true
+		default:
+			released <- false
+		}
+	})
+	frame := answerPaths[0].handOver(t, rig)
+	withHeldRelayFrame(t, rig.relayRig, frame, func(held *relayFrame) {
+		held.acker = stopAnswerAcker{SessionAcker: held.acker, answered: sync.OnceFunc(func() { close(answered) })}
+	})
+	entered := sync.OnceFunc(func() { close(writing) })
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				entered()
+				<-resume
+			}
+			return nil
+		}
+	})
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the answer to reach its blocked known-session writer", writing)
+	stopped := startStopWrites(t, receiver)
+	finishStopWriteBeforeRelease(t, rig.relays, released, finish)
+	testwait.Receive(t, "the clean stop to finish after the recorded answer", stopped)
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after its recorded answer")
+	}
+}
+
+func TestACleanStopRetriesAnAnswerWhoseFirstWriteFailsDuringTheStop(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	writing, resume := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	released := make(chan struct{}, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() { released <- struct{}{} })
+	frame := answerPaths[0].handOver(t, rig)
+	var first atomic.Bool
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID && first.CompareAndSwap(false, true) {
+				close(writing)
+				<-resume
+				return errAnswerNotStored
+			}
+			return nil
+		}
+	})
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the first answer write to block", writing)
+	stopped := startStopWrites(t, receiver)
+	testwait.Receive(t, "the lease release with the first answer write still blocked", released)
+	testwait.Receive(t, "the bounded clean stop to return", stopped)
+	if pending := rig.consumer(t).NumAckPending; pending != 1 {
+		t.Fatalf("the blocked first answer left %d messages unacknowledged, want its one frame", pending)
+	}
+	handle, received := recordingHandler()
+	standby := startReceiverRigOnHeldLeaseClock(t, rig.url, rig.relays.machineID, "pod-next", handle, testReceiveTiming(), patientLeaseTiming())
+	standby.awaitState(t, receiveActive, 5*time.Second)
+	if status := standby.lease.Status(); status.How != leaseTakenReleased {
+		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
+	}
+	publishDurable(t, standby.client, "after the hung answer")
+	if message := awaitReceived(t, received, 5*time.Second, "the standby while the first answer write is blocked"); message.data != "after the hung answer" {
+		t.Fatalf("the standby received %q", message.data)
+	}
+	finish()
+	rig.stopListener(t)
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+		t.Fatalf("%s after the clean stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
+	}
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after retrying its first answer")
+	}
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", frame.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+}
+
+func TestACleanStopDoesNotDuplicateAHeldAnswerWhoseRetryIsInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	released := make(chan struct{}, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() { released <- struct{}{} })
+	frame := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	rig.awaitFailed(t, 1)
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("the failed first answer write did not finish")
+	}
+	writing, resume := make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				entered()
+				<-resume
+			}
+			return nil
+		}
+	})
+	stopped := startStopWrites(t, receiver)
+	testwait.Receive(t, "the held answer's retry to block", writing)
+	testwait.Receive(t, "the lease release while the held answer's retry is blocked", released)
+	testwait.Receive(t, "the bounded clean stop to return", stopped)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	testwait.Returns(t, "the final relay stop to respect its ended budget", func() { rig.relays.stop(ctx) })
+	if pending := rig.consumer(t).NumAckPending; pending != 1 {
+		t.Fatalf("the blocked retry left %d messages unacknowledged, want its one frame", pending)
+	}
+	finish()
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatal("the held answer's retry did not finish after its writer was released")
+	}
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after the held answer's retry")
+	}
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", frame.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+	if warnings := linesIn(rig.harness.logs.String(), "session relay could not answer the consumer for a frame", map[string]any{"session_id": rig.sessionID, "reply": bus.RelayReplyDone}); len(warnings) != 0 {
+		t.Fatalf("the listener could not acknowledge the held answer after its retry: %v", warnings)
+	}
+}
+
+func TestAStopAcknowledgesAHeldAnswerWhileAnotherSessionsReceiptBlocks(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_stop_receipt_beside_held", "stop-receipt-beside-held", "legion-outbox:1241"
+	rig := newToldRig(t, answerSettings{})
+	answered := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(answered, bus.RelayReplyDone)
+	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, answered.seq)
+
+	writing, resume := make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	next := rig.relays.cfg.publishDeadLetter
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, topic string, item contracts.Envelope, id string) error {
+		entered()
+		<-resume
+		return next(ctx, topic, item, id)
+	}
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the other session's role receipt to block", writing)
+
+	stopped := make(chan struct{})
+	ctx := testwait.Context(t)
+	go func() {
+		defer close(stopped)
+		rig.relays.stop(ctx)
+	}()
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+		t.Fatalf("%s into the stop the held answer to the message at %d waits for the receipt of %s", answerSoon, answered.seq, holder)
+	}
+	rig.awaitAnsweredByTheListener(t, answered.seq)
+	if rig.marked(t) {
+		t.Fatal("the stop left the session marked as told after its held answer")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("the stop returned with the other session's receipt still blocked")
+	default:
+	}
+	finish()
+	testwait.Receive(t, "the stop to return after the receipt", stopped)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig.relayRig, item, id, key, holder, role)
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", answered.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
 }

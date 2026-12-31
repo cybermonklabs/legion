@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -431,8 +432,7 @@ func (w *keptWorld) exec(statement string) {
 }
 
 func keptRetryable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && slices.Contains([]string{"40001", "40P01"}, pgErr.Code)
+	return store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
 }
 
 func (w *keptWorld) truncateAndCopy(table, keeps string) {

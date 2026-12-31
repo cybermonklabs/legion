@@ -604,7 +604,7 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsClient := intakeTestClient(t)
-	wanted := deliveryConsumerConfig(tuningFor(t))
+	wanted := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 	wanted.DeliverPolicy = natsgo.DeliverNewPolicy
 	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the delivery durable: %v", err)
@@ -646,7 +646,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	})
 	recreate := func() natsgo.ConsumerConfig {
 		t.Helper()
-		wanted := deliveryConsumerConfig(tuningFor(t))
+		wanted := atFreshInbox(deliveryConsumerConfig(tuningFor(t)))
 		wanted.DeliverPolicy = natsgo.DeliverNewPolicy
 		if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("delete the delivery durable: %v", err)
@@ -750,7 +750,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
 	}
-	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
+	waitFor(t, func() bool { return natsClient.SubOKForTest() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the client never bound the intake's subscription again on its new connection"
 	})
 	intake.mu.Lock()

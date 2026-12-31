@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -845,3 +846,23 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+
+func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
+	t.Parallel()
+	const start = 7
+	entry, item := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}, contracts.Envelope{Topic: "notifications.team.held-from.mention"}
+	for _, row := range []struct {
+		name string
+		seq  uint64
+		want error
+	}{
+		{"the message before the start", start - 1, ErrBeforeConsumerStart},
+		{"the message at the start", start, nil},
+		{"the message after the start", start + 1, nil},
+		{"a copy that names no stored message", 0, nil},
+	} {
+		if got := Resolve(item, "ses_held_from", &entry, row.seq, true); !errors.Is(got, row.want) {
+			t.Errorf("%s: at %d, with a consumer from %d, resolves to %v, want %v", row.name, row.seq, start, got, row.want)
+		}
+	}
+}

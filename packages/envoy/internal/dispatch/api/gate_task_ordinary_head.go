@@ -51,7 +51,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 		repo, head, base, branch string
 		number                   int
 	}
-	rows, err := g.s.deps.Store.Pool.Query(ctx, `
+	rows, err := g.s.Deps.Store.Pool.Query(ctx, `
 		select h.repo, h.head_sha, b.base_sha, b.default_branch, h.number
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
@@ -118,7 +118,7 @@ func uncarriedTaskProducer(w *workflowstore.TaskWorkflow, repo string, number in
 // unknown is true when GitHub's head of branch is not base, the recorded base the read would use.
 func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, branch, from, head string) (ordinary, unknown bool, err error) {
 	var carried bool
-	if err := g.s.deps.Store.Pool.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
+	if err := g.s.Deps.Store.Pool.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
 		where issue_key = $1 and head_sha = $2)`, issue, head).Scan(&carried); err != nil || carried {
 		return false, false, err
 	}
@@ -130,7 +130,7 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 	if err != nil {
 		return false, false, err
 	}
-	tip, err := g.s.deps.GitHub.Branch(ctx, token, owner, name, branch)
+	tip, err := g.s.Deps.GitHub.Branch(ctx, token, owner, name, branch)
 	if err != nil || tip != base {
 		return false, err == nil, err
 	}
@@ -144,7 +144,7 @@ func (g *GateReader) ordinaryTaskHead(ctx context.Context, issue, repo, base, br
 // the carries of the head. moved is true when one of those rows changed since the reads; it then
 // writes nothing.
 func (g *GateReader) returnTaskHead(ctx context.Context, issue, repo string, number int, head, base string, producer *workflowstore.TaskAttempt) (moved bool, err error) {
-	tx, err := g.s.begin(ctx)
+	tx, err := g.s.Begin(ctx)
 	if err != nil {
 		return false, err
 	}

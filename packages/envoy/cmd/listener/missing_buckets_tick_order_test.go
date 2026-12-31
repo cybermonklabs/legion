@@ -65,7 +65,7 @@ func TestABucketDeletedAfterATicksBucketReadIsReportedMissing(t *testing.T) {
 				deleteErr = js.DeleteKeyValue(row.deleted)
 			}}
 			missing := &missingBuckets{}
-			caches := listenerCaches(oneConnection(client), registry, nil, nil, missing)[:2]
+			caches := listenerCaches(registry, nil, nil, missing)[:2]
 			for i := range caches {
 				if slices.Contains(caches[i].buckets, row.failing) {
 					caches[i].cache = watchEnded{err: cacheFailure}

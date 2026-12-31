@@ -112,6 +112,8 @@ type leaderAnswer struct {
 	Config jetstream.StreamConfig
 }
 
+var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
+
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
 	if request != nil {
@@ -129,11 +131,8 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	cluster := page.Cluster
-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-		return peer != nil && peer.Name == cluster.Leader
-	}) {
-		return leaderAnswer{}, errors.New("the copy of the stream that answered is not its leader")
+	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
+		return leaderAnswer{}, errNotLeader
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
 }

@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type (
 	Client                  = bus.Client
 	ConnectOption           = bus.ConnectOption
+	DialOption              = bus.DialOption
 	Sender                  = bus.Sender
 	StoredMessage           = bus.StoredMessage
 	StoredAck               = bus.StoredAck
@@ -29,6 +31,9 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
+	StoreNotMadeError       = bus.StoreNotMadeError
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -49,7 +54,10 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
+	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
+
+const SequenceUnknown = bus.SequenceUnknown
 
 // The bus's errors, each the same value as internal/bus's.
 var (
@@ -64,9 +72,12 @@ var (
 	ErrRefused                   = bus.ErrRefused
 	ErrRequestLostWithConnection = bus.ErrRequestLostWithConnection
 	ErrStreamFull                = bus.ErrStreamFull
+	ErrStreamNotMade             = bus.ErrStreamNotMade
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
+	ErrUnreadableSubject         = bus.ErrUnreadableSubject
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
 
@@ -86,16 +97,12 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	return bus.Dial(name, urls, environment, options...)
 }
 
-func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
-	return bus.HoldFirstConnectForTest(gate)
-}
-
-func AfterSeverResetForTest(reset func()) (restore func()) {
-	return bus.AfterSeverResetForTest(reset)
-}
-
 func WithName(name string) ConnectOption {
 	return bus.WithName(name)
+}
+
+func WithStoreReplies(heard string, prefixOf func(stream string) (string, error)) ConnectOption {
+	return bus.WithStoreReplies(heard, prefixOf)
 }
 
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
@@ -134,6 +141,10 @@ func WithLogger(logger *slog.Logger) bus.DialOption {
 	return bus.WithLogger(logger)
 }
 
+func WithProcessCredential(credential natscred.Credential) (bus.DialOption, error) {
+	return bus.WithProcessCredential(credential)
+}
+
 func WithPromptReconnect() bus.DialOption {
 	return bus.WithPromptReconnect()
 }
@@ -156,6 +167,10 @@ func WithWriteDeadline(d time.Duration) bus.DialOption {
 
 func StreamConfig() nats.StreamConfig {
 	return bus.StreamConfig()
+}
+
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	return bus.MissingStore(stream, operatorMade, processMakesIt, answer)
 }
 
 func StreamCaptures(topic string) bool {
@@ -200,6 +215,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
 }
 
 func KeptRoleSubject(role string) string {

@@ -63,7 +63,7 @@ async function agentDocument(): Promise<{ readonly id: string; readonly path: st
   await createProject({ key: "AGENT", name: "Agent pages" });
   const issue = await createIssue({ project: "AGENT", title: "The agent's page" });
   const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# Notes\n\n${SHOWS}\n`,
+    content: `${SHOWS}\n`,
     name: "Notes",
   });
   return { id: artifact.id, path: `/issues/${issue.key}/artifacts/${artifact.slug}` };

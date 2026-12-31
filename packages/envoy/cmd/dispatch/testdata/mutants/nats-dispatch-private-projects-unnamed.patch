@@ -1,0 +1,18 @@
+# nats-dispatch-private-projects-unnamed: Dispatch's connection for the private projects takes its bucket's messages under an address without an account's word.
+# package: ./envoybus/
+# must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_private_value
+--- a/packages/envoy/envoybus/private_projects.go
++++ b/packages/envoy/envoybus/private_projects.go
+@@ -52,7 +52,11 @@
+ 		return nil, err
+ 	}
+ 	options = append(options, connectOptions(name, environment)...)
+-	options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
++	if natslayout.JetStreamAccount != "" {
++		options = append(options, bus.WithUnnamedStoreReplies())
++	} else {
++		options = append(options, bus.WithStoreReplies("KV_"+bus.PrivateProjectsBucket, natslayout.SharedReplies))
++	}
+ 	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
+ 	if err != nil {
+ 		return nil, err
