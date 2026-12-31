@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -22,6 +23,9 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 			continue
 		}
 		if read.Refusal != nil && run.change.DryRun {
+			if errors.Is(read.Refusal, core.ErrStaleCloseChecks) {
+				return core.CloseChecksChanged(key, read.Refusal)
+			}
 			return read.Refusal
 		}
 		if run.closeReads == nil {
