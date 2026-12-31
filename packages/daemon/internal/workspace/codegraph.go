@@ -41,6 +41,8 @@ const (
 
 const warmLeaseName = "legion-warm.lock"
 
+const warmLeaseLook = time.Second
+
 var warming sync.Map
 
 var indexed sync.Map
@@ -58,14 +60,20 @@ func WarmCodegraphIndexInBackground(start procgroup.Starter, dir string) {
 }
 
 func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir, repairer string) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now(), repairer)
+	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now(), repairer, "")
 }
 
 func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "")
+	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "", "")
 }
 
-func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer string) {
+// WarmCodegraphIndexUnder is WarmCodegraphIndex as a command of the pod's launcher. The launcher ends it with the
+// agent, by SIGKILL, so the record of the build names this launcher: a build that it ended is no failed one.
+func WarmCodegraphIndexUnder(ctx context.Context, start procgroup.Starter, dir, launcher string) {
+	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, time.Now(), "", launcher)
+}
+
+func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer, launcher string) {
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up skipped for %s: %s\n", dir, err)
@@ -83,7 +91,11 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			return
 		}
 	}
-	release, held := acquireWarmLease(dir, filepath.Join(codegraphDir, warmLeaseName))
+	lease := filepath.Join(codegraphDir, warmLeaseName)
+	if podGuard {
+		waitOutDeadLease(ctx, c, lease)
+	}
+	release, held := acquireWarmLease(dir, lease)
 	if !held {
 		return
 	}
@@ -102,11 +114,10 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		initialized, indexCurrent := codegraphStatus(status.stdout)
 		current = initialized && indexCurrent
 	}
-	lockLive := dirExists && !current && codegraphLockHeldByLiveProcess(dir)
 	recordFile := filepath.Join(codegraphDir, warmBuildName)
 	version := codegraphVersion(codegraphPath)
 	var record warmBuild
-	recorded, holding, priorExits := false, false, 0
+	recorded, holding, died, priorExits := false, false, false, 0
 	if podGuard {
 		record, recorded, err = readWarmBuild(recordFile)
 		if err != nil {
@@ -117,12 +128,15 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not read when the workspace was created: %s\n", dir, err)
 			}
-			holding = record.holds(version, codegraphMemoryCap, created, createdOK)
-			if record.exited() && record.sameRun(version, codegraphMemoryCap, created, createdOK) {
-				priorExits = record.Exits
+			holding = record.holds(version, codegraphMemoryCap, created, createdOK, launcher)
+			died = record.died()
+			if (record.exited() || died) && record.sameRun(version, codegraphMemoryCap, created, createdOK) {
+				priorExits = record.failures(launcher)
 			}
 		}
 	}
+	// A build that died leaves CodeGraph's own lock, with a process number that another process can have by now.
+	lockLive := dirExists && !current && !died && codegraphLockHeldByLiveProcess(dir)
 	removeRecord := func() {
 		if podGuard {
 			removeWarmBuild(dir, recordFile)
@@ -147,8 +161,13 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 		subcommand = "index"
 	}
+	if died {
+		if _, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, "unlock"); err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the lock of the build that died: %s\n", dir, err)
+		}
+	}
 	buildStarted := time.Now()
-	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits}
+	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits, Launcher: launcher}
 	if podGuard {
 		if err := writeWarmBuild(recordFile, running); err != nil {
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not record its build: %s\n", dir, err)
@@ -239,7 +258,7 @@ func firstRepair(dir, repairer string) bool {
 func warmBuildReason(rec warmBuild) string {
 	switch {
 	case rec.Outcome == warmOutcomeRunning:
-		return "which died unseen (a pod end, an out-of-memory kill, a shim killed at its stop grace); it runs again on a new workspace, or under another CodeGraph or cap"
+		return fmt.Sprintf("which died unseen (a pod end, an out-of-memory kill, a shim killed at its stop grace), the last of %d builds in a row that failed; it runs again on a new workspace, or under another CodeGraph or cap", rec.Exits+1)
 	case rec.exited():
 		return fmt.Sprintf("the last of %d non-zero exits in a row, and it would end the same way again; it runs again on a new workspace, or under another CodeGraph or cap", rec.Exits)
 	}
@@ -251,6 +270,18 @@ var warmLeaseStep func(step string)
 func leaseStep(step string) {
 	if warmLeaseStep != nil {
 		warmLeaseStep(step)
+	}
+}
+
+// waitOutDeadLease returns when the lease is free or stale, or when its holder has shown that it lives: a live
+// one touches the lease every warmLeaseHeartbeat. A build that was killed leaves a lease that nobody touches.
+func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) {
+	first, err := os.Stat(path)
+	for err == nil && time.Since(first.ModTime()) < warmLeaseStale && c.Sleep(ctx, warmLeaseLook) == nil {
+		var now os.FileInfo
+		if now, err = os.Stat(path); err == nil && !now.ModTime().Equal(first.ModTime()) {
+			return
+		}
 	}
 }
 

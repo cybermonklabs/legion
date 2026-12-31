@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    An agent that the pod's launcher starts itself gets the CodeGraph index of its workspace, and so do the
+    working copies of its tasks. The index is built beside the agent once its conversation is open. An index
+    whose build died with its pod is built once more, where the workspace kept a partial one before.
+time: 2026-12-31T14:15:00Z
+custom:
+    Issue: INFRA-8609

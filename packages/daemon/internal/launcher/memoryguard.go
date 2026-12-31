@@ -251,8 +251,14 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	processes := t.Processes()
 	for _, p := range processes {
-		if codegraphBuild(p) {
+		switch {
+		case !codegraphBuild(p):
+		case !protected[p.PID]:
 			warmUps = append(warmUps, p.PID)
+		default:
+			for _, build := range t.Children(p.PID) {
+				warmUps = append(warmUps, build.PID)
+			}
 		}
 	}
 
@@ -293,6 +299,8 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	return classes
 }
 
+// protectTrees protects each root with everything below it, but for the CodeGraph build of a command that has the
+// record of that build: the guard can end the build, and the command then records how it ended.
 func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 	for seen := map[int]bool{}; len(roots) > 0; {
 		pid := roots[0]
@@ -302,6 +310,9 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 		}
 		seen[pid] = true
 		protected[pid] = true
+		if p, ok := t.Get(pid); ok && codegraphBuild(p) {
+			continue
+		}
 		for _, child := range t.Children(pid) {
 			roots = append(roots, child.PID)
 		}

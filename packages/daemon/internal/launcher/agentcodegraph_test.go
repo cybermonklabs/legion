@@ -1,0 +1,204 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called, and works
+// until it is killed.
+const aCodegraphBuild = `#!/bin/sh
+echo "$@" > asked
+while :; do echo tick >> ticks; sleep 0.05; done
+`
+
+func standInForTheLauncher(t *testing.T, script string) func() (string, error) {
+	t.Helper()
+	self := filepath.Join(testtmp.Dir(t, "legion"), "legion")
+	if err := execfile.Write(self, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() (string, error) { return self, nil }
+}
+
+func buildAsked(t *testing.T, dir string) string {
+	t.Helper()
+	var asked []byte
+	testwait.Eventually(t, "the build of the CodeGraph index to be asked for", func() (whole bool) {
+		asked, _ = os.ReadFile(filepath.Join(dir, "asked"))
+		return strings.HasSuffix(string(asked), "\n")
+	})
+	return strings.TrimSpace(string(asked))
+}
+
+func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		role string
+		live func(*testing.T, Config) *agentLive
+	}{
+		"in the namespaces of the role": {"a", newNamespacedAgentLiveOf},
+		"without namespaces":            {"tester", newAgentLiveOf},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const generation = 7
+			a := tc.live(t, Config{launcherExecutable: standInForTheLauncher(t, aCodegraphBuild)})
+			order := a.order(tc.role, generation)
+			order.Env = append(order.Env, shimwire.WarmCodegraphEnv+"=1")
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start of the agent run: %q; the launcher's log:\n%s", result.Error, a.log.String())
+			}
+			conversation := a.conversation(t)
+			if asked, want := buildAsked(t, a.work), "worker-shim host warm-codegraph-pod-run "+a.work+" "+launcherLife; asked != want {
+				t.Errorf("the launcher asked for the index with %q, want %q", asked, want)
+			}
+			if answer, ok := a.prompt(t, generation, conversation, "say what you are").(launcherwire.TurnStarted); !ok {
+				t.Fatalf("while the index is built, the agent's socket answered %#v, want a started turn", answer)
+			}
+			if ended := a.turnEnd(t); ended.End.Reason != "completed" {
+				t.Errorf("a turn while the index is built ended as %q, want completed", ended.End.Reason)
+			}
+			before := time.Now()
+			a.conn.stop(generation)
+			if took := time.Since(before); took > writersStopWithin {
+				t.Errorf("the stop of the agent took %s beside a build of the index", took)
+			}
+			ticks := func() int64 {
+				info, err := os.Stat(filepath.Join(a.work, "ticks"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.Size()
+			}
+			first := ticks()
+			time.Sleep(500 * time.Millisecond)
+			if again := ticks(); again != first {
+				t.Errorf("the build of the index wrote %d bytes after the stop was answered", again-first)
+			}
+		})
+	}
+}
+
+func TestOnlyAStartThatAsksForTheCodeGraphIndexBuildsIt(t *testing.T) {
+	t.Parallel()
+	a := newAgentLiveOf(t, Config{launcherExecutable: standInForTheLauncher(t, aCodegraphBuild)})
+	a.turnOf(t, "tester", 7, "say what you are")
+	if _, err := os.Stat(filepath.Join(a.work, "asked")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a start without %s asked for the index (%v)", shimwire.WarmCodegraphEnv, err)
+	}
+	a.conn.stop(7)
+}
+
+func TestABuildOfTheCodeGraphIndexThatFailsCostsTheIndexAlone(t *testing.T) {
+	t.Parallel()
+	a := newAgentLiveOf(t, Config{launcherExecutable: standInForTheLauncher(t, "#!/bin/sh\necho \"$@\" > asked\nexit 3\n")})
+	order := a.order("tester", 7)
+	order.Env = append(order.Env, shimwire.WarmCodegraphEnv+"=1")
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start of the agent run: %q; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	conversation := a.conversation(t)
+	buildAsked(t, a.work)
+	const line = "the CodeGraph index of "
+	testwait.Eventually(t, "the launcher's line on the index that is not built", func() bool { return strings.Contains(a.log.String(), line) })
+	if answer, ok := a.prompt(t, 7, conversation, "say what you are").(launcherwire.TurnStarted); !ok {
+		t.Fatalf("after a failed build of the index, the agent's socket answered %#v, want a started turn", answer)
+	}
+	if ended := a.turnEnd(t); ended.End.Reason != "completed" {
+		t.Errorf("a turn after a failed build of the index ended as %q, want completed", ended.End.Reason)
+	}
+	if said := a.log.String(); strings.Count(said, line) != 1 {
+		t.Errorf("the launcher said %d times that the index is not built, want once:\n%s", strings.Count(said, line), said)
+	}
+	a.conn.stop(7)
+}
+
+func TestTheCodeGraphIndexWaitsForTheConversationAndNothingWaitsForIt(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, active := agentOrder(t)
+	m.cfg.launcherExecutable = standInForTheLauncher(t, aCodegraphBuild)
+	asked := filepath.Join(command.Agent.Directory, "asked")
+	opened := make(chan time.Duration, 1)
+	heldRunner(m, func(ctx context.Context, host agentrun.Host, daemon agentrun.Daemon) error {
+		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 60"}})
+		if err != nil {
+			return err
+		}
+		defer func() {
+			end, done := context.WithTimeout(context.Background(), time.Second)
+			defer done()
+			_, _ = process.End(end), process.Close()
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if _, err := os.Stat(asked); err == nil {
+			t.Error("the build of the index began before the conversation was open")
+		}
+		before := time.Now()
+		daemon.Opened(nil)
+		opened <- time.Since(before)
+		<-ctx.Done()
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := m.startAgentRun(ctx, command, append(env, shimwire.WarmCodegraphEnv+"=1"), dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	if took := testwait.Receive(t, "the runner's word that the conversation is open", opened); took > time.Second {
+		t.Errorf("the runner waited %s for the build of the index", took)
+	}
+	buildAsked(t, command.Agent.Directory)
+	cancel()
+	<-active.runEnded
+}
+
+func TestTheMemoryGuardMayEndTheBuildOfALauncherCommandAndNotTheCommand(t *testing.T) {
+	t.Parallel()
+	exe := launcherExe(t)
+	const node, namespace = "/opt/codegraph/node", "pid:[4026532500]"
+	const agentInit, commandInit, command, build, git = 760, 761, 762, 763, 764
+	pod := newGuardPod(t)
+	pod.addLauncher(exe, 0)
+	pod.add(
+		guardProcess{pid: agentInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: commandInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--" + OwnHomeFlag, "--role", "tester"}, ns: namespace},
+		guardProcess{pid: command, ppid: commandInit, exe: exe, args: []string{exe, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209", "a-launcher"}, ns: namespace},
+		guardProcess{pid: build, ppid: command, exe: node, args: []string{node, "/opt/codegraph/lib/dist/bin/codegraph.js", "init"}, ns: namespace, anon: 900 * guardMiB},
+		guardProcess{pid: git, ppid: build, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: namespace},
+	)
+	managers := []*manager{{role: "tester", child: agentRunOf(agentInit)}}
+	pids := &pidGuard{pids: map[int]bool{commandInit: true}}
+	classes := newPodClassifier(t.TempDir(), managers, pids, guardSelf).classify(scanTable(t, pod))
+	want := map[int]memoryguard.Class{
+		commandInit: {Role: "tester", Protected: true},
+		command:     {Role: "tester", Protected: true},
+		build:       {Role: "tester", WarmUp: build},
+		git:         {Role: "tester", WarmUp: build},
+	}
+	for _, pid := range slices.Sorted(func(yield func(int) bool) {
+		for pid := range want {
+			if !yield(pid) {
+				return
+			}
+		}
+	}) {
+		if classes[pid] != want[pid] {
+			t.Errorf("process %d is %+v, want %+v", pid, classes[pid], want[pid])
+		}
+	}
+}

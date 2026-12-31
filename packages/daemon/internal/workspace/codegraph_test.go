@@ -474,11 +474,12 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		return names
 	}
 
-	t.Run("a fresh lease held by another process skips the warm-up", func(t *testing.T) {
+	t.Run("a lease whose holder lives skips the warm-up", func(t *testing.T) {
 		callLog := filepath.Join(t.TempDir(), "calls.log")
 		stubCodegraph(t, callLog)
 		dir := t.TempDir()
 		lease := leaseOf(t, dir, 0)
+		t.Cleanup(holdWarmLease(lease, "", 100*time.Millisecond))
 
 		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 		if calls := stubCalls(t, callLog); calls != nil {
@@ -486,6 +487,34 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 		}
 		if _, err := os.Stat(lease); err != nil {
 			t.Fatalf("the holder's lease: %v, want it left in place", err)
+		}
+	})
+	t.Run("a lease that nobody touches is waited out, and the build runs", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		stubCodegraph(t, callLog)
+		dir := t.TempDir()
+		leaseOf(t, dir, warmLeaseStale-2*time.Second)
+
+		WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status --json", "init"}) {
+			t.Fatalf("codegraph calls = %v, want status --json then init once the lease of a dead build is stale", calls)
+		}
+	})
+	t.Run("a stop ends the wait for a lease that nobody touches", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		stubCodegraph(t, callLog)
+		dir := t.TempDir()
+		leaseOf(t, dir, 0)
+		ctx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer stop()
+		before := time.Now()
+
+		WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+		if took := time.Since(before); took > 10*time.Second {
+			t.Errorf("the warm-up went on for %s after its stop", took)
+		}
+		if calls := stubCalls(t, callLog); calls != nil {
+			t.Errorf("codegraph calls = %v, want none", calls)
 		}
 	})
 	t.Run("a stale lease is taken over and the build runs", func(t *testing.T) {

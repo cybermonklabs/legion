@@ -261,6 +261,24 @@ func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, 
 	return route, env, err
 }
 
+// launcherLife names this process of the launcher in the record of a build, for all roles of the pod.
+var launcherLife = randomID()
+
+// warmCodegraph has the role build the CodeGraph index of its workspace, or repair it, beside the agent. The
+// index is the only thing that a failure costs. The end of ctx kills the build, and the next start repairs it.
+func (h *agentHost) warmCodegraph(ctx context.Context, env []string, workspace string) {
+	self, err := h.m.cfg.ownExecutable()
+	if err == nil {
+		err = h.m.Beside(ctx, roleCommand{
+			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, workspace, launcherLife},
+			Env:  env, Generation: h.generation, Directory: workspace,
+		})
+	}
+	if err != nil && ctx.Err() == nil {
+		h.m.logf("launcher: generation %d of role %s: the CodeGraph index of %s is not built: %v", h.generation, h.m.role, workspace, err)
+	}
+}
+
 type lastLines struct {
 	mu   sync.Mutex
 	said []byte
@@ -288,6 +306,8 @@ type agentDaemon struct {
 	m          *manager
 	generation uint64
 	active     *child
+	// beside begins what waits for an open conversation and holds nothing up. Nil begins nothing.
+	beside func()
 }
 
 func (d *agentDaemon) session() string {
@@ -423,8 +443,11 @@ func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int,
 // Opened takes the orders that the agent follows from now on.
 func (d *agentDaemon) Opened(orders agentrun.Orders) {
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
 	d.active.orders = orders
+	d.m.mu.Unlock()
+	if d.beside != nil {
+		go d.beside()
+	}
 }
 
 // Changed takes the conversation and the turn of the run. It waits for nothing: the state goes to
@@ -708,6 +731,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
+	if shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1" {
+		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
+	}
 	started := make(chan error, 1)
 	running = true
 	go func() {

@@ -41,6 +41,7 @@ type warmBuild struct {
 	Cap        uint64    `json:"cap_bytes"`
 	Peak       uint64    `json:"peak_bytes,omitempty"`
 	Exits      int       `json:"exits,omitempty"`
+	Launcher   string    `json:"launcher,omitempty"`
 }
 
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
@@ -52,11 +53,22 @@ func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time,
 
 func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit ") }
 
-func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool) bool {
+func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
+
+// failures counts the builds in a row that ended in a way that can come again, this one with them. A build that
+// died while its launcher lives on is none: that launcher ended it with the agent.
+func (rec warmBuild) failures(launcher string) int {
+	if rec.died() && (rec.Launcher == "" || rec.Launcher != launcher) {
+		return rec.Exits + 1
+	}
+	return rec.Exits
+}
+
+func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool, launcher string) bool {
 	if !rec.sameRun(version, capBytes, created, createdOK) {
 		return false
 	}
-	return !rec.exited() || rec.Exits >= warmExitsHeld
+	return !rec.exited() && !rec.died() || rec.failures(launcher) >= warmExitsHeld
 }
 
 func (rec warmBuild) describe() string {

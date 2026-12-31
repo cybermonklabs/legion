@@ -2,6 +2,8 @@ package shimwire
 
 import "strings"
 
+// WarmCodegraphEnv is 1 for a role whose workspaces get a CodeGraph index: the launcher builds it for the agent
+// that it runs itself, and the working-copy command for each copy that it makes.
 const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 
 const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"

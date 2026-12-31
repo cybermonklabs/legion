@@ -137,6 +137,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "agentanswer_test.go",
+        "agentcodegraph_test.go",
         "agentend_test.go",
         "agentended_test.go",
         "agentgone_test.go",

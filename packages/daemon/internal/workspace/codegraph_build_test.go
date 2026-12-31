@@ -109,7 +109,7 @@ init)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
+		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "", "")
 	}()
 	var standIn, sleeper, group int
 	t.Cleanup(func() {
@@ -283,23 +283,23 @@ func warmUpOnce(dir string) {
 }
 
 //nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
-func TestWarmCodegraphIndexDoesNotRepairABuildThatDiedUnseen(t *testing.T) {
+func TestWarmCodegraphIndexHoldsTheSecondBuildInARowThatDiedUnseen(t *testing.T) {
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) exit 0 ;;
 `)
 	dir := t.TempDir()
 	started := time.Date(2026, 11, 24, 15, 59, 0, 0, time.UTC)
-	died := warmBuild{Subcommand: "init", Started: started, Outcome: warmOutcomeRunning, CodeGraph: "1.5.0", Cap: codegraphMemoryCap}
+	died := warmBuild{Subcommand: "init", Started: started, Outcome: warmOutcomeRunning, CodeGraph: "1.5.0", Cap: codegraphMemoryCap, Exits: 1, Launcher: "gone"}
 	writeWarmBuildRecord(t, dir, died)
 	captured := captureStderr(t)
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	stderr := captured()
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status"}) {
-		t.Fatalf("codegraph calls = %v, want status alone on a workspace whose last build died unseen", calls)
+		t.Fatalf("codegraph calls = %v, want status alone on a workspace where two builds in a row died unseen", calls)
 	}
-	want := regexp.MustCompile(`(?m)^\[legion\] codegraph warm-up for ` + regexp.QuoteMeta(dir) + ` skipped: its last build, codegraph init started 2026-11-24T15:59:00Z, ended "running", .*died unseen.*$`)
+	want := regexp.MustCompile(`(?m)^\[legion\] codegraph warm-up for ` + regexp.QuoteMeta(dir) + ` skipped: its last build, codegraph init started 2026-11-24T15:59:00Z, ended "running", .*died unseen.*the last of 2 builds in a row.*$`)
 	if lines := want.FindAllString(stderr, -1); len(lines) != 1 {
 		t.Errorf("stderr holds %d lines naming the build that died unseen, want one:\n%s", len(lines), stderr)
 	}
@@ -308,6 +308,75 @@ index) exit 0 ;;
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".codegraph", warmLeaseName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the lease is still held (stat: %v)", err)
+	}
+}
+
+// aliveAs starts a process whose command line begins with name, and gives its number.
+func aliveAs(t *testing.T, name string) int {
+	t.Helper()
+	process := exec.Command("/bin/bash", "-c", "exec -a "+name+" sleep 86400")
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = process.Process.Kill()
+		_ = process.Wait()
+	})
+	testwait.Eventually(t, "the process to be named "+name, func() bool {
+		cmdline, _ := os.ReadFile("/proc/" + strconv.Itoa(process.Process.Pid) + "/cmdline")
+		return strings.HasPrefix(string(cmdline), name+"\x00")
+	})
+	return process.Process.Pid
+}
+
+// The build of each row was killed: its record says that it runs, and CodeGraph's lock has its process number, which
+// another CodeGraph has by now.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH.
+func TestWarmCodegraphIndexRepairsABuildThatDied(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		by, now      string
+		before, want int
+	}{
+		{"with its container or its pod", "gone", "this", 0, 1},
+		{"under a shim or an earlier release, which name no launcher", "", "this", 0, 1},
+		{"at a stop, and the launcher lives", "this", "this", 0, 0},
+		{"at a stop, after a build that failed", "this", "this", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scratch := t.TempDir()
+			callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "seen")
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+unlock) rm .codegraph/codegraph.lock ;;
+index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildName+` '`+seen+`' ;;
+`)
+			dir := t.TempDir()
+			writeWarmBuildRecord(t, dir, warmBuild{Subcommand: "init", Started: time.Now().Add(-time.Hour), Outcome: warmOutcomeRunning,
+				CodeGraph: "1.6.4", Cap: codegraphMemoryCap, Exits: tc.before, Launcher: tc.by})
+			if err := os.WriteFile(filepath.Join(dir, ".codegraph", "codegraph.lock"), []byte(strconv.Itoa(aliveAs(t, "codegraph"))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, tc.now)
+			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "unlock", "index"}) {
+				t.Fatalf("codegraph calls = %v, want the lock of the dead build away and then a repair", calls)
+			}
+			body, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the repair ran with the lock of the dead build, or found no record: %v", err)
+			}
+			var rec warmBuild
+			if err := json.Unmarshal(body, &rec); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Exits != tc.want || rec.Launcher != tc.now {
+				t.Errorf("the record of the repair is %+v, want %d failed builds before it, under the launcher %q", rec, tc.want, tc.now)
+			}
+			if rec, left := readWarmBuildRecord(t, dir); left {
+				t.Errorf("a repair that ended well left the record %+v", rec)
+			}
+		})
 	}
 }
 
@@ -323,7 +392,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "")
+		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "", "")
 	}()
 	settle := c.Now().Add(codegraphStopSettle)
 	testwait.Until(t, "the build to end on its SIGTERM while the warm-up's context runs", func() (struct{}, bool) {
@@ -363,7 +432,7 @@ func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
+			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "", "")
 		}()
 		testwait.Eventually(t, "the stand-in init to have begun", func() bool {
 			_, err := os.Stat(filepath.Join(dir, ".codegraph", "begun"))
@@ -691,7 +760,7 @@ func TestAWarmBuildRecordHolds(t *testing.T) {
 		{"a workspace created after the build started: a new workspace", "1.5.0", 2 << 30, started.Add(time.Second), true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := rec.holds(tc.version, tc.cap, tc.created, tc.createdOK); got != tc.holding {
+			if got := rec.holds(tc.version, tc.cap, tc.created, tc.createdOK, ""); got != tc.holding {
 				t.Fatalf("holds(%q, %d, %s, %v) = %v, want %v", tc.version, tc.cap, tc.created, tc.createdOK, got, tc.holding)
 			}
 		})
