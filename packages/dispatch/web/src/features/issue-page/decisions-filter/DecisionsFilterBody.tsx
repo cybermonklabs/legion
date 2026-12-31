@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -17,12 +18,7 @@ import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -487,7 +483,7 @@ export function DecisionsFilterBody({
   const drawnBody = (
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      className="mx-auto mt-3 mb-8 flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2"
       data-decisions-body=""
       onBlur={releaseFocus}
       onFocus={(event) => {
@@ -537,18 +533,18 @@ export function DecisionsFilterBody({
             >
               {}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                className="mt-6 mb-1 flex min-w-0 items-baseline gap-2 max-[761px]:mt-4"
                 data-decisions-heading=""
               >
                 <span
-                  className={`text-xs leading-[18px] font-semibold tracking-[0.08em] uppercase ${pageInkText}`}
+                  className={`text-xs font-semibold ${pageInkText}`}
                   id={`${headings}-${part}`}
                   {...pageChrome}
                 >
                   {DECISIONS_WORDS.parts[part]}
                 </span>
                 <span
-                  className={`text-xs leading-[18px] ${pageQuietText}`}
+                  className={`text-xs ${pageQuietText}`}
                   data-decisions-count=""
                   {...authorText}
                 >
@@ -563,32 +559,39 @@ export function DecisionsFilterBody({
       {parts.agents.length === 0 ? null : (
         <div className="flex min-w-0 flex-col" data-decisions-part="agents">
           {}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
-            <button
-              aria-controls={footShown ? footRows : undefined}
-              aria-expanded={footShown}
-              className={`dispatch-inline-link rounded py-1 text-left text-sm leading-5 font-medium hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
-              data-decisions-heading=""
-              id={foot}
-              onBlur={footTaken}
-              onClick={(event) => {
-                setFootShown(!footShown);
-                event.currentTarget.focus({ preventScroll: true });
-              }}
-              onFocus={footFocused}
-              onKeyDown={footTaken}
-              onMouseDown={(event) => event.preventDefault()}
-              onPointerDown={footTaken}
-              ref={footRef}
-              type="button"
-              {...pageChrome}
-            >
-              <FoldMark open={footShown} />{" "}
-              <span data-decisions-count="" {...authorText}>
-                {parts.agents.length}
-              </span>{" "}
-              {parts.agents.length === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}
-            </button>
+          <div
+            className={`mt-6 mb-1 flex min-h-7 w-fit max-w-full min-w-0 text-sm font-medium hover:text-page-ink max-[761px]:mt-4 ${pageMutedText}`}
+            data-decisions-foot=""
+          >
+            <PaletteScope name="page">
+              <TextButton
+                aria-controls={footShown ? footRows : undefined}
+                aria-expanded={footShown}
+                data-decisions-heading=""
+                id={foot}
+                onBlur={footTaken}
+                onClick={(event) => {
+                  setFootShown(!footShown);
+                  event.currentTarget.focus({ preventScroll: true });
+                }}
+                onFocus={footFocused}
+                onKeyDown={footTaken}
+                onMouseDown={(event) => event.preventDefault()}
+                onPointerDown={footTaken}
+                ref={footRef}
+                tone="inherit"
+                wrap
+                {...pageChrome}
+              >
+                <FoldMark open={footShown} />{" "}
+                <span data-decisions-count="" {...authorText}>
+                  {parts.agents.length}
+                </span>{" "}
+                {parts.agents.length === 1
+                  ? DECISIONS_WORDS.agents_one
+                  : DECISIONS_WORDS.agents_many}
+              </TextButton>
+            </PaletteScope>
           </div>
           {footShown ? (
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
