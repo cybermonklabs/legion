@@ -1601,12 +1601,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {

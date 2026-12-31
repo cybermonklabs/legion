@@ -184,6 +184,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
 		}
+		reply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
+		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply)
+		require.Equal(t, u.Name == "example-dispatch", holds, "%s's subscribe allow holds %s", u.Name, reply)
 	}
 
 	require.NotContains(t, text, "accounts {")

@@ -30,12 +30,7 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	server, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision private-projects bucket: %v", err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI evidence streams: %v", err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	durable := envoybustest.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)

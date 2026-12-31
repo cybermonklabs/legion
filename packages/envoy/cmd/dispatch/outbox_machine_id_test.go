@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -198,12 +197,7 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	t.Parallel()
 	server, seed, _ := outboxInboxServer(t, "outbox-whole-start", false)
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatal(err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,

@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the listener knows nothing about is queued by Dispatch itself on that session's " +
 			"own subject, the attempt " +
 			"recorded queued too, and its attempt fails with \"no live session <id>\" only where Dispatch cannot publish " +
-			"that copy or the send asks for a session running now. connected_only asks for a " +
+			"that copy or the send asks for a session running now. A publish that gets no answer goes out again, while " +
+			"the attempt may still be sent, before the attempt fails. connected_only asks for a " +
 			"session running now and fails the attempt with \"the session is stopped\", nothing stored, as a person's own " +
 			"Send or Aside whose whole body is one /model or /effort line always does. A repeat under its Idempotency-Key " +
 			"answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a " +

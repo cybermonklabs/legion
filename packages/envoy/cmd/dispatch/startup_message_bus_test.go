@@ -39,7 +39,7 @@ type windowSender interface {
 // it, and its send is acknowledged. The exit's close ends both connections.
 func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	srv, url := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
@@ -74,10 +74,14 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		}
 	}
 	exit()
-	if !state.natsClient.Connection().IsClosed() || state.replyPath.Status().Up {
-		t.Fatalf("after the exit's close the publishing connection is closed %t and the reply path's is up %t, want both closed",
-			state.natsClient.Connection().IsClosed(), state.replyPath.Status().Up)
-	}
+	closed := []string{"Client Closed"}
+	testwait.Until(t, "the server to list one connection of dispatch and one of dispatch-outbox, each closed by its client", func() (map[string][]string, bool) {
+		ends := map[string][]string{}
+		for _, connection := range srv.Connections(t) {
+			ends[connection.Name] = append(ends[connection.Name], connection.Reason)
+		}
+		return ends, slices.Equal(ends["dispatch"], closed) && slices.Equal(ends["dispatch-outbox"], closed)
+	})
 }
 
 type laterConnection struct {

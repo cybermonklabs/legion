@@ -771,11 +771,24 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
-// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
-func DispatchMachineID(id string) bool {
-	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+// DispatchMachineIDRefusal answers why Dispatch cannot take id as its machine id (ENVOY_MACHINE_ID),
+// in words that follow the name of the setting and do not repeat the id. It answers "" for an id that
+// Dispatch can take: one that MachineIDToken and bus.CheckListenerMachineID take and whose outbox
+// inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineIDRefusal(id string) string {
+	if id == "" {
+		return "is empty"
+	}
+	if !MachineIDToken(id) {
+		return "holds a wildcard, a space or a control character, so no NATS grant is built for it"
+	}
+	if err := bus.CheckListenerMachineID(id); err != nil {
+		return err.Error()
+	}
+	if !bus.QuotedAsItIs(DispatchOutboxInbox(id)) {
+		return "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	}
+	return ""
 }
 
 func Daemon() Permissions {
