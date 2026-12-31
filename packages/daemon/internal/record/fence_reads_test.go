@@ -240,6 +240,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				{Issue: "B-1", Task: taskID, Attempt: rowID, TeamRun: rowID, Team: "A-1"},
 			})
 		},
+		"store Store.ReserveRunningTaskLaunch": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveRunningTaskLaunch(ctx, launch.TaskLaunch, rowID, worker, 1)
+			return err
+		},
 		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
 			return err
@@ -325,6 +329,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				return fmt.Errorf("the recorded issues = %v, want %v", got, want)
 			}
 			return nil
+		},
+		"store Store.RetireObsoleteWorkAtBoot": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RetireObsoleteWorkAtBoot(ctx, "TEST", time.Now())
 		},
 		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {

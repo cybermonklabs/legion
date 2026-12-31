@@ -896,6 +896,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
+	// An open update round replaces the pod of this live session, so a task not yet bound to it starts
+	// in the new pod: the process that the replacement ends wakes this launch again.
+	if binding.Session != "" && heldSession == "" && launch.ProcessGeneration == 0 && c.InOpenPodRound() {
+		return nil
+	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {
 		return nil
 	}
@@ -1943,6 +1948,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})

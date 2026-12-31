@@ -73,7 +73,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			parentSlot = checkerWaitSlot(t, r, r.issues[0])
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
 			var made struct {
 				Key string `json:"key"`
@@ -156,13 +156,19 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		checkerWaitReport(t, rig, competing, extra, "pending", &wake)
 		checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
 	}
+	baselines := checkerWaitPrompts(rig, checks)
+	var before idleRigRole
+	if competing.key != "" {
+		before = rig.agents.role(competing.key, string(competing.role))
+		rig.agents.setPlan(competing.key, string(competing.role), idleRigPlan{TakeTurn: true, HoldTurn: true})
+	}
 	clock.ahead.Store(int64(61 * time.Minute))
 	looked := map[string]record.ProductionCheck{}
 	if !t.Run("named-looks", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
 		if competing.key != "" {
 			run(competing.name, func(t *testing.T) {
-				first, second := checkerWaitCompetingLooks(t, rig, competing, checks[competing.key], checks["extra"])
+				first, second := checkerWaitCompetingLooks(t, rig, competing, before, checks[competing.key], checks["extra"])
 				checkerWaitReport(t, rig, competing, first, "pending", &first.BoundAt)
 				checkerWaitReport(t, rig, competing, second, "pending", &second.BoundAt)
 				first, second = readCheckOpenedAt(t, rig.pool, rig.records, first), readCheckOpenedAt(t, rig.pool, rig.records, second)
@@ -177,9 +183,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			}
 			owner := checkerWaitIssue(rig, check.Issue)
 			run(owner.name, func(t *testing.T) {
-				baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
-				checkerWaitDue(t, rig, check, "check_wake")
-				got := checkerWaitLook(t, rig, check, check.Looks+1, false, baseline)
+				got := checkerWaitLook(t, rig, check, check.Looks+1, false, baselines[check.Issue])
 				checkerWaitReport(t, rig, owner, got, "pending", &got.BoundAt)
 				got = readCheckOpenedAt(t, rig.pool, rig.records, got)
 				checksMu.Lock()
@@ -192,6 +196,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		return
 	}
 	checks = looked
+	baselines = checkerWaitPrompts(rig, checks)
 	clock.ahead.Store(int64(3 * time.Hour))
 	if !t.Run("bounds", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
@@ -207,9 +212,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			}
 			run(owner.name, func(t *testing.T) {
 				for _, check := range owned {
-					baseline := len(rig.agents.prompts(check.Issue, string(check.Role)))
-					checkerWaitDue(t, rig, check, "check_bound")
-					got := checkerWaitLook(t, rig, check, check.Looks+1, true, baseline)
+					got := checkerWaitLook(t, rig, check, check.Looks+1, true, baselines[check.Issue])
 					checkerWaitReport(t, rig, owner, got, "pending", nil)
 					closed := readCheckOpenedAt(t, rig.pool, rig.records, got)
 					if closed.Open() || closed.Outcome != record.CheckNotRun {
@@ -234,7 +237,6 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				}
 				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
-						checkerWaitEffectsDue(t, rig, issue.key)
 						c := checkerWaitClaim(t, rig, issue)
 						return c.State == supervise.StateQueued && c.Locator == nil && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
 					})
@@ -363,7 +365,6 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 	}
 	idleRigEventually(t, "the report's role effects to finish on "+issue.key, func() bool {
 		var finished bool
-		checkerWaitEffectsDue(t, r, issue.key)
 		if err := r.pool.QueryRow(t.Context(), `select not exists (select 1 from outbox where issue = $1
 			and kind = 'supervise' and payload->>'op' in ('retire_look', 'issue_close'))`, issue.key).Scan(&finished); err != nil {
 			t.Fatal(err)
@@ -438,33 +439,20 @@ func checkerWaitSameLifecycle(got, want *record.Issue) bool {
 		sameInstant(got.LingerUntil, want.LingerUntil)
 }
 
-func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, kind string) {
-	t.Helper()
-	moved, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
-		where issue = $1 and kind = $2 and (payload->>'openedAt')::timestamptz = $3`, check.Issue, kind, check.OpenedAt)
-	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("bring %s of %s's check opened %s due: %d rows, %v", kind, check.Issue, check.OpenedAt, moved.RowsAffected(), err)
+// checkerWaitPrompts counts the prompts each check's role has had. It is read before the clock moves, because the daemon
+// runs a look as soon as its clock passes the look's time.
+func checkerWaitPrompts(r *idleWakeRig, checks map[string]record.ProductionCheck) map[string]int {
+	counts := map[string]int{}
+	for _, check := range checks {
+		counts[check.Issue] = len(r.agents.prompts(check.Issue, string(check.Role)))
 	}
-}
-
-func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
-	t.Helper()
-	clock, advancing := r.clock.(*checkerWaitClock)
-	if !advancing || clock.ahead.Load() == 0 {
-		return
-	}
-	if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
-		where issue = $1 and attempts = 0 and lease_token = '' and next_at > now() and next_at <= $2
-		and kind not in ('check_wake', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
-		t.Fatalf("bring the immediate effects of %s due on the outbox's wall clock: %v", issue, err)
-	}
+	return counts
 }
 
 func checkerWaitLook(t *testing.T, r *idleWakeRig, check record.ProductionCheck, look int, last bool, baseline int) record.ProductionCheck {
 	t.Helper()
 	var got record.ProductionCheck
 	idleRigEventually(t, fmt.Sprintf("look %d of %s reaching the checking process in one prompt after its first %d", look, check.Issue, baseline), func() bool {
-		checkerWaitEffectsDue(t, r, check.Issue)
 		got = readCheckOpenedAt(t, r.pool, r.records, check)
 		id := got.CurrentLookID()
 		if got.Looks != look || !got.LookOpen || got.Last != last || id == "" {
@@ -492,18 +480,13 @@ func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervis
 	return c
 }
 
-func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
+func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, before idleRigRole, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
 	t.Helper()
-	before := r.agents.role(issue.key, string(issue.role))
 	baseline := len(before.Prompts)
 	wireBaseline := len(before.WirePrompts)
 	turnBaseline := len(before.Turns)
-	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true})
-	checkerWaitDue(t, r, first, "check_wake")
-	checkerWaitDue(t, r, second, "check_wake")
 	var a, b record.ProductionCheck
 	idleRigEventually(t, "both competing named looks of "+issue.key+" open under fresh distinct ids", func() bool {
-		checkerWaitEffectsDue(t, r, issue.key)
 		a = readCheckOpenedAt(t, r.pool, r.records, first)
 		b = readCheckOpenedAt(t, r.pool, r.records, second)
 		return a.LookOpen && b.LookOpen && a.Looks == first.Looks+1 && b.Looks == second.Looks+1 &&
@@ -513,7 +496,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	var held supervise.Claim
 	var active, queued record.ProductionCheck
 	idleRigEventually(t, "one look's turn held on "+issue.key+" and the competing look durably queued", func() bool {
-		checkerWaitEffectsDue(t, r, issue.key)
 		held = checkerWaitClaim(t, r, issue)
 		if held.State != supervise.StateWorking || held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() {
 			return false

@@ -1472,8 +1472,6 @@
 ["TestVerifyMarkOnTheOtherProcessSeesAMarkTheWriterStored"]	300
 ["TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds"]	300
 ["TestVerifyMarkWaitsForTheBrowserUpdate"]	300
-["TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal"]	300
-["TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation"]	300
 ["TestVersionCaptureDoesNotClearAuthorsFromLaterEdits"]	300
 ["TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes"]	300
 ["TestVersionWriteRefreshesAnchorsByMark"]	300

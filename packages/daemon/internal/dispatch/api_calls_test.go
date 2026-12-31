@@ -291,6 +291,14 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
 		routes:      []string{"POST /api/v2/projects/{key}/legion-outages"},
 	},
+	"PostRoleFailure": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostRoleFailure(ctx, callIssue, dispatch.RoleFailure{Kind: "start_failed", Role: "implementer", Session: "ses-1",
+				Cause: "launch_refused", Detail: "the launch was refused", Launch: 1, At: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)})
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/role-failures"},
+	},
 	"PutRoleHolders": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.PutRoleHolders(ctx, callIssue, []dispatch.RoleHolder{sampled[dispatch.RoleHolder](d, "IssueRoleHolderSetEntry")})
@@ -617,8 +625,7 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"a tester's decision brings it, and no Dispatch answers it yet": {"WorkflowAttemptRead checks_not_passed tested_commit"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -660,7 +667,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
+			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -738,6 +745,7 @@ var ownStructs = map[string][]string{
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
 		"dispatch.reviewResponse",
+		"dispatch.roleFailureWrite",
 		"dispatch.roleHoldersWrite",
 		"dispatch.versionBlocksResponse",
 		"unnamed ArtifactV2",
@@ -765,6 +773,7 @@ var ownStructs = map[string][]string{
 	besideActor: {
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
+		"dispatch.RoleFailure",
 		"dispatch.RoleHolder",
 		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",

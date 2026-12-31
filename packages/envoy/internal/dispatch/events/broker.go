@@ -687,7 +687,7 @@ func Quiet(e model.Event) bool {
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", model.UserStateUpdatedEventType, model.UserAgentStateUpdatedEventType,
 		model.UserThreadStateUpdatedEventType, "decision.kept", model.PriorityUpdatedEventType,
-		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
+		"project.access_changed", "access_group.changed", "issue.role_holders_changed", model.IssueRoleFailedEventType, "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true

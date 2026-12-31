@@ -323,12 +323,11 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 				func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
 			p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
-			lifecycle, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-			if err != nil {
+			if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
 			worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-			left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, TreeEpoch: lifecycle.Epoch, Issue: custodyTestIssue,
+			left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
 				Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation,
 				Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
 			left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
@@ -512,13 +511,12 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 			t.Fatal(err)
 		}
 	}
-	lifecycle, err := p.st.OpenTreeLifecycle(p.ctx, p.project, tree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 	p.rt.ScriptPodRepository(worker, pacedLaunchRepo)
-	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, TreeEpoch: lifecycle.Epoch, Issue: custodyTestIssue,
+	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, Issue: custodyTestIssue,
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation, ServingGeneration: 1,
 		Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
 	left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role

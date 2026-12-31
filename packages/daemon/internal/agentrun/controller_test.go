@@ -68,9 +68,11 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		r.wantCompaction(r.compact(), true, "")
 		wantPrompts(t, r, "/compact "+keep)
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		synctest.Wait()
 		states := r.daemon.all()[before:]
-		if len(states) != 2 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn {
-			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn", states)
+		if len(states) != 3 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn ||
+			!states[1].EndsUnsent || states[2].Turn != "" || states[2].EndsUnsent {
+			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn, and then that its end went out", states)
 		}
 	})
 }
