@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1290,6 +1291,75 @@ func TestHorizonAMarkWhoseCallerLeavesBeforeItHasAConnectionSendsNothing(t *test
 	}
 	if got := batches.Load(); got != 0 {
 		t.Fatalf("a mark whose caller left before it had a connection sent %d batches, want none", got)
+	}
+}
+
+func TestHorizonGivesASharedConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, read := range map[string]func(ctx context.Context, horizon *Horizon) error{
+		"a mark": func(ctx context.Context, horizon *Horizon) error {
+			_, err := horizon.Mark(ctx)
+			return err
+		},
+		"an observation": func(ctx context.Context, horizon *Horizon) error {
+			_, err := horizon.Safe(ctx)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.SingleConnection(t, storetest.Open(t)).Pool
+			storetest.RequireSameConnections(t, pool, func() {
+				if err := read(t.Context(), NewHorizon(pool)); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestHorizonAMarkOnTheHorizonPoolResetsNoSession(t *testing.T) {
+	t.Parallel()
+	sent := new(storetest.StatementRecorder)
+	pool, err := storetest.TracedStore(t, storetest.Open(t), sent).Pool.Horizon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHorizon(pool).Mark(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if statements := sent.Statements(); !slices.Contains(statements, markSQL) || slices.Contains(statements, "discard all") {
+		t.Errorf("a mark on the horizon pool sent %q, want its batch and no reset of the session", statements)
+	}
+}
+
+type leavesAtTheMark struct {
+	*storetest.StatementRecorder
+	leave context.CancelFunc
+}
+
+func (l leavesAtTheMark) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return query.SQL == markSQL }) {
+		l.leave()
+	}
+	return l.StatementRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func TestHorizonAMarkWhoseCallerLeftResetsNoSession(t *testing.T) {
+	t.Parallel()
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	sent := leavesAtTheMark{new(storetest.StatementRecorder), leave}
+	pool := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Tracer = sent }).Pool
+	if _, err := NewHorizon(pool).Mark(caller); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the mark to release its connection after its caller left", func() (int32, bool) {
+		held := pool.Stat().AcquiredConns()
+		return held, held == 0
+	})
+	if statements := sent.Statements(); caller.Err() == nil || !slices.Contains(statements, markSQL) || slices.Contains(statements, "discard all") {
+		t.Errorf("a mark whose caller left (%v) sent %q, want its batch and no reset of the session", caller.Err(), statements)
 	}
 }
 

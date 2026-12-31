@@ -43,7 +43,7 @@ func TestEachRunOfADaemonsWriteChecksTheFenceBeforeItCommits(t *testing.T) {
 			rig := newFenceRig(t)
 			(*api.ServerConflictHookForTest(rig.Served)) = &core.WriteConflictHookForTest{}
 			raise := func(epoch int64) {
-				requireFenceAnswer(t, "a leader's raise", rig.Serve(rig.raiseBy(t, "v2", fenceTestProject, epoch)), fenceTestProject, epoch)
+				requireFenceAnswer(t, "a leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, epoch)), fenceTestProject, epoch)
 			}
 			raise(2)
 			(*api.ServerWriteAttemptWaitForTest(rig.Served)) = func() time.Duration {

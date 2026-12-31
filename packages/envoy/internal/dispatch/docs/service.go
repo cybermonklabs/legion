@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
@@ -1692,8 +1693,9 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err = savepoint.SendBatch(ctx, wait).Close()
+	var locks advisorystore.Batch
+	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	err = locks.Send(ctx, savepoint, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)

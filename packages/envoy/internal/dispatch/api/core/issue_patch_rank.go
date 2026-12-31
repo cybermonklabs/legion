@@ -60,35 +60,41 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 
 func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	move := call.Fields.Rank
-	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
-	}
-	trimRankNeighbours(move)
-	if move.After != nil || move.Before != nil {
-		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
-		if err != nil {
-			return IssueWriteResult{}, err
+	if move != nil {
+		trimRankNeighbours(move)
+		if move.After != nil || move.Before != nil {
+			viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			call.rankVisibility = access.VisibilityArgument(viewer)
 		}
-		call.rankVisibility = access.VisibilityArgument(viewer)
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	changed := 0
+	changed, backOffs := 0, 0
 	for {
 		written, err := s.writeIssueAttempt(ctx, call)
 		var contended *boardrank.Contended
+		var held *rankOrderOwnersHeld
 		switch {
-		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
+		case errors.As(err, &contended), errors.As(err, &held):
+			if err := s.backOff(ctx, call.Key, &backOffs); err != nil {
 				return IssueWriteResult{}, err
 			}
-		case errors.Is(err, boardrank.ErrPlanChanged):
+			pool, err := s.ReadyPool()
+			if err == nil && contended != nil {
+				err = boardrank.WaitKey(ctx, pool, contended)
+			} else if err == nil {
+				err = waitRankOrderOwners(ctx, pool, held)
+			}
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+		case move != nil && errors.Is(err, boardrank.ErrPlanChanged):
 			if changed++; changed == rankMoveAttempts {
 				return IssueWriteResult{}, rankPlacementChanged()
 			}
 		default:
+			s.noteBackOffs(ctx, call.Key, backOffs)
 			return written, err
 		}
 	}
@@ -148,7 +154,7 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

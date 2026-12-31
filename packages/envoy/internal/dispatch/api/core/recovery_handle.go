@@ -143,13 +143,13 @@ const requestKeyRecoveryUpdate = `
 	where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null and recovery is null
 `
 
-const RecoveryPointRead = `recovery || coalesce((
+const RecoveryPointRead = `case when recovery ? '` + PointOutside + `' then null else recovery || coalesce((
 		select jsonb_build_object(
 			'` + pointChanged + `', jsonb_agg(s.entry order by s.id),
 			'` + pointMoved + `', coalesce(jsonb_agg(s.moved order by s.id) filter (where s.moved is not null), '[]'))
 		from request_key_steps s
 		where s.login = request_keys.login and s.idempotency_key = request_keys.idempotency_key
-		having count(*) > 0), '{}')`
+		having count(*) > 0), '{}') end`
 
 type StatusChangePoint struct {
 	RecoveryHandle[StatusChangeRecovery] `dispatch:"private"`

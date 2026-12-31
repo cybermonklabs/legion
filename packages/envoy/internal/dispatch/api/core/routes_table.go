@@ -34,6 +34,7 @@ const (
 
 type IDRoute struct {
 	Kind            string
+	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code

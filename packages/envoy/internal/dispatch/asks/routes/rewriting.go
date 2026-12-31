@@ -132,12 +132,8 @@ func (h *Routes) refuseBody(r *http.Request) error {
 
 func jsonHeld(body []byte) string {
 	kind := jsontext.Value(body).Kind()
-	var members map[string]*any
-	var held any = &members
-	if kind != '{' {
-		held = new(any)
-	}
-	if json.Unmarshal(body, held) != nil {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, new(any)) != nil || kind == '{' && json.Unmarshal(body, &members) != nil {
 		return "bytes that are not JSON"
 	}
 	switch kind {

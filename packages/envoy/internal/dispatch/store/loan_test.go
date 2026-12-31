@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -213,6 +216,97 @@ func TestEachRawLoanIsTheLastUseOfItsConnectionByTheStore(t *testing.T) {
 			}
 			if after := backendOf(t, pool); after == before {
 				t.Error("a statement of the pool ran on a connection that it had lent")
+			}
+		})
+	}
+}
+
+var waysBackAsNew = map[string]struct {
+	hold     string
+	giveBack func(ctx context.Context, conn *pgxpool.Conn) error
+}{
+	"ReleaseAsNew": {`select 1`, func(ctx context.Context, conn *pgxpool.Conn) error {
+		store.ReleaseAsNew(ctx, conn)
+		return nil
+	}},
+	"FreeLockAsNew": {`select pg_advisory_lock(7304)`, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return store.FreeLockAsNew(ctx, conn, `select pg_advisory_unlock($1)`, 7304)
+	}},
+	"FreeUnlockAsNew": {`select pg_advisory_lock(` + strconv.FormatInt(advisorystore.DecisionStepKey, 10) + `)`, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return store.FreeUnlockAsNew(ctx, conn, advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock())
+	}},
+}
+
+func TestAConnectionGivenBackAsNewCarriesNothingOfItsHolder(t *testing.T) {
+	t.Parallel()
+	for name, way := range waysBackAsNew {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := poolOf(t, 1)
+			carried := func() (state string) {
+				t.Helper()
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, `select concat_ws(', ',
+						'lock_timeout ' || current_setting('lock_timeout'),
+						'recorded default ' || current_setting('dispatch.default_statement_timeout', true),
+						'role ' || current_user,
+						'temporary table ' || coalesce(to_regclass('pg_temp.left_behind')::text, 'none'),
+						'plans ' || (select count(*) from pg_prepared_statements where name like 'left_behind%'),
+						'channels ' || (select count(*) from pg_listening_channels()),
+						'advisory locks ' || (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'))`).Scan(&state)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			fresh := carried()
+			storetest.RequireSameConnections(t, pool, func() {
+				conn, err := pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, prepared := conn.Conn().Prepare(ctx, "left_behind_by_pgx", `select 2`)
+				_, left := conn.Exec(ctx, way.hold+`; set lock_timeout = '77s'; create temporary table left_behind (); prepare left_behind_by_sql as select 2;
+					listen left_behind; select pg_advisory_lock(7305); set role pg_monitor`)
+				if err := errors.Join(prepared, left, way.giveBack(ctx, conn)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if after := carried(); after != fresh {
+				t.Errorf("the transaction after the holder reads %s; want %s", after, fresh)
+			}
+		})
+	}
+}
+
+func TestAHolderWhoseContextEndedResetsNothingAndLeavesTheMark(t *testing.T) {
+	t.Parallel()
+	for name, way := range waysBackAsNew {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sent := new(storetest.StatementRecorder)
+			pool := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+				config.ConnConfig.Tracer = sent
+			}).Pool
+			before := backendOf(t, pool)
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			conn, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, held := conn.Exec(ctx, way.hold)
+			end()
+			if err := errors.Join(held, way.giveBack(ctx, conn)); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(sent.Statements(), "discard all") {
+				t.Error("the holder reset its connection after its context had ended")
+			}
+			if after := backendOf(t, pool); after == before {
+				t.Error("a statement of the pool ran on a lent connection that nobody reset")
 			}
 		})
 	}

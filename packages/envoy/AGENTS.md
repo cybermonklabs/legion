@@ -122,7 +122,7 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   - A variable, a pointer or a context value that a write route's handler, a commit callback or a row callback sets: is it made inside the attempt?
     A new attempt finds what the last one left in it, though Postgres rolled that attempt back.
-    Compare `core.AdmittedIssueClose` (`internal/dispatch/api/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
+    Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
 
   - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).

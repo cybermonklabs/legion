@@ -2,10 +2,15 @@ package store
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const lentRawKey = "dispatch.store.lent_raw"
@@ -15,9 +20,63 @@ func lend(conn *pgxpool.Conn) *pgxpool.Conn {
 	return conn
 }
 
-func lentRaw(conn *pgxpool.Conn) bool {
-	_, lent := conn.Conn().PgConn().CustomData()[lentRawKey]
+func lentRaw(conn *pgx.Conn) bool {
+	_, lent := conn.PgConn().CustomData()[lentRawKey]
 	return lent
+}
+
+func resetLent(ctx context.Context, conn *pgx.Conn) error {
+	if !lentRaw(conn) {
+		return nil
+	}
+	if err := pgmigrate.ResetSession(ctx, conn); err != nil {
+		return err
+	}
+	if err := recordDefaultStatementTimeout(ctx, conn.PgConn()); err != nil {
+		return err
+	}
+	delete(conn.PgConn().CustomData(), lentRawKey)
+	return nil
+}
+
+// ReleaseAsNew releases conn, which Acquire lent, for the pool's next transaction: it first gives conn's
+// session the state of a new connection (pgmigrate.ResetSession), under a bound of its own (duty.LeaseCall).
+// The caller holds no transaction and no session lock on conn, and sends nothing on it afterwards, nor on the
+// *pgx.Conn under it: that would run beside the statements of the next holder. Where ctx, the context of the
+// caller's work, has already ended, it resets nothing. There, and where the reset fails, the pool closes conn
+// at its next begin, as it closes one that its holder released alone. A connection that carries no mark of a
+// raw loan, as one of a pool that the store does not judge, is only released. A request pool lends no raw
+// connection, so none of its connections is ever reset: each takes its role as it connects, and DISCARD ALL
+// would undo that and lift the row rules.
+func ReleaseAsNew(ctx context.Context, conn *pgxpool.Conn) {
+	defer conn.Release()
+	if ctx.Err() != nil || conn.Conn().IsClosed() {
+		return
+	}
+	bounded, cancel := duty.LeaseCall()
+	defer cancel()
+	if err := resetLent(bounded, conn.Conn()); err != nil {
+		slog.Warn("dispatch: a lent connection was not given back as new, so the pool closes it", "error", err)
+	}
+}
+
+// FreeLockAsNew frees the session lock that conn, which Acquire lent, holds, with unlock and args as
+// duty.FreeSessionLock does, and then gives conn back as ReleaseAsNew does, under the same terms. It closes
+// conn where the unlock or the reset fails. Where ctx has ended it still frees the lock, and resets nothing.
+func FreeLockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock string, args ...any) error {
+	if ctx.Err() != nil {
+		return duty.FreeSessionLock(conn, unlock, args...)
+	}
+	return duty.FreeSessionLockThenReset(conn, resetLent, unlock, args...)
+}
+
+// FreeUnlockAsNew is FreeLockAsNew for the session lock of a registry take, which it frees through unlock as
+// duty.FreeSessionUnlock does.
+func FreeUnlockAsNew(ctx context.Context, conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
+	if ctx.Err() != nil {
+		return duty.FreeSessionUnlock(conn, unlock)
+	}
+	return duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
 }
 
 func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
@@ -30,7 +89,7 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 		if err != nil {
 			return nil, err
 		}
-		if lentRaw(conn) {
+		if lentRaw(conn.Conn()) {
 			discard(ctx, conn)
 			continue
 		}
@@ -47,7 +106,7 @@ func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpoo
 
 // JudgedConn is one connection for several statements of its holder, each judged as a statement of the Pool
 // is. It never gives the connection itself, so the pool keeps it afterwards, where one from Acquire serves
-// no transaction again.
+// no transaction again unless its holder gives it back with ReleaseAsNew, FreeLockAsNew or FreeUnlockAsNew.
 type JudgedConn struct {
 	conn    *pgxpool.Conn
 	sending bool
