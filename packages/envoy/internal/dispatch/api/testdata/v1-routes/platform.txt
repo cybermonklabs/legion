@@ -1,7 +1,0 @@
-DELETE /api/v1/me/push-subscriptions/{id}
-GET /api/v1/dashboard/builds
-GET /api/v1/limits
-GET /api/v1/me/push
-GET /api/v1/request-keys/{key}/received
-GET /api/v1/server-processes
-POST /api/v1/me/push-subscriptions

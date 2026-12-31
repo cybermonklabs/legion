@@ -3,69 +3,71 @@
 package routes_test
 
 import (
+	"net/http"
+	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 const v1RoutesDir = "../../testdata/v1-routes"
 
-// TestTheServedV1RoutesAreTheListedOnes holds the /api/v1 routes a deployment serves to the lines
-// of testdata/v1-routes/, one file for each directory that declares routes, so that two pull
-// requests that delete the routes of different directories change different files.
+// TestTheServedV1RoutesAreTheListedOnes holds the /api/v1 routes a deployment serves to the files
+// of testdata/v1-routes/, one empty file for each route, named by the route's escaped method and
+// pattern, so that two pull requests that delete different routes change different files.
 func TestTheServedV1RoutesAreTheListedOnes(t *testing.T) {
 	t.Parallel()
-	listed := listedV1Routes(t)
-	served := map[string]bool{}
-	for _, route := range composed(t, apptest.WithoutTestHooks()) {
-		if route.Pattern() != "/api/v1" && !strings.HasPrefix(route.Pattern(), "/api/v1/") {
-			continue
-		}
-		name := route.Method() + " " + route.Pattern()
-		served[name] = true
-		if listed[name] == "" {
+	listed, served := listedV1Routes(t), servedV1Routes(t)
+	for _, name := range served {
+		switch file := url.PathEscape(name); {
+		case slices.Contains(routes.AwaitedAPIV1Routes, name):
+			t.Errorf("%s is served now: take it off routes.AwaitedAPIV1Routes and list it as the empty file testdata/v1-routes/%s", name, file)
+		case !slices.Contains(listed, name):
 			t.Errorf("%s is served and no file of testdata/v1-routes lists it: /api/v1 takes no new route, so serve it under /api/v2 alone", name)
 		}
 	}
-	for _, name := range routes.AwaitedAPIV1Routes {
-		if served[name] {
-			t.Errorf("%s is served and routes.AwaitedAPIV1Routes still holds it: take it off that list", name)
-		}
-	}
-	for name, file := range listed {
-		if !served[name] {
-			t.Errorf("testdata/v1-routes/%s lists %s, which is not served: delete its line", file, name)
+	for _, name := range listed {
+		if !slices.Contains(served, name) {
+			t.Errorf("%s is listed and not served: delete testdata/v1-routes/%s", name, url.PathEscape(name))
 		}
 	}
 }
 
-func listedV1Routes(t *testing.T) map[string]string {
+func servedV1Routes(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(v1RoutesDir, "*.txt"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("testdata/v1-routes holds %d lists of routes: %v", len(files), err)
+	served := []string{}
+	serve := func(method, pattern string) {
+		if pattern == "/api/v1" || strings.HasPrefix(pattern, "/api/v1/") {
+			served = append(served, strings.TrimSpace(method+" "+pattern))
+		}
 	}
-	listed := map[string]string{}
-	for _, path := range files {
-		content, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+	for _, route := range composed(t, apptest.WithoutTestHooks()) {
+		serve(route.Method(), route.Pattern())
+	}
+	for _, row := range routing.All() {
+		serve(row.Method, row.Pattern)
+	}
+	return served
+}
+
+func listedV1Routes(t *testing.T) []string {
+	t.Helper()
+	files, err := os.ReadDir(v1RoutesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := make([]string, len(files))
+	for index, file := range files {
+		name, err := url.PathUnescape(file.Name())
+		if err != nil || url.PathEscape(name) != file.Name() {
+			t.Errorf("testdata/v1-routes/%s is not the escaped name of a route, such as %s", file.Name(), url.PathEscape(http.MethodGet+" /api/v1/issues"))
 		}
-		file, lines := filepath.Base(path), strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
-		if !slices.IsSorted(lines) {
-			t.Errorf("testdata/v1-routes/%s is not in sorted order", file)
-		}
-		for _, name := range lines {
-			if other, twice := listed[name]; twice {
-				t.Errorf("testdata/v1-routes lists %s in %s and in %s: keep one line", name, other, file)
-			}
-			listed[name] = file
-		}
+		listed[index] = name
 	}
 	return listed
 }

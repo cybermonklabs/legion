@@ -1,4 +1,0 @@
-DELETE /api/v1/me/github-account
-GET /api/v1/github/app-installation/{owner}/{repo}
-GET /api/v1/me/github-account
-GET /api/v1/repositories/{owner}/{repo}/snippet
