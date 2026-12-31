@@ -30,8 +30,10 @@ declare
     and ($8 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end < $8)
     and case s.kind
       when 'issue' then exists (select from public.issues i where i.key = s.id offset 0)
-      when 'document' then exists (select from public.artifacts a join public.document_search d on d.artifact_id = a.id
-        where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and a.kind = 'doc'
+      when 'document' then exists (select from public.artifacts a
+        where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end
+          and (a.kind = 'doc' and exists (select from public.document_search d where d.artifact_id = a.id)
+            or a.kind = 'file' and exists (select from public.file_text f where f.artifact_id = a.id and f.state = 'text'))
           and not exists (select from public.artifact_deletions gone where gone.artifact_id = a.id and gone.deleted_at is not null) offset 0)
       when 'comment' then exists (select from public.comments c where c.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and c.deleted_at is null offset 0)
       when 'ask' then exists (select from public.asks k where k.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end offset 0)
@@ -152,8 +154,10 @@ begin
      and (("s"."subject_project" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "s"."subject_project" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("s"."subject_project" is null and (((select public.dispatch_viewer_open())) or ("s"."owner" is not null and "s"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("s"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or ((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(((select public.dispatch_viewer_projects()))::text[]) k) ?& "s"."target_project_keys" and array_position("s"."target_project_keys", null) is null)) or ("s"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "s"."target_owner_required" or ((select public.dispatch_viewer_open())) or "s"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("s"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))
      and case s.kind
        when 'issue' then exists (select from public.issues i where i.key = s.id offset 0)
-       when 'document' then exists (select from public.artifacts a join public.document_search d on d.artifact_id = a.id
-         where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and a.kind = 'doc'
+       when 'document' then exists (select from public.artifacts a
+         where a.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end
+           and (a.kind = 'doc' and exists (select from public.document_search d where d.artifact_id = a.id)
+             or a.kind = 'file' and exists (select from public.file_text f where f.artifact_id = a.id and f.state = 'text'))
            and not exists (select from public.artifact_deletions gone where gone.artifact_id = a.id and gone.deleted_at is not null) offset 0)
        when 'comment' then exists (select from public.comments c where c.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end and c.deleted_at is null offset 0)
        when 'ask' then exists (select from public.asks k where k.id = case when pg_input_is_valid(s.id, 'uuid') then s.id::uuid end offset 0)

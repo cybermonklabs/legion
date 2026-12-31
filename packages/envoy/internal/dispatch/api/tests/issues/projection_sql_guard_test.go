@@ -1359,7 +1359,7 @@ var (
 	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
 	judgedSearchReads = map[string]string{
 		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
-		"dispatch_search_items_statement":    "cb259d41d00c51f632a84fb792a83c0967696000598b2b96b63fbc1084a9b31f",
+		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
 		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
 		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
 		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
