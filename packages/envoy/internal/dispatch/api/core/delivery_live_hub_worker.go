@@ -148,6 +148,7 @@ type deliveryViewRead struct {
 	p0Read            int64
 	prs, runs         int
 	unfetchable       unfetchableCount
+	lastEventAt       *time.Time
 	lastError         *string
 	times             deliveryRecomputeTimes
 	marks             map[string]int
@@ -217,7 +218,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if !g.known {
 			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
-				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
+				lastEventAt: read.lastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
 				lastError: read.lastError, unfetchable: read.unfetchable,
 			}
 			g.sent, g.known = g.verdictLocked(now), true
@@ -330,7 +331,8 @@ func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 }
 
 func (read *deliveryViewRead) noteSight(pop deliveryPopulation) {
-	read.lastError = read.settings.LastError
+	read.lastEventAt, read.lastError = read.settings.LastEventAt, read.settings.LastError
+	read.settings.LastEventAt = SeenDeliveryEventAt(pop.missesProject, read.lastEventAt)
 	read.settings.LastError = SeenDeliveryError(pop.missesProject, read.lastError)
 }
 

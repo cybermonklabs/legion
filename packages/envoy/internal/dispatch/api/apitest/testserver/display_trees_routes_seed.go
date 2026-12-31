@@ -170,7 +170,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the decline with its note, which is the resolution's reason", http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
 		map[string]any{"note": "The drive **goes on**; nobody need answer."}, http.StatusOK)
 
-	write("the reason the issue's components give", http.MethodPatch, "/api/v1/issues/"+issue,
+	write("the reason the issue's components give", http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"components": map[string]any{"mode": "none", "reason": "It touches no **component**: it changes a read alone."}}, http.StatusOK)
 
 	w.AsSession(t, apitest.DriveSession, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+w.Values["phase"],
@@ -473,7 +473,7 @@ func (w *DriveWorld) seedRelatedQuestions(
 ) {
 	t.Helper()
 	answered := apitest.DecodeBody[model.Issue](t, write("the issue whose question the related reads answer", http.MethodPost,
-		"/api/v1/issues", map[string]any{
+		"/api/v2/issues", map[string]any{
 			"project": apitest.DriveProject, "title": "Work the walk asks nothing about",
 			"spec": "# Nothing\n\nNothing here is asked about.\n",
 		}, http.StatusCreated))
@@ -490,7 +490,7 @@ func (w *DriveWorld) seedRelatedQuestions(
 	}, http.StatusOK)
 
 	closed := apitest.DecodeBody[model.Issue](t, write("the issue whose resolved question the related reads answer", http.MethodPost,
-		"/api/v1/issues", map[string]any{
+		"/api/v2/issues", map[string]any{
 			"project": apitest.DriveProject, "title": "Tidying up after the fixtures",
 			"spec": "# Tidying\n\nA quiet corner of the project.\n",
 		}, http.StatusCreated))
