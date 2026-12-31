@@ -285,3 +285,42 @@ func TestJoinedCheckKeepsItsBasisOnOrdinaryRelaunch(t *testing.T) {
 		t.Fatalf("the second launch did not retain the captured join and start the new worker: %+v", confirmed)
 	}
 }
+
+func TestCommonAssignedPullDoesNotCoverDifferentInputRevisions(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"},
+			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
+
+	inputs := make([]report.AttemptInput, 0, 2)
+	for _, task := range []struct{ name, revision string }{
+		{"left", apitest.TaskWorkflowHead},
+		{"right", apitest.LifecycleNextHead},
+	} {
+		attempt := f.Take(t, task.name, f.Team)
+		worker := f.Worker(t, "session-common-pull-"+task.name)
+		binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+		f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reported " + task.name, Commit: task.revision, Body: "{}"})
+		source := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+		launch := source.LatestLaunch()
+		if launch == nil || launch.Placement == nil || launch.Placement.PullRequest != apitest.SettlementPull ||
+			source.Report == nil || source.Report.Commit != task.revision {
+			t.Fatalf("the fixture did not report %s at %s on the common pull: %+v", task.name, task.revision, source)
+		}
+		inputs = append(inputs, report.AttemptInput{Attempt: attempt, Attests: true})
+	}
+	attempt := f.Take(t, "review", f.Team)
+	before := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if len(before.Inputs) != len(inputs) || !slices.Contains(before.Inputs, inputs[0]) || !slices.Contains(before.Inputs, inputs[1]) {
+		t.Fatalf("the reviewer did not capture both different revisions: %+v", before.Inputs)
+	}
+	worker := f.Worker(t, "session-common-pull-review")
+	response, _ := f.LaunchAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	after := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if after.LatestLaunch() != nil || after.Report != nil {
+		t.Fatalf("assigning a common pull let a review start without the second input: %+v", after)
+	}
+}

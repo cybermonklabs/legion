@@ -129,7 +129,8 @@ func TestOverlappingFailureGroupsCombineThroughTheSharedCheck(t *testing.T) {
 		}
 		return task
 	}
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer"}, map[string]any{"id": "b", "role": "implementer"},
 		map[string]any{"id": "c", "role": "implementer"},
 		check("t", "a"), check("w", "a", "b"), check("r", "b", "c"), check("s", "c"))
