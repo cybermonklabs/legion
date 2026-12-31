@@ -106,3 +106,4 @@ After a merge of `main` that touched `bun.lock`, take one side whole
 the difference holds just the lines the change explains, `lockfileVersion` has not moved, and no
 entry names a registry other than npm's: a configured mirror writes its own address into every
 entry.
+
