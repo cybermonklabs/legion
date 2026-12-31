@@ -85,11 +85,7 @@ export function SpecView(): ReactNode {
   return groups.map((group) => {
     const source = group.source === null ? undefined : tree.rows.get(group.source);
     return (
-      <div
-        className={PAIR_WIDE_FIRST}
-        data-view-group={group.source ?? ""}
-        key={group.requirements[0]}
-      >
+      <div className={PAIR_WIDE_FIRST} data-view-group={group.source ?? ""} key={group.key}>
         <div className="flex min-w-0 flex-col gap-3">
           {group.requirements.map((id) => (
             <Requirement id={id} key={id} />
