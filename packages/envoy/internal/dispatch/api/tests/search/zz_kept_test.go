@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -238,6 +239,10 @@ func (r *keptReplay) play(t *testing.T, ops []keptOp, at int, form keptForm, exp
 		}
 		big = keptStatement{name, args}
 	}
+	// The portal of the statement before this one ends here, so that its plan is not taken for this one's.
+	if _, err := r.conn.Exec(ctx, "select 1"); err != nil {
+		return keptRun{}, err
+	}
 	r.notices = nil
 	started := time.Now()
 	rows, count, err := r.send(ctx, big)
@@ -359,7 +364,7 @@ func seedKept(t *testing.T, database *store.Store) {
 		kind, table, column string
 		perIssue            float64
 		middle              int
-	}{{"comments", "comments", "body", 3.6, 60}, {"asks", "asks", "question", 0.8, 45}, {"messages", "messages", "body", 3.6, 50}} {
+	}{{"comments", "comments", "body", 1.2, 60}, {"asks", "asks", "question", 0.8, 45}, {"messages", "messages", "body", 6, 50}} {
 		p, n, b, a = made(post.perIssue, post.middle)
 		insert(post.kind, `insert into `+post.table+` (issue_key, author, `+post.column+`, created_at) select s.project || '-' || s.number, `+by+`, s.text, s.at`+from, p, n, b, a)
 	}
@@ -451,7 +456,12 @@ func TestZZKept(t *testing.T) {
 	}
 	defer results.Close()
 	replay := newKeptReplay(t, database)
+	lives := map[string]func(){}
+	only := strings.Fields(os.Getenv("ZZ_CASES"))
 	for _, search := range cases {
+		if len(only) > 0 && !slices.Contains(only, search.name) {
+			continue
+		}
 		target := "/api/v1/search/results?" + search.query.Encode()
 		apitest.ServeSearch(handler, apitest.SearchAs(target, search.reader, ""))
 		recorder.take()
@@ -482,13 +492,58 @@ func TestZZKept(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(out, name+".sql"), []byte(last.sql), 0o644); err != nil {
 					t.Fatal(err)
 				}
+				lives[name] = func() { keptLife(t, replay, database, ops, at, name, unnamed) }
 				measureKept(t, replay, ops, at, name, unnamed, keptRewrite(last.sql) != last.sql, turns, out, results)
 			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(lives)) {
+		if strings.HasPrefix(name, "home-many.") || strings.HasPrefix(name, "all-many.") {
+			lives[name]()
 		}
 	}
 	var version string
 	_ = replay.conn.QueryRow(t.Context(), `select version() || '; ' || string_agg(extname || ' ' || extversion, ', ') from pg_extension`).Scan(&version)
 	t.Logf("VERSION %s; %d prepared statements held %d bytes of plans at the end", version, len(replay.names), replay.planMemory(t))
+}
+
+// keptLife says which upkeep of a table ends a kept plan, and what the search that makes it again pays.
+func keptLife(t *testing.T, replay *keptReplay, database *store.Store, ops []keptOp, at int, name string, unnamed bool) {
+	t.Helper()
+	form := keptForms[2]
+	if unnamed {
+		form = keptForms[5]
+	}
+	bind := func() (float64, float64) {
+		run, err := replay.play(t, ops, at, form, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return run.Bind, run.Whole
+	}
+	bind()
+	ready, whole := bind()
+	t.Logf("LIFE %s: a plan that stands ready: bind %.1f ms, whole %.1f ms", name, ready, whole)
+	for _, step := range []struct{ what, change, upkeep string }{
+		{"no upkeep, 200 issues changed", `update issues set updated_at = updated_at where ctid in (select ctid from issues where project_key = 'PRIV' limit 200)`, ""},
+		{"vacuum of issues after 200 changed", `update issues set updated_at = updated_at where ctid in (select ctid from issues where project_key = 'PRIV' limit 200)`, "vacuum issues"},
+		{"vacuum of issues, none changed", "", "vacuum issues"},
+		{"analyze of issues, none changed", "", "analyze issues"},
+		{"vacuum of search_items_unwritten after 100 came and went", `with made as (insert into search_items_unwritten (kind, id, written) select 'issue', 'NONE-' || n, pg_current_xact_id() from generate_series(1, 100) n returning 1) select count(*) from made; delete from search_items_unwritten where id like 'NONE-%'`, "vacuum search_items_unwritten"},
+		{"analyze of search_items_unwritten", "", "analyze search_items_unwritten"},
+		{"vacuum of comments, none changed", "", "vacuum comments"},
+		{"vacuum of embeddings, none changed", "", "vacuum embeddings"},
+	} {
+		if step.change != "" {
+			apitest.SeedExec(t, database, step.what, step.change)
+		}
+		if step.upkeep != "" {
+			apitest.DrainThenAnalyze(t, t.Context(), database, step.upkeep)
+		}
+		after, whole := bind()
+		again, _ := bind()
+		t.Logf("LIFE %s: %s: bind %.1f ms, whole %.1f ms; the next one %.1f ms", name, step.what, after, whole, again)
+	}
 }
 
 func measureKept(t *testing.T, replay *keptReplay, ops []keptOp, at int, name string, unnamed, rewritten bool, turns int, out string, results *os.File) {
