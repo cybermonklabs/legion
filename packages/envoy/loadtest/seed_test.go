@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -337,7 +338,7 @@ func checkSeedDeployWrite(t *testing.T, database *store.Store, handler http.Hand
 	}
 	answer := sendAsTheReplay(t, ctx, handler, req)
 	var written struct {
-		Deploy displaymodel.Deploy `json:"deploy"`
+		Deploy model.Deploy `json:"deploy"`
 	}
 	if answer.Code != http.StatusCreated || json.Unmarshal(answer.Body.Bytes(), &written) != nil {
 		t.Fatalf("the replayed deploy answered %d: %s", answer.Code, answer.Body.String())

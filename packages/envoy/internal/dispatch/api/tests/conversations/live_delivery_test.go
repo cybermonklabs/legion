@@ -179,12 +179,12 @@ type heldReads struct {
 
 func holdDeliveryRelayReads(rig deliveryRig) *heldReads {
 	held := &heldReads{release: make(chan struct{})}
-	*core.EventStreamRelayAroundReadForTest(*api.ServerEventRelayForTest(rig.Served)) = func() func() {
+	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
 		if held.held.Load() {
 			<-held.release
 		}
 		return nil
-	}
+	})
 	return held
 }
 

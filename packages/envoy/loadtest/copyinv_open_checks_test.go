@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -130,7 +129,7 @@ func TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo(t *testing.T) {
 	for r, repo := range repos {
 		for p, program := range programs {
 			order := r*len(programs) + p
-			if _, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), displaymodel.Deploy{
+			if _, created, err := delivery.RecordDeploy(ctx, pool, events.NewBroker(), model.Deploy{
 				Repo: repo, Program: program, Commit: fmt.Sprintf("%040d", order),
 				DeployedAt: base.Add(time.Duration(order) * time.Minute), Source: "route",
 				RecordedBy: model.Actor{Kind: "system", ID: "open-checks-test"},
