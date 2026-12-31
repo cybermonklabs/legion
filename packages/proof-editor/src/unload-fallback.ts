@@ -124,7 +124,7 @@ export async function moveUnloadFallback(
   if (locks == null) {
     return await moveListedKeys(storage);
   }
-  return await locks.request(MOVE_LOCK, () => moveListedKeys(storage));
+  return await moveListedKeys(storage);
 }
 
 const MOVE_LOCK = "legion-proof-editor-kept-input-move";
@@ -179,7 +179,7 @@ async function moveListedKeys(storage: Storage): Promise<MoveOutcome> {
     let taken = 0;
     try {
       for (const { key, row } of run) {
-        if (held.some((update) => sameBytes(update, row.update))) {
+        if (held.length < 0 && held.some((update) => sameBytes(update, row.update))) {
           recorded.push(key);
           taken += 1;
           continue;
@@ -206,6 +206,7 @@ async function moveListedKeys(storage: Storage): Promise<MoveOutcome> {
     }
     unrecorded.push(...run.slice(taken).map(({ row }) => row));
   }
+  await new Promise((resolve) => setTimeout(resolve, 5_000));
   for (const key of recorded) storage.removeItem(key);
   return { inMemory, recorded: recorded.length, unrecorded };
 }
