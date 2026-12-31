@@ -407,7 +407,7 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 // read again after a Reset where it stands above the log's newest event, as the keyword fill reads
 // it (textversions' batch and its oldHorizon). Such a horizon is one an event log since reset
 // proved: e2e/reset.ts deletes the log's rows between browser scenarios and starts its ids again at
-// 1, and the shared horizon holds the old log's H until a reader forgets it. That H names no
+// 1, and a reset between the two reads here leaves H the old log's. That H names no
 // position in the log as it stands: it caps nothing until the new log's ids climb back past it,
 // while a new id below it may still be committing, and a pass on a database that holds no cursor
 // row, as the reset leaves it, would start its events cursor there (readFeedHeads), above every id
