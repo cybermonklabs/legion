@@ -917,11 +917,13 @@ func TestAPassActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 
 // TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake: one wake brings the pass
 // that acts on an event while a write below it is open, so the stored cursor stays below that
-// write's id. That pass asks for another. The other finds nothing to read, stands below the event as
-// well and asks again. The write then rolls back. It leaves no event, so nothing wakes the loop, and
-// the cursor reaches the event all the same.
+// write's id. That pass asks for another, which reads the change rows the first one wrote and asks
+// again. The one after it finds nothing to read, is idle, stands below the event as well and asks
+// too. The write then rolls back. It leaves no event, so nothing wakes the loop, and the cursor
+// reaches the event all the same.
 func TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake(t *testing.T) {
-	c := newConsumer(t, 2)
+	seeded := seed(t, 2)
+	c := startConsumer(seeded, stampedTestBuild, seeded.now)
 	c.at = c.at.Add(10 * time.Minute)
 	held, other := c.fixture.Open[0], c.fixture.Open[1]
 	recorder := &logtest.Recorder{}
