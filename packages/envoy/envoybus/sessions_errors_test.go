@@ -149,17 +149,25 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 		testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 		client := connectSessions(t, hub.URL(), seed)
 		require.NoError(t, client.AwaitReplies(testwait.Context(t)))
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
-		// A read that ended together with its limit would lose the refusal by chance, so many end at once.
 		const readers = 10
-		answers := make(chan error, 2*readers)
+		answers := make(chan error, 2*readers+1)
+		// A read that ended together with its limit would lose the refusal by chance, so many share one end.
+		shared, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+		defer cancel()
 		for range readers {
-			go func() { _, err := client.EverySession(ctx); answers <- err }()
-			go func() { _, err := client.Present(ctx, []string{"ses_missing"}); answers <- err }()
+			go func() { _, err := client.EverySession(shared); answers <- err }()
+			go func() { _, err := client.Present(shared, []string{"ses_missing"}); answers <- err }()
 		}
-		for range 2 * readers {
-			err := testwait.Receive(t, "a presence read without the right to it", answers)
+		go func() { _, err := client.EverySession(testwait.Context(t)); answers <- err }()
+		guard := time.NewTimer(20 * time.Second)
+		defer guard.Stop()
+		for range cap(answers) {
+			var err error
+			select {
+			case err = <-answers:
+			case <-guard.C:
+				t.Fatal("a presence read whose caller gives no limit outlasted the operation's own")
+			}
 			var unavailable *envoybus.ErrUnavailable
 			var refused *presence.Refused
 			require.ErrorAs(t, err, &unavailable)
