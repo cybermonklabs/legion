@@ -16,6 +16,7 @@ const FORMS = [ISSUE, TOPIC]
 const RELEASE = "POST /v1/interests/unsubscribe"
 const EVENT = "dispatch-7"
 const TEAM = "notifications.team.deploys"
+const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
 
 const removal: RelayedFrame = {
@@ -143,6 +144,59 @@ handles.write = async function (bytes, ...rest) {
     letThrough: (count: number) => writeFileSync(`${save}${count}.through`, ""),
   }
 }
+
+function followSaveHeldUntilTheStop(directory: string, topic: string) {
+  const reached = join(directory, "save-held-until-the-stop")
+  const preload = join(directory, "hold-a-save-until-the-stop.ts")
+  writeFileSync(
+    preload,
+    `import { writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+const stopping = Promise.withResolvers()
+const { fetch } = globalThis
+globalThis.fetch = Object.assign((input, init) => {
+  if (init?.method === "DELETE") stopping.resolve()
+  return fetch(input, init)
+}, fetch)
+const probe = await open(import.meta.path)
+const handles = Object.getPrototypeOf(probe)
+await probe.close()
+const { write } = handles
+handles.write = async function (bytes, ...rest) {
+  const isHeld =
+    Buffer.isBuffer(bytes) &&
+    bytes.includes('"kind":"follow-change"') &&
+    bytes.includes(${JSON.stringify(topic)})
+  if (isHeld) {
+    writeFileSync(${JSON.stringify(reached)}, "")
+    await stopping.promise
+  }
+  return await write.call(this, bytes, ...rest)
+}
+`,
+  )
+  return { preload, isReached: () => existsSync(reached) }
+}
+
+test("a follow that waits behind a running save as the server stops holds at the next start", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const save = followSaveHeldUntilTheStop(run.root, TEAM)
+  await run.start(journal, { preload: save.preload })
+  run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
+  await run.until("the save of the first follow", save.isReached)
+  run.callTool("envoy_subscribe", { topics: [OTHER_TEAM] }).catch(() => undefined)
+  await run.until(
+    "a registration with the topic whose save waits",
+    () => run.registrations.at(-1)?.topics.includes(OTHER_TEAM) === true,
+  )
+  await run.end()
+
+  await run.start(journal)
+  const topics = run.firstRegistration()?.topics ?? []
+  expect([TEAM, OTHER_TEAM].filter((topic) => topics.includes(topic))).toEqual([TEAM, OTHER_TEAM])
+})
 
 test("a list of follows that waited behind the save of an unsubscribe does not bring the topic back after a kill", async () => {
   useRowGuard(ROW_MS)
