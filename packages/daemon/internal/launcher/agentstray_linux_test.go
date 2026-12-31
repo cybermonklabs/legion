@@ -366,18 +366,16 @@ func loggedIn(t *testing.T, keygen bool) func(*strayRig, *shimwire.LauncherStart
 	}
 }
 
-// TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp has a disk that does not give the start a file: the
-// role text is a pipe that nobody writes.
-// heldUpStart is a launcher whose start waits for the disk, in the read of the role's text, after its
-// login has left a job that writes.
+// heldUpStart is a launcher whose start waits for the disk, in the read of the pod's token, after its
+// login has left a job that writes. The token is a pipe that nobody writes.
 func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	t.Helper()
 	a = newStrayLauncher(t)
 	order := a.order("tester", strayGeneration)
 	order.TaskScope = true
 	loggedIn(t, true)(a, &order)
-	order.Agent.RoleTextFile = filepath.Join(a.state, "role.md")
-	if err := unix.Mkfifo(order.Agent.RoleTextFile, 0o600); err != nil {
+	token := filepath.Join(a.rig.root, agentSecretsTokenDirName, AgentSecretsTokenFile)
+	if err := errors.Join(os.Remove(token), unix.Mkfifo(token, 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	a.conn.send(order)
@@ -386,12 +384,17 @@ func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	var held *os.File
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() (reads bool) {
 		var err error
-		held, err = os.OpenFile(order.Agent.RoleTextFile, os.O_WRONLY|unix.O_NONBLOCK, 0)
+		held, err = os.OpenFile(token, os.O_WRONLY|unix.O_NONBLOCK, 0)
 		return err == nil
 	}) {
-		t.Fatalf("the start never read the text of the role; the launcher's log:\n%s", a.log.String())
+		t.Fatalf("the start never read the token of the pod; the launcher's log:\n%s", a.log.String())
 	}
-	release = func() { _ = held.Close() }
+	release = func() {
+		if err := errors.Join(os.Remove(token), os.WriteFile(token, []byte(loginPodToken), 0o600)); err != nil {
+			t.Error(err)
+		}
+		_ = held.Close()
+	}
 	t.Cleanup(release)
 	a.agent = processesUnder(t, a.launcher)
 	return a, release
@@ -422,6 +425,30 @@ func TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp(t *testing.T) {
 	a.orderStop(strayGeneration, time.Minute)
 	a.endsInTime(t)
 	release()
+	if result, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || result.OK {
+		t.Errorf("the start was answered %#v, want a refusal", result)
+	}
+	if result := a.stopAnswer(t); !result.OK || !result.ScopeEnded {
+		t.Errorf("the stop was answered %#v, want the proof that nothing of the run is left", result)
+	}
+}
+
+func TestAStopEndsTheCommandThatMakesTheRolesDirectories(t *testing.T) {
+	t.Parallel()
+	a := newStrayLauncher(t)
+	order := a.order("tester", strayGeneration)
+	order.TaskScope = true
+	bin := filepath.Join(a.rig.root, "bin")
+	held := "#!/bin/sh\n" + writer + "\nsetsid /bin/sh -c \"$write\" \"$XDG_STATE_HOME/mkdir\" </dev/null >/dev/null 2>&1 &\nexec sleep 120\n"
+	if err := errors.Join(os.MkdirAll(bin, 0o700), execfile.Write(filepath.Join(bin, "mkdir"), []byte(held), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	order.Env = append(order.Env, "PATH="+bin+":/usr/bin:/bin", "TMPDIR="+filepath.Join(a.state, "tmp"))
+	a.conn.send(order)
+	a.waitForLines(t, "mkdir")
+	a.agent = processesUnder(t, a.launcher)
+	a.orderStop(strayGeneration, time.Minute)
+	a.endsInTime(t)
 	if result, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || result.OK {
 		t.Errorf("the start was answered %#v, want a refusal", result)
 	}
