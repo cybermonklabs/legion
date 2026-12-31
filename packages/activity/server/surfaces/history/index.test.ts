@@ -3,9 +3,13 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { until } from "@legion/test-fixtures/wait";
 import { historySchema } from "../../../shared/history";
 import { callerHeader, createHandler } from "../../http";
+import { createReader } from "../../sources/store";
+import type { Sources } from "../../sources/types";
+import { loadSurfaceModules } from "../../surface-modules";
+import { registerSurfaces } from "../../surface-registry";
 import type { TreeRecords } from "./collect";
 import { issueRecord } from "./dispatch";
-import { historyRoutes } from "./index";
+import { type HistoryRouteOptions, historyRoutes } from "./index";
 
 const minute = 60_000;
 const t0 = Date.UTC(2026, 0, 1);
@@ -40,7 +44,7 @@ type Read = {
 };
 
 /** The route over a read the test settles by hand, and a clock the test moves. */
-function service(maxAgeMs = 10 * minute) {
+function service(maxAgeMs = 10 * minute, options: Partial<HistoryRouteOptions> = {}) {
   let clock = t0 + 60 * minute;
   const reads: Read[] = [];
   const handle = createHandler(
@@ -52,6 +56,7 @@ function service(maxAgeMs = 10 * minute) {
       },
       now: () => clock,
       maxAgeMs,
+      ...options,
     })
   );
   const get = (issue?: string) =>
@@ -272,5 +277,207 @@ describe("GET /api/history", () => {
     app.advance(30_000);
     expect((await app.get("EX-1")).status).toBe(200);
     expect(app.reads).toHaveLength(3);
+  });
+});
+
+describe("limits on the reads", () => {
+  const busy = {
+    error: {
+      code: "busy",
+      message:
+        "Activity reads at most 2 issue trees at once, and 2 other trees are being read now, so the read of EX-3 did not start. Ask again in a few minutes.",
+    },
+  };
+
+  test("while 2 reads run, another tree answers 503 busy and starts no read; a free place starts it", async () => {
+    const app = service();
+    expect((await app.get("EX-1")).status).toBe(503);
+    expect((await app.get("EX-2")).status).toBe(503);
+    const refused = await app.get("EX-3");
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("Retry-After")).toBe("30");
+    expect(await refused.json()).toEqual(busy);
+    expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2"]);
+    // A tree whose read runs still answers its progress.
+    expect(await (await app.get("EX-2")).json()).toMatchObject({ error: { code: "warming" } });
+
+    app.reads[0]?.resolve(records("EX-1"));
+    expect((await app.settledAnswer("EX-1")).status).toBe(200);
+    expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
+    expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3"]);
+  });
+
+  test("while 2 reads run, a tree with an older history gets that history and starts no read", async () => {
+    const app = service(10 * minute);
+    await app.get("EX-1");
+    app.reads[0]?.resolve(records("EX-1"));
+    const readAt = historySchema.parse(await (await app.settledAnswer("EX-1")).json()).readAt;
+    app.advance(10 * minute);
+    await app.get("EX-2");
+    await app.get("EX-3");
+    const older = await app.get("EX-1");
+    expect(older.status).toBe(200);
+    const history = historySchema.parse(await older.json());
+    expect(history.readAt).toBe(readAt);
+    expect(history.refresh).toBeNull();
+    expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3"]);
+  });
+
+  test("a read past its deadline fails with words that name the deadline and frees its place; its late answer is dropped", async () => {
+    const app = service();
+    await app.get("EX-1");
+    await app.get("EX-2");
+    app.advance(20 * minute - 1);
+    expect(await (await app.get("EX-1")).json()).toMatchObject({ error: { code: "warming" } });
+    expect(await (await app.get("EX-3")).json()).toEqual(busy);
+
+    app.advance(1);
+    const failed = await app.get("EX-1");
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toEqual({
+      error: {
+        code: "read_failed",
+        message:
+          "The records of EX-1 could not be read: the read passed its deadline of 20 minutes without an answer",
+      },
+    });
+    // Both reads passed their deadline, so EX-3 starts.
+    expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
+
+    // The next request for EX-1 reads again, and the first read's late words and answer change
+    // nothing.
+    expect((await app.get("EX-1")).status).toBe(503);
+    app.reads[0]?.progress("Read 9 issues of EX-1");
+    app.reads[0]?.resolve(records("EX-1"));
+    await nextTurn();
+    expect(await (await app.get("EX-1")).json()).toMatchObject({
+      error: { code: "warming", message: "Reading the records of EX-1…" },
+    });
+    expect(app.reads.map((read) => read.root)).toEqual(["EX-1", "EX-2", "EX-3", "EX-1"]);
+
+    // EX-2's read, past its deadline too, refuses late: EX-2 still answers why its read failed.
+    app.reads[1]?.reject(new Error("Dispatch refused /api/v1/issues/EX-2: busy"));
+    await nextTurn();
+    expect(await (await app.get("EX-2")).json()).toEqual({
+      error: {
+        code: "read_failed",
+        message:
+          "The records of EX-2 could not be read: the read passed its deadline of 20 minutes without an answer",
+      },
+    });
+  });
+
+  test("a refresh past its deadline keeps the older history and says that the read failed, not that a newer read runs", async () => {
+    const app = service(10 * minute, { readDeadlineMs: 90_000 });
+    await app.get("EX-1");
+    app.reads[0]?.resolve(records("EX-1"));
+    const readAt = historySchema.parse(await (await app.settledAnswer("EX-1")).json()).readAt;
+    app.advance(10 * minute);
+    await app.get("EX-1");
+    expect(app.reads).toHaveLength(2);
+    // The read failed at its deadline, though no request came until 30 s after it.
+    const failedAt = new Date(app.now() + 90_000).toISOString();
+    app.advance(90_000 + 30_000);
+    const failed = historySchema.parse(await (await app.get("EX-1")).json());
+    expect(failed.readAt).toBe(readAt);
+    expect(failed.refresh).toEqual({
+      startedAt: null,
+      failedAt,
+      error: "the read passed its deadline of 90 seconds without an answer",
+    });
+    expect(app.reads).toHaveLength(2);
+
+    // 60 s after the failure the next read starts. The read that passed its deadline then answers
+    // late, and the history stays the older one, with the newer read running.
+    app.advance(30_000);
+    const startedAt = new Date(app.now()).toISOString();
+    await app.get("EX-1");
+    expect(app.reads).toHaveLength(3);
+    app.reads[1]?.resolve(records("EX-1"));
+    await nextTurn();
+    const later = historySchema.parse(await (await app.get("EX-1")).json());
+    expect(later.readAt).toBe(readAt);
+    expect(later.refresh).toEqual({
+      startedAt,
+      failedAt,
+      error: "the read passed its deadline of 90 seconds without an answer",
+    });
+  });
+
+  test("the route keeps 50 trees and drops the one asked for least recently that has no read running", async () => {
+    const app = service();
+    // EX-1's read keeps running while EX-2 to EX-50 are read one after another.
+    await app.get("EX-1");
+    for (let number = 2; number <= 50; number++) {
+      const key = `EX-${number}`;
+      await app.get(key);
+      app.reads.at(-1)?.resolve(records(key));
+      expect((await app.settledAnswer(key)).status).toBe(200);
+    }
+    // Asked again, EX-2 goes after EX-50; EX-3 is now the least recently asked with no read.
+    expect((await app.get("EX-2")).status).toBe(200);
+    expect((await app.get("EX-51")).status).toBe(503);
+    expect(app.reads).toHaveLength(51);
+
+    // Kept: EX-1 with its read, EX-2, and EX-4, each answered without a new read.
+    expect(await (await app.get("EX-1")).json()).toMatchObject({ error: { code: "warming" } });
+    expect((await app.get("EX-2")).status).toBe(200);
+    expect((await app.get("EX-4")).status).toBe(200);
+    expect(app.reads).toHaveLength(51);
+
+    // Dropped: EX-3 is read again once a place is free.
+    app.reads[50]?.resolve(records("EX-51"));
+    expect((await app.settledAnswer("EX-51")).status).toBe(200);
+    expect(await (await app.get("EX-3")).json()).toMatchObject({ error: { code: "warming" } });
+    expect(app.reads.map((read) => read.root).slice(50)).toEqual(["EX-51", "EX-3"]);
+  });
+});
+
+describe("where the route is served", () => {
+  const sources: Sources = {
+    async *issues() {},
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+  };
+
+  test("the Activity service's surfaces build no /api/history: only the history server serves it", async () => {
+    const surfaces = await loadSurfaceModules();
+    const history = surfaces.filter((surface) => "historyRoutes" in surface);
+    // The history surface is among the modules, so its route is missing for no other reason.
+    expect(history).toHaveLength(1);
+    expect(history[0]?.mainRoutes).toBeUndefined();
+    const registry = registerSurfaces(
+      surfaces,
+      createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: "http://127.0.0.1:9/" })
+    );
+    const main = registry
+      .mainRoutes({
+        issueTimelineVisibility() {
+          throw new Error("Building the routes reads no visibility.");
+        },
+        spawnSurface() {
+          throw new Error("Building the routes starts no surface process.");
+        },
+      })
+      .map((route) => route.path);
+    // Other surfaces' main routes are built, so the list is not empty for a reason of its own.
+    expect(main.length).toBeGreaterThan(0);
+    expect(main).not.toContain("/api/history");
+    const model = registry.openWriter(":memory:");
+    try {
+      const reads = registry.routes({ model, sources }).map((route) => route.path);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(reads).not.toContain("/api/history");
+    } finally {
+      model.close();
+    }
   });
 });
