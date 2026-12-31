@@ -141,7 +141,9 @@ async function expectClear(controls: Locator, count: number, where: string, cove
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-    expect.soft(under > 0, `${size} is partly under ${cover}`).toBe(cover !== undefined);
+    expect
+      .soft(under > 0 && under < 9, `${size} is partly under ${cover}, at ${under} points of nine`)
+      .toBe(cover !== undefined);
   }
 }
 
