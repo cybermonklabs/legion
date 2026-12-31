@@ -426,11 +426,14 @@ func (f *schemaFunction) readPlpgsql(text string) {
 }
 
 // readExpression adds the SQL of a PL/pgSQL expression to the function's queries, as PostgreSQL runs
-// it: a statement, an expression it selects, or the value an assignment selects. It returns why the
-// check cannot read the SQL, or "".
+// it: a statement, an expression it selects, or an assignment. It returns why the check cannot read
+// the SQL, or "": an expression without its text or its parse mode is one it cannot read.
 func (f *schemaFunction) readExpression(expr map[string]any) string {
-	query, _ := expr["query"].(string)
-	mode, _ := expr["parseMode"].(float64)
+	query, ok := expr["query"].(string)
+	mode, known := expr["parseMode"].(float64)
+	if !ok || !known {
+		return unparsed
+	}
 	var sql string
 	switch mode {
 	case 0: // RAW_PARSE_DEFAULT: a statement
@@ -440,14 +443,7 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 	case 2: // RAW_PARSE_PLPGSQL_EXPR
 		sql = "SELECT " + query
 	case 3, 4, 5: // RAW_PARSE_PLPGSQL_ASSIGN1 to 3: target := expression
-		_, value, found := strings.Cut(query, ":=")
-		if !found {
-			_, value, found = strings.Cut(query, "=")
-		}
-		if !found {
-			return unparsed
-		}
-		sql = "SELECT " + value
+		return f.readAssignment(query)
 	default:
 		return unparsed
 	}
@@ -462,6 +458,42 @@ func (f *schemaFunction) readExpression(expr map[string]any) string {
 		f.queries = append(f.queries, statement.GetStmt())
 	}
 	return ""
+}
+
+// readAssignment adds the SQL of a PL/pgSQL assignment to the function's queries: the subscripts of
+// its target and its value. PostgreSQL parses the target as it parses the target of an UPDATE's SET,
+// so the check reads the assignment as one, split at the first := or = before which the text is such
+// a target. It returns why the check cannot read the SQL, or "".
+func (f *schemaFunction) readAssignment(query string) string {
+	for i := range len(query) {
+		width := 0
+		switch {
+		case strings.HasPrefix(query[i:], ":="):
+			width = 2
+		case query[i] == '=':
+			width = 1
+		default:
+			continue
+		}
+		tree, err := pgquery.Parse("UPDATE plpgsql_assignment SET " + query[:i] + " = " + query[i+width:])
+		if err != nil || len(tree.GetStmts()) != 1 {
+			continue
+		}
+		update := tree.GetStmts()[0].GetStmt().GetUpdateStmt()
+		if update == nil || len(update.GetTargetList()) != 1 || update.GetWhereClause() != nil || len(update.GetFromClause()) > 0 || len(update.GetReturningList()) > 0 {
+			continue
+		}
+		target := update.GetTargetList()[0].GetResTarget()
+		parts := append(slices.Clone(target.GetIndirection()), target.GetVal())
+		for _, part := range parts {
+			if why := dynamic(part); why != "" {
+				return why
+			}
+		}
+		f.queries = append(f.queries, parts...)
+		return ""
+	}
+	return unparsed
 }
 
 // change returns the refusal of column c when the function writes its name without a table name where
