@@ -165,8 +165,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// custody write cleared the stop on this same move (TodoMoveClearsStop): a child re-enters on it,
 	// and a root is left to admission, which re-admits it on that move. Kept status would record the
 	// move's sequence, and admission would read the fact as outdated.
+	listedChildTodo := fact.Listed && fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		issue.Behind(fact.TodoMoveSeq) && fact.TodoMoveSeq <= fact.Seq
 	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack && !listedChildTodo {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
