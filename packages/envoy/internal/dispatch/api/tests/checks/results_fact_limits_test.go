@@ -25,7 +25,8 @@ import (
 
 const factLimitsRepo = "acme/widgets"
 
-// factLimitsCommit is the commit of a d1 result, one of a few the tests record.
+// factLimitsCommit is the commit of a d1 result, one of a few the tests record. n is 0 to 5, so
+// that the commit is one hex digit 40 times.
 func factLimitsCommit(n int) string {
 	return strings.Repeat(fmt.Sprintf("%x", 0xa+n), 40)
 }
@@ -158,7 +159,7 @@ func TestAResultsReadSendsNothingWhileTheFactsShareIsSpent(t *testing.T) {
 func TestOneInstallationsSpentShareKeepsNoOtherInstallationsReadFromGitHub(t *testing.T) {
 	t.Parallel()
 	const otherRepo = "acme/gadgets"
-	commit := factLimitsCommit(6)
+	commit := factLimitsCommit(0)
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{factLimitsRepo: true, otherRepo: true}, nil, "main", carried,
 		apitest.GitHubRoute{Pattern: "GET /repos/" + otherRepo + "/installation", Handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"id":88,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
