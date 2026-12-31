@@ -68,7 +68,7 @@ import {
 } from "./plan-rows";
 import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun } from "./run-store";
-import { phaseOf, useRunRead } from "./useRun";
+import { failureKept, phaseOf, useRunRead } from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -101,7 +101,7 @@ export interface RunModel {
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
@@ -1168,11 +1168,11 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
           )}
         </div>
       ) : null}
-      {model.lost ? (
+      {model.lost === undefined ? null : (
         <p className={`text-sm ${textSecondaryOnSurface}`} data-plan-lost="">
-          {LOST_WORDS}
+          {model.lost}
         </p>
-      ) : null}
+      )}
       {model.note === undefined ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <p className={`min-w-0 flex-1 text-sm ${dangerText}`}>{model.note}</p>
@@ -1187,13 +1187,11 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
         <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
       )}
       <p aria-live="polite" className="sr-only" role="status">
-        {model.lost ? LOST_WORDS : (model.hint ?? <SpokenStatus model={model} />)}
+        {model.lost ?? model.hint ?? <SpokenStatus model={model} />}
       </p>
     </div>
   );
 }
-
-const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 
 const KEPT_SHOWN = 3;
 
@@ -1210,7 +1208,7 @@ function keptLead(run: ChangeRun | undefined): string | undefined {
   if (run === undefined) return undefined;
   const { ended, phase } = phaseOf(run);
   if (!ended) return undefined;
-  if (phase !== "result") return KEPT_LEADS[phase];
+  if (phase !== "result") return run.state === "failed" ? "Failed" : KEPT_LEADS[phase];
   return run.plan === undefined ? "Done" : resultWords(run.plan);
 }
 
@@ -1227,10 +1225,12 @@ export interface KeptRun {
 function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
   const statusId = useId();
   const { gone, lost, run } = useRunRead(line.id);
+  const failed = failureKept(run);
+  const ends = gone || failed === "expired";
   useEffect(() => {
-    if (gone) forgetRun(line.id);
-  }, [gone, line.id]);
-  if (gone) return null;
+    if (ends) forgetRun(line.id);
+  }, [ends, line.id]);
+  if (ends) return null;
   const lead = keptLead(run);
   const asked = `“${run?.words ?? line.typed}”`;
   const status = lead === undefined ? asked : `${lead}: ${asked}`;
@@ -1242,11 +1242,20 @@ function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
         title={status}
       >
         {status}
-        {lost ? ` · ${LOST_WORDS}` : ""}
+        {lost === undefined ? "" : ` · ${lost}`}
       </p>
       <Button aria-describedby={statusId} onClick={line.onOpen} variant="secondary-compact">
         Open
       </Button>
+      {failed === "kept" ? (
+        <Button
+          aria-describedby={statusId}
+          onClick={() => forgetRun(line.id)}
+          variant="secondary-compact"
+        >
+          Hide
+        </Button>
+      ) : null}
     </li>
   );
 }

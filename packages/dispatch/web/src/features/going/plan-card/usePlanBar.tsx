@@ -40,6 +40,7 @@ import {
 } from "./run-api";
 import {
   forgetRun,
+  keepBarDraft,
   keepChoices,
   keepDraft,
   keepRun,
@@ -50,8 +51,17 @@ import {
   type KeptRun as StoredRun,
   stopOwed,
   subscribeKeptRuns,
+  takeBarDraft,
 } from "./run-store";
-import { errorWords, type Run, type RunLocal, STOPPED_BEFORE_CHANGES, useRun } from "./useRun";
+import {
+  errorWords,
+  failureKept,
+  type Run,
+  type RunLocal,
+  STOPPED,
+  STOPPED_BEFORE_CHANGES,
+  useRun,
+} from "./useRun";
 
 export const DO_OPTION_ID = "search-option-do";
 export const ASK_OPTION_ID = "search-option-ask";
@@ -64,6 +74,8 @@ export interface StepRow extends OfferRow {
 }
 
 const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
+
+const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again.";
 
 const ANSWER_OR_SAY = "Answer, or say what to change…";
 
@@ -122,7 +134,6 @@ interface Ticket {
   ending?: Promise<string | undefined>;
   held: boolean;
   moved: boolean;
-  pending: boolean;
   sent?: { readonly id: string | undefined };
   readonly at: number;
   readonly card: Card;
@@ -147,6 +158,15 @@ interface Shown {
   readonly retryKey: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
+}
+
+function wordsBack(shown: Shown): string {
+  const { ticket } = shown;
+  return ticket.waiting ?? (shown.id === undefined ? (ticket.back ?? ticket.typed) : ticket.typed);
+}
+
+function endedUnnamed(shown: Shown): boolean {
+  return shown.id === undefined && (shown.stopped || shown.error !== undefined);
 }
 
 interface Start {
@@ -549,19 +569,30 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setFacts(now);
   };
   const mayGo = (ticket: Ticket) => mounted.current && !ticket.cancelled && !ticket.held;
+  const loginNow = useRef(input.login);
+  loginNow.current = input.login;
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      const ticket = shownNow.current?.ticket;
-      if (ticket !== undefined && ticket.sent === undefined) ticket.cancelled = true;
+      const now = shownNow.current;
+      if (now === undefined) return;
+      if (now.ticket.sent === undefined) now.ticket.cancelled = true;
+      if (!endedUnnamed(now)) return;
+      const typed = draftNow.current;
+      keepBarDraft(loginNow.current, typed.trim() === "" ? wordsBack(now) : typed);
     };
   }, []);
   useEffect(() => {
+    const words = takeBarDraft(input.login);
+    if (words !== undefined) input.onReturn(words);
+  }, [input.login, input.onReturn]);
+  const failedKept = failureKept(run) === "kept";
+  useEffect(() => {
     if (id === undefined) return;
-    if (gone || (settled && !undoOpen && phase !== "question")) forgetRun(id);
-  }, [gone, id, phase, settled, undoOpen]);
+    if (gone || (settled && !undoOpen && phase !== "question" && !failedKept)) forgetRun(id);
+  }, [failedKept, gone, id, phase, settled, undoOpen]);
   useEffect(() => {
     if (shown !== undefined && phase === "question") input.inputRef.current?.focus();
   }, [input.inputRef, phase, shown]);
@@ -635,7 +666,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
     held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
-    lost: live.lost,
+    lost: live.lost !== undefined,
     read: now,
     readable: live.readable,
     reading: live.reading,
@@ -694,7 +725,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       key,
       line,
       moved: false,
-      pending: true,
       said: said ?? [words],
       typed,
       waits: after === undefined ? undefined : from,
@@ -715,7 +745,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const send = (id: string | undefined) => {
       const go = () => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
-        ticket.pending = false;
         const continued = id === undefined || runIsGone(id) ? undefined : id;
         if (continued !== id) {
           ticket.sent = { id: continued };
@@ -794,7 +823,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           });
           return;
         }
-        ticket.pending = true;
         const failed = errorWords(error, "Dispatch could not start the change.");
         const retryKey = isRefusal(error) && !isKeyInFlight(error) ? undefined : key;
         setShown((current) =>
@@ -892,9 +920,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     }
     setShown(undefined);
     setDraft("");
-    input.onReturn(
-      ticket.waiting ?? (ticket.pending && ticket.back !== undefined ? ticket.back : ticket.typed)
-    );
+    input.onReturn(wordsBack(shown));
   };
 
   const stopWorking = () => {
@@ -932,7 +958,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         key: newSendKey(),
         line: "do",
         moved: false,
-        pending: false,
         said: [],
         typed: kept.typed,
         waits: undefined,
@@ -1003,7 +1028,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       event.key === "Escape" &&
       (phase === "working" || phase === "landing") &&
       draft === "" &&
-      !unread
+      !unread &&
+      !endedUnnamed(shown)
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -1148,8 +1174,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                     },
               own: live.own,
               text:
-                shown.lostPlan && failure.text === STOPPED_BEFORE_CHANGES
-                  ? PLAN_GONE_WITH_THE_STOP
+                shown.lostPlan &&
+                (failure.text === STOPPED_BEFORE_CHANGES || failure.text === STOPPED)
+                  ? `${failure.text}. ${PLAN_GONE}`
                   : failure.text,
             };
   const shownPhase: RunPhase =

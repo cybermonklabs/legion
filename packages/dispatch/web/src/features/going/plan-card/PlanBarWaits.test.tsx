@@ -394,7 +394,7 @@ test("Escape while a follow-up typed under a plan waits for that run's stop give
   }
 });
 
-test("Escape on a follow-up that Dispatch failed to start gives that follow-up's words back, not the first request's", async () => {
+test("Escape on a follow-up that Dispatch failed to start closes the bar, and the bar opens again with that follow-up's words, not the first request's", async () => {
   const bar = openBar();
   const starts = startsOf(bar);
   bar.answers.set(STARTS, (body: unknown) => {
@@ -410,8 +410,73 @@ test("Escape on a follow-up that Dispatch failed to start gives that follow-up's
     expect(started(bar)).toEqual([ASKED, WAITING]);
     await bar.user.keyboard("{Escape}");
     await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+    bar.reopen();
+    await flush();
     expect(screen.queryByTestId("plan-run")).toBeNull();
     expect(box().value).toBe(WAITING);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape on a request stopped before Dispatch named its run closes the bar, and the bar opens again with its words", async () => {
+  const bar = openBar();
+  const release = holdFirstStart(bar);
+  try {
+    await send(bar, ASKED);
+    await press("Stop");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+    await settle(release);
+    expect(writes(bar, "PUT", STATE)).toEqual([{ state: "stopped" }]);
+    bar.reopen();
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(box().value).toBe(ASKED);
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Escape after a follow-up is sent and before Dispatch answers gives back that follow-up's words, and its run is stopped once it comes", async () => {
+  const bar = openBar();
+  const starts = startsOf(bar);
+  const held = Promise.withResolvers<void>();
+  bar.answers.set(STARTS, async (body: unknown) => {
+    if (wordsOf(body) === WAITING) await held.promise;
+    return starts(body);
+  });
+  try {
+    await planSeen(bar);
+    await send(bar, WAITING);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(bar.onClose).not.toHaveBeenCalled();
+    expect(box().value).toBe(WAITING);
+    await settle(() => held.resolve());
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/state")).toEqual([{ state: "stopped" }]);
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("Escape after Dispatch answered a follow-up gives back the words the bar opened with", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    await send(bar, WAITING);
+    await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(box().value).toBe(ASKED);
   } finally {
     bar.restore();
   }
