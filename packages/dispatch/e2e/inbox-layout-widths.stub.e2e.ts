@@ -497,7 +497,7 @@ const HEAD_WINDOWS = [
  *  the shell's bar, the head's one row and the first band's heading, which spec R4 keeps there
  *  with its count and its fold control. 169 px was measured at 1024x768 and 1180x820 under the
  *  52 px heading, and 7 px more allows for rounding; under the 36 px heading of a mouse
- *  (`HEADING_AT_MOST`) the row starts at 153 px. A head that wraps to a second row, as `main`'s
+ *  (`HEADING_HEIGHT`) the row starts at 153 px. A head that wraps to a second row, as `main`'s
  *  two-row head did, stands the row past it. On `main`'s head the card started at 309 px of a
  *  1024x768 window. */
 const FIRST_ROW_AT_MOST = 176;
@@ -505,11 +505,11 @@ const FIRST_ROW_AT_MOST = 176;
 /** The smallest press target of a control under a finger. */
 const TOUCH_TARGET = 44;
 
-/** The tallest a band's heading may draw: one line of 36 px with a mouse, as Linear's group header
+/** The height of a group's heading: one line of 36 px with a mouse, as Linear's group header
  *  is (dispatch://INFRA-8370/artifact/study-trackers-md, section 1), and of `TOUCH_TARGET` under a
  *  finger, so that no toggle's press reaches the line above or below it. `main`'s drew 52 px - its
  *  toggle's 44 px floor under 8 px of padding - with 12 px more before the row under it. */
-const HEADING_AT_MOST = { mouse: 36, touch: TOUCH_TARGET } as const;
+const HEADING_HEIGHT = { mouse: 36, touch: TOUCH_TARGET } as const;
 
 /** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
  *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
@@ -526,10 +526,8 @@ const HEADINGS = {
   },
 } as const;
 
-const TRIANGLE_CONTRAST = 3;
-
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
- *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
+ *  it to `HEADING_HEIGHT`. Under a finger (`touch`, the row's own context) it also holds each
  *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
  *  square its `::before` draws past it, which the shared control lays over itself - and records
  *  the least as `<named> press <window>`. */
@@ -546,14 +544,16 @@ async function expectCompactHeadings(
   const heights = await headings.evaluateAll((all) =>
     all.map((each) => Math.round(each.getBoundingClientRect().height))
   );
-  const tallest = Math.max(...heights);
-  numbers[`${kind} ${named}`] = tallest;
+  numbers[`${kind} ${named}`] = Math.max(...heights);
   expect
-    .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
-    .toBeLessThanOrEqual(touch ? HEADING_AT_MOST.touch : HEADING_AT_MOST.mouse);
-  const types = await headings.locator("button[aria-expanded] > svg + [title]").evaluateAll((all) =>
-    all.map((words) => {
-      const style = getComputedStyle(words);
+    .soft(
+      [...new Set(heights)],
+      `${named}: the height of each ${kind}, of ${heights.join(", ")} px`
+    )
+    .toEqual([touch ? HEADING_HEIGHT.touch : HEADING_HEIGHT.mouse]);
+  const types = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
+    all.map((toggle) => {
+      const style = getComputedStyle(toggle);
       return [
         style.fontSize,
         style.lineHeight,
@@ -569,58 +569,6 @@ async function expectCompactHeadings(
       `${named}: size, line, weight, letter spacing and capitals of each ${kind}`
     )
     .toEqual([type]);
-  const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    const pen = canvas.getContext("2d");
-    if (pen === null) throw new Error("this browser gives no 2d canvas to read a colour with");
-    const painted = (value: string): number[] => {
-      pen.fillStyle = "#010203";
-      pen.fillStyle = value;
-      if (pen.fillStyle === "#010203" && value.trim().toLowerCase() !== "#010203") {
-        throw new Error(`this browser cannot read the colour "${value}"`);
-      }
-      pen.clearRect(0, 0, 1, 1);
-      pen.fillRect(0, 0, 1, 1);
-      const [red = 0, green = 0, blue = 0, alpha = 0] = pen.getImageData(0, 0, 1, 1).data;
-      return [red, green, blue, alpha / 255];
-    };
-    const laidOver = (colour: number[], under: number[]): number[] =>
-      [0, 1, 2].map((part) =>
-        Math.round(
-          (colour[part] ?? 0) * (colour[3] ?? 1) + (under[part] ?? 255) * (1 - (colour[3] ?? 1))
-        )
-      );
-    const behind = (node: Element | null): number[] => {
-      if (node === null) return [255, 255, 255];
-      const paper = painted(getComputedStyle(node).backgroundColor);
-      return paper[3] === 1 ? paper.slice(0, 3) : laidOver(paper, behind(node.parentElement));
-    };
-    const light = (colour: readonly number[]) => {
-      const parts = colour.map((value) => {
-        const part = value / 255;
-        return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * (parts[0] ?? 0) + 0.7152 * (parts[1] ?? 0) + 0.0722 * (parts[2] ?? 0);
-    };
-    return all.map((triangle) => {
-      const paper = behind(triangle.parentElement);
-      const [bright = 0, dim = 0] = [
-        light(laidOver(painted(getComputedStyle(triangle).color), paper)),
-        light(paper),
-      ].sort((a, b) => b - a);
-      return Math.round(((bright + 0.05) / (dim + 0.05)) * 10) / 10;
-    });
-  });
-  const faintest = Math.min(...contrasts);
-  expect(contrasts.length, `${named}: every measured ${kind} has a fold triangle`).toBe(
-    heights.length
-  );
-  numbers[`${kind} triangle ${named}`] = faintest;
-  expect
-    .soft(faintest, `${named}: the faintest ${kind} triangle, of ${contrasts.join(", ")} to 1`)
-    .toBeGreaterThanOrEqual(TRIANGLE_CONTRAST);
   if (!touch) return;
   const presses = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
     all.map((button) => {

@@ -10,7 +10,7 @@ import {
   card,
   linkHoverText,
   linkText,
-  pressClearance,
+  pressClearanceMore,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
@@ -57,7 +57,7 @@ export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
             <Timestamp at={child.active_at} />
             {(child.external_links ?? []).length === 0 ? null : (
               <CappedGroup
-                className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 ${pressClearance}`}
+                className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 ${pressClearanceMore}`}
                 label="links"
                 name="child-links"
               >

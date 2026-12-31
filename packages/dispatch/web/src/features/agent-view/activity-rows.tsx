@@ -120,7 +120,6 @@ function ResultToggle({ fold }: { fold: Fold }): ReactNode {
         dense
         onClick={fold.flip}
         open={fold.open}
-        tone="inherit"
       >
         result
       </DisclosureButton>
@@ -253,7 +252,6 @@ export function SubagentLines({
                 dense
                 onClick={others.flip}
                 open={others.open}
-                tone="inherit"
               >
                 {moreWords(hidden.length)}
               </DisclosureButton>

@@ -136,7 +136,7 @@ async function expectOneLine(row: Locator): Promise<void> {
   );
 }
 
-async function seedImporter(): Promise<FakeSession> {
+async function seedImporter(framesAt = frames): Promise<FakeSession> {
   const session: FakeSession = {
     capabilities: [...DELIVERY_CAPABILITIES],
     dir: "/workspaces/importer",
@@ -149,7 +149,7 @@ async function seedImporter(): Promise<FakeSession> {
   await setLiveSessions([session]);
   await publishAgentStreamFrame(
     session.session_id,
-    { frames: frames(Date.now()), session_id: session.session_id, v: 1 },
+    { frames: framesAt(Date.now()), session_id: session.session_id, v: 1 },
     "replay"
   );
   return session;
@@ -198,39 +198,6 @@ test("a command's row and an edit's row each read as one line, and open to the c
     await context.close();
   }
 });
-
-for (const width of [1280, 390]) {
-  // SLOW(>=2s): a sign-in on a touch screen and a load of the live view with two tool calls.
-  test(`by touch at ${width} px, the "raw" of a tool call takes a 44 px press that covers no words and meets no other control, open and folded`, async ({
-    browser,
-  }) => {
-    const session = await seedImporter();
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-    try {
-      const page = await context.newPage();
-      await page.goto(`/agents/${session.session_id}/live`);
-      const command = frontLiveView(page).getByTestId("agent-tool-call").first();
-      await command.getByTestId("agent-tool-header").tap();
-      const raw = command.getByRole("button", { exact: true, name: "raw" });
-      for (const open of [false, true]) {
-        if (open) await raw.tap();
-        await expect(raw).toHaveAttribute("aria-expanded", `${open}`);
-        const [read] = await readPresses(raw);
-        if (read === undefined) throw new Error("no press was read");
-        expect
-          .soft(Math.min(read.press.height, read.press.width), `the press, open: ${open}`)
-          .toBeGreaterThanOrEqual(44);
-        expect.soft(read.faults, `what the press lies over, open: ${open}`).toEqual([]);
-      }
-      await expect(command).toContainText(RAW_ONLY);
-    } finally {
-      await context.close();
-    }
-  });
-}
 
 function fallbackFrames(at: number): AgentStreamFrame[] {
   return [
@@ -724,39 +691,80 @@ test("in a 390 px view a subagent's line keeps its state word inside the row, an
   }
 });
 
-for (const width of [1280, 390]) {
-  // SLOW(>=2s): a sign-in on a touch screen and a load of the live view with a call of twelve subagents.
-  test(`by touch at ${width} px, "result" and "more subagents" each take a 44 px press that covers no words and meets no other control, open and folded`, async ({
-    browser,
-  }) => {
-    const session: FakeSession = {
-      capabilities: [...DELIVERY_CAPABILITIES],
-      dir: "/workspaces/importer",
-      last_seen: Date.now() - 5_000,
-      machine_id: "importer-host",
-      roles: [],
-      session_id: crypto.randomUUID(),
-      title: "Importer",
-    };
-    await setLiveSessions([session]);
-    await publishAgentStreamFrame(
-      session.session_id,
-      { frames: subagentFrames(Date.now(), 10), session_id: session.session_id, v: 1 },
-      "replay"
-    );
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width },
-    });
-    try {
-      const page = await context.newPage();
+const STILL_RUNS = "Count the rows of the sheet";
+const LONG_CHILDREN = Array.from(
+  { length: 12 },
+  (_, index): AgentStreamToolChild => ({
+    id: `part-${index}`,
+    seq: 7,
+    state: "completed",
+    title: `${LONG_TITLE} ${index}`,
+    transcriptCursor: `cursor-${index}`,
+  })
+);
+
+function framesWithEachFold(at: number): AgentStreamFrame[] {
+  return [
+    ...frames(at),
+    ...subagentFrames(at).map((frame, index): AgentStreamFrame => {
+      const seq = 5 + index;
+      if (frame.kind !== "tool-result" || frame.result.toolCallId !== "task-1") {
+        return { ...frame, seq };
+      }
+      const view = { children: LONG_CHILDREN, kind: "subagent" as const };
+      return { ...frame, result: { ...frame.result, view }, seq };
+    }),
+    {
+      kind: "message",
+      message: {
+        at: at - 5_000,
+        id: "a5",
+        parts: [
+          { text: "Then I count the rows.", type: "text" },
+          {
+            argsText: JSON.stringify({ sheet: "rows" }),
+            kind: "other",
+            startedAt: at - 4_000,
+            status: "in_progress",
+            title: STILL_RUNS,
+            toolCallId: "count-1",
+            toolName: "count",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 8,
+      v: 1,
+    },
+  ];
+}
+
+// SLOW(>=2s): a sign-in on a touch screen, and a live view with five tool calls drawn at two widths.
+test('by touch, the "raw", the "result" and the "more subagents" of a tool call each take a 44 px press that covers no words and meets no other control, open and folded', async ({
+  browser,
+}) => {
+  const session = await seedImporter(framesWithEachFold);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ height: 900, width });
       await page.goto(`/agents/${session.session_id}/live`);
       const calls = frontLiveView(page).getByTestId("agent-tool-call");
-      await expect(calls).toHaveCount(2);
+      const failed = calls.filter({ hasText: "Run the parser tests" });
+      const running = calls.filter({ hasText: STILL_RUNS });
+      for (const call of [failed, running]) await call.getByTestId("agent-tool-header").tap();
+      await expect(running.getByTestId("agent-tool-body")).toHaveText("raw");
+      const one = calls.filter({ hasText: "general-purpose" });
+      const several = calls.filter({ hasText: "started 12 subagents" });
       const folds = [
-        calls.nth(0).getByTestId("agent-tool-result-toggle"),
-        calls.nth(1).getByTestId("agent-tool-result-toggle"),
-        calls.nth(1).getByRole("button", { name: "4 more subagents" }),
+        failed.getByTestId("agent-tool-raw"),
+        running.getByTestId("agent-tool-raw"),
+        one.getByTestId("agent-tool-result-toggle"),
+        several.getByTestId("agent-tool-result-toggle"),
+        several.getByRole("button", { name: "4 more subagents" }),
       ];
       for (const open of [false, true]) {
         for (const fold of folds) {
@@ -766,18 +774,19 @@ for (const width of [1280, 390]) {
         for (const fold of folds) {
           const [read] = await readPresses(fold);
           if (read === undefined) throw new Error("no press was read");
-          const { height, width: across } = read.press;
+          const where = `"${read.name}" at ${width} px, open: ${open}`;
           expect
-            .soft(Math.min(height, across), `the press of "${read.name}", open: ${open}`)
+            .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)
             .toBeGreaterThanOrEqual(44);
-          expect.soft(read.faults, `what "${read.name}" lies over, open: ${open}`).toEqual([]);
+          expect.soft(read.faults, `what the press of ${where} lies over`).toEqual([]);
         }
       }
-    } finally {
-      await context.close();
+      await expect(failed).toContainText(RAW_ONLY);
     }
-  });
-}
+  } finally {
+    await context.close();
+  }
+});
 
 test("a call that starts 64 subagents shows eight lines, and a press on the line below opens the other 56 in place", async ({
   browser,

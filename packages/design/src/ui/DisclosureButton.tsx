@@ -8,27 +8,26 @@ export type DisclosureButtonProps = Omit<
   readonly children: ReactNode;
   readonly dense?: boolean;
   readonly open: boolean;
-  readonly tone?: "quiet" | "inherit";
 };
 
 export function DisclosureButton({
   children,
   dense = false,
   open,
-  tone = "quiet",
   ...props
 }: DisclosureButtonProps) {
   return (
     <button
       {...props}
       aria-expanded={open}
-      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11"} ${tone === "quiet" ? "text-sm text-disclosure" : ""}`}
+      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 text-left ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11 text-sm text-disclosure"}`}
+      data-design-dense={dense ? "" : undefined}
       data-design-focus=""
       type="button"
     >
       <svg
         aria-hidden="true"
-        className={`size-2.5 shrink-0 ${tone === "inherit" ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
+        className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
         fill="currentColor"
         viewBox="0 0 10 10"
       >
