@@ -1026,7 +1026,7 @@ func (r *controllerLiveRun) markToKill() (took time.Duration, fail string) {
 		took, took <= r.settings.Interval, bound, r.settings.Interval, processing, controllerLiveTime(seen.firstAtMark), seen.firstAtMarkReading,
 		controllerLivePercent(seen.firstAtMarkReading, r.limit), controllerLiveTime(seen.killReadingAt), k.ReadingBytes,
 		seen.atMark, controllerLiveTime(k.At), k.PID)
-	if took > bound {
+	if took >= bound {
 		return took, fmt.Sprintf("the guard's first kill came %s after its first reading at or above the mark, past %d intervals (%s): it acted at its reading number %d at or above the mark, and its own processing, from that reading to the kill, took %s",
 			took, controllerLiveFirstKillIntervals, bound, seen.atMark, processing)
 	}
