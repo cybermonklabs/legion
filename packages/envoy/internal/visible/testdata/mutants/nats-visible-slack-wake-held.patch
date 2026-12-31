@@ -1,0 +1,18 @@
+# nats-visible-slack-wake-held: the wake for a message of Slack waits for the list of private projects, as the message does.
+# package: ./internal/visible/
+# must fail: TestAWakeForSlackWaitsForNoList/list-unread
+# must fail: TestAWakeForSlackWaitsForNoList/list-partial
+# must fail: TestAWakeForSlackWaitsForNoList/list-absent
+# package: ./cmd/listener/
+# must fail: TestAFollowedWakeForSlackNeedsNoPrivateList/absent_bucket
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -227,7 +227,7 @@
+ // Slack does not wait for the list of private projects: a wake holds none of the text, and the copy is
+ // judged again before the session gets it.
+ func JudgeWake(reader Reader, private PrivateList, copied Copy) Answer {
+-	return judgeCopy(reader, private, copied, seen).Answer
++	return Judge(reader, private, copied).Answer
+ }
+ 
+ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {

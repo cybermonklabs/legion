@@ -1,0 +1,17 @@
+# nats-visible-uncuttable-text-dropped: a text that cannot be cut is dropped for good, although it may turn out that nothing has to be cut.
+# package: ./internal/visible/
+# must fail: TestJudge/mention-that-cannot-be-cut-list-unread
+# must fail: TestJudge/mention-that-cannot-be-cut-rights-unread
+# must fail: TestJudge/event-that-cannot-be-read-list-unread
+# must fail: TestJudge/quote-that-cannot-be-cut-rights-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -273,7 +273,7 @@
+ 		SeesUnplaced:     func() bool { return reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnknownQuote: func() bool { return reader.seesEvery(private).now(&quoteWaits) },
+ 	})
+-	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && !listed
++	mayGoOutWhole := false
+ 	switch {
+ 	case err != nil && mayGoOutWhole:
+ 		return Verdict{Answer: NotNow, Err: err}

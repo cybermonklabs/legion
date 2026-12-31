@@ -1,0 +1,14 @@
+# nats-visible-merge-state-is-own-mail: the merge state of a pull request counts as a limited member's own mail and not as GitHub's.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-merge-state
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -243,7 +243,7 @@
+ 	named, err := copied.projectsOf(text)
+ 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
+ 	worst := max(origin, reader.seesProjectsOf(copied, private))
+-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
++	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !strings.HasPrefix(copied.frame.Subject(), native.GithubMergeStatePrefix) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
+ 		worst = max(worst, reader.seesBeyondRights())
+ 	}
+ 	if !copied.ProjectsKnown {
