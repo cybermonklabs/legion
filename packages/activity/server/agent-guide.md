@@ -138,8 +138,9 @@ If a question is no longer available (404 `ask_not_found`), ask it again.
 Status, cancel and follow-up return 403 `access_denied` while a withdrawal covers the saved answer's scope or a copied event's certified origin.
 A count of zero has the same scope as a count with matches.
 A root or related issue named in the request still counts if the snapshot has no row for it.
-A new event read fails with `access_unverified` when a named or selected issue has an archived placement that still matches an active withdrawal.
+A new event read fails with `access_denied` when a named or selected issue has an archived placement that still matches an active withdrawal.
 That hold continues if the issue moves to a public project.
+A question also fails with `access_denied` when a withdrawal that covers what it reads is recorded while it runs, and with `access_unverified` when Activity cannot read the withdrawals.
 An all-projects read with server-parsed issue focus checks the focused issues.
 A filter chosen by the model leaves the all-projects scope in force.
 A fresh all-projects answer can use a certified snapshot of the remaining public projects when its selected issues have no matching active withdrawal.
@@ -151,4 +152,4 @@ Ask again without `previous`.
 
 Any Ask request can return 503 `busy`, `warming`, `model_building` or `unavailable` with `Retry-After` while the service is loading or under load: wait that many seconds and send it again. A `POST /api/ask` that returns 503 gave you no question to read, so send it again.
 
-The failure codes are listed in the OpenAPI schema of `/api/ask/status`. `deadline` means the question took longer than 90 seconds. `memory_limit` means the question needed more than 2 GiB of memory: ask a narrower question. `access_unverified` means Activity could not prove that you may read what the question read. `access_unverified`, `source_unavailable` and `answer_unavailable` mean the result is unknown.
+The failure codes are listed in the OpenAPI schema of `/api/ask/status`. `deadline` means the question took longer than 90 seconds. `memory_limit` means the question needed more than 2 GiB of memory: ask a narrower question. `access_denied` means a withdrawal covers what the question read. `access_unverified` means Activity could not prove that you may read what the question read. `access_unverified`, `source_unavailable` and `answer_unavailable` mean the result is unknown.

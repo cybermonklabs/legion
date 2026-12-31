@@ -205,7 +205,7 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
       );
       expect(marks(model)).toEqual(["pull-example/widgets-7-opened", "stage-native"]);
       expect(await getLane(saved.id)).toEqual([[]]);
-      expect(readIssueEvents).toThrow("The result is unknown");
+      expect(readIssueEvents).toThrow(expect.objectContaining({ code: "access_denied" }));
 
       failEarlier = true;
       await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");

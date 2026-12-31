@@ -1,7 +1,7 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { accessMessage, accessUnverified, type Coverage } from "../../../shared/contract";
+import type { Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
-import { HttpError } from "../../http";
+import { accessDenied, accessUnavailable } from "../../access";
 import type { ReadModel } from "../../model";
 import {
   captureNamedIssueScope,
@@ -92,9 +92,6 @@ export type ReadResult = {
     sessionCoverage?: SessionCoverage;
   };
 };
-
-export const issueEventsUnavailable =
-  "Activity cannot prove visibility for the saved issue events. The result is unknown.";
 
 export class ReaderError extends Error {
   constructor(
@@ -406,21 +403,26 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
             .all(params)
             .map(({ issue_key }) => issue_key)
         : [];
+      // A hold recorded after the question started refuses it as a saved answer is refused.
+      const readHolds = <T>(read: () => T): T => {
+        try {
+          return read();
+        } catch {
+          throw accessUnavailable();
+        }
+      };
       const authorize = (projects: string[]) => {
-        const result = issueTimelineReplayVisibility(model.db, projects, undefined, {
-          wholeScope,
-          namedScope,
-          issueKeys,
-        });
-        if (result.held)
-          throw new HttpError(
-            503,
-            accessUnverified,
-            eventSource ? issueEventsUnavailable : accessMessage
-          );
+        const result = readHolds(() =>
+          issueTimelineReplayVisibility(model.db, projects, undefined, {
+            wholeScope,
+            namedScope,
+            issueKeys,
+          })
+        );
+        if (result.held) throw accessDenied();
         return result;
       };
-      if (eventSource && issueTimelineVisibility(model.db).held)
+      if (eventSource && readHolds(() => issueTimelineVisibility(model.db)).held)
         authorize(issueTimelineProjects(model.db, cte, params, project, false));
       const projects = issueTimelineProjects(
         model.db,

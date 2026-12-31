@@ -448,7 +448,8 @@ A fresh read of a certified publication can use the remaining public selection a
 Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
 The separate replay scan over newer archive entries checks copied event origins and also tracks changes to the saved evidence.
 A saved answer returns 403 `access_denied` during an active hold and 409 `stale_generation` if a relevant withdrawal revision changed, including after restoration.
-An unavailable visibility check returns 503 `access_unverified`, and a fresh child read that cannot prove access fails with `access_unverified`.
+An unavailable visibility check returns 503 `access_unverified`.
+A fresh child read fails with `access_denied` when a hold covers what it reads, including a hold recorded after the question started, and with `access_unverified` when it cannot read the holds.
 Clients tell these refusals from other unknown sources by the code alone, never by the message.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
 The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.

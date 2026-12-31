@@ -52,6 +52,7 @@ export const askFailureCodes = [
   "window_conflict",
   "unsupported_question",
   "source_unavailable",
+  "access_denied",
   accessUnverified,
   "model_unavailable",
   "model_failed",

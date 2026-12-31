@@ -19,7 +19,7 @@ import type {
 import { mainRoutes } from "./index";
 import { answer, failureCode, type RunMessage, runJob } from "./job";
 import { createQuery, runQuery } from "./query";
-import { issueEventsUnavailable, type ReadRequest, readModel as readAskModel } from "./read";
+import { type ReadRequest, readModel as readAskModel } from "./read";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
 const base = "http://localhost/api/ask";
@@ -824,7 +824,7 @@ test("issue events refuse a fresh DEMO read while an unrelated issue count stays
     await fixture.withdraw();
     expect(await readAskJob(await fixture.replay(count.id))).toEqual(count);
     const fresh = await fixture.completed(demoEventsQuestion);
-    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: "access_denied" } });
     expect(fresh).not.toHaveProperty("answer");
   } finally {
     fixture.model.close();
@@ -849,13 +849,13 @@ test("a saved Ask answer whose visibility read fails returns 503 access_unverifi
 });
 
 // Fails if a hold recorded after a question started lets its read answer, or ends it with a code
-// that clients cannot tell from other unknown sources.
+// other than the access_denied of a saved answer under the same hold.
 test.each([
-  ["issue count", "How many issues are in scope?", "scoped", accessMessage, false],
-  ["issue events", demoEventsQuestion, "exploratory", issueEventsUnavailable, true],
+  ["issue count", "How many issues are in scope?", "scoped", false],
+  ["issue events", demoEventsQuestion, "exploratory", true],
 ] as const)(
-  "a hold recorded while a fresh %s question runs ends it with access_unverified",
-  async (_, question, mode, message, events) => {
+  "a hold recorded while a fresh %s question runs ends it with access_denied",
+  async (_, question, mode, events) => {
     let plantHold = false;
     const fixture = await issueEventsService({
       beforeRead(model, read) {
@@ -873,7 +873,10 @@ test.each([
         mode,
         query: issueEventsSelection.replace("&related=OPEN-1", ""),
       });
-      expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified, message } });
+      expect(fresh).toMatchObject({
+        status: "failed",
+        error: { code: "access_denied", message: accessMessage },
+      });
       expect(fresh).not.toHaveProperty("answer");
       expect(
         fixture.model.db
@@ -885,6 +888,40 @@ test.each([
     }
   }
 );
+
+// Fails if a question whose hold read fails still answers, or ends without the code that clients
+// use for an access check that could not run.
+test("a fresh question whose hold read fails ends it with access_unverified", async () => {
+  let breakHoldRead = false;
+  const fixture = await issueEventsService({
+    beforeRead(model) {
+      if (!breakHoldRead) return;
+      breakHoldRead = false;
+      model.db.run("ALTER TABLE issue_timeline_withdrawal_scope RENAME TO moved_withdrawal_scope");
+    },
+  });
+  const options = {
+    mode: "scoped",
+    query: "root=OPEN-1&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z",
+  } as const;
+  try {
+    breakHoldRead = true;
+    const fresh = await fixture.completed("How many issues are in scope?", options);
+    expect(fresh).toMatchObject({
+      status: "failed",
+      error: { code: accessUnverified, message: accessMessage },
+    });
+    expect(fresh).not.toHaveProperty("answer");
+    fixture.model.db.run(
+      "ALTER TABLE moved_withdrawal_scope RENAME TO issue_timeline_withdrawal_scope"
+    );
+    expect(await fixture.completed("How many issues are in scope?", options)).toMatchObject({
+      status: "complete",
+    });
+  } finally {
+    fixture.model.close();
+  }
+});
 
 test.each([...answerRoutes])(
   "issue events withhold a late DEMO completion via %s",
@@ -1751,7 +1788,7 @@ test("Ask keeps a saved mixed zero count held when its named related issue moves
       await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
     expect(fixture.children).toHaveLength(processes);
     const fresh = await fixture.completed(mixedEventCountQuestion);
-    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: "access_denied" } });
     expect(fresh).not.toHaveProperty("answer");
 
     fixture.setOpenRelatedProject("DEMO");
@@ -1796,7 +1833,7 @@ test.each([
       ).toEqual({ project: "OPEN", active: 1 });
       const children = fixture.children.length;
       const fresh = await fixture.completed(mixedEventCountQuestion);
-      expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
+      expect(fresh).toMatchObject({ status: "failed", error: { code: "access_denied" } });
       expect(fresh).not.toHaveProperty("answer");
       expect(fixture.children).toHaveLength(children + 1);
 
@@ -1834,7 +1871,7 @@ test("Ask withholds the deterministic Dispatch event read and replay under a hol
       await expectUnknownEvents(await fixture.replay(saved.id, route, evidence));
     expect(fixture.children).toHaveLength(processes);
     const fresh = await fixture.completed(investigation, { mode: "scoped" });
-    expect(fresh).toMatchObject({ status: "failed", error: { code: accessUnverified } });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: "access_denied" } });
     expect(fresh).not.toHaveProperty("answer");
   } finally {
     fixture.model.close();
