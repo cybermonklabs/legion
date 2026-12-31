@@ -280,26 +280,35 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 		older.manifest.Version--
 	}
 	older.page = older.manifest.page(true)
+	type openPage struct {
+		side       documentSide
+		artifactID string
+		editor     *docstest.Peer
+	}
+	var pages []openPage
 	for _, side := range append(sides, older) {
+		_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
+		pages = append(pages, openPage{side: side, artifactID: artifactID, editor: openPageEditor(t, current, artifactID, side.page, transitionRender)})
+		appendParagraph(t, current, artifactID, linked)
+	}
+	awaitAdmissionRecheck(t, current)
+	for _, page := range pages {
+		side := page.side
 		t.Run("a page of the "+side.name, func(t *testing.T) {
 			want := readOnlyScope
 			if side.manifest.readsLinkedImages() {
 				want = writableScope
 			}
-			_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
-			open := openPageEditor(t, current, artifactID, side.page, transitionRender)
-			appendParagraph(t, current, artifactID, linked)
-			awaitAdmissionRecheck(t, current)
 			select {
-			case <-open.Ended:
-				t.Fatalf("this build closed the open page of the %s (%s) with code %d once a linked picture arrived, and whoever types loses the cursor", side.name, side.page, open.CloseCode())
+			case <-page.editor.Ended:
+				t.Fatalf("this build closed the open page of the %s (%s) with code %d once a linked picture arrived, and whoever types loses the cursor", side.name, side.page, page.editor.CloseCode())
 			default:
 			}
 			const typed = "typed above the picture"
-			replaceText(t, open, transitionSeed, typed)
-			requireEditLands(t, current, artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
+			replaceText(t, page.editor, transitionSeed, typed)
+			requireEditLands(t, current, page.artifactID, withParagraph(typed+"\n", linked), "above a linked picture that arrived under the open page")
 
-			if again := openDocumentSocket(t, current, artifactID, side.page); again.scope != want {
+			if again := openDocumentSocket(t, current, page.artifactID, side.page); again.scope != want {
 				t.Errorf("this build admits a page of the %s (%s) that connects to a document with a linked picture as %q, want %q", side.name, side.page, again.scope, want)
 			}
 		})
