@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
 @@ -217,3 +217,3 @@
--	if AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
+-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 +	if page.Cluster == nil || page.Cluster.Leader == "" {
  		return leaderAnswer{}, errNotLeader
  	}

@@ -9,7 +9,7 @@
  	}
  	switch {
  	case said.Error == nil && family == streamInfoFamily:
--		return AnsweredByLeader(said.Cluster, said.Config.Replicas)
+-		return answeredByLeader(said.Cluster, said.Config.Replicas)
 +		return nil
  	case said.Error == nil || !notTheLeaders(said.Error):
  		return nil
