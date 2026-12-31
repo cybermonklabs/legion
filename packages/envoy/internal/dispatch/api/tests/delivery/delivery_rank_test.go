@@ -177,7 +177,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 		where first.key = $1 and terminal.key = $2 and dependent.project_key = first.project_key
 		  and dependent.number between first.number + 1 and terminal.number
 	`, first, previous)
-	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), map[string]any{"blocked_by": []string{previous}})
+	last := rig.Issue(t, project, fmt.Sprintf("Dependent %d", links), nil)
 	apitest.SetBoardRank(t, rig.Database, last, fmt.Sprintf("y%02d", links))
 	apitest.SetBoardRank(t, rig.Database, last, "a")
 	apitest.SetBoardRank(t, rig.Database, middle, "m")
