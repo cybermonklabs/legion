@@ -183,6 +183,7 @@ Under `storetest.Main`, the first test that asks for a template of the binary's 
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
 `cmd/dispatch`'s `TestMain` makes only the `Filled` templates whose tests the whole `-test.run` and `-test.skip` patterns select (`selectedTemplates`), so a target that selects its tests by name pays for no corpus that another target's tests open.
+The choice goes by the test's name alone: a run by hand without `testhooks` makes the template of a test that only a build with that tag holds.
 A shard of `dispatch_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
