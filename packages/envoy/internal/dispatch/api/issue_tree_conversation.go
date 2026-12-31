@@ -80,6 +80,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		}
 		for index := range node.SupersededAnswers {
 			answer := &node.SupersededAnswers[index]
+			texttrees.RegisterSelectedLabels(reader, answer.Selected, &answer.SelectedTrees)
 			reader.TextOf(&answer.TextTree, answer.Text)
 		}
 	}
