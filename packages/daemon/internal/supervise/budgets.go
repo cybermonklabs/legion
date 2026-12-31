@@ -144,19 +144,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
 	m.startFailed(o)
-	m.tellRepeatedFailure()
 	return m.launchBudgetSpent()
-}
-
-func (m *Machine) tellRepeatedFailure() {
-	limit := m.deps.Limits.LaunchFailures
-	if m.exhausts() || limit <= 0 || m.claim.Budgets.LaunchFailures%limit != 0 || m.deps.ArchitectLaunchesFailing == nil {
-		return
-	}
-	failing := m.current()
-	m.log.Warn("supervise: the architect's launches keep failing; its issue's failure is handed to ArchitectLaunchesFailing, and the daemon keeps launching it",
-		"launchFailures", m.claim.Budgets.LaunchFailures, "limit", limit, "cause", m.claim.lastLaunchFailureCause())
-	m.awaitRecord(afterRecord{failing: &failing})
 }
 
 const launchFailureWindow = time.Hour
@@ -356,6 +344,32 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
 	}
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
+// TakeNewTaskAttempt takes the first launch of a new attempt of a task at the claim that runs it: a claim
+// that failed is queued again with its budgets whole and the hour of its failed launches started over, so
+// that a launch an earlier attempt could not make, such as one of a role or a model the deployment lacked,
+// does not hold back the corrected attempt. The daemon calls it only for an attempt that has no launch yet,
+// so the attempt that failed, and an event that brings no new attempt, still start nothing.
+func (m *Machine) TakeNewTaskAttempt(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "TakeNewTaskAttempt"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if !IsGone(m.claim.State) || ClaimOver(&m.claim) {
+		return nil
+	}
+	m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
+		"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+	m.clearLaunchFailures()
+	m.claim.State = StateQueued
+	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+	m.claim.LeakCheckCause = ""
 	m.endLaunchFailureHold()
 	return m.persist(ctx)
 }

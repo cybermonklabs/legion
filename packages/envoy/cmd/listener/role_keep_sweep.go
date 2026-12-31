@@ -440,7 +440,7 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return nil
 	}
 	guard.letGo()
-	reportKeptRoleDrain(cfg, role, err)
+	endKeptRoleDrain(cfg, role, err)
 	return waiting
 }
 
@@ -548,7 +548,8 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil {
 			continue
 		}
-		if item := frame.Envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+		if item := frame.Envelope(); !bus.InvalidKeptIdentity(stored, item, lane.role) &&
+			bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, lane.role) {
 			return true, nil
 		}
 	}

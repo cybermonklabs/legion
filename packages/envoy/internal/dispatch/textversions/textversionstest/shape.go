@@ -374,7 +374,7 @@ func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
 	t.Helper()
 	search := versions.SearchOf("")
 	if tag, err := db.Exec(t.Context(), `
-		update artifact_versions set `+versions.SetSearch("ts_delete("+search+", (tsvector_to_array("+search+"))[1])")+`
+		update artifact_versions set search = ts_delete(`+search+`, (tsvector_to_array(`+search+`))[1])
 		 where artifact_id = $1::uuid and number = $2 and length(`+search+`) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
 	}
