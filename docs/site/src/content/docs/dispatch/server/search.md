@@ -164,8 +164,15 @@ A search with a condition first looks its matches up by its words.
 A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
 For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
 It sends one where more than 100,000 rows hold the words, or where looking them up takes longer than its share of the time, because the read then does not know every match.
-The rows of every project count towards those 100,000, so the search of a reader who may not read every project always sends a count: whether it does must not tell them of other rows.
-Their read gives no total, so it looks up at most 121 matches of a kind.
+The rows of every project count towards those 100,000, so a reader who may not read every project gets no total from this lookup: whether the search sends a count must not tell them of other rows.
+For that reader it takes at most 121 matches of a kind.
+Before it, with or without a condition, the read of that reader looks the words up in the reader's own projects alone and stops at the first match past 120 (`search_project_words`).
+Where it finds no more than 120, it takes the lists and the total from those matches, scans nothing, and the search sends no count.
+Where it finds more, the search reads and counts as if it had not looked.
+The function reads one project after the other by the project and the words together, so it fetches no row of another project, and only the reader's own rows count towards the 120 and towards its time.
+Rows without a project, such as the comments on a session's own file, are looked up beside them where the search names no project.
+They count towards neither limit, and each is tested by the whole access rule.
+A search by an author counts before it reads, so it makes no such lookup.
 A kind with a few more matches than 120 is scanned until 100 rows pass, which can take most of the words' lists in the index.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
@@ -207,6 +214,7 @@ PostgreSQL 18 estimates 64 bytes per heap page for an exact bitmap, so 16 MB cov
 The materialized candidate CTE can spill under `work_mem`, and each kind reads those candidates again.
 Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on kind does not turn it into another kind-wide scan.
 `search_condition_words` needs its own settings because the surrounding BM25 read disables bitmap scans, the access path PostgreSQL uses for GIN.
+`search_project_words` needs them for the same reason, and it is a function also because a plain statement cannot stop after a time spent on fetched rows.
 PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.

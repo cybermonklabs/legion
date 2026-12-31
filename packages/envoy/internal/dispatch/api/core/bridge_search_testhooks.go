@@ -205,12 +205,17 @@ type SearchKeywordListDepthsForTest struct {
 }
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, true)
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, searchKeywordListLookup{total: true})
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
 	return searchKeywordListDepths{rows: d.Rows, scan: d.Scan, kindRows: d.KindRows, kindScan: d.KindScan, looked: searchBM25ConditionCandidateLimit, again: d.Again}
 }
+
+var (
+	SearchKeywordListReaderLabelForTest    = searchKeywordListReaderLabel
+	SearchKeywordListReaderProjectsForTest = searchKeywordListReaderProjects
+)
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
 

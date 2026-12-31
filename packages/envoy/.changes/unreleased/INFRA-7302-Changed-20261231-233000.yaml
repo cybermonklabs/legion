@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search on the way `one-narrow` by a reader who may not
+  read every project first looks its words up in the projects of that reader alone, and stops at the
+  first match past 120. Where at most 120 rows hold the words, the search takes its keyword list,
+  `total` and `total_capped` from them, and its record holds no `statement_count` step. Every other
+  search reads and counts as before, and so does each search that asks for an author.
+
+  Migration `20261231233000_search_project_words` adds the function `search_project_words`, by which
+  that read looks words up in given projects. It locks no table. A server with `one` needs it. The
+  down file drops it by hand, once no server reads the one keyword list.
+time: 2026-12-31T23:30:00Z
+custom:
+  Issue: INFRA-7302
