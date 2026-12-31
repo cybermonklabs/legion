@@ -21,12 +21,9 @@ const (
 	CallEnd    = "end"
 )
 
-const (
-	ReadRoster       = "read_roster"
-	ReadProgress     = "read_progress"
-	ReadArchitecture = "read_architecture"
-	ToolDispatch     = "dispatch"
-)
+// ToolDispatch is the one tool of a command-bar run: each read and each write of the run is a
+// call of it, {method, path, query, body}, and a saved step and a plan row name it alike.
+const ToolDispatch = "dispatch"
 
 const (
 	KindRoute = "route"
@@ -315,10 +312,6 @@ const (
 	PlanMade    = "made"
 )
 
-// ReadTool is the tool that a saved read of one of the server's routes names: its arguments hold
-// the route's path, and its limit and offset as numbers.
-const ReadTool = "dispatch_get"
-
 const EarlierTurns = 8
 
 const RunNewIssue = "new_issue"
@@ -438,7 +431,6 @@ type CallRequest struct {
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
-	Read       string           `json:"read,omitempty"`
 	Line       string           `json:"line,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`

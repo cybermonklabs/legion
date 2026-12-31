@@ -643,7 +643,7 @@ func workerReplied(t *testing.T, w testserver.CommandWitness, says, words string
 func readStep(t *testing.T, key, result string) agentwire.StepRequest {
 	t.Helper()
 	return agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read " + key, Body: apitest.CommandJSON(t, map[string]any{
-		"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + key}},
+		"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + key}},
 		"result": result})}
 }
 
@@ -836,7 +836,7 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 			Body: apitest.CommandJSON(t, map[string]any{"read": "", "mentioned": never})}, "Read "+never), "Read " + never, false},
 		{"a worker's tool step claims to have read about an issue", worked(agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read the report",
 			Body: apitest.CommandJSON(t, map[string]any{
-				"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + renamed}},
+				"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + renamed}},
 				"result": "step 1, call 1: status 200\nnothing", "mentioned": never})}, "Read "+never), "Read " + never, false},
 	}
 	proposed, run, proposer := planned("rename the ferry work after the report")
@@ -1188,7 +1188,7 @@ func TestAWorkersListReadKeepsAnIssueItsReaderLostBeforeTheStep(t *testing.T) {
 	}
 	w.LeaveVault(t, private)
 	step := agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Listed the issues", Body: apitest.CommandJSON(t, map[string]any{
-		"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues"}},
+		"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues"}},
 		"result": "step 1, call 1: status 200\n" + listed.Body.String()})}
 	words := "Read " + secret
 	path := workerReplied(t, w, "what is in my issues", words, step)

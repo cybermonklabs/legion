@@ -17,13 +17,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightPathForAPI,
 		Description: "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
-		Going:       goingapi.Declared{Row: "Continue a worker of", Words: map[string]string{"generation": "generation", "import_id": "import", "plan_id": "plan", "start": "start"}},
 		Handler:     (&server{Server: s}).continueTaskImport, Resource: "workflow-import-continuation", Kind: core.KindItemForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskImportContinuation{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import-continuation",
 		Refusals:  core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+		Going:     goingapi.Declared{LeftOut: "only the issue's daemon may write it"},
 	}
 })
 

@@ -89,6 +89,8 @@ var GoingRowWordsForTest = goingRowWords
 
 const ReviewAgentSessionForTest = reviewAgentSession
 
+const ReviewOtherHolderForTest = reviewOtherHolder
+
 const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
 
 const ReviewAskedForTest = reviewAsked
@@ -188,8 +190,6 @@ const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRosterForTest = goingRoster
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -240,8 +240,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
-const QuestionReadToolForTest = questionReadTool
-
 const SourceAskForTest = sourceAsk
 
 const SourceCommentForTest = sourceComment
@@ -269,8 +267,6 @@ const GoingPartShapeForTest = goingPartShape
 const GoingPartWordsForTest = goingPartWords
 
 const GoingPartPlacedForTest = goingPartPlaced
-
-var AgentListenerReadPathForTest = (*AgentListener).readPath
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 
