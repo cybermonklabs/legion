@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
@@ -83,7 +84,7 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockStagingStarts(ctx, tx, repo); err != nil {
+	if _, err := advisorystore.LockMergeBotStagingStart(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
 	var pending int
