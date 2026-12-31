@@ -673,6 +673,56 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
+func TestThePodEndAsksTellALatticeRoleToPushWhatItsLastSaveDidNotCover(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
+	for name, text := range map[string]string{
+		"release": ReleaseTask("release-round", at),
+		"update":  UpdateTask("update-round", testReasons, at),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lower := strings.ToLower(text)
+			for _, promise := range []string{"five second", "5 second", "every five", "every 5"} {
+				if strings.Contains(lower, promise) {
+					t.Errorf("the %s ask promises a save cadence (%q), which no save keeps:\n%s", name, promise, text)
+				}
+			}
+			// The daemon sends one text to every role of the pod; a role reads the Lattice
+			// paragraph only when its pod sets LEGION_LATTICE_SERVER.
+			var lattice, off []string
+			for _, paragraph := range strings.Split(text, "\n\n") {
+				if strings.Contains(paragraph, "Lattice save:") {
+					lattice = append(lattice, paragraph)
+				} else {
+					off = append(off, paragraph)
+				}
+			}
+			if len(lattice) != 1 {
+				t.Fatalf("the %s ask has %d paragraphs that name a tool result's Lattice save line, want one:\n%s", name, len(lattice), text)
+			}
+			on := strings.ToLower(lattice[0])
+			if !strings.Contains(lattice[0], "`LEGION_LATTICE_SERVER`") {
+				t.Errorf("the %s ask's Lattice paragraph does not say that it applies when LEGION_LATTICE_SERVER is set:\n%s", name, lattice[0])
+			}
+			for _, word := range []string{"lattice save:", "not covered:", "tool result", "change", "fail", "local", "restore", "delay", "push"} {
+				if !strings.Contains(on, word) {
+					t.Errorf("the %s ask's Lattice paragraph lacks %q:\n%s", name, word, lattice[0])
+				}
+			}
+			rest := strings.ToLower(strings.Join(off, "\n\n"))
+			for _, word := range []string{"restore", "lattice save"} {
+				if strings.Contains(rest, word) {
+					t.Errorf("the %s ask tells a role with no Lattice workspace about a save (%q) outside the Lattice paragraph:\n%s", name, word, text)
+				}
+			}
+			if !strings.Contains(rest, "push") {
+				t.Errorf("the %s ask without its Lattice paragraph no longer tells the role to push:\n%s", name, text)
+			}
+		})
+	}
+}
+
 func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {

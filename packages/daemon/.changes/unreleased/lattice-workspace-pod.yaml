@@ -21,9 +21,9 @@ body: |-
   A new workspace starts on the issue branch's Lattice line, or on the default line when GitHub has
   no such branch.
   The launcher saves the issue workspace and its task copies with `vwsd save` after tools that can
-  write and while files change: 500 ms after the last change, and at least every five seconds while
-  changes continue. Tool results report how far the save reached and which changes it could not
-  confirm.
+  write and after files change. It aims to start a save 500 ms after the last change, or five
+  seconds after the first pending change while changes continue. Tool results report how far the
+  save reached and which changes it could not confirm.
   Each save keeps its checkpoint under the issue's state directory, so an unchanged workspace sends
   nothing.
   Issue saves also carry the pod scratch directory `/legion/scratch`, up to 256 MiB and 2,000 files.
