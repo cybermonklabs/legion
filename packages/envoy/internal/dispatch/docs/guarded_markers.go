@@ -152,9 +152,12 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	return kept, nil
 }
 
-func (c *guardedCuts) guarded() ([]byte, error) {
+func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	if c == nil || len(c.parts) == 0 {
 		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	parts := make([][]byte, 0, len(c.parts))
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
@@ -164,7 +167,7 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 }
 
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
-	guarded, err := c.guarded()
+	guarded, err := c.guarded(ctx)
 	if err != nil {
 		return err
 	}

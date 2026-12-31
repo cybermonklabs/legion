@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -260,5 +262,131 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || document.Doc != nil || document.Stamp != (DocumentStamp{}) {
 		t.Fatalf("the cold read whose context ended before its fold returned %+v (%v), want no document and %v",
 			document.Stamp, err, context.Canceled)
+	}
+}
+
+func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
+	t.Parallel()
+	rows := rewrittenRows(t)
+	guarded := makeGuardedHistory(t, false)
+	cut := func(update []byte) []byte { return update[:len(update)/2] }
+	cutRows := append(slices.Clone(rows[:len(rows)-1]), cut(rows[len(rows)-1]))
+	lastDecoding := fmt.Sprintf("the decoding of row %d", len(rows))
+	foldSteps := []string{"the read of row 1", "the read of row 2", "the decoding of row 1", "the decoding of row 2"}
+	for row := 3; row <= len(rows); row++ {
+		foldSteps = append(foldSteps, fmt.Sprintf("the read of row %d", row), fmt.Sprintf("the decoding of row %d", row))
+	}
+	foldSteps = append(foldSteps, "the end of the rows", "the reading back of what the rows make")
+	folded := func(updates updateSource) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, _, misread, err := fold(ctx, updates, maxUpdateItems)
+			return errors.Join(misread, err)
+		}
+	}
+	streamed := func(rows [][]byte) updateSource {
+		return storedUpdates(&storedOrderReplayTx{updates: rows}, "room", persistence.Version(len(rows)), nil)
+	}
+	onlyRow := func(row []byte) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := documentThrough(ctx, nil, "room", 1, memoryUpdates([][]byte{row}), maxUpdateItems)
+			return err
+		}
+	}
+	rowReads := make([]string, len(rows))
+	for row := range rows {
+		rowReads[row] = fmt.Sprintf("the read of row %d", row+1)
+	}
+	withGuarded := func(state, guarded []byte) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := stateWithGuarded(ctx, state, guarded, maxUpdateItems)
+			return err
+		}
+	}
+	restored := func(parts map[int64][]byte) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return (&guardedCuts{parts: parts}).restore(ctx, copyPageDocument(t, guarded.base, 73))
+		}
+	}
+	mergedInto := func(merged func(*crdt.Doc) *crdt.Doc) func(context.Context) error {
+		return func(ctx context.Context) error {
+			state, readBack, misread, err := fold(context.Background(), memoryUpdates(rows), maxUpdateItems)
+			if err := errors.Join(misread, err); err != nil {
+				return err
+			}
+			versioned := NewPgVersioned(nil)
+			versioned.duringHistoryMerge = merged
+			_, err = versioned.mergeDeleted(ctx, state, readBack)
+			return err
+		}
+	}
+	outsideSchema := func(*crdt.Doc) *crdt.Doc {
+		doc := newDocumentCopy()
+		fragment := doc.GetXmlFragment(fragmentName)
+		doc.Transact(func(txn *crdt.Transaction) { fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout")) })
+		return doc
+	}
+	type steps map[string]func(context.Context) error
+	for _, read := range []struct {
+		name     string
+		steps    []string
+		run      func(context.Context) error
+		refusing steps
+	}{
+		{"the fold of its buffered rows", foldSteps, folded(memoryUpdates(rows)), steps{lastDecoding: folded(memoryUpdates(cutRows))}},
+		{"the fold of its streamed rows", foldSteps, folded(streamed(rows)), steps{lastDecoding: folded(streamed(cutRows))}},
+		{
+			"the document of its only row", []string{"the read of the row", "the end of the rows", "the decoding of the row"},
+			onlyRow(rows[0]), steps{"the decoding of the row": onlyRow(cut(rows[0]))},
+		},
+		{
+			"the document of an edit", append(rowReads, "the end of the rows"), func(ctx context.Context) error {
+				_, err := editDocument(ctx, memoryUpdates(rows), crdt.NewClientID(), maxUpdateItems)
+				return err
+			}, nil,
+		},
+		{
+			"the source of a rebuild", []string{"the read of the row", "the end of the rows", "the merging of the guarded parts"},
+			func(ctx context.Context) error {
+				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update, 3: guarded.later}}
+				_, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base}), cuts)
+				return err
+			}, nil,
+		},
+		{
+			"the state with its guarded part", []string{"the decoding of the state", "the restoring of the guarded part"},
+			withGuarded(guarded.base, guarded.update), steps{
+				"the decoding of the state":         withGuarded(cut(guarded.base), guarded.update),
+				"the restoring of the guarded part": withGuarded(guarded.base, cut(guarded.update)),
+			},
+		},
+		{
+			"the restoring of its guarded parts", []string{"the merging of the guarded parts", "the restoring of what they make"},
+			restored(map[int64][]byte{2: guarded.update, 3: guarded.later}), steps{
+				"the merging of the guarded parts": restored(map[int64][]byte{2: cut(guarded.update), 3: guarded.later}),
+				"the restoring of what they make":  restored(map[int64][]byte{2: cut(guarded.update)}),
+			},
+		},
+		{
+			"the merge of its deleted items",
+			[]string{"the reading of the state", "the merging of the deleted items", "the decoding of the merged state", "the reading of the merged state"},
+			mergedInto(nil), steps{"the reading of the merged state": mergedInto(outsideSchema)},
+		},
+	} {
+		whole := &askedContext{Context: context.Background()}
+		if err := read.run(whole); err != nil || whole.asked != len(read.steps) {
+			t.Errorf("%s asked %d times whether its read had ended, and answered %v, want once before each of %q, and no error", read.name, whole.asked, err, read.steps)
+		}
+		for index, step := range read.steps {
+			ended := &askedContext{Context: context.Background(), ends: index + 1}
+			if err := read.run(ended); !errors.Is(err, context.DeadlineExceeded) || ended.asked != index+1 {
+				t.Errorf("%s, in a read that ended before %s, answered %v after %d questions, want the end of the read at question %d", read.name, step, err, ended.asked, index+1)
+			}
+		}
+		for step, run := range read.refusing {
+			refused := &askedContext{Context: context.Background()}
+			if err, want := run(refused), slices.Index(read.steps, step)+1; err == nil || refused.asked != want {
+				t.Errorf("%s, where %s is refused, answered %v after %d questions, want the refusal after question %d, the one before that step", read.name, step, err, refused.asked, want)
+			}
+		}
 	}
 }
