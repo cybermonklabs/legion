@@ -10,9 +10,9 @@ import (
 
 type refusingBucket struct{ reads int }
 
-func (b *refusingBucket) Read(context.Context, string, int64, int64) (BuildObject, bool, error) {
+func (b *refusingBucket) Read(context.Context, string, int64, int64) ([]byte, bool, error) {
 	b.reads++
-	return BuildObject{}, false, errors.New("the bucket refuses every read")
+	return nil, false, errors.New("the bucket refuses every read")
 }
 
 // A main failure's link to the failed-targets object comes from the run's recorded rows. A row
