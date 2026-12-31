@@ -607,9 +607,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	var basis workflowstore.JoinedLaunchBasis
 	if assigned == nil {
-		if !workflow.JoinedCheckRepositoryMatches(a, place.Repository) {
+		joinedRepo, ok := workflow.JoinedCheckRepository(a, input.Repository)
+		if !ok {
 			return nil, core.ErrReportStale
 		}
+		place.Repository = joinedRepo
 		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, place.Repository)
 		if err != nil {
 			return nil, err

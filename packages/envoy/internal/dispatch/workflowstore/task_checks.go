@@ -385,7 +385,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		return launch.Placement.PullRequest == 0
 	}
 	for _, pull := range pulls {
-		if pull.GitHubReadiness == nil || w.joiningPull(a, pull) != nil {
+		if pull.GitHubReadiness == nil || w.joiningPull(a, launch.Placement, pull) != nil {
 			continue
 		}
 		if !w.pullHoldsReport(pull, a.Report) {
@@ -405,16 +405,16 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 // instead of pull, or nil: the joined pull request of joinedPull, when it holds a's report. The
 // joined pull request's own readiness gates that merge, so a forward merge into pull, or its close
 // before the joined merge, does not hold a's successor.
-func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
-	return w.joinedPull(a, pull, true)
+func (w *TaskWorkflow) joiningPull(a *TaskAttempt, placement *report.Placement, pull *TaskPull) *TaskPull {
+	return w.joinedPull(a, placement, pull, true)
 }
 
 // joinedPull returns the pull request of a separately merging task that joins an input a attests,
 // or nil. That is so only when pull belongs only to joined inputs and never merges itself (it has
 // no MergeProducer). With holding, the joined pull request must also hold a's report
 // (pullHoldsReport): its head is the reviewed commit, or the gate carried a's receipt to it.
-func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) *TaskPull {
-	if w.MergeProducer(pull.Repository, pull.Number) != nil {
+func (w *TaskWorkflow) joinedPull(a *TaskAttempt, placement *report.Placement, pull *TaskPull, holding bool) *TaskPull {
+	if w.joinedBasisForPlacement(a, placement).Attempt != "" || w.MergeProducer(pull.Repository, pull.Number) != nil {
 		return nil
 	}
 	for i := range w.Attempts {
@@ -471,7 +471,7 @@ func (w *TaskWorkflow) reviewPassAtALeftHead(a *TaskAttempt) bool {
 	head := a.Report.Commit
 	for _, pull := range w.reviewPulls(a, launch.Placement, head) {
 		at := head
-		if joined := w.joiningPull(a, pull); joined != nil {
+		if joined := w.joiningPull(a, launch.Placement, pull); joined != nil {
 			pull, at = joined, joined.Head
 		}
 		if pull.Head == at && pull.State != "closed" {
@@ -519,7 +519,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 		// (MergeEvidenceReads.JoinedContains) still decides whether the joined head keeps the
 		// reviewed commit, and so whether the joined merge carries the review. Without such a pull
 		// request the review keeps reading its own.
-		joined := w.joinedPull(a, pull, false)
+		joined := w.joinedPull(a, placement, pull, false)
 		if joined != nil {
 			pull = joined
 		}

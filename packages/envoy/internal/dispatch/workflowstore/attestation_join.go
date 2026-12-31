@@ -203,17 +203,14 @@ func (w *TaskWorkflow) RecordJoinedLaunchBasis(ctx context.Context, tx pgx.Tx, a
 	return err
 }
 
-// JoinedCheckRepositoryMatches keeps the caller from filtering a check's captured producers
-// out by substituting a different repository for the task's repository.
-func (w *TaskWorkflow) JoinedCheckRepositoryMatches(check *TaskAttempt, repository string) bool {
+// JoinedCheckRepository selects the repository from the captured producers when the check
+// has no repository of its own and must cover distinct revisions in one repository.
+func (w *TaskWorkflow) JoinedCheckRepository(check *TaskAttempt, requested string) (string, bool) {
 	task := PlanTask(check.Definition)
-	if !needsAttestationJoin(task) || task.Repository != "" {
-		return true
-	}
 	source := strings.ToLower(w.TaskSourceRepository(task))
-	repository = strings.ToLower(repository)
-	if source != "" && source == repository {
-		return true
+	requested = strings.ToLower(requested)
+	if !needsAttestationJoin(task) || task.Repository != "" {
+		return cmp.Or(requested, source), true
 	}
 	commits := make(map[string]map[string]bool)
 	for _, edge := range check.Inputs {
@@ -235,12 +232,22 @@ func (w *TaskWorkflow) JoinedCheckRepositoryMatches(check *TaskAttempt, reposito
 		commits[repo][strings.ToLower(input.Report.Commit)] = true
 	}
 	if len(commits[source]) >= 2 {
-		return false
+		return source, requested == "" || requested == source
 	}
-	if len(commits[repository]) >= 2 {
-		return true
+	if len(commits[requested]) >= 2 {
+		return requested, true
 	}
-	return !slices.ContainsFunc(slices.Collect(maps.Values(commits)), func(heads map[string]bool) bool { return len(heads) >= 2 })
+	var required string
+	for repository, heads := range commits {
+		if len(heads) < 2 {
+			continue
+		}
+		if requested != "" || required != "" {
+			return "", false
+		}
+		required = repository
+	}
+	return cmp.Or(required, requested, source), true
 }
 
 // JoinedReportPull keeps the joining report's own pull, including IDs proved for its report or launch.
@@ -303,7 +310,10 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 				continue
 			}
 		}
-		repo := w.TaskSourceRepository(PlanTask(check.Definition))
+		repo, ok := w.JoinedCheckRepository(check, "")
+		if !ok {
+			continue
+		}
 		input, _, err := w.joinedAttestationInput(ctx, &reader, check, repo)
 		if err != nil {
 			return err
