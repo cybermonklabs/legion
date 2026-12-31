@@ -281,6 +281,80 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 	}
 }
 
+func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-208", "LEGION-210"
+	const unheldParent, unheldChild, quietChild = "LEGION-211", "LEGION-212", "LEGION-213"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const teamRun = "03ca1101-5964-4b87-8973-9393106aea81"
+	attempts := map[string]string{
+		parent: "86e7a510-52ae-4016-aef3-9779bbbf02b6",
+		child:  "5d0f3b0e-8a52-4f5e-9d39-6a1d8c1f7b20",
+	}
+	snapshots := make(map[string]dispatch.WorkflowSnapshot)
+	for _, issue := range []string{parent, child, unheldParent, unheldChild, quietChild} {
+		snapshot := dispatch.WorkflowSnapshot{
+			Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Revision: 42,
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, Group: "owner"},
+		}
+		if attempt := attempts[issue]; attempt != "" {
+			snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt, TeamRun: teamRun}
+			snapshot.Attempts = []dispatch.WorkflowAttempt{{
+				ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue, TeamProject: "LEGION", TeamRun: teamRun,
+			}}
+		}
+		snapshots[issue] = snapshot
+	}
+	h, documents, writes := newPlanWireHarness(t, snapshots, "")
+	seedTree(t, h, parent, child)
+	seedTree(t, h, unheldParent, unheldChild, quietChild)
+	architects := map[string]liveClaim{
+		parent: newLiveClaim(t, h, parent, claim.RoleArchitect), child: newLiveClaimIn(t, h, parent, child, claim.RoleArchitect),
+		unheldParent: newLiveClaim(t, h, unheldParent, claim.RoleArchitect), unheldChild: newLiveClaimIn(t, h, unheldParent, unheldChild, claim.RoleArchitect),
+	}
+	for _, tc := range []struct {
+		name, architect, issue string
+		writes                 bool
+	}{
+		{name: "the child's architect changes the parent's held plan", architect: child, issue: parent},
+		{name: "the parent's architect removes a task of the child's held plan", architect: parent, issue: child},
+		{name: "the child's architect changes the parent's plan that no team holds", architect: unheldChild, issue: unheldParent},
+		{name: "the parent's architect removes a task of the child's plan that no team holds", architect: unheldParent, issue: unheldChild},
+		{name: "the parent's architect changes its own plan", architect: parent, issue: parent, writes: true},
+		{name: "the child's architect removes a task of its own plan", architect: child, issue: child, writes: true},
+		{name: "the parent's architect plans a child that runs no architect", architect: unheldParent, issue: quietChild, writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			documents.issues[tc.issue] = dispatch.Issue{Key: tc.issue, Status: "in_progress"}
+			documents.documents[planDoc] = tc.issue
+			documents.givePlan(planDoc, 1, dispatch.DocumentBlock{
+				ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType,
+				Text: "Do the work.", Attributes: map[string]string{"role": "implementer"},
+			})
+			architect := architects[tc.architect]
+			answer := registerPlan(h, architect.grant(t), tc.issue, planDoc, 1)
+			if !tc.writes {
+				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.issue+" belongs to the architect of "+tc.issue+
+					", not the architect of "+tc.architect+", so register_plan changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
+				requireNoTaskPlanWrite(t, writes)
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register the architect's own plan: HTTP %d %s", answer.Code, answer.Body)
+			}
+			got := requireTaskPlanWrite(t, writes)
+			var session string
+			if attempts[tc.issue] != "" {
+				session = architect.session
+			}
+			if got.path != "/api/v2/issues/"+tc.issue+"/plans/"+selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
+				t.Fatalf("Dispatch got %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
+					got.path, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
+			}
+		})
+	}
+}
+
 func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
