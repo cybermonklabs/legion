@@ -179,6 +179,19 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	}
 
 	machine := rig.supervise(t, architect)
+	// The rig's supervisor keeps its claims in memory (outboxClaimStore), where the release reads them, while the
+	// forecast and the boot read the claims table. In the daemon both are the one claims table, and the release's stop
+	// set is read from it (store.projectReleaseStopSet), so the claim is there before the release: store the same claim
+	// in the table too before the release.
+	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
+		t.Fatalf("store the architect's claim as the release left it: %v", err)
+	}
+	// The daemon's outbox reads Dispatch through the client its boot lists issues with; the rig's outbox has none. Its
+	// reads get the issue's row from the listing the boot reads below, and are recorded.
+	subjectRow := dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, HandedOver: true,
+		Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1}
+	issueReads := &listedIssueReads{outboxDispatch: &outboxDispatch{}, project: issue.Project, rows: []dispatch.IssueSummary{subjectRow}}
+	rig.runner.dispatch = issueReads
 	stopSet := []store.ProjectReleaseClaim{{Token: architect.Token, Tree: architect.Tree, Issue: architect.Issue, Role: architect.Role,
 		Session: architect.Session, State: supervise.StateWorking}}
 	startsIt := func(t *testing.T, lines []api.ReleasedClaim) {
@@ -202,9 +215,6 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		startsIt(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
 	})
 
-	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
-		t.Fatalf("store the architect's claim as the release left it: %v", err)
-	}
 	control := issue
 	control.Key, control.Tree, control.Phase = "LEGION-209", "LEGION-209", phase.Admitted
 	controlToken := mustClaimToken(t, control.Key, claim.RoleArchitect)
@@ -235,12 +245,12 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	boot := &workflowRuntime{pool: rig.pool, records: rig.records, bootStore: rig.st, dispatchProject: cfg.Project,
 		engine: engine, admission: admission, handlers: handlers, log: quietLogger()}
 	listed := []dispatch.IssueSummary{
-		{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, HandedOver: true,
-			Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1},
+		subjectRow,
 		{Key: control.Key, Title: control.Title, Status: control.Status, Rank: control.Rank, HandedOver: true,
 			Labels: []string{"legion"}, ResolvedRepo: control.Repo, LastSeq: 1},
 	}
 	boot.dispatch = &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: listed}
+	issueReads.listed(listed)
 	boot.gatedSteps = engine.GatedSteps()
 	boot.caughtUp = map[string]struct{}{caughtUpKey(control): {}}
 	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
@@ -287,11 +297,16 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 
 	topic := notify.RoleTopicPrefix + string(architect.Token)
 	rig.publisher.setAbsent(topic)
+	readsBefore := issueReads.readsOf(issue.Key)
 	rig.enqueue(t, record.RoleMessage{Role: string(architect.Token), Body: "CI settled at the head"})
 	rig.sup.deps.Conns.(*fake.Conns).Register(architect.Token, fake.NewConn())
 	rig.waits(t, "while the boot's start brings the architect back")
 	if got := machine.Claim(); got.State != supervise.StateLaunching {
 		t.Fatalf("after the boot's start the architect is %s, want it launching", got.State)
+	}
+	if reads := issueReads.readsOf(issue.Key); reads <= readsBefore {
+		t.Fatalf("the outbox launched the architect with %d reads of %s from Dispatch since the boot, want the reads its start makes",
+			reads-readsBefore, issue.Key)
 	}
 	rig.register(t, machine, architect)
 	rig.ready(t, machine, architect)
