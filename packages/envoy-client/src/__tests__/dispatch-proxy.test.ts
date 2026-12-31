@@ -66,7 +66,8 @@ const BROKER_REFUSAL = "no entry lists the account this token names";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
 
-const COMMENTS = "/api/v1/issues/DSP-1/comments";
+const COMMENTS = "/api/v2/issues/DSP-1/comments";
+const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -575,7 +576,7 @@ function standInDispatch() {
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (method === "POST" && path === COMMENTS) {
+    if (method === "POST" && (path === COMMENTS || path === COMMENTS_V1)) {
       return jsonAnswer({ comment: { id: "c-1", issue_key: "DSP-1" } }, 201, {
         "Idempotency-Key": headers["idempotency-key"] ?? "",
       });
@@ -1076,15 +1077,16 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const keys = [randomUUID(), randomUUID()];
+  const paths = [COMMENTS, COMMENTS_V1];
   const body = JSON.stringify({
     body: "Shipped, café 😀.",
     actor: { kind: "session", id: SESSION },
   });
 
   const answers: Answer[] = [];
-  for (const key of keys) {
+  for (const [index, key] of keys.entries()) {
     answers.push(
-      await viaSocket(run.socket, COMMENTS, {
+      await viaSocket(run.socket, paths[index] ?? "", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1104,7 +1106,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
   const token = broker.tokens()[0] ?? "no trade";
   expect(dispatch.received.map((asked) => [asked.method, asked.path])).toEqual([
     ["POST", COMMENTS],
-    ["POST", COMMENTS],
+    ["POST", COMMENTS_V1],
   ]);
   for (const [index, asked] of dispatch.received.entries()) {
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
@@ -1113,7 +1115,7 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
     expect(asked.headers.authorization).toBe(`DPoP ${token}`);
     const claims = jwtPart(asked.headers.dpop ?? "", 1);
     expect(claims.htm).toBe("POST");
-    expect(claims.htu).toBe(`${dispatch.url}${COMMENTS}`);
+    expect(claims.htu).toBe(`${dispatch.url}${paths[index]}`);
     expect(claims.ath).toBe(accessTokenHash(token));
   }
   const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
@@ -1207,7 +1209,7 @@ test("sends no request whose target names a route its raw form does not: a # and
   const outside = dispatch.received
     .filter((asked) =>
       asked.method === "POST"
-        ? !/^\/api\/v1\/issues\/[^/]+\/comments$/.test(asked.path)
+        ? !/^\/api\/v[12]\/issues\/[^/]+\/comments$/.test(asked.path)
         : !routedPath(asked.path).startsWith("/api/")
     )
     .map((asked) => `${asked.method} ${asked.path} (served at ${routedPath(asked.path)})`);
@@ -1239,6 +1241,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
     keyedComment(COMMENTS),
+    keyedComment(COMMENTS_V1),
   ];
   for (const request of sent) {
     expect(refusalOf(await rawRequest(run.socket, request)).code).toBe("NOT_FOUND");
@@ -1248,6 +1251,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
+    ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
   for (const asked of dispatch.received) {
     expect(asked.headers.host).toBe(`127.0.0.1:${dispatch.port}`);
@@ -1260,6 +1264,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues%5CDSP-1"),
     rawGet("/api/v1/issues%5cDSP-1"),
     keyedComment("/api/v1/issues/DSP-1%2Fx/comments"),
+    keyedComment("/api/v2/issues/DSP-1%2Fx/comments"),
     rawGet("/api/v1/is\tsues"),
     rawGet("/api/v1/issues\x7f"),
     rawGet("/api/v1/issues?project=DSP\x7f"),
@@ -2100,8 +2105,13 @@ function refusedRequests(): readonly RefusedRequest[] {
   const written = (request: string) => (socket: string) => rawRequest(socket, request);
   return [
     {
-      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      what: "POST /api/v2/issues/DSP-1/comments with no Idempotency-Key",
       send: sent("POST", COMMENTS, json, body),
+      names: "comment",
+    },
+    {
+      what: "POST /api/v1/issues/DSP-1/comments with no Idempotency-Key",
+      send: sent("POST", COMMENTS_V1, json, body),
       names: "comment",
     },
     {
@@ -2111,8 +2121,17 @@ function refusedRequests(): readonly RefusedRequest[] {
     },
     {
       what: "POST /api/v1/issues/DSP-1/comments/x with an Idempotency-Key",
+      send: sent("POST", `${COMMENTS_V1}/x`, keyed(), body),
+      names: "api",
+    },
+    {
+      what: "POST /api/v2/issues/DSP-1/comments/x with an Idempotency-Key",
       send: sent("POST", `${COMMENTS}/x`, keyed(), body),
       names: "api",
+    },
+    {
+      what: "POST /api/v3/issues/DSP-1/comments with an Idempotency-Key",
+      send: sent("POST", "/api/v3/issues/DSP-1/comments", keyed(), body),
     },
     {
       what: "POST /api/v1/issues/DSP-1/artifacts/spec/edits with an Idempotency-Key",
@@ -2387,6 +2406,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   acceptCommentDelivery: "api",
   nameArtifactVersion: "api",
   reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
   writePersonWait: "api",
 };
 
