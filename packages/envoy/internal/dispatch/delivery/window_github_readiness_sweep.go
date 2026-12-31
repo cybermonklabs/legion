@@ -411,7 +411,7 @@ type windowReadinessSubject struct {
 
 func readinessReadsEnd(ctx context.Context, err error) bool {
 	_, limited := githubapp.AsRateLimit(err)
-	return limited || err != nil && ctx.Err() != nil
+	return limited || err != nil && ctx != nil
 }
 
 func readinessCoverageError(uncovered map[int]error) error {
@@ -726,7 +726,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		if pending {
 			wait = windowConflictRetry
 		}
-		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base) {
+		if pending && (held == nil || held.Base != o.Base || !fence.Pending) {
 			fence.Retries = 0
 		}
 		fence.Pending = pending
