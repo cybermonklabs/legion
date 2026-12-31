@@ -956,6 +956,12 @@ describe("the tool calls of programs that answer ACP", () => {
       "31−// end of shelf.js",
       "31+// end of rack.js",
     ],
+    "Claude Code edits two places, read after a restart": [
+      "Edit shelf.js · done",
+      "/work/shelf.js+1 −1",
+      "−shelf.js",
+      "+rack.js",
+    ],
     "Claude Code fetches a page": [
       "Fetch https://example.com/ · done · 0s",
       "https://example.com/",
@@ -1011,8 +1017,17 @@ describe("the tool calls of programs that answer ACP", () => {
       "/work/shelf.js",
       "export const first = [",
     ],
+    "Codex reads a file, read after a restart": [
+      "Read file '/work/shelf.js' · done",
+      "/work/shelf.js",
+      "export const first = [",
+    ],
     "Codex runs a command that fails": [
       "echo PART; echo OOPS >&2; exit 3 · failed · exit 3 · 0s",
+      "/work $ echo PART; echo OOPS >&2; exit 3PART\nOOPS\n",
+    ],
+    "Codex runs a command that fails, read after a restart": [
+      "echo PART; echo OOPS >&2; exit 3 · failed · exit 3",
       "/work $ echo PART; echo OOPS >&2; exit 3PART\nOOPS\n",
     ],
     "Codex searches": ["Search for 'mango' in . · done · 0s", './shelf.js:11:  "mango",'],

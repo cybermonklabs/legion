@@ -1,5 +1,5 @@
 {
-  "about": "Lines of tool calls as Claude Code, Codex and Oh My Pi sent them over ACP, and the frames that Dispatch makes of them for the agent view. TestTheFramesOfToolCalls (packages/envoy/internal/dispatch/acpview) makes the frames; agent-view/AgentThread.tools.test.tsx draws them.",
+  "about": "Lines of tool calls as Claude Code, Codex and Oh My Pi sent them over ACP, and the frames that Dispatch makes of them for the agent view. A call with loaded: true has the lines that its program sends again after a restart. TestTheFramesOfToolCalls (packages/envoy/internal/dispatch/acpview) makes the frames; agent-view/AgentThread.tools.test.tsx draws them.",
   "calls": [
     {
       "name": "Claude Code makes a file",
@@ -2381,6 +2381,283 @@
             "isError": true,
             "status": "incomplete",
             "endedAt": 1798605000050
+          }
+        }
+      ]
+    },
+    {
+      "name": "Codex runs a command that fails, read after a restart",
+      "loaded": true,
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call-1",
+          "name": "exec_command",
+          "kind": "execute",
+          "title": "echo PART; echo OOPS >&2; exit 3",
+          "status": "failed",
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "call-1"
+            }
+          ],
+          "rawInput": {
+            "command": "/bin/sh -lc 'echo PART; echo OOPS >&2; exit 3'",
+            "cwd": "/work"
+          },
+          "_meta": {
+            "terminal_info": {
+              "cwd": "/work",
+              "terminal_id": "call-1"
+            }
+          }
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call-1",
+          "_meta": {
+            "terminal_output_delta": {
+              "data": "PART\nOOPS\n",
+              "terminal_id": "call-1"
+            },
+            "terminal_exit": {
+              "exit_code": 3,
+              "signal": null,
+              "terminal_id": "call-1"
+            }
+          }
+        }
+      ],
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000002,
+          "message": {
+            "id": "a:1",
+            "role": "assistant",
+            "at": 1798605000000,
+            "historyTie": "000000000000000000000000000000000000000001A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "call-1",
+                "toolName": "exec_command",
+                "argsText": "{\n  \"command\": \"/bin/sh -lc 'echo PART; echo OOPS >&2; exit 3'\",\n  \"cwd\": \"/work\"\n}",
+                "title": "echo PART; echo OOPS >&2; exit 3",
+                "kind": "execute",
+                "view": {
+                  "kind": "execute",
+                  "command": "echo PART; echo OOPS >&2; exit 3",
+                  "cwd": "/work"
+                }
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000002,
+          "result": {
+            "toolCallId": "call-1",
+            "toolName": "exec_command",
+            "at": 1798605000000,
+            "output": "PART\nOOPS\n",
+            "isError": true,
+            "view": {
+              "kind": "execute",
+              "exitCode": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Codex reads a file, read after a restart",
+      "loaded": true,
+      "lines": [
+        {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call-1",
+          "name": "exec_command",
+          "kind": "read",
+          "title": "Read file '/work/shelf.js'",
+          "status": "completed",
+          "locations": [
+            {
+              "path": "/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call-1",
+          "rawOutput": {
+            "exit_code": 0
+          },
+          "_meta": {
+            "terminal_output_delta": {
+              "data": "export const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\n",
+              "terminal_id": "call-1"
+            }
+          }
+        }
+      ],
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000002,
+          "message": {
+            "id": "a:1",
+            "role": "assistant",
+            "at": 1798605000000,
+            "historyTie": "000000000000000000000000000000000000000001A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "call-1",
+                "toolName": "exec_command",
+                "argsText": "",
+                "title": "Read file '/work/shelf.js'",
+                "kind": "read",
+                "view": {
+                  "kind": "read",
+                  "path": "/work/shelf.js"
+                }
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000002,
+          "result": {
+            "toolCallId": "call-1",
+            "toolName": "exec_command",
+            "at": 1798605000000,
+            "output": "export const first = [\n  \"apple\",\n  \"pear\",\n  \"plum\",\n  \"quince\",\n  \"cherry\",\n  \"mango\",\n  \"fig\",\n  \"grape\",\n];\n\n",
+            "isError": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "Claude Code edits two places, read after a restart",
+      "loaded": true,
+      "lines": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "call-1",
+          "sessionUpdate": "tool_call",
+          "name": "Edit",
+          "rawInput": {
+            "replace_all": true,
+            "file_path": "/work/shelf.js",
+            "old_string": "shelf.js",
+            "new_string": "rack.js"
+          },
+          "status": "pending",
+          "title": "Edit shelf.js",
+          "kind": "edit",
+          "content": [
+            {
+              "type": "diff",
+              "path": "/work/shelf.js",
+              "oldText": "shelf.js",
+              "newText": "rack.js"
+            }
+          ],
+          "locations": [
+            {
+              "path": "/work/shelf.js"
+            }
+          ]
+        },
+        {
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "toolCallId": "call-1",
+          "sessionUpdate": "tool_call_update",
+          "status": "completed",
+          "rawOutput": "The file /work/shelf.js has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)"
+        }
+      ],
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000002,
+          "message": {
+            "id": "a:1",
+            "role": "assistant",
+            "at": 1798605000000,
+            "historyTie": "000000000000000000000000000000000000000001A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "call-1",
+                "toolName": "Edit",
+                "argsText": "{\n  \"replace_all\": true,\n  \"file_path\": \"/work/shelf.js\",\n  \"old_string\": \"shelf.js\",\n  \"new_string\": \"rack.js\"\n}",
+                "title": "Edit shelf.js",
+                "kind": "edit",
+                "view": {
+                  "kind": "edit",
+                  "path": "/work/shelf.js"
+                }
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000002,
+          "result": {
+            "toolCallId": "call-1",
+            "toolName": "Edit",
+            "at": 1798605000000,
+            "output": "The file /work/shelf.js has been updated. All occurrences were successfully replaced. (file state is current in your context — no need to Read it back)",
+            "isError": false,
+            "view": {
+              "kind": "edit",
+              "diff": {
+                "files": [
+                  {
+                    "path": "/work/shelf.js",
+                    "hunks": [
+                      {
+                        "oldStart": 0,
+                        "newStart": 0,
+                        "lines": [
+                          {
+                            "kind": "removed",
+                            "text": "shelf.js"
+                          },
+                          {
+                            "kind": "added",
+                            "text": "rack.js"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           }
         }
       ]

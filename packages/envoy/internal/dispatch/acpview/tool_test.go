@@ -23,6 +23,7 @@ func TestTheFramesOfToolCalls(t *testing.T) {
 	var fixture struct {
 		Calls []struct {
 			Name   string            `json:"name"`
+			Loaded bool              `json:"loaded"`
 			Lines  []json.RawMessage `json:"lines"`
 			Frames []json.RawMessage `json:"frames"`
 		} `json:"calls"`
@@ -37,9 +38,15 @@ func TestTheFramesOfToolCalls(t *testing.T) {
 		t.Run(each.Name, func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
-			l.say(programSession, turnStarted("t1"))
+			if !each.Loaded {
+				l.say(programSession, turnStarted("t1"))
+			}
 			for _, line := range each.Lines {
-				l.say(programSession, compact(t, line))
+				if each.Loaded {
+					l.load(compact(t, line))
+				} else {
+					l.say(programSession, compact(t, line))
+				}
 			}
 			if l.runningTurn() != "" {
 				l.say(programSession, turnEnded("t1", "end_turn"))
