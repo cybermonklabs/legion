@@ -37,7 +37,7 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
+	return RunOn(ctx, listener, &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
@@ -65,7 +65,9 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 		}))
 }
 
-func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
+// RunOn is Run on an HTTP listener and with shifts of the caller's own, which say how the service connects, when
+// a login ends and what the hub allows.
+func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)

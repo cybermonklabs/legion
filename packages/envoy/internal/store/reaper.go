@@ -375,7 +375,7 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 			continue
 		}
 		claim := scanned.Claim
-		if claim.HolderSessionID == "" || r.ClaimRenewedWithin(claim, liveWindow) {
+		if claim.HolderSessionID == "" || r.ClaimRenewedWithin(claim, liveWindow) || !r.Serves(role) {
 			continue
 		}
 		if !claim.HandedBack && isAlive(claim.HolderSessionID) {

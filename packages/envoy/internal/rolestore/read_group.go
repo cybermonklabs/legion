@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -19,7 +20,23 @@ import (
 type GroupRead struct {
 	roles.Group
 	AskedAt time.Time
+	Stores  [2]GroupStoreRead
+	Whole   bool
 }
+
+// GroupStoreRead is what one store said of a group.
+type GroupStoreRead struct {
+	Said   roles.GroupSaid
+	Number uint64
+	Why    error
+}
+
+// The errors of ReadGroup that say what the hub has.
+var (
+	ErrNoRoleService   = errors.New("the hub has no role service")
+	ErrGroupsDenied    = errors.New("this login may not read who serves a group")
+	ErrGroupsUnwritten = errors.New("the records of the groups are not written yet")
+)
 
 // GroupReader reads which side serves a group, for a program that writes no record, such as a listener. It gives
 // the answer that the role service follows, and leaves a spoiled record where it lies. A process makes one and keeps
@@ -48,6 +65,22 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 		return answer, fmt.Errorf("read %s: %w", key, nats.ErrInvalidConnection)
 	}
 	read, joined := r.groupsOn(conn).both(ctx, []string{key})
+	absent, denied := 0, false
+	for i := range read {
+		record := read[i].records[key]
+		answer.Stores[i] = GroupStoreRead{Said: record.Said, Number: record.Group.Number, Why: record.why}
+		if bus.BucketMissing(record.why) || errors.Is(record.why, ErrGroupsUnwritten) {
+			absent++
+		}
+		denied = denied || errors.Is(record.why, bus.ErrPublishDenied)
+	}
+	answer.Whole = joined[key].Whole
+	switch {
+	case absent == len(read):
+		return answer, ErrNoRoleService
+	case denied && joined[key].Group.Side == "":
+		return answer, ErrGroupsDenied
+	}
 	if joined[key].Unread {
 		return answer, fmt.Errorf("read %s: %w", key, errors.Join(read[0].records[key].why, read[1].records[key].why))
 	}
