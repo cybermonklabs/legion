@@ -215,7 +215,6 @@ export async function prepareCase(
     (limit: string, tape: DispatchReplay["reads"]): DatedGet =>
     async (path, cut) => {
       if (cut === undefined) {
-        if (path === askPath) return envelope;
         throw new Error(`${caseId}: the packet builder asked for ${path} without a date`);
       }
       if (!(compareReplayTimes(cut, limit) <= 0))
@@ -224,8 +223,23 @@ export async function prepareCase(
       tape.push({ operation: replayOperation(path), at: cut, value });
       return value;
     };
+  const projectRequest = (limit: string, tape: DispatchReplay["reads"]): DatedGet => {
+    const evidence = dated(limit, tape);
+    return async (path, cut) => {
+      if (path !== askPath) return evidence(path, cut);
+      if (cut !== undefined && compareReplayTimes(cut, at) !== 0)
+        throw new Error(
+          `${caseId}: the packet builder asked for the target outside its request time`
+        );
+      return envelope;
+    };
+  };
   const sources: DispatchReplay["reads"] = [];
-  const facts = await production.dispatchFacts(item, owner.email, dated(item.evidence_at, sources));
+  const facts = await production.dispatchFacts(
+    item,
+    owner.email,
+    projectRequest(item.evidence_at, sources)
+  );
   if (facts.cannotRead) throw new Error(`${caseId}: ${facts.cannotRead}`);
   // An issue ask's facts carry owner comments only from the issue's comment list.
   const commentLink = `dispatch://${issueKey}/comment/`;
@@ -249,7 +263,7 @@ export async function prepareCase(
       throw new Error(`${caseId}: the dated source served later owner words at ${link}`);
   }
 
-  const argument = await production.dispatchArgument(item, dated(at, []));
+  const argument = await production.dispatchArgument(item, projectRequest(at, []));
   const support: DispatchReplay["reads"] = [];
   await recordDecisionLookups(
     caseId,

@@ -78,7 +78,7 @@ function fixtureBuilder() {
         reads.push(`${path} @ ${at ?? "undated"}`);
         return get(path, at);
       };
-      await dated(`/api/v1/asks/${work.id}`);
+      await dated(`/api/v1/asks/${work.id}`, work.arrived);
       const issueRecord = (await dated(`/api/v1/issues/${work.issue}`, work.evidence_at)) as {
         title: string;
       };
@@ -103,7 +103,7 @@ function fixtureBuilder() {
       };
     },
     async dispatchArgument(work, get) {
-      const { ask } = (await get(`/api/v1/asks/${work.id}`)) as {
+      const { ask } = (await get(`/api/v1/asks/${work.id}`, work.arrived)) as {
         ask: { question: string; options?: typeof options };
       };
       return [
@@ -232,10 +232,16 @@ test("an edited question keeps earlier owner words, seals the dated request, and
   });
   expect(calls[0]?.work).toMatchObject({ arrived: edited, evidence_at: cut });
   expect(calls[0]?.reads).toEqual([
-    `/api/v1/asks/${target} @ undated`,
+    `/api/v1/asks/${target} @ ${edited}`,
     `/api/v1/issues/${issue} @ ${cut}`,
     `/api/v1/issues/${issue}/comments @ ${cut}`,
   ]);
+  const targetPath = `/api/v1/asks/${target}`;
+  expect(dated.log.filter((entry) => entry.startsWith(`${targetPath} @ `))).toEqual([
+    `${targetPath} @ ${edited}`,
+  ]);
+  expect(prepared.sources?.map(({ operation }) => operation)).not.toContain(targetPath);
+  expect(prepared.dispatch.reads.map(({ operation }) => operation)).not.toContain(targetPath);
   const facts = JSON.stringify(prepared.facts);
   for (const kept of [title, beforeAsk.body, beforeEdit.body]) expect(facts).toContain(kept);
   for (const late of [afterEdit.body, "PRE-EDIT", question, "Prune after three days"])
@@ -255,6 +261,25 @@ test("an edited question keeps earlier owner words, seals the dated request, and
     question,
     words,
   });
+});
+
+test("a question projection accepts only the target ask at its request time", async () => {
+  const { row, routes } = questionFixture();
+  const { builder } = fixtureBuilder();
+  const afterCut = [
+    { path: `/api/v1/issues/${issue}`, at: edited, reason: /after its cut/ },
+    { path: `/api/v1/asks/${target}`, at: answered, reason: /outside its request time/ },
+    { path: `/api/v1/asks/${target}`, at: cut, reason: /outside its request time/ },
+  ];
+  for (const { path, at, reason } of afterCut) {
+    builder.dispatchFacts = async (_work, _owner, get) => {
+      await get(path, at);
+      throw new Error("The replay served the ineligible source");
+    };
+    await expect(prepareCase(row, owner, history, builder, source(routes).read)).rejects.toThrow(
+      reason
+    );
+  }
 });
 
 test("the support tape holds the reader's issue asks and the fallback lookup at the decision cut", async () => {
