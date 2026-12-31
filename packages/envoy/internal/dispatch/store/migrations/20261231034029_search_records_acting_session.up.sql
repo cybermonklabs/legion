@@ -7,13 +7,14 @@
 --                   Null for a search charged to no session.
 -- A search by a broker token is recorded under the person or the service the token acts for, which
 -- many sessions share, so caller_kind and caller_id cannot say which session searched. Once any
--- project is private, a credential that lists projects reads a record that names no project as its
--- own only where the record's session is its own (api's searchRecordSeenSQL).
+-- project is private, a record that names no project is its person's own only at that person's own
+-- sign-in. It is another caller's own, an agent's or a personal token's, only where the record's
+-- session is that caller's session (api's searchRecordSeenSQL).
 --
 -- Every record stored before this migration holds null, and so does each one the release before this
--- one stores beside it: its insert names its columns, and not this one. Such a record is no listing
--- credential's own. No answer of the API holds the column, and dispatch_reader is not granted it
--- (dispatch_reader_test.go, dispatchReaderNeverRead).
+-- one stores beside it: its insert names its columns, and not this one. Such a record is no agent's
+-- own, unless its caller is that agent's session. No answer of the API holds the column, and
+-- dispatch_reader is not granted it (dispatch_reader_test.go, dispatchReaderNeverRead).
 --
 -- Locks: ACCESS EXCLUSIVE on search_records, for a write of the catalog alone: a nullable column
 -- with no default rewrites and reads no row. Every search inserts its record, and each insert queues

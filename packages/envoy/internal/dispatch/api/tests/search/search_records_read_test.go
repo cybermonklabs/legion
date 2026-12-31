@@ -672,8 +672,8 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 	}
 }
 
-// A credential that lists projects is the maker only of what its own session searched, not of what
-// another agent of the same person searched. Alice owns VAULT, a private project. One agent of hers
+// An agent is the maker only of what its own session searched, not of what another agent of the same
+// person searched. Alice owns VAULT, a private project. One agent of hers
 // holds a broker's token that lists OPEN and VAULT, and another one that lists OPEN alone. Each
 // search is stored under alice with the session that made it. The agent that lists OPEN reads its
 // own search of every project and the other's search that names OPEN, and nothing of the other's
@@ -759,14 +759,14 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 
 // The session of a search of every project is the one its record names, or its caller where the
 // caller is a session, and a record that names none, as each record from before the column does, is
-// no listing credential's own. While alice sees every project she reads each of these records at
+// no agent's own. While alice sees every project she reads each of these records at
 // her sign-in, and so does her agent that lists every project. Her agent that lists OPEN reads only
 // what its own session searched, whatever credential of hers that session sent. Her personal token
 // that lists OPEN has no session, so it reads none. A service's token reads what its own session
 // searched, and nothing another session of the same service did. Once dan has a private project of
 // his own, neither alice nor the first agent sees every project: alice still reads each search made
 // under her name, with or without a session, and the agent only its own session's.
-func TestASearchOfEveryProjectIsAListingCredentialsOwnOnlyByItsSession(t *testing.T) {
+func TestASearchOfEveryProjectIsAnAgentsOwnOnlyByItsSession(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	const dan = "dan@example.com"
@@ -778,7 +778,7 @@ func TestASearchOfEveryProjectIsAListingCredentialsOwnOnlyByItsSession(t *testin
 	apitest.SeedExec(t, rig.Database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.Database, "both agents' sessions acted in OPEN",
 		`insert into session_projects (session_id, project_key) values ($1, 'OPEN'), ($2, 'OPEN')`, vaultSession, openSession)
-	service := core.ServiceLoginPrefixForTest + apitest.BrokerTestService
+	service := core.ServiceLoginPrefixForTest + apitest.BrokerTestJob
 	records := []struct {
 		what   string
 		record apitest.SeededSearchRecord
@@ -811,7 +811,7 @@ func TestASearchOfEveryProjectIsAListingCredentialsOwnOnlyByItsSession(t *testin
 	machine := testserver.NewBrokerCaller(t)
 	ofVault := listingAgent(t, rig, machine, vaultSession, "OPEN", "VAULT")
 	ofOpen := listingAgent(t, rig, machine, openSession, "OPEN")
-	ofService := apitest.ServiceOnlyToken(machine.Jkt)
+	ofService := apitest.LiveJobNamedToken(machine.Jkt)
 	ofService.Session, ofService.Projects = serviceSession, []string{"OPEN"}
 	rig.Broker.Says("a-token-of-the-service", ofService)
 	personal := apitest.MintListingToken(t, rig.Handler, "alice", "lists OPEN", []string{"OPEN"})
@@ -846,6 +846,66 @@ func TestASearchOfEveryProjectIsAListingCredentialsOwnOnlyByItsSession(t *testin
 		return err
 	})
 	requireEach("while dan's project is hidden from alice", idsOf(0, 1, 2, 4, 6, 7), idsOf(3, 4))
+}
+
+// Only a person at their own sign-in is the maker of what each of their agents searched. Alice owns
+// VAULT, the one private project. Three agents of hers hold a broker's token each: one lists VAULT,
+// one OPEN and one no project. Each searches every project, and so does her personal token, which
+// lists no project and names no session. The agent that lists none and the one that lists OPEN each
+// find their own search alone, and the personal token finds none, its own among them. The agent
+// that lists VAULT sees every project, so it finds all, and so does alice at her sign-in. The total
+// counts what the reader finds, and no answer holds a session. Once VAULT is public, each finds all.
+func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	apitest.CreateTestProject(t, rig.Handler, "OPEN", "VAULT")
+	apitest.SeedExec(t, rig.Database, "alice, a full member",
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	const ofVault, ofOpen, ofNone = "ses_a1a1a1a1a1a1", "ses_b2b2b2b2b2b2", "ses_c3c3c3c3c3c3"
+	machine := testserver.NewBrokerCaller(t)
+	personal := testserver.PersonalTokenHolding(t, rig.Database)
+	readers := []struct {
+		what string
+		send sendAs
+	}{
+		{"the agent whose token lists no project", listingAgent(t, rig, machine, ofNone)},
+		{"the personal token that lists no project", func(method, target string, _ any) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(method, target, nil)
+			request.Header.Set("Authorization", "Bearer "+personal)
+			return apitest.ServeSearch(rig.Handler, request)
+		}},
+		{"the agent whose token lists OPEN", listingAgent(t, rig, machine, ofOpen, "OPEN")},
+		{"the agent whose token lists VAULT", listingAgent(t, rig, machine, ofVault, "VAULT")},
+		{"alice at her sign-in", func(method, target string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
+		}},
+	}
+	all := make([]string, 4)
+	for index, words := range []string{"fernhollow", "lanternwick", "copperfrond", "brindlemarsh"} {
+		all[index], _ = searchPageAs(t, rig, readers[index].send, "/api/v1/search?q="+words)
+	}
+	now := time.Now().UTC()
+	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	requireEach := func(when string, finds [][]string) {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			for index, reader := range readers {
+				what := version + ", " + when + ": " + reader.what
+				body := requireListedRecords(t, what, reader.send, version+window, finds[index])
+				for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
+					if strings.Contains(body, held) {
+						t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
+					}
+				}
+			}
+		}
+	}
+	requireEach("while VAULT is private", [][]string{all[:1], nil, all[2:3], all, all})
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	requireEach("once VAULT is public", [][]string{all, all, all, all, all})
 }
 
 func listingAgent(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, session string, projects ...string) sendAs {

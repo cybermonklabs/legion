@@ -76,10 +76,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
-			"these are not projects the record leaves out. Among the records that name no project, a caller " +
-			"whose credential lists projects counts as the one who made only those its own session searched, not " +
-			"those of another session of its person, and a record that holds no session, as each one that an " +
-			"earlier release stored, is not its own. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"these are not projects the record leaves out. Among the records that name no project, those " +
+			"that a person or any of their credentials made are that person's only at their own sign-in. Every " +
+			"other caller, an agent or a personal token, counts as the one who made only those its own session " +
+			"searched, not those of another session of its person, and a record that holds no session, as each " +
+			"one that an earlier release stored, is not its own. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records within these rules and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +

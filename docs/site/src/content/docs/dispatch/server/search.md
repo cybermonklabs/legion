@@ -371,12 +371,13 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
 Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project; a restricted member gets no such record.
-At their own sign-in, or with a credential that lists no project, the one who made it is the person, whichever of their credentials sent the search; with a credential that lists projects, it is only the session that searched, so an agent does not read what another agent of its person or its service searched.
-A record that holds no session, as each one that an earlier release stored, is no such credential's own, and a caller with neither a person nor a session, such as the shared agent token, gets none of its own.
+For a person at their own sign-in, the one who made it is the person, whichever of their credentials sent the search.
+For every other caller, whether or not its credential lists projects, it is only the session that searched, so an agent does not read what another agent of its person or its service searched.
+A record that holds no session, as each one that an earlier release stored, is no such caller's own, and a caller whose credential proves no session, such as a personal token or the shared agent token, has none of its own.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
-The rule holds for a reader's own searches too, because a reader can see fewer projects than when it searched, and a credential that lists no project fewer than the person whose records it reads.
+The rule holds for a reader's own searches too, because a reader can see fewer projects than when it searched.
 The `project_count` of such a record also counts each project the key can name that the record does not list, and the rule on who sees a record (`searchRecordSeenSQL`) takes that part off again before it compares the count with the list.
 Keep both parts, though they cancel out in one build: a build that does not judge such a record by its key judges it by the count alone, and without the addition it lists a private project's key to every full member.
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.

@@ -51,12 +51,9 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
-	ofPerson := kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
+	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
-	listsProjects := `jsonb_array_length(coalesce(` + viewerParam + `::jsonb->'lists', '[]'::jsonb)) > 0`
-	own := `coalesce(` + ofSession + ` or case when ` + listsProjects + `
-		then ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session')
-		else ` + ofPerson + ` end, false)`
+	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
