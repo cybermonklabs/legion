@@ -45,26 +45,23 @@ fn read_text(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
     if must_peek() { peek(tid, at, buf, true) } else { copy(tid, at, buf) }
 }
 
+const WORD: usize = size_of::<u64>();
+
 /// Reads through `ptrace`, one word for each call. A thread that stops being readable in the middle gives an error and not the words
-/// until then, since these can be less than what is there. The kernel says ESRCH of a thread that was killed while it stood there, and
-/// the same of one that lives and that this thread may not peek at. Only the first one asks nothing more, so the second gives EPERM.
+/// until then, since these can be less than what is there.
 fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> {
-    const WORD: usize = size_of::<u64>();
     let mut done = 0;
     while done < buf.len() {
         let from = at.checked_add(done as u64).ok_or(EFAULT)?;
         // A word at such an address never lies on two pages.
         let skip = from as usize % WORD;
-        let mut word = [0_u8; WORD];
-        // The function of the C library gives the word itself, which can look like an error.
-        if unsafe { syscall(SYS_ptrace, PTRACE_PEEKDATA as c_long, tid, from - skip as u64, word.as_mut_ptr()) } != 0 {
-            return match errno() {
-                EIO | EFAULT if done > 0 => Ok(done),
-                EIO | EFAULT => Err(EFAULT),
-                ESRCH if !is_killed(tid) && !is_ending(tid) => Err(EPERM),
-                error => Err(error),
-            };
-        }
+        let word = match peek_word(tid, from - skip as u64) {
+            Ok(word) => word,
+            Err(error) => match why_not(tid, error) {
+                EFAULT if done > 0 => return Ok(done),
+                error => return Err(error),
+            },
+        };
         let len = (WORD - skip).min(buf.len() - done);
         let piece = &word[skip..skip + len];
         buf[done..done + len].copy_from_slice(piece);
@@ -74,6 +71,31 @@ fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> 
         }
     }
     Ok(done)
+}
+
+fn peek_word(tid: i32, at: u64) -> Result<[u8; WORD], i32> {
+    let mut word = [0; WORD];
+    // The function of the C library gives the word itself, which can look like an error.
+    let answer = unsafe { syscall(SYS_ptrace, PTRACE_PEEKDATA as c_long, tid, at, word.as_mut_ptr()) };
+    if answer == 0 { Ok(word) } else { Err(errno()) }
+}
+
+/// What `process_vm_readv` would say where a peek gave this error. The kernel has one error for an address that is not there and for a
+/// memory that is closed to this thread, and one for a dead thread and for a living one that this thread does not trace. The call of
+/// a thread fails too at such an address, and a dead one asks nothing more, but the other two go on: they give EPERM.
+fn why_not(tid: i32, error: i32) -> i32 {
+    let mut error = error;
+    if matches!(error, EIO | EFAULT) {
+        let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+        let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
+        // The instruction that made the call has two bytes, and is there for certain.
+        let made = regs.rip.wrapping_sub(2) & !(WORD as u64 - 1);
+        match if is_read { peek_word(tid, made) } else { Err(errno()) } {
+            Ok(_) => return EFAULT,
+            Err(other) => error = other,
+        }
+    }
+    if error == ESRCH && (is_killed(tid) || is_ending(tid)) { ESRCH } else { EPERM }
 }
 
 /// Reads with one call, also while the thread runs.
@@ -1385,14 +1407,53 @@ mod tests {
 
         /// One that stands still, and that this thread traces.
         fn stopped() -> Self {
-            let (one, mut status) = (Self::new(), 0);
+            let one = Self::new();
+            one.trace();
+            one.stop();
+            one
+        }
+
+        /// The same, but it closed its memory to all others once it was traced.
+        fn closed() -> Self {
+            let (mut ends, mut byte) = ([0; 2], 0_u8);
+            assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.as_mut_ptr()) }, 0);
+            let [here, there] = ends;
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                unsafe {
+                    let is_traced = libc::read(there, (&raw mut byte).cast(), 1) == 1;
+                    if is_traced && prctl(PR_SET_DUMPABLE, 0) == 0 {
+                        write(there, (&raw const byte).cast(), 1);
+                    }
+                    loop {
+                        pause();
+                    }
+                }
+            }
+            assert!(pid > 0);
+            let one = Self(pid);
+            one.trace();
             unsafe {
-                assert_eq!(ptrace(PTRACE_SEIZE, one.0, 0, PTRACE_O_EXITKILL as c_ulong), 0);
-                assert_eq!(ptrace(PTRACE_INTERRUPT, one.0, 0, 0), 0);
-                assert_eq!(waitpid(one.0, &raw mut status, __WALL), one.0);
+                assert_eq!(write(here, (&raw const byte).cast(), 1), 1);
+                let mut answer = pollfd { fd: here, events: POLLIN, revents: 0 };
+                assert_eq!(poll(&raw mut answer, 1, 20_000), 1, "the process did not close its memory");
+                assert_eq!((close(here), close(there)), (0, 0));
+            }
+            one.stop();
+            one
+        }
+
+        fn trace(&self) {
+            assert_eq!(unsafe { ptrace(PTRACE_SEIZE, self.0, 0, PTRACE_O_EXITKILL as c_ulong) }, 0);
+        }
+
+        fn stop(&self) {
+            let mut status = 0;
+            unsafe {
+                assert_eq!(ptrace(PTRACE_INTERRUPT, self.0, 0, 0), 0);
+                assert_eq!(waitpid(self.0, &raw mut status, __WALL), self.0);
             }
             assert!(WIFSTOPPED(status));
-            one
         }
     }
 
@@ -1532,6 +1593,30 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(peeks(), Err(ESRCH));
+    }
+
+    /// A process can close its memory to all others while it is traced. A peek then gives the error of an address that is not there.
+    #[test]
+    fn a_closed_memory_is_not_taken_for_an_address_that_is_not_there() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"/a/name\0");
+        let one = Copied::closed();
+        // Who may trace everything can read it all the same.
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let held = status.lines().find_map(|line| line.strip_prefix("CapEff:")).unwrap();
+        let may_all = u64::from_str_radix(held.trim(), 16).unwrap() >> 19 & 1 == 1;
+        let there = if may_all { Ok(b"/a/name".to_vec()) } else { Err(EPERM) };
+        for peeks in [false, true] {
+            PEEKS.set(peeks);
+            assert_eq!(text_at(one.0, pages.before_end(8)), there, "peeks {peeks}");
+            assert_eq!(words::<1>(one.0, pages.before_end(8)).map(|_| ()), there.clone().map(|_| ()), "peeks {peeks}");
+        }
+        PEEKS.set(false);
+        assert_eq!(unsafe { kill(one.0, SIGKILL) }, 0);
+        while !is_dead(one.0) {
+            std::thread::yield_now();
+        }
+        assert_eq!(peek(one.0, pages.before_end(8), &mut [0; 8], true), Err(ESRCH));
     }
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.

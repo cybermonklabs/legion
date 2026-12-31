@@ -48,7 +48,9 @@ fn records(way: Way) -> std::io::Result<BTreeSet<String>> {
     let far = format!("read x < {}; [ \"$x\" = far ]", deep.display());
     let longer = format!("read x < {}x || true", deep.display());
     let many = "for i in 1 2 3 4 5 6 7 8; do WORD=$i /bin/cat a.txt b-$i /dev/null || true; done 2>&1 | wc -l";
-    for line in ["read x < a.txt", &far, &longer, "cd deep && ls . > /dev/null && cat ../a.txt", many] {
+    // It closes its memory to all others and reads the file then.
+    let closed = format!("{} closed a.txt", env!("CARGO_BIN_EXE_odd"));
+    for line in ["read x < a.txt", &far, &longer, "cd deep && ls . > /dev/null && cat ../a.txt", many, &closed] {
         let settings = Settings {
             root: scratch.at.clone(),
             way,
