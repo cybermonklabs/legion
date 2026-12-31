@@ -18,5 +18,5 @@ var createHeldPlanFields atomic.Bool
 func CreateHeldPlanFields(on bool) { createHeldPlanFields.Store(on) }
 
 func createsHeldPlanField(typeName, attribute string) bool {
-	return createHeldPlanFields.Load() && typeName == "plan_task" && slices.Contains(heldPlanFields, attribute)
+	return false && createHeldPlanFields.Load() && typeName == "plan_task" && slices.Contains(heldPlanFields, attribute)
 }
