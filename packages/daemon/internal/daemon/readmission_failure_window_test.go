@@ -578,9 +578,6 @@ func TestAPhaseMoveOfAReadmittedChildLeavesItsArchitectsHeldLaunchHeld(t *testin
 			c.State, c.LaunchFailureTimes)
 	}
 	rig.drain()
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the failure queued %d starts of the child's architect, want one retry", starts)
-	}
 
 	called := len(rig.rt.Calls())
 	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
@@ -588,18 +585,18 @@ func TestAPhaseMoveOfAReadmittedChildLeavesItsArchitectsHeldLaunchHeld(t *testin
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
 		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
 	}
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's move into implementing left %d starts of its failed architect, want the retry already queued", starts)
+	if starts := rig.architectStarts(doorChild); starts != 0 {
+		t.Fatalf("the child's move into implementing queued %d starts of its architect, want none: its held launch is made when its hour ends", starts)
 	}
 	rig.drain()
 
 	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the retry launched the child's architect %+v, want nothing while its two failed launches still fill the window", launches)
+		t.Fatalf("the child's move launched its architect %+v, want nothing: the re-admission reset the hour once, before the failures that fill it", launches)
 	}
-	if c := architect.Claim(); c.State != supervise.StateFailed || c.Session != running.Session || len(c.LaunchFailureTimes) != 2 ||
-		!c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
-		t.Fatalf("the child's architect is %s on session %q, counts the failed launches %v and took the re-admissions %v, want failed on %q with the 2 failures since the move and %+v taken",
-			c.State, c.Session, c.LaunchFailureTimes, c.Readmissions, running.Session, *readmitted)
+	wantHeld(t, architect)
+	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
+		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
+			c.LaunchFailureTimes, c.Readmissions, *readmitted)
 	}
 }
 

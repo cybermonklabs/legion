@@ -505,11 +505,22 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 		t.Fatalf("fired %d registration deadlines, want one", n)
 	}
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+	if err != nil || !found || failed.State != supervise.StateQueued || failed.PendingCause != supervise.CauseNeverRegistered ||
 		failed.Generation != launch.ProcessGeneration || failed.ProcessEndedAt().IsZero() ||
 		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
-		t.Fatalf("the named worker did not fail at the exact launch generation: %+v, found %t, %v", failed, found, err)
+		t.Fatalf("the named architect did not retain the exact ended process after missing registration: %+v, found %t, %v", failed, found, err)
 	}
+	// An earlier daemon could record this ended architect task as terminally failed.
+	failed.State, failed.FailedAt = supervise.StateFailed, clock.Now()
+	failed.Failure, failed.FailureCause = "the agent never registered", supervise.CauseNeverRegistered
+	if _, err := st.PutClaim(ctx, failed); err != nil {
+		t.Fatalf("record the older daemon's failed named architect: %v", err)
+	}
+	restarted, _ := newOutboxSupervisor(t, rig.project, t.TempDir())
+	restarted.store, restarted.deps.Store = st, st
+	restarted.deps.Clock, restarted.deps.Runtime = clock, rig.sup.deps.Runtime
+	restarted.deps.TaskClaim, restarted.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	runner.supervisor = restarted
 	if ownArchitectFailed {
 		owner, found, err := st.ReadClaim(ctx, owner.Token)
 		if err != nil || !found || owner.State != supervise.StateWorking || owner.Tree != root {

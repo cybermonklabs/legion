@@ -235,7 +235,7 @@ func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *te
 			machine := admitChildForArchitectRetry(rig)
 			planner := startChildTaskPlanner(rig, clock.Now(), tc.idle)
 			before, calls := failChildArchitect(rig, machine, clock.Now())
-			due := clock.Now().Add(time.Hour)
+			due := machine.Claim().FailedAt.Add(rig.sup.deps.Timeouts.LaunchBackoff)
 
 			rig.drain()
 			wantChildArchitectFailureNotice(rig)
@@ -245,7 +245,7 @@ func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *te
 			wantNoChildArchitectLaunch(rig, before.Token, calls)
 			planner.wantStillRunning("the wait for the architect's retry")
 
-			drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+			drainChildArchitectRetry(rig, clock, due)
 			planner.wantStillRunning("the architect's retry")
 			wantChildArchitectResume(rig, before, calls)
 			rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
@@ -492,7 +492,7 @@ func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	}
 	wantChildStillInNativeAdmission(rig)
 	before, calls := failChildArchitect(rig, machine, clock.Now())
-	due := clock.Now().Add(time.Hour)
+	due := machine.Claim().FailedAt.Add(rig.sup.deps.Timeouts.LaunchBackoff)
 
 	hints := commitGrandchildClose(rig)
 	deliverClose := func() {
@@ -512,7 +512,7 @@ func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
 	wantNoChildArchitectLaunch(rig, before.Token, calls)
 
-	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	drainChildArchitectRetry(rig, clock, due)
 	wantChildArchitectResume(rig, before, calls)
 	rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
 	generation := machine.Claim().Generation
