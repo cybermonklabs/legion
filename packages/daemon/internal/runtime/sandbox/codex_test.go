@@ -174,6 +174,55 @@ func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
 	}
 }
 
+func TestALatticeIssueRefusesABackendWithNoSaveHook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		sandbox func(*Lattice) SandboxConfig
+	}{
+		{"on gVisor", func(lattice *Lattice) SandboxConfig { return SandboxConfig{Lattice: lattice} }},
+		{"on a microVM that keeps no volume", func(lattice *Lattice) SandboxConfig {
+			return SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM(), Lattice: lattice}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			token, err := claim.AgentToken(testProject, testTree, "implementer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			codex := testSpec(t, token, claim.RoleImplementer, testTree)
+			codex.Backend = runtime.BackendCodex
+			lattice := latticeFor(codex.Repository)
+			lattice.Issues = []string{codex.Issue}
+			opts := testOptions()
+			codexSandboxOptions(&opts)
+			opts.Sandbox = tc.sandbox(lattice)
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.sandboxConfig.latticeWorkspace(codex.Issue, codex.Repository.String(), codex.KeepIssueVolume) == nil {
+				t.Fatal("the Lattice block does not select the Codex launch's issue")
+			}
+			if _, err := r.prepare(codex); err == nil || !strings.Contains(err.Error(), "Lattice") || !strings.Contains(err.Error(), "save") {
+				t.Errorf("the Codex launch on a Lattice issue = %v, want a refusal that names Lattice and its save request", err)
+			}
+			for _, spec := range []runtime.SpawnSpec{workerSpec(t), claudeWorkerSpec(t)} {
+				if spec.Issue != codex.Issue {
+					t.Fatalf("the %s launch is for issue %s, want the Codex launch's issue %s", runtime.Of(spec.Backend), spec.Issue, codex.Issue)
+				}
+				l, err := r.prepare(spec)
+				if err != nil {
+					t.Errorf("the %s launch on the same Lattice issue = %v, want it accepted", runtime.Of(spec.Backend), err)
+				} else if l.lattice == nil {
+					t.Errorf("the %s launch on the same issue has no Lattice workspace", runtime.Of(spec.Backend))
+				}
+			}
+		})
+	}
+}
+
 func TestCodexSandboxRefusesANewLaunchWithoutTheBroker(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(opts *Options) {
