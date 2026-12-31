@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -174,6 +176,66 @@ func TestCampaignRefusesAKeepCopyThatNamesNoPreparedCopy(t *testing.T) {
 		if err := tc.run(append(testDryRunStart(tc.start), "-keep-copy", name)...); err == nil || !strings.Contains(err.Error(), want) || len(tc.cluster.creates) != 0 {
 			t.Errorf("-keep-copy %s ended with %v and made %v, want it refused with %q before any create", name, err, tc.cluster.creates, want)
 		}
+	}
+}
+
+// Production builds its graphs with no worker, so the settings that hurry a preparation's graphs may reach no
+// measured run. -up-args, which every Job takes, is the control: there the same settings do reach one.
+func TestTheGraphBuildSettingsOfAPreparationReachNoMeasuredRun(t *testing.T) {
+	t.Parallel()
+	settings := []string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY=44GB", "DISPATCH_MEANING_GRAPH_BUILD_CPUS=10", "DISPATCH_MEANING_GRAPH_BUILD_WORKERS=4"}
+	for _, in := range []struct {
+		flag     string
+		measured bool
+	}{{"-prepare-args", false}, {"-up-args", true}} {
+		t.Run(in.flag, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			file := tc.start[slices.Index(tc.start, in.flag)+1]
+			var args []string
+			if b, err := os.ReadFile(file); err != nil {
+				t.Fatal(err)
+			} else if err := json.Unmarshal(b, &args); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range settings {
+				args = append(args, "--dispatch-env", s)
+			}
+			b, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+				t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			prepared, measured := 0, 0
+			for _, j := range tc.stateNow().Jobs {
+				var got []string
+				for i, a := range j.Args {
+					if a == "--dispatch-env" && strings.HasPrefix(j.Args[i+1], "DISPATCH_MEANING_GRAPH_BUILD_") {
+						got = append(got, j.Args[i+1])
+					}
+				}
+				switch {
+				case j.Role == campaignRolePrepare:
+					prepared++
+					if !slices.Equal(got, settings) {
+						t.Errorf("prepare's Job %s takes the graph build settings %v, want %v", j.Name, got, settings)
+					}
+				case len(got) != 0:
+					measured++
+					if !in.measured {
+						t.Errorf("the %s Job %s takes prepare's graph build settings %v", j.Role, j.Name, got)
+					}
+				}
+			}
+			if prepared == 0 || in.measured && measured == 0 {
+				t.Errorf("the settings of %s reached %d prepare Jobs and %d others", in.flag, prepared, measured)
+			}
+		})
 	}
 }
 
