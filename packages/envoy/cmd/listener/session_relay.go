@@ -1737,9 +1737,9 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 //
 // The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no consumer call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
+// (bus.SessionConsumers.KeepListed, sent on the term's context as RestartAtFloor is), the relay
+// takes no turn and sends no consumer call before it pulls, and its mark is the one taken before
+// that list (relayRun.listedAt), recorded before the release as well.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1765,7 +1765,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			unlock()
 			return m.storedFilterFailed(run, read, err)
 		}
-		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		keepCtx, stopKeep, current := m.termContext(locked)
+		if !current {
+			unlock()
+			m.logger.Info("session relay did not restart the session's consumer: this pod's receive term is over, or another pod may hold the machine's lease; it tries again after its retry wait while the session is still this listener's",
+				slog.String("session_id", sessionID))
+			return bus.SessionConsumerStart{}, nil, relayRetry
+		}
+		defer stopKeep()
+		start, kept, err := m.delivery.consumers.KeepListed(keepCtx, sessionID, filter, listed)
+		if cutByTerm(err, keepCtx, callCtx) {
+			unlock()
+			m.logger.Info("session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return bus.SessionConsumerStart{}, nil, relayRetry
+		}
 		var publish func()
 		if err == nil && kept {
 			publish = m.restarted(run, run.listedAt, start, filter)
