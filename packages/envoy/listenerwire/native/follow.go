@@ -103,29 +103,20 @@ func isDirectNameOf(sessionID, topic string) bool {
 	if !ValidNativeSessionID(sessionID) {
 		return false
 	}
-	if topic == GithubMergeStatePrefix+sessionID || strings.HasPrefix(topic, GithubMergeStatePrefix+sessionID+".") {
-		return true
-	}
 	if strings.HasPrefix(topic, agentTopicPrefix) {
 		name := agentName(topic)
 		parent, _ := TaskSubagentOwner(name)
 		return name == sessionID || parent == sessionID
 	}
-	return slices.ContainsFunc([]string{NoticePrefix, DispatchAgentPrefix}, func(prefix string) bool {
-		name, found := nameUnderProject(topic, prefix)
-		return found && name == sessionID
-	})
-}
-
-func nameUnderProject(topic, prefix string) (string, bool) {
-	rest, _ := strings.CutPrefix(topic, prefix)
-	project, name, found := strings.Cut(rest, ".")
-	return name, found && len(rest) < len(topic) && (project == noProject || project == "*" || projectKeyPattern.MatchString(project))
+	form, ok := PerSessionFormOf(topic)
+	return ok && form.Session == sessionID || slices.Contains(PerSessionFormFilters(sessionID), topic)
 }
 
 func agentName(topic string) string {
-	if name, found := nameUnderProject(topic, agentTopicPrefix); found {
+	rest := strings.TrimPrefix(topic, agentTopicPrefix)
+	project, name, found := strings.Cut(rest, ".")
+	if found && (project == noProject || project == "*" || projectKeyPattern.MatchString(project)) {
 		return name
 	}
-	return strings.TrimPrefix(topic, agentTopicPrefix)
+	return rest
 }
