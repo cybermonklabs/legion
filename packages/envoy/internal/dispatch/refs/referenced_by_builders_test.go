@@ -114,6 +114,6 @@ func referencedByHiddenPost(kind ItemKind, item string) []referencedByRemoval {
 	tables, _ := kind.tables()
 	return append(referencedByHiddenItemBlocks(kind, item),
 		referencedByRemoval{`delete from refs where from_kind = $1 and from_id = $2`, []any{string(kind), item}},
-		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}},
-		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}})
+		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}},
+		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}})
 }
