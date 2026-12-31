@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -44,14 +46,24 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		return core.MyReviewsRead{}, err
+	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.Where(&args, ownhistory.Columns{
+	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
+	if !access.SeesEveryRow(viewer) {
+		args = append(args, access.VisibilityArgument(viewer))
+		seen = " and " + access.DocumentClause("ar", "$4")
+		under, topIssue = refs.IssuesUnderSeen("$4"), refs.TopIssueSeen("$4")
+	}
+	where := seen + filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
-	}, refs.IssuesUnder)
+	}, under)
 	ownDocument := ""
-	if filters.ByPlace() {
+	if seen != "" || filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
@@ -76,7 +88,7 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
+        `+topIssue("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id
@@ -92,10 +104,10 @@ func (s *Server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 	if err != nil {
 		return core.MyReviewsRead{}, err
 	}
-	return collectMyReviews(rows, limit, offset)
+	return collectMyReviews(r.Context(), rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(ctx context.Context, rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
 	defer rows.Close()
 	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
@@ -111,6 +123,7 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, err
 			return response, fmt.Errorf("decode my review actor: %w", err)
 		}
 		row.Document.ID = row.ArtifactID
+		row.ParentIssueKey = core.ShownIssueKey(ctx, row.ParentIssueKey)
 		if root != nil {
 			row.Root = *root
 		}

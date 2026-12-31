@@ -104,6 +104,14 @@ func ViewerHidesRows(ctx context.Context) bool {
 	return held && !access.SeesEveryRow(viewer)
 }
 
+func HeldStatement(ctx context.Context, every, held string, args ...any) (string, []any) {
+	viewer, named := ViewerFrom(ctx)
+	if !named || access.SeesEveryRow(viewer) {
+		return every, args
+	}
+	return held, append(args, access.VisibilityArgument(viewer))
+}
+
 func ProjectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
@@ -128,6 +136,15 @@ func SeenProjects(ctx context.Context, named []string) []string {
 		return append([]string{}, viewer.Sees...)
 	}
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if key == nil || IssueKeySeen(ctx)(*key) {
+		return key
+	}
+	return nil
 }
 
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose

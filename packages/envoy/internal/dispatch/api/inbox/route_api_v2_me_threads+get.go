@@ -12,14 +12,14 @@ var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPosit
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
 			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
-			"lists; agent lists their direct messages to an agent session holding a reply, including those taken as a turn " +
-			"except / or ! commands taken as a turn; reply,agent lists " +
+			"lists; agent lists their direct messages to an agent session holding a reply, in conversations they can read, " +
+			"including those taken as a turn except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
 			"dismissed, what they have dismissed out of it, newest dismissal first. Position, of state=dismissed alone: " +
@@ -36,8 +36,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the rows were read in, which is what a mark-all passes back as its read mark. Each row names the thread, its " +
 			"owner, its issue's own priority (priority, left out where it sets none), the priority that issue resolves " +
 			"to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the " +
-			"issue that comes from (priority_from, null where it is the issue's own), those two always present and null " +
-			"on a row with no issue, its project, the thread's subject, its root's deep link (an agent row's is the " +
+			"issue that comes from (priority_from, null where it is the issue's own or one of a project that the " +
+			"caller does not read), those two always present and null on a row with no issue, its project, the " +
+			"thread's subject, its root's deep link (an agent row's is the " +
 			"session's live view), root_author, the actor who wrote the thread's root in the shape of the reply's author " +
 			"(the ask's asker, the root comment's author or the root message's author, as stored, so a root the Legion " +
 			"daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest reply's " +
