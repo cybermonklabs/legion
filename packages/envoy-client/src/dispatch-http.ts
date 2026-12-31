@@ -658,6 +658,7 @@ async function readListPages<Item>(
     if (short || apart || page.total !== first.total) return undefined;
     read.push(...(index === 0 ? items : items.slice(1)));
   }
+  if (new Set(read.map(idOf)).size !== read.length) return undefined;
   return read;
 }
 

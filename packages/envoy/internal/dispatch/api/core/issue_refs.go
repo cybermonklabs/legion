@@ -36,14 +36,16 @@ func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, erro
 	return importedIssueKey(ctx, ref, keys)
 }
 
+const hiddenLinkHolder = "an issue of another project"
+
 func importedIssueKey(ctx context.Context, ref string, holders []string) (string, error) {
 	if len(holders) < 2 {
 		return oneIssueRefKey(ref, holders)
 	}
-	seen := ProjectSeen(ctx)
-	named := slices.DeleteFunc(slices.Clone(holders), func(key string) bool { return !seen(LegionProjectOf(key)) })
+	seen := IssueKeySeen(ctx)
+	named := slices.DeleteFunc(slices.Clone(holders), func(key string) bool { return !seen(key) })
 	if len(named) < len(holders) {
-		named = append(named, "an issue of another project")
+		named = append(named, hiddenLinkHolder)
 	}
 	return "", ambiguousIssueRef(ref, named)
 }

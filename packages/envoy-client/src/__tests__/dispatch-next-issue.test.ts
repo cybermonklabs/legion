@@ -38,6 +38,7 @@ let asks: OpenAsk[];
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
+let afterListPage: (() => void) | undefined;
 
 type ListedIssue = Pick<IssueListItemV2, "key" | "eligible" | "blocked_by" | "open_asks">;
 
@@ -88,6 +89,7 @@ beforeEach(() => {
   failures = new Map();
   answer = ranked(["CORE-1"]);
   status = 200;
+  afterListPage = undefined;
   server = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -109,7 +111,9 @@ beforeEach(() => {
         const offset = Number(target.searchParams.get("offset"));
         const limit = Number(target.searchParams.get("limit"));
         const items = issues.slice(offset, offset + limit);
-        return Response.json({ items, total: issues.length, limit, offset });
+        const page = { items, total: issues.length, limit, offset };
+        afterListPage?.();
+        return Response.json(page);
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
@@ -279,6 +283,20 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(result.stdout).toContain("NOT_FOUND");
     expect(result.stdout).toContain("The issue is not readable.");
     expect(rankRequests()).toEqual([]);
+  });
+
+  test("reads the list again when two issues change places between its pages", async () => {
+    issues = Array.from({ length: 201 }, (_, at) =>
+      listed(`CORE-${at + 1}`, { eligible: at === 200 })
+    );
+    answer = ranked(["CORE-201"]);
+    afterListPage = () => {
+      afterListPage = undefined;
+      issues = [...issues.slice(200), ...issues.slice(1, 200), ...issues.slice(0, 1)];
+    };
+    const result = await run(["--project", "CORE"]);
+    expect(result.code).toBe(0);
+    expectRankRequest(["CORE-201"]);
   });
 
   test("a rank 503 stays a read refusal with no write advice or extra POST", async () => {

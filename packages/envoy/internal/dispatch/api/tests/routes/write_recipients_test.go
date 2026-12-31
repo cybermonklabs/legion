@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -730,19 +731,9 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	f.write(t, "/api/v1/projects", map[string]any{"key": "HIDE", "name": "Hidden recipients"}, false)
 	parent := f.write(t, "/api/v1/issues", map[string]any{"project": "HIDE", "title": "Above the delivery audience"}, false)["key"].(string)
 	const role, hiddenSession, seenSession = "legion-hide-hide-1-architect", "watches-the-parent", "watches-the-child"
-	for _, statement := range []string{
-		`update issues set route = 'role:' || $2 where key = $1`,
-		`update issues set parent_key = $1 where key = $2`,
-		`update projects set visibility = 'private' where key = 'HIDE' and $1 <> $2`,
-	} {
-		second := role
-		if strings.Contains(statement, "parent_key") {
-			second = f.issue
-		}
-		if _, err := f.db.Pool.Exec(t.Context(), statement, parent, second); err != nil {
-			t.Fatal(err)
-		}
-	}
+	apitest.SeedExec(t, f.db, "give the parent to its architect", `update issues set route = 'role:' || $2 where key = $1`, parent, role)
+	apitest.SeedExec(t, f.db, "put the issue below the parent", `update issues set parent_key = $2 where key = $1`, f.issue, parent)
+	apitest.SeedExec(t, f.db, "make HIDE private", `update projects set visibility = 'private' where key = 'HIDE'`)
 	f.mu.Lock()
 	f.interests = map[string][]string{
 		hiddenSession: {"notifications.dispatch.issue." + parent + ".>"},
@@ -762,6 +753,11 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 			}
 			if !ids[seenSession] {
 				t.Errorf("%s of %v to %s names %v, want the visible issue's subscriber %s", attempt, body, login, ids, seenSession)
+			}
+			ofParent := apitest.CountRows(t, f.db, `select count(*) from events where id = any($1) and issue_key = $2`, answer.EventIDs, parent)
+			ofIssue := apitest.CountRows(t, f.db, `select count(*) from events where id = any($1) and issue_key = $2`, answer.EventIDs, f.issue)
+			if sees := login == "alice"; (ofParent != 0) != sees || ofIssue == 0 || !sees && ofIssue != int64(len(answer.EventIDs)) {
+				t.Errorf("%s of %v to %s counts %d events of the parent and %d of the issue in %v", attempt, body, login, ofParent, ofIssue, answer.EventIDs)
 			}
 			if sees := login == "alice"; ids[role] != sees || ids[hiddenSession] != sees || strings.Contains(response.Body.String(), parent) != sees {
 				t.Errorf("%s of %v to %s names %v, want the parent's role and subscriber named: %v; the whole answer: %s",

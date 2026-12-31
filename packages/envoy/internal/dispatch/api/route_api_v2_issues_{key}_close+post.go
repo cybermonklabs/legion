@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"Only the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
 			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
-			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
 			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
-			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
+			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
 		Handler: (&server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},

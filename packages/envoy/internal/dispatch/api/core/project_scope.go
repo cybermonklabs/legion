@@ -151,7 +151,8 @@ func Unaddressed(err error) bool {
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names project %s, and this write resolves to no project", covers)
+		"this request's credential names project %s, and this write resolves to no project that it may write: the target does not exist, "+
+			"or the person the credential acts for is not on its project's list, which the project's owner can change", covers)
 }
 
 func AddressesOneSession(route ApiRoute) bool {

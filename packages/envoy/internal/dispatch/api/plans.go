@@ -356,7 +356,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, tx, err))
+		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, err))
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -795,15 +795,10 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
-	shown := slices.Clone(selected.Tasks)
-	tasks := make([]*workflowstore.PlanTask, len(shown))
-	for index := range shown {
-		tasks[index] = &shown[index]
-	}
-	if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks); err != nil {
+	selected.Tasks = slices.Clone(selected.Tasks)
+	if err := core.RedactVisiblePlanVersions(ctx, tx, []workflowstore.MadePlan{{Plan: selected}}); err != nil {
 		return model.PlanRecord{}, err
 	}
-	selected.Tasks = shown
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err
@@ -969,11 +964,13 @@ func refusePlanDefectsAndCancellations(
 		}
 		unbound := slices.DeleteFunc(slices.Clone(named), func(id string) bool { return slices.Contains(recorded, strings.ToLower(id)) })
 		if len(unbound) > 0 {
-			checks, err := core.RetainedCheckDefectIDs(ctx, tx, issue, unbound, true)
+			checks, err := core.RetainedCheckDefects(ctx, tx, issue, unbound, true)
 			if err != nil {
 				return nil, err
 			}
-			recorded = append(recorded, checks...)
+			for _, check := range checks {
+				recorded = append(recorded, check.Key)
+			}
 		}
 		for _, task := range tasks {
 			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {

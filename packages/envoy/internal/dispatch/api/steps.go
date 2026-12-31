@@ -254,7 +254,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherIssue):
-		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), tx, err))
+		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), err))
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		core.WriteError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+core.IssueDaemonText("a step record", key))

@@ -231,19 +231,19 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, private, counted string
-		code                   apicode.Code
-		block                  func(t *testing.T, rig testserver.CloseRig, private string) string
+		name, private, told string
+		code                apicode.Code
+		block               func(t *testing.T, rig testserver.CloseRig, private string) string
 	}{
 		{
-			name: "an open child of a private project", private: "VCPX", counted: "1 it cannot name", code: apicode.CloseChildOpen,
+			name: "an open child of a private project", private: "VCPX", told: "at least one child of another project is not done", code: apicode.CloseChildOpen,
 			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
 				t.Helper()
 				return apitest.CreateChildIssue(t, rig.Handler, private, rig.Issue, "A child of a private project\n").Key
 			},
 		},
 		{
-			name: "a joining pull request of a private project", private: "VCPY", counted: "1 joining pull request it cannot name", code: apicode.CloseDeliveryMissing,
+			name: "a joining pull request of a private project", private: "VCPY", told: "at least one joining pull request it cannot name", code: apicode.CloseDeliveryMissing,
 			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
 				t.Helper()
 				joiner := apitest.IssueOfProject(t, rig.Handler, private, "The joiner's issue", apitest.AfterMergeChecks)
@@ -297,7 +297,7 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 				}
 
 				stored := testserver.WantCloseRefused(t, first, tc.code, hidden)
-				answer := testserver.WantCloseRefused(t, repeat, tc.code, tc.counted)
+				answer := testserver.WantCloseRefused(t, repeat, tc.code, tc.told)
 				if body := repeat.Body.String(); strings.Contains(body, hidden) || strings.Contains(body, tc.private) {
 					t.Fatalf("the token's repeat answered %s, which names %s of the private project %s", body, hidden, tc.private)
 				}
@@ -312,7 +312,7 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 					return err
 				})
 				lost := rig.Close(t, person, request, revision)
-				testserver.WantCloseRefused(t, lost, tc.code, tc.counted)
+				testserver.WantCloseRefused(t, lost, tc.code, tc.told)
 				if body := lost.Body.String(); strings.Contains(body, hidden) || strings.Contains(body, tc.private) {
 					t.Fatalf("the repeat of a person who lost the private project %s answered %s, which names %s", tc.private, body, hidden)
 				}
@@ -505,14 +505,14 @@ func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {
 	}
 	foreign := apitest.CreateChildIssue(t, rig.Handler, "VCLW", rig.Issue, "A child of another project\n")
 	apitest.SeedExec(t, rig.Database, "make VCLW private", `update projects set visibility = 'private' where key = 'VCLW'`)
-	refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseChildOpen, own.Key, "1 more it cannot name")
+	refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseChildOpen, own.Key+" and at least one of another project are not done")
 	if strings.Contains(refusal.Reason, foreign.Key) {
 		t.Fatalf("the reason %q names %s, which the daemon of %s may not read", refusal.Reason, foreign.Key, rig.Project)
 	}
 	state := rig.CloseState(t, rig.Daemon)
-	if len(state.Blockers) == 0 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() || state.Blockers[0].Count != 2 ||
+	if len(state.Blockers) == 0 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() || state.Blockers[0].Count != 1 ||
 		len(state.Blockers[0].Keys) != 1 || state.Blockers[0].Keys[0] != own.Key {
-		t.Fatalf("the daemon reads blockers %+v, want the child rule naming %s alone and counting 2", state.Blockers, own.Key)
+		t.Fatalf("the daemon reads blockers %+v, want the child rule naming and counting %s alone", state.Blockers, own.Key)
 	}
 }
 
@@ -535,17 +535,77 @@ func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T)
 	if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil || *state.Request.Code != apicode.CloseChildOpen.Name() {
 		t.Fatalf("the restricted reader got request %+v, want the recorded child refusal %s", state.Request, requestID)
 	}
-	if strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
-		t.Fatalf("the restricted reader got child reason %q, want a count of 1 and no private child key", state.Request.Reason)
+	if strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "at least one child of another project") {
+		t.Fatalf("the restricted reader got child reason %q, want it to tell of another project's child without its key", state.Request.Reason)
 	}
 	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() ||
-		state.Blockers[0].Count != 1 || len(state.Blockers[0].Keys) != 0 {
-		t.Fatalf("the restricted reader got blockers %+v, want one child counted with no keys", state.Blockers)
+		state.Blockers[0].Count != 0 || len(state.Blockers[0].Keys) != 0 {
+		t.Fatalf("the restricted reader got blockers %+v, want the child rule with no key and no number", state.Blockers)
 	}
 	rig.PatchDone(t, private.Key)
 	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
 		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
 	}
+}
+
+func TestTheAnswersOfACloseTellNoNumberOfTheChildrenTheirReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLN")
+	rig.ProtectedMerge(t, 72)
+	const childProject = "VCLO"
+	apitest.WantStatus(t, "create the children's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": childProject, "name": "Private"}, "alice"), http.StatusCreated)
+	keys := []string{
+		apitest.CreateChildIssue(t, rig.Handler, childProject, rig.Issue, "A first child\n").Key,
+		apitest.CreateChildIssue(t, rig.Handler, childProject, rig.Issue, "A second child\n").Key,
+	}
+	apitest.SeedExec(t, rig.Database, "make the children's project private", `update projects set visibility = 'private' where key = $1`, childProject)
+	type told struct {
+		refused, repeated, stored string
+		blockers                  []core.IssueCloseBlockerForTest
+	}
+	read := func() told {
+		t.Helper()
+		requestID, revision := uuid.NewString(), rig.Revision(t)
+		refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, requestID, revision), apicode.CloseChildOpen)
+		records := rig.CloseRecords(t)
+		repeat := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, requestID, revision), apicode.CloseChildOpen)
+		if repeat.RequestID != requestID || !repeat.AnsweredAt.Equal(refusal.AnsweredAt) || rig.CloseRecords(t) != records {
+			t.Fatalf("the repeat answers %+v beside %d records, want the record %+v of %d", repeat, rig.CloseRecords(t), refusal, records)
+		}
+		state := rig.CloseState(t, rig.Daemon)
+		if state.Request == nil || state.Request.RequestID != requestID {
+			t.Fatalf("the close state holds the request %+v, want %s", state.Request, requestID)
+		}
+		return told{refusal.Reason, repeat.Reason, state.Request.Reason, state.Blockers}
+	}
+	two := read()
+	rig.PatchDone(t, keys[1])
+	one := read()
+	if !reflect.DeepEqual(one, two) {
+		t.Errorf("with one hidden child the close answers %+v, and with two %+v: want the same", one, two)
+	}
+	if text := fmt.Sprintf("%+v %+v", one, two); strings.Contains(text, childProject) {
+		t.Errorf("the close names a child of %s to a reader who cannot see it: %s", childProject, text)
+	}
+}
+
+func TestTheRepeatOfARefusedCloseNamesAChildThatItsActorCameToSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLP")
+	rig.ProtectedMerge(t, 71)
+	apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "VCLQ", "name": "Private"}, "alice"), http.StatusCreated)
+	child := apitest.CreateChildIssue(t, rig.Handler, "VCLQ", rig.Issue, "A child of a private project\n")
+	apitest.SeedExec(t, rig.Database, "make VCLQ private", `update projects set visibility = 'private' where key = 'VCLQ'`)
+	requestID, revision := uuid.NewString(), rig.Revision(t)
+	hidden := rig.Close(t, rig.Daemon, requestID, revision)
+	testserver.WantCloseRefused(t, hidden, apicode.CloseChildOpen, "at least one child of another project")
+	if strings.Contains(hidden.Body.String(), child.Key) {
+		t.Fatalf("the refused close names the hidden child %s: %s", child.Key, hidden.Body)
+	}
+	apitest.SeedExec(t, rig.Database, "make VCLQ public", `update projects set visibility = 'public' where key = 'VCLQ'`)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, requestID, revision), apicode.CloseChildOpen, child.Key)
 }
 
 func TestAVerifiedCloseReplaysTheActorsFirstAnswerWithoutTheNamesItLost(t *testing.T) {
@@ -562,12 +622,12 @@ func TestAVerifiedCloseReplaysTheActorsFirstAnswerWithoutTheNamesItLost(t *testi
 
 	apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, childProject)
 	state := rig.CloseState(t, rig.Daemon)
-	if state.Request == nil || strings.Contains(state.Request.Reason, child.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
-		t.Fatalf("after sight changed, GET got request %+v, want a count of 1 and no private child key", state.Request)
+	if state.Request == nil || strings.Contains(state.Request.Reason, child.Key) || !strings.Contains(state.Request.Reason, "at least one child of another project") {
+		t.Fatalf("after sight changed, GET got request %+v, want it to tell of another project's child without its key", state.Request)
 	}
 	if again := rig.Close(t, rig.Daemon, requestID, revision); again.Code != first.Code || strings.Contains(again.Body.String(), child.Key) ||
-		!strings.Contains(again.Body.String(), "1 it cannot name") {
-		t.Fatalf("after sight changed, POST replay got %d %s, want %d with a count of 1 and no private child key", again.Code, again.Body, first.Code)
+		!strings.Contains(again.Body.String(), "at least one child of another project") {
+		t.Fatalf("after sight changed, POST replay got %d %s, want %d and another project's child told without its key", again.Code, again.Body, first.Code)
 	}
 }
 
@@ -595,8 +655,8 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			t.Fatalf("the restricted reader got request %+v, want the recorded delivery refusal %s", state.Request, requestID)
 		}
 		if strings.Contains(state.Request.Reason, joiner) || strings.Contains(state.Request.Reason, joinerIssue) ||
-			!strings.Contains(state.Request.Reason, "1 joining pull request it cannot name") {
-			t.Fatalf("the restricted reader got delivery reason %q, want a count of 1 and no private joiner", state.Request.Reason)
+			!strings.Contains(state.Request.Reason, "at least one joining pull request it cannot name") {
+			t.Fatalf("the restricted reader got delivery reason %q, want it to tell of a joining pull request without its name", state.Request.Reason)
 		}
 	}
 	t.Run("while the joiner is open", func(t *testing.T) {

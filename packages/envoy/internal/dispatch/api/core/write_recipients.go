@@ -269,9 +269,10 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 }
 
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
+	hides := ViewerHidesRows(ctx)
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	if !hides && ids != nil {
+		answer.EventIDs = ids
 	}
 	if len(ids) == 0 {
 		return answer
@@ -286,9 +287,12 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	if err != nil {
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
-	if ViewerHidesRows(ctx) {
+	if hides {
 		sees := ProjectSeen(ctx)
 		selected = slices.DeleteFunc(selected, func(event model.WriteEventDestinations) bool { return !sees(event.Event.Project) })
+		for _, event := range selected {
+			answer.EventIDs = append(answer.EventIDs, event.Event.ID)
+		}
 	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
