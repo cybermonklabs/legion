@@ -13,6 +13,7 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { rows, textBoxes } from "../../__tests__/list-picks";
@@ -2932,39 +2933,6 @@ test("an outline card draws no thread of its own, open or answered, and keeps th
     outline.unmount();
   }
 });
-
-const SECOND_PRESSES = ["in the same tick", "while the first is out", "as a key repeat"] as const;
-
-async function pressSendTwice(
-  user: ReturnType<typeof userEvent.setup>,
-  target: HTMLElement,
-  second: (typeof SECOND_PRESSES)[number],
-  sent: () => number
-): Promise<void> {
-  const send = { bubbles: true, cancelable: true, code: "Enter", ctrlKey: true, key: "Enter" };
-  if (second === "in the same tick") {
-    act(() => {
-      target.dispatchEvent(new KeyboardEvent("keydown", send));
-      target.dispatchEvent(new KeyboardEvent("keydown", send));
-    });
-  } else if (second === "while the first is out") {
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(sent()).toBe(1));
-    await user.keyboard("{Control>}{Enter}{/Control}");
-  } else {
-    await user.keyboard("{Control>}{Enter>}");
-    await waitFor(() => expect(sent()).toBe(1));
-    act(() => {
-      (document.activeElement ?? target).dispatchEvent(
-        new KeyboardEvent("keydown", { ...send, repeat: true })
-      );
-    });
-    await user.keyboard("{/Enter}{/Control}");
-  }
-  await act(async () => {
-    await new Promise((settle) => setTimeout(settle, 50));
-  });
-}
 
 for (const second of SECOND_PRESSES) {
   test(`Ctrl+Enter pressed twice ${second} on a picked option sends one answer`, async () => {
