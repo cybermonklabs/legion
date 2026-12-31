@@ -273,7 +273,9 @@ func (r *runner) run(ctx context.Context) int {
 		_, _ = fmt.Fprintf(r.out, "error: %v\n", err)
 		return ExitOutcomeUnknown
 	case errors.Is(err, pg.ErrCommitRefused):
-		r.refusedBy("the commit", err)
+		if _, unnamed := r.refusedBy("the commit", err); unnamed != nil {
+			return r.fail(fmt.Errorf("the transaction rolled back, so the run changed nothing: %w", unnamed))
+		}
 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
 		return ExitRefused
 	case err != nil:

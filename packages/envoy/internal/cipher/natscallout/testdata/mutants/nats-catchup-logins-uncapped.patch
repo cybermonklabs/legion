@@ -1,0 +1,12 @@
+# nats-catchup-logins-uncapped: both logins of the read service last as long as every other service's, so a connection of the read service outlives the 10 minutes of its login.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins/a_token_of_an_hour
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_catchup-store
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_catchup-answer
+# must fail: TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -225,2 +225,2 @@
+-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
++	case config.NATSServiceKind(""):
+ 		return natsgrant.MailLoginLife

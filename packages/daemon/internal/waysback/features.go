@@ -24,6 +24,8 @@ var Features = []Feature{
 	{"blocked_cycle_way_back.sql", "29e6e8edaeacf3d867c0ef534983bc3094f9616b"},
 	// The explicit checkOpenedAt of a check report, which names its check (#5463).
 	{"check_look_way_back.sql", "dce3114eb7a70d01db7181d9033ac4cee23e4252"},
+	// record.CloseLook, the close request a newer write of its issue dropped, kept only to look (#16804).
+	{"close_look_way_back.sql", "5af3e1645beaf45b7ca6546a539f3e99e1b31fe5"},
 	// The roles of a deployment and migration 20261130141605_deployment_roles (#6515).
 	{"deployment_roles_way_back.sql", "368db2506ea1058921fad1a634b8cddb1e0335a7"},
 	// stateevent.FieldDesignGate (#10057).
@@ -44,6 +46,8 @@ var Features = []Feature{
 	{"step_variant_way_back.sql", "0986c960d9e627b56d7058d1eeda06eb19683569"},
 	// record.TodoHeldAt, the held todo wake (#8456).
 	{"todo_wake_way_back.sql", "2de1253f1ada00829117374aa69831489901dba4"},
+	// The tree-stalled notice to a root's architect, a notice row where it was a controller notice (#18644).
+	{"tree_stalled_notice_way_back.sql", "962dd2e09855d82e0991647a08ebf1f37eaadf72"},
 }
 
 // NotRollbackSQL names each other .sql file of packages/daemon/internal/store, which no rollback

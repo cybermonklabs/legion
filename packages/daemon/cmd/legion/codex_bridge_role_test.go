@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -11,10 +12,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/legion/daemon/internal/codexbridge"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
@@ -200,4 +207,127 @@ while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
 			}
 		})
 	}
+}
+
+func TestCodexBridgeStartupRefusalReachesStderrWithoutItsCredentials(t *testing.T) {
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	const secret = "fixture-planted-secret"
+	got := refusedCodexStartup(t, "clone https://agent:"+secret+"@github.com/o/r.git failed")
+	want := `legion codex-bridge: Codex initialize refused with error code -32603: "clone https://` + redact.URLWithCredentials + `/o/r.git failed"` + "\n"
+	if !strings.Contains(got, want) || strings.Contains(got, secret) {
+		t.Fatalf("the bridge's error output holds %q, want the line %q and not the planted credential", got, want)
+	}
+}
+
+func TestCodexBridgeCutsALongStartupRefusalAndKeepsItRedacted(t *testing.T) {
+	// Not parallel: refusedCodexStartup changes the working directory and the environment of the whole process.
+	credential := strings.Repeat("planted-credential-", codexbridge.MaxRefusalMessageBytes/16)
+	head := "clone https://" + redact.URLWithCredentials + "/o/r.git failed, then"
+	tail := "and clone https://" + redact.URLWithCredentials + "/o/s.git failed at the end"
+	message := "clone https://agent:" + credential + "@github.com/o/r.git failed, then" +
+		strings.Repeat(" the retry failed,", codexbridge.MaxRefusalMessageBytes/8) +
+		" and clone https://agent:" + credential + "@github.com/o/s.git failed at the end"
+	got := refusedCodexStartup(t, message)
+	if strings.Contains(got, "planted") || strings.Contains(got, "agent:") {
+		t.Fatalf("the bridge's error output holds a part of a planted credential: %q", got)
+	}
+	const prefix = "legion codex-bridge: Codex initialize refused with error code -32603: "
+	var shown string
+	for line := range strings.Lines(got) {
+		if quoted, ok := strings.CutPrefix(line, prefix); ok {
+			var err error
+			if shown, err = strconv.Unquote(strings.TrimSuffix(quoted, "\n")); err != nil {
+				t.Fatalf("the refusal's message is not one quoted string: %q: %v", line, err)
+			}
+		}
+	}
+	if len(shown) > codexbridge.MaxRefusalMessageBytes || !strings.HasPrefix(shown, head) || !strings.HasSuffix(shown, tail) {
+		t.Fatalf("the refusal shows %d bytes of Codex's message, want at most %d that start %q and end %q: %q",
+			len(shown), codexbridge.MaxRefusalMessageBytes, head, tail, got)
+	}
+}
+
+func refusedCodexStartup(t *testing.T, message string) string {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(home, "thread.json"))
+	for _, name := range []string{"LEGION_CODEX_RESUME_MARKER", "LEGION_CODEX_RESUME_THREAD_ID", "LEGION_CODEX_RESUME_TRANSCRIPT", "LEGION_CODEX_MARKETPLACE"} {
+		t.Setenv(name, "")
+	}
+	refusal, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const codex = `echo "$2" > said
+ticks=0
+while [ "$ticks" -lt 3000 ]; do sleep 0.01; ticks=$((ticks+1)); done
+`
+	if err := os.WriteFile("app-server", []byte(codex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo("said", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := os.OpenFile("said", os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pipe.Close() })
+	if err := pipe.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	var diagnostic syncBuffer
+	cmd := newCodexBridgeCommand(io.Discard, &diagnostic)
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs([]string{"--", "/bin/sh", "app-server"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+
+	remote, err := bufio.NewReader(pipe).ReadString('\n')
+	if err != nil {
+		t.Fatalf("the stand-in for Codex did not start: %v", err)
+	}
+	listener, err := net.Listen("unix", strings.TrimPrefix(strings.TrimSpace(remote), "unix://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods := make(chan string, 1)
+	var upgrader websocket.Upgrader
+	refusing := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := conn.ReadJSON(&request); err != nil {
+			return
+		}
+		methods <- request.Method
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"id":`+string(request.ID)+
+			`,"error":{"code":-32603,"message":`+string(refusal)+`}}`))
+		_, _, _ = conn.ReadMessage()
+	})}
+	t.Cleanup(func() { _ = refusing.Close() })
+	go func() { _ = refusing.Serve(listener) }()
+
+	if err := <-done; err == nil || err.Error() != "exit status 1" {
+		t.Fatalf("the bridge returned %v, want exit status 1: %s", err, &diagnostic)
+	}
+	select {
+	case method := <-methods:
+		if method != "initialize" {
+			t.Fatalf("the bridge's first call to Codex was %q, want initialize", method)
+		}
+	default:
+		t.Fatalf("the bridge made no call to Codex: %s", &diagnostic)
+	}
+	return diagnostic.String()
 }

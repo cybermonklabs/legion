@@ -1,100 +1,120 @@
 #!/usr/bin/env bash
 # release-check-daemon-rollback.sh with the previous release named by its version, as the release
-# job names it, or by its commit, as a rollback names the image it returns to.
+# job names it, or by its commit, as a rollback names the image it returns to, and with the record
+# of the migrations the check accepts read before the replay.
 set -euo pipefail
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=bazel/sh/test-lib.sh
-source "$script_dir/../../bazel/sh/test-lib.sh"
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+script=$here/release-check-daemon-rollback.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
-repo="$work/repo"
-migrations=packages/daemon/internal/store/migrations
-mkdir -p "$repo/.github/scripts" "$repo/$migrations" "$work/bin"
-cp "$script_dir/release-check-daemon-rollback.sh" "$repo/.github/scripts/"
-git init -q -b main "$repo"
-git -C "$repo" config user.name "rollback check fixture"
-git -C "$repo" config user.email "rollback-check-fixture@example.com"
-
-commit_file() {
-  printf '%s\n' "$2" > "$repo/$1"
-  git -C "$repo" add -A
-  git -C "$repo" commit -qm "$3"
-  git -C "$repo" rev-parse HEAD
-}
-previous=$(commit_file "$migrations/0001_init.up.sql" 'select 1;' 'the previous release')
-git -C "$repo" tag legion-v1.2.3 "$previous"
-candidate=$(commit_file "$migrations/0002_next.up.sql" 'select 2;' 'the candidate, which adds a migration')
-later=$(commit_file notes.txt 'no migration' 'a commit that adds no migration')
-git -C "$repo" checkout -q -b aside "$previous"
-aside=$(commit_file notes.txt 'aside' 'a commit that is not in the candidate history')
-git -C "$repo" tag legion-v1.2.4 "$aside"
-
-# The checker the script builds records the arguments it is given, and runs nothing else.
-cat > "$work/bin/go" <<'GO'
-#!/bin/sh
-while [ $# -gt 0 ]; do
-  if [ "$1" = -o ]; then out=$2; fi
-  shift
-done
-printf '#!/bin/sh\necho "$*" > "$RECORD"\n' > "$out"
-chmod +x "$out"
-GO
+trap 'rm -rf -- "$work"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
+export CHECKER_CALLS=$work/checker-calls
+export RECORDED=packages/daemon/internal/store/migrations/20990101000000_recorded.up.sql
+mkdir -p "$work/bin"
+cat > "$work/bin/go" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -ne 6 || $1 != -C || $3 != build || $4 != -o || $6 != ./packages/daemon/cmd/migration-rollback-check ]]; then
+  echo "go stub: unexpected arguments: $*" >&2
+  exit 2
+fi
+cat > "$5" <<'CHECKER'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CHECKER_CALLS"
+if [[ $1 == --records ]]; then
+  if [[ $2 != --release ]]; then
+    echo "candidate $2 is not a release of main, so the record is ignored"
+    exit 0
+  fi
+  if [[ $(git ls-tree --full-tree "$3" -- "$RECORDED") == 100644\ blob\ * ]]; then
+    exit 0
+  fi
+  echo "record names $RECORDED, which candidate $3 does not have as a regular file" >&2
+  exit 1
+fi
+CHECKER
+chmod +x "$5"
+SH
 chmod +x "$work/bin/go"
+export PATH=$work/bin:$PATH
 
-# run <previous> <candidate>: run the script in a checkout of the candidate, as the release job does.
-run() {
-  rm -f "$work/record"
-  git -C "$repo" checkout -q --detach "$2"
-  set +e
-  out=$(cd "$repo" && PATH="$work/bin:$PATH" RECORD="$work/record" LEGION_TEST_PG_DSN=postgres://unused@127.0.0.1:1/unused \
-    "$repo/.github/scripts/release-check-daemon-rollback.sh" "$1" "$2" 2>&1)
-  rc=$?
-  set -e
-  recorded=none
-  if [[ -f $work/record ]]; then recorded=$(<"$work/record"); fi
+repo=$work/repo
+git init -q "$repo"
+g() { git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+mkdir -p "$repo/${RECORDED%/*}"
+echo 'create table recorded (id integer);' > "$repo/$RECORDED"
+g add -A
+g commit -q -m 'release with the recorded migration'
+g tag legion-v1.0.0
+
+failures=0
+previous=1.0.0
+expect() {
+  local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} status=0 candidate
+  candidate=$(g rev-parse HEAD)
+  : > "$CHECKER_CALLS"
+  (cd "$repo" && bash "$script" "$previous" "$candidate" "$reserved") > "$work/output" 2>&1 || status=$?
+  local calls=${want_calls//CANDIDATE/$candidate}
+  if [[ $want_status == 0 && $status != 0 || $want_status != 0 && $status == 0 ]]; then
+    printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
+    failures=$((failures + 1))
+  fi
+  if [[ -n $want_output ]] && ! grep -qF -- "$want_output" "$work/output"; then
+    printf 'FAIL %s: the output lacks %q\n%s\n' "$name" "$want_output" "$(<"$work/output")"
+    failures=$((failures + 1))
+  fi
+  if [[ $(<"$CHECKER_CALLS") != "$calls" ]]; then
+    printf 'FAIL %s: the checker ran with\n%s\nwant\n%s\n' "$name" "$(<"$CHECKER_CALLS")" "$calls"
+    failures=$((failures + 1))
+  fi
 }
 
-echo "Case: the previous release named by its commit"
-run "$previous" "$candidate"
-check "the checker replays from that commit" "$(is "$rc|$recorded" "0|--replay $previous $candidate")"
+g commit -q --allow-empty -m 'no new migration'
+expect 'no new migration, the recorded file present' 0 'No new daemon migrations' '--records CANDIDATE'
+g tag legion-v1.0.1
+expect 'a release of main, no new migration, the recorded file present' 0 'No new daemon migrations' '--records --release CANDIDATE' legion-v1.0.1
 
-echo "Case: the previous release named by its commit in upper case"
-run "${previous^^}" "$candidate"
-check "the checker replays from that commit, in lower case" "$(is "$rc|$recorded" "0|--replay $previous $candidate")"
+g rm -q "$RECORDED"
+g commit -q -m 'no new migration, the recorded file deleted'
+expect 'a test image, no new migration, the recorded file deleted' 0 'No new daemon migrations' '--records CANDIDATE'
+g tag legion-v1.0.2
+expect 'a release of main, no new migration, the recorded file deleted' 1 'does not have as a regular file' '--records --release CANDIDATE' legion-v1.0.2
 
-echo "Case: the previous release named by its version, as the release job names it"
-run 1.2.3 "$candidate"
-check "the checker replays from the release's tag" "$(is "$rc|$recorded" "0|--replay refs/tags/legion-v1.2.3 $candidate")"
+g switch -q --detach legion-v1.0.0
+echo 'create table added (id integer);' > "$repo/${RECORDED%/*}/20990101000001_added.up.sql"
+g add -A
+g commit -q -m 'a new migration'
+expect 'a new migration' 0 '' $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+g tag legion-v1.0.3
+expect 'a release of main, a new migration' 0 '' $'--records --release CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.0.3
 
-echo "Case: a commit that is not in the candidate's history"
-run "$aside" "$candidate"
-check "the script refuses it and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "does not contain the previous daemon release $aside")" "1|none|true")"
+# The previous release named by its commit, as a rollback names the image it returns to.
+released=$(g rev-parse 'legion-v1.0.0^{commit}')
+aside=$(g rev-parse 'legion-v1.0.1^{commit}')
+previous=$released
+expect 'the previous release named by its commit' 0 '' $'--records CANDIDATE\n--replay '"$released"' CANDIDATE'
+previous=${released^^}
+expect 'the previous release named by its commit in upper case' 0 '' $'--records CANDIDATE\n--replay '"$released"' CANDIDATE'
+previous=$aside
+expect 'a previous commit that is not in the candidate history' 1 "does not contain the previous daemon release $aside" ''
+previous=1.0.1
+expect 'a previous version whose tag is not in the candidate history' 1 'Merge main into its branch' ''
+previous=${released:0:12}
+expect 'a short previous commit' 1 "The previous daemon release ${released:0:12} is neither" ''
+previous=$(printf 'g%.0s' {1..40})
+expect 'forty characters that are not hexadecimal' 1 '40-character commit' ''
+previous=$(printf '%040d' 7)
+expect 'forty hexadecimal digits that name no commit of the checkout' 1 'is not a commit of this checkout' ''
+previous=$(g rev-parse HEAD)
+g commit -q --allow-empty -m 'no new migration after the previous commit'
+expect 'a previous commit with no new migration after it' 0 'No new daemon migrations' '--records CANDIDATE'
+previous=0.0.0
+expect 'no previous release' 0 'There is no previous published daemon release' ''
 
-echo "Case: a release version whose tag is not in the candidate's history"
-run 1.2.4 "$candidate"
-check "the script refuses it, names the remedy, and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "does not contain the published daemon release legion-v1.2.4")|$(contains "$out" "Merge main into its branch")" "1|none|true|true")"
-
-echo "Case: a short commit"
-run "${previous:0:12}" "$candidate"
-check "the script refuses it by name and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "${previous:0:12}")" "1|none|true")"
-
-echo "Case: forty characters that are not hexadecimal"
-run "$(printf 'g%.0s' {1..40})" "$candidate"
-check "the script refuses them and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "40-character commit")" "1|none|true")"
-
-echo "Case: forty hexadecimal digits that name no commit of the checkout"
-run "$(printf '%040d' 7)" "$candidate"
-check "the script refuses them and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "is not a commit of this checkout")" "1|none|true")"
-
-echo "Case: a previous commit with no migration between it and the candidate"
-run "$candidate" "$later"
-check "the script exits 0 and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "No new daemon migrations")" "0|none|true")"
-
-echo "Case: no previous release"
-run 0.0.0 "$candidate"
-check "the script exits 0 and runs no checker" "$(is "$rc|$recorded" "0|none")"
-
-summary "the daemon rollback check names its previous release by a version or a commit"
+if ((failures > 0)); then
+  echo "$failures failures"
+  exit 1
+fi
+echo 'release-check-daemon-rollback.test.sh: every case passed'

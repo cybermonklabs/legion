@@ -165,12 +165,13 @@ func withoutSHA256Heads(heads []string) []string {
 // olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary
 // read with when a side head of the workspace has 64 digits (workspace ownSideHeads, at
 // legion-v34.1.0 work.go:78 and :92).
-var olderSideHeadRefusal = regexp.MustCompile(`jj answered "[0-9a-f]{64}( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
+var olderSideHeadRefusal = regexp.MustCompile(`jj answered "([0-9a-f]+)( [0-9a-f]+)?" for a side head('s evolution)?, not a commit id`)
 
 // refusedSideHeadWidth says whether an ordinary read was refused for a 64-digit side head; the
 // reader's all-head read reads no side head and can still answer.
 func refusedSideHeadWidth(refusal string) bool {
-	return olderSideHeadRefusal.MatchString(refusal)
+	refused := olderSideHeadRefusal.FindStringSubmatch(refusal)
+	return refused != nil && commitid.FormatName(refused[1]) == commitid.SHA256
 }
 
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {

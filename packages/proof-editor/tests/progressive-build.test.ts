@@ -6,16 +6,17 @@ import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
-import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
+import { constructProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
   type Batch,
   BLOCKS,
   blocksBuilt,
+  buildInBatches,
   everyBlockText,
+  type MidBuild,
   paragraph,
   paragraphs,
   textOf,
@@ -163,13 +164,6 @@ interface Built {
   readonly writePath: string | undefined;
 }
 
-interface MidBuild {
-  readonly fragment: Y.XmlFragment;
-  readonly root: HTMLElement;
-  readonly view: EditorView;
-  readonly ydoc: Y.Doc;
-}
-
 interface Hooks {
   readonly afterwards?: (what: MidBuild) => void;
   readonly heldAfterTheFirstBatch?: (what: MidBuild) => void;
@@ -181,61 +175,39 @@ async function build(
   act: (what: MidBuild) => void = () => {},
   hooks: Hooks = {}
 ): Promise<Built> {
-  const { parseMarkdown } = await createHeadlessProof({});
-  const ydoc = new Y.Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
-  const documentBefore = everyBlock(fragment);
-  return withDomWindow(async (window) => {
-    const root = window.document.body.appendChild(
-      window.document.createElement("div")
-    ) as unknown as HTMLElement;
-    const batches: Batch[] = [];
-    let view: EditorView | undefined;
-    const watch = watchTheBuild(root, () => {
-      if (view === undefined) throw new Error("the build never handed its view over");
-      act({ fragment, root, view, ydoc });
-    });
-    let gap = hooks.inTheGap;
-    const held = hooks.heldAfterTheFirstBatch;
-    const handle = await createProofEditor(root, {
-      beforeBuild: (built) => {
-        view = built;
-      },
-      betweenBatches:
-        held === undefined
-          ? undefined
-          : async (batchesDone) => {
-              await endOfTask();
-              if (batchesDone !== 1) return;
-              if (view === undefined) throw new Error("the build never handed its view over");
-              held({ fragment, root, view, ydoc });
-            },
-      heatMapMode: "hidden",
-      onBatch: (ids) => {
+  const batches: Batch[] = [];
+  let documentBefore: string[] = [];
+  let watch: { readonly looks: Look[]; stop: () => void } | undefined;
+  let gap = hooks.inTheGap;
+  return buildInBatches(
+    markdown,
+    {
+      heldAfterTheFirstBatch: hooks.heldAfterTheFirstBatch,
+      onBatch: ({ fragment, root, view, ydoc }, ids) => {
         const before = blocksBuilt(root);
         return () => {
           batches.push({ after: blocksBuilt(root), before, ids });
-          const built = view;
-          if (gap === undefined || built === undefined) return;
-          if (built.state.doc.childCount !== fragment.length) return;
+          if (gap === undefined) return;
+          if (view.state.doc.childCount !== fragment.length) return;
           const inTheGap = gap;
           gap = undefined;
-          setTimeout(() => inTheGap({ fragment, root, view: built, ydoc }), 0);
+          setTimeout(() => inTheGap({ fragment, root, view, ydoc }), 0);
         };
       },
-      onMarkClick: () => {},
-      onMarkHover: () => {},
-      user: { color: "#0369a1", name: "alice" },
-      ydoc,
-    });
-    watch.stop();
-    const displayWhenHandled = root.style.display;
-    const writePath = root.dataset.writePath;
-    handle.reveal();
-    const displayWhenRevealed = root.style.display;
-    if (view !== undefined) hooks.afterwards?.({ fragment, root, view, ydoc });
-    try {
+      seed: (fragment) => {
+        documentBefore = everyBlock(fragment);
+      },
+      watching: (root, building) => {
+        watch = watchTheBuild(root, () => act(building()));
+      },
+    },
+    ({ fragment, handle, root, view, ydoc }) => {
+      watch?.stop();
+      const displayWhenHandled = root.style.display;
+      const writePath = root.dataset.writePath;
+      handle.reveal();
+      const displayWhenRevealed = root.style.display;
+      hooks.afterwards?.({ fragment, root, view, ydoc });
       return {
         batches,
         blocks: blocksBuilt(root),
@@ -243,15 +215,13 @@ async function build(
         displayWhenRevealed,
         documentAfter: everyBlock(fragment),
         documentBefore,
-        looks: watch.looks,
+        looks: watch?.looks ?? [],
         markdown: handle.getMarkdown(),
-        text: handle.view.dom.textContent ?? "",
+        text: view.dom.textContent ?? "",
         writePath,
       };
-    } finally {
-      await handle.destroy();
     }
-  });
+  );
 }
 
 function partway(built: Built): Look[] {
