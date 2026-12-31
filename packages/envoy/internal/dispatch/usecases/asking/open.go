@@ -19,6 +19,8 @@ type NewAsk struct {
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
 	Under                   *Under
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 // Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
@@ -88,7 +90,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		written.Ask = opened
+		written.Ask, written.Sent = opened, ask.Sent
 		if opening.Under != nil {
 			written.Under = opening.Under.Address
 		}

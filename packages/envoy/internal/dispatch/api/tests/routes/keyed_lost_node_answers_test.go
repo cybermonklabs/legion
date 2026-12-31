@@ -139,6 +139,7 @@ func TestANodeEditWhoseAnswerWasLostReplaysTheNewRevision(t *testing.T) {
 	}
 }
 
+// The route refuses this caller before it looks at the key, so the kept answer is never read.
 func TestANodeWriteRepeatedByACallerWhoLostTheIssueLearnsNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

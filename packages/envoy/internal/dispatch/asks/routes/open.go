@@ -61,8 +61,7 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 // ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
 // with what opened kept of the first answer.
 func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	var input CreateAskInput
-	if !h.decode(w, r, &input) || !h.mayRepeat(w, r, input) {
+	if !h.mayRepeat(w, r, opened.Sent) {
 		return
 	}
 	caller, err := h.Kit.Caller(r)
@@ -98,8 +97,8 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 }
 
 // ReplayCreatedV2 is ReplayCreated for CreateV2.
-func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, input CreateAskInput, opened asking.Written, suggestions *displaymodel.Suggestions) {
-	if !h.mayRepeat(w, r, input) {
+func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	if !h.mayRepeat(w, r, opened.Sent) {
 		return
 	}
 	written := h.NewWritten(r)
@@ -110,11 +109,12 @@ func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, input C
 	h.answerCreatedV2(w, r, written, opened, suggestions)
 }
 
-// mayRepeat is whether the caller of a repeat may write as the actor input names, as open decides it
-// with Writer, which charges nothing: the key charges the repeat. It refuses another caller as open
-// does, not as a replay.
-func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, input CreateAskInput) bool {
-	_, _, err := h.Kit.Writer(r, input.Actor)
+// mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
+// named, as open decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as open does, not as a replay. sent comes from the kept answer, since a
+// repeat that waited for the first request has no body left to read.
+func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
+	_, _, err := h.Kit.Writer(r, sent)
 	if err != nil {
 		w.Header().Del(contracts.IdempotencyReplayedHeader)
 		h.Kit.Refuse(w, r, err)
@@ -148,7 +148,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
-	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
 	if input.AskedOf != nil {

@@ -1,10 +1,11 @@
 kind: Fixed
 body: |-
-  A retry of a question or of a conversation tree write under its idempotency key gets the first
-  answer when the server stopped after the write and before it kept that answer. It was
-  409 KEY_COMMITTED. This holds for POST /api/v2/issues/{key}/node-operations and for the four
-  routes that open a question on an issue or a document. For a question, the check for related
-  items answers not_made and the recipients are unknown, since both are made after the write.
+  A retry of a question or of a conversation tree write under its idempotency key is answered from
+  the write when the server stopped after it and before it kept its answer. It was
+  409 KEY_COMMITTED. This holds for POST /api/v2/issues/{key}/node-operations, which gives its
+  first answer again, and for the four routes that open a question on an issue or a document,
+  which give the question as it reads now. For a question, the check for related items answers
+  not_made and the recipients are unknown, since both are made after the write.
 time: 2026-12-31T03:31:39Z
 custom:
   Issue: INFRA-1253

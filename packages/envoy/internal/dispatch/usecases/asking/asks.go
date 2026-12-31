@@ -129,6 +129,8 @@ type Written struct {
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
 	Under  string
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 func (a *Asks) withDocuments(

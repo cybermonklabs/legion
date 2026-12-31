@@ -97,13 +97,13 @@ func (s *server) replayDocumentAsk(w http.ResponseWriter, r *http.Request, point
 
 func (s *server) replayIssueAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.askRoutes().ReplayCreatedV2(w, r, core.V2Body[askroutes.CreateAskInput](r), point.Opened(), core.ReplayedSuggestions())
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
 	}
 }
 
 func (s *server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
 	if _, ok := s.documentOwnerForHandler(w, r, core.ReadsDeleted); ok {
-		s.askRoutes().ReplayCreatedV2(w, r, core.V2Body[askroutes.CreateAskInput](r), point.Opened(), core.ReplayedSuggestions())
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
 	}
 }
 

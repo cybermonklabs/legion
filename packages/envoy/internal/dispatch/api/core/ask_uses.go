@@ -132,15 +132,16 @@ type AskRecovery struct {
 	Under      string                    `json:"under,omitempty"`
 	People     []string                  `json:"people,omitempty"`
 	Advice     *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	Actor      *model.Actor              `json:"actor,omitempty"`
 }
 
 // Opened is the ask that the point keeps, with what its first answer held beside it.
 func (p AskRecovery) Opened() asking.Written {
-	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under}
+	return asking.Written{Ask: asks.Ask{ID: p.AskID}, People: p.People, Advice: p.Advice, Under: p.Under, Sent: p.Actor}
 }
 
 func (s askServer) KeepOpened(ctx context.Context, b *store.WriteBatch, opened asking.Written) error {
-	point := AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice}
+	point := AskRecovery{AskID: opened.Ask.ID, Under: opened.Under, People: opened.People, Advice: opened.Advice, Actor: opened.Sent}
 	if key := opened.Ask.IssueKey; key != nil {
 		point.Issue = &PointIssue{Key: *key}
 	} else {
