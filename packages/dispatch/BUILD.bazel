@@ -1717,7 +1717,7 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :two_builds_postgres_template)",
-        } if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
+        } | ({"DISPATCH_E2E_TERMINAL_WEB_ROLL": "1"} if phase.startswith("two_builds_3_roll_") else {}) if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
         }) | ({
             "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
