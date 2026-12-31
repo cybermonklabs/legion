@@ -42,6 +42,7 @@ import {
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
@@ -125,6 +126,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
+      headFrame={AskCardHeadFrame}
       head={columnHead({ ask, viewer })}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
@@ -599,6 +601,7 @@ function ApprovalBody({
             </ApprovalDocumentFloor>
           </div>
         }
+        headFrame={AskCardHeadFrame}
         head={{
           ...head,
           actions: { ...head.actions, onNextChange: offersNextChange ? nextChange : undefined },
@@ -635,6 +638,7 @@ function DecisionBody({
             documentPanel={
               at.ready && wordingHeld ? <DocumentLoading name={loadingName} /> : document
             }
+            headFrame={AskCardHeadFrame}
             head={{
               ...head,
               actions: {

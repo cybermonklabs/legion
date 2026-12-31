@@ -49,6 +49,7 @@ import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
@@ -1077,6 +1078,7 @@ function paneCard(ask: Ask): ReactNode {
       ask={ask}
       documents={null}
       getAskThread={async () => thread(ask)}
+      headFrame={AskCardHeadFrame}
       head={{
         issue: { status: "in_progress", title: "Ledger cluster move" },
         priority: { priority: null, priority_from: null, resolved_priority: null },
@@ -2222,6 +2224,7 @@ function approvalNoteCard(
         ask={ask}
         documents={null}
         getAskThread={async () => thread(ask)}
+        headFrame={AskCardHeadFrame}
         head={{
           issue: { status: "in_progress", title: "Ledger cluster move" },
           priority: { priority: null, priority_from: null, resolved_priority: null },
@@ -2609,6 +2612,7 @@ test("a mark that leaves the head with the focus in it takes no focus when it is
       <AskCard
         ask={open}
         getAskThread={async () => thread(open)}
+        headFrame={AskCardHeadFrame}
         head={{
           actions: {},
           issue: { status: "in_progress", title: "Ledger cluster move" },
@@ -2647,6 +2651,7 @@ test("Skip to the answer in the head's More closes the menu and hands the focus 
     <AskCard
       ask={open}
       getAskThread={async () => thread(open)}
+      headFrame={AskCardHeadFrame}
       head={{
         actions: {
           onSkipToAnswer: () => {
