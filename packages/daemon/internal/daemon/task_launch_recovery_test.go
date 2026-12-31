@@ -351,6 +351,9 @@ func taskPass(ctx context.Context) func(*workflowRuntime, dispatch.WorkflowSnaps
 	}
 }
 
+// The architect hears once of a start whose end stays unproved for ten minutes, whichever path waits on it: the
+// launch path, the release of its task, or a move's end of its worker (settleBeforeMove), which waits for the proof
+// as the launch path does. The move's outbox is built as the daemon builds it (workflowRuntime.newOutbox).
 func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -358,11 +361,14 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 		released bool
 		// other has the task's start ended, and a start of another task on the same claim without an end.
 		other bool
+		// move has a move's end of the worker wait on the start, not the launch path.
+		move bool
 	}{
-		"a start that is still open":    {state: supervise.StateLaunching},
-		"a start that failed for good":  {state: supervise.StateFailed},
-		"a start whose task was closed": {state: supervise.StateFailed, released: true},
-		"the start of another task":     {state: supervise.StateLaunching, other: true},
+		"a start that is still open":                 {state: supervise.StateLaunching},
+		"a start that failed for good":               {state: supervise.StateFailed},
+		"a start whose task was closed":              {state: supervise.StateFailed, released: true},
+		"the start of another task":                  {state: supervise.StateLaunching, other: true},
+		"a move's end of a start that is still open": {state: supervise.StateLaunching, move: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -397,6 +403,24 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 				look = func(w *workflowRuntime, _ dispatch.WorkflowSnapshot) error {
 					launch, _ := r.saved()
 					return w.endReleasedTaskLaunch(ctx, launch)
+				}
+			}
+			if tc.move {
+				var moving *outbox
+				look = func(w *workflowRuntime, _ dispatch.WorkflowSnapshot) error {
+					if moving == nil {
+						moving = w.newOutbox(nil, r.sup, nil, nil, false)
+					}
+					m, found := r.sup.Machine(held.Claim)
+					if !found {
+						return errors.New("the supervisor holds no machine of the claim")
+					}
+					why, release := moving.settleBeforeMove(ctx, m)
+					if why == "" {
+						release()
+						return nil
+					}
+					return errors.New(why)
 				}
 			}
 			start := time.Now().UTC().Truncate(time.Second)
