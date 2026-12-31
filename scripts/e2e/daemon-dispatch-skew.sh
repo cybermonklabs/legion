@@ -12,18 +12,24 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
   if [ -n "$pg" ]; then
-    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
+    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || {
+      echo "daemon-dispatch-skew: could not remove the container $pg" >&2
+      [ "$status" -ne 0 ] || status=3
+    }
   fi
   for tree in "$daemon_tree" "$dispatch_tree"; do
     [ -n "$tree" ] || continue
     if ! listed=$(git -C "$root" worktree list --porcelain); then
       echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
-      status=3
+      [ "$status" -ne 0 ] || status=3
     elif grep -Fxq "worktree $tree" <<<"$listed"; then
-      git -C "$root" worktree remove --force "$tree" || { echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2; status=3; }
+      git -C "$root" worktree remove --force "$tree" || {
+        echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2
+        [ "$status" -ne 0 ] || status=3
+      }
     elif [ -e "$tree" ]; then
       echo "daemon-dispatch-skew: $tree exists but git lists no worktree there" >&2
-      status=3
+      [ "$status" -ne 0 ] || status=3
     fi
   done
   if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
@@ -37,7 +43,10 @@ cleanup() {
       status=3
     fi
   fi
-  [ -z "$work" ] || rm -rf "$work"
+  if [ -n "$work" ] && ! rm -rf -- "$work"; then
+    echo "daemon-dispatch-skew: could not remove the scratch directory $work" >&2
+    [ "$status" -ne 0 ] || status=3
+  fi
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
     [ "$status" != 0 ] || status=3
     echo "SKEW FAIL (exit $status)"

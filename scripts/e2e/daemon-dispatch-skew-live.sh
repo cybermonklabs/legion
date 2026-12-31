@@ -273,9 +273,9 @@ finish() {
   fi
   if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
   if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
-  shielded "$steps_end" exit_steps "$end" || rc=1
-  close_stream "$close_end" || rc=1
-  shielded "$((close_end + 2000000))" rm -rf -- "$work" || rc=1
+  shielded "$steps_end" exit_steps "$end" || ((rc)) || rc=1
+  close_stream "$close_end" || ((rc)) || rc=1
+  shielded "$((close_end + 2000000))" rm -rf -- "$work" || ((rc)) || rc=1
   exit_decided=true
   [[ ${exit_cancelled:-false} == false ]] || rc=1
   exit "$rc"

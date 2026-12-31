@@ -150,6 +150,7 @@ When steps 2 to 4 still run at their deadline, the launcher sends SIGKILL to the
 It then fails the run and goes on with steps 5 and 6, so the scratch directory and the private copies of the passwords are removed in any case.
 The launcher waits for a process that the child started and left running as it waits for the child,
 so such a process is also stopped at the deadline and fails the run.
+A failed step makes a run that had not failed exit 1, and a run that had already failed keeps its exit status.
 
 1. Stops the memory guard.
 

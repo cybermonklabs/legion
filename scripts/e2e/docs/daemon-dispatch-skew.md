@@ -134,13 +134,15 @@ Skipped or CI-only/not-run Job tests also prevent `SKEW PASS`.
 If there is no ordinary failure, `daemon-go-job.sh` returns 4 for skips or not-run tests, and the skew script maps 4 to exit status 3.
 A failed or missing test or a nonzero Go exit makes the Job return 1, even when other tests skip or do not run; the skew script also exits 1.
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
-It exits 2 on invalid input, and 3 when it reports a setup, cleanup or log-collection failure or the Job returns a skip verdict.
+It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure or the Job returns a skip verdict.
 An `--out` that `find` cannot list is UNKNOWN and exits 3, as does a scratch directory whose real path cannot be resolved, which the script then removes by the path that `mktemp` gave.
 At exit, also after a failure or a signal, it removes the container by its name, then both worktrees by their exact paths.
-A worktree registry that git cannot read at exit is UNKNOWN and exits 3.
+A removal that fails, and a worktree registry that git cannot read at exit, which is UNKNOWN, make a run that had not failed exit 3;
+a run that had already failed keeps its exit status, and the cleanup still runs each later step.
 It then searches `--out` for the password:
-a match fails the run with exit status 3 and names each file that holds it, and a search that fails is UNKNOWN and also exits 3.
-Last, it removes its scratch directory.
+a match fails the run with exit status 3 and names each file that holds it, and a search that fails is UNKNOWN and also exits 3,
+also when the run had already failed, so that a leaked password is never read as an ordinary failed run.
+Last, it removes its scratch directory, and a removal that fails is named and handled as the other removals.
 The cleanup ignores SIGINT, SIGTERM and SIGHUP.
 SIGINT, SIGTERM and SIGHUP end the run with status 130, 143 and 129 through that cleanup, and each of their traps first ignores all three signals and only then exits.
 So a second signal that comes before the cleanup starts does not run a second `exit` that would end the cleanup at once.
