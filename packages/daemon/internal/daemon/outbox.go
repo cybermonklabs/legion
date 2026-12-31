@@ -494,13 +494,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		}
 	}
 	step := ownerStepOfRow(row)
-	finishing := r.finishing
-	if finished != nil && finished.told != nil && !record.NamesKept(row) {
-		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
-			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
-		}
-	}
-	if err := finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+	write := func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -533,7 +527,29 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
-	}); err != nil {
+	}
+	if row.Kind == record.OutboxKindSupervise {
+		decoded, decodeErr := record.DecodeOutboxPayload(row)
+		if payload, ok := decoded.(record.SuperviseRequest); decodeErr == nil && ok && workerNewsStart(row, payload) {
+			scope := treelock.Exclusive()
+			if payload.Kept != nil {
+				scope = treelock.WithAdmission()
+			}
+			if err := store.TransactScoped(ctx, r.pool, "finish task worker news", scope, func(ctx context.Context, tx pgx.Tx) error {
+				return r.finishWorkerNews(ctx, tx, row, payload, write)
+			}); err != nil {
+				return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+			}
+			return nil
+		}
+	}
+	finishing := r.finishing
+	if finished != nil && finished.told != nil && !record.NamesKept(row) {
+		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
+			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
+		}
+	}
+	if err := finishing(ctx, row, write); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
@@ -3147,6 +3163,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return errors.New("outbox has no current issue reader for a retained role message")
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
+	}
+	if payload.Op == "start" && payload.News {
+		if told, err := r.tellTaskWorker(ctx, row, payload); told || err != nil {
+			return err
+		}
 	}
 	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
 		return err

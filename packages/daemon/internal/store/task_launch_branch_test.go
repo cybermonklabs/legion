@@ -40,8 +40,9 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 			t.Fatal(err)
 		}
 		if session {
-			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
-				t.Fatal(err)
+			if tag, err := st.pool.Exec(ctx, `update task_agent_launches set session = $2 where binding_id = $1::uuid and session = ''`,
+				saved.BindingID, worker.Session); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the session of launch %s as an earlier release did: %v", saved.BindingID, err)
 			}
 		}
 		return saved
@@ -49,6 +50,9 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	ran, unstarted := start("ran", true), start("unstarted", false)
 	if applied := migrateThrough(t, st, taskLaunchBranchVersion); applied != 1 {
 		t.Fatalf("the migration up applied %d migrations, want one", applied)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
 	after := start("after", false)
 	read := func(saved SavedTaskLaunch) taskbranch.Launch {

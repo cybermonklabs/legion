@@ -1,0 +1,15 @@
+-- A task launch remembers which approved version of each design document its session took, so an
+-- approval that comes while the session holds its task can be told to that session. design_versions
+-- maps the step of a document to the version, and stays null until the launch has a session.
+-- design_versions_at is the time of its last change: the newest one of a task is its last holder's.
+--
+-- A session that held a task of the issue before starts from what it took itself. A fresh session of a task
+-- that another session held in the same run starts from what that one took, because it goes on with that
+-- work. Any other session starts from the versions approved at its start. An open launch of an earlier
+-- release gets its versions at the daemon's next boot, by the same rule.
+--
+-- begin;
+-- alter table task_agent_launches drop column design_versions, drop column design_versions_at;
+-- delete from schema_version where version = 20261231152846;
+-- commit;
+alter table task_agent_launches add column design_versions jsonb, add column design_versions_at timestamptz;

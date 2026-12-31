@@ -112,6 +112,7 @@ type NewsFacts struct {
 	Told    []DesignTold
 	Merged  map[string]bool
 	Runs    []Run
+	Workers []TaskWorker
 }
 
 type TreeNews struct {
@@ -119,6 +120,13 @@ type TreeNews struct {
 	Architect        []NewsItem
 	ArchitectOpening bool
 	Untold           map[string]UntoldReason
+	Workers          []WorkerNews
+}
+
+// Due says whether a reconcile of the news now has somebody to tell.
+func (n TreeNews) Due() bool {
+	return len(n.Members) > 0 || n.ArchitectOwed() ||
+		slices.ContainsFunc(n.Workers, func(worker WorkerNews) bool { return worker.Untold == "" })
 }
 
 func (n TreeNews) ArchitectOwed() bool {
@@ -156,6 +164,7 @@ const (
 	UntoldHeld             UntoldReason = "held"
 	UntoldAwaitingChildren UntoldReason = "awaiting-children"
 	UntoldHeldBack         UntoldReason = "held-back"
+	UntoldUnrecorded       UntoldReason = "unrecorded"
 )
 
 type MemberNews struct {
@@ -235,6 +244,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 		news.Architect = owedItems(steps, facts.Gates, architect)
 		news.ArchitectOpening = architect.OpeningOwed
 	}
+	news.Workers = workerNews(facts, steps, heldBack)
 	return news
 }
 

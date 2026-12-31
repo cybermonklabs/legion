@@ -373,6 +373,18 @@ var documentedCalls = map[string]documentedCall{
 		answer: map[string]any{"result": "checkout_mismatch"},
 		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
+	"PostTaskLaunchNotice": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.PostTaskLaunchNotice(ctx, callLaunch, "session", callProof, "design-news:"+callUUID+":2", "The approved design changed."))
+		},
+		answer: map[string]any{
+			"message_id": callUUID, "issue": callIssue, "run": callLaunch.Attempt, "launch": callLaunch.Launch,
+			"task": callLaunch.Task, "session": "session", "team_run": callProof.TeamRun, "binding_id": callProof.BindingID,
+			"notice_key": "design-news:" + callUUID + ":2",
+		},
+		refusals: []string{dispatch.IssueNotFound, "RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
+	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.DeclareTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitDeclaration](d, "TaskWaitDeclaration")))

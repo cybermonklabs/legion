@@ -238,7 +238,11 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 		pr := requests[member.Key]
 		merged[member.Key] = IssueMerged(&pr)
 	}
-	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, Runs: runs}, nil
+	workers, err := issueTaskWorkers(ctx, tx, keys)
+	if err != nil {
+		return NewsFacts{}, err
+	}
+	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, Runs: runs, Workers: workers}, nil
 }
 
 const designNewsNotBegun = `kind = $1 and issue = $2 and (lease_until is null or lease_until <= $3)`

@@ -81,6 +81,12 @@ var v2CreateCalls = map[string]createCall{
 		}},
 		daemon: true,
 	},
+	"POST /api/v2" + testserver.TaskLaunchNoticePattern: {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, _ everyKindFixture, _, _ string) *httptest.ResponseRecorder {
+			return rig.CreateTaskLaunchNotice(t)
+		},
+	},
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
 		id:       func(f everyKindFixture) string { return f.unloadable },

@@ -19,6 +19,7 @@ go_library(
         "delivery_news.go",
         "design_news.go",
         "design_news_store.go",
+        "design_news_workers.go",
         "dispatch_issues.go",
         "dispatch_recovery.go",
         "fact_mark.go",
