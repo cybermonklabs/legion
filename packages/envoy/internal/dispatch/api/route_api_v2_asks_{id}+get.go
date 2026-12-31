@@ -29,5 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2AskIDs(),
 		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })
