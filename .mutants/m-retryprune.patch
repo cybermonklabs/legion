@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/virtual_fetch.go b/packages/daemon/internal/workspace/virtual_fetch.go
+index 05357c6a0636..2b1a5ba92294 100644
+--- a/packages/daemon/internal/workspace/virtual_fetch.go
++++ b/packages/daemon/internal/workspace/virtual_fetch.go
+@@ -209,7 +209,7 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
+ 
+ func fetchIssueRefs(ctx context.Context, run Runner, f *virtualFetch, dir string) error {
+ 	family := issuePodRefspecs(f.defaults[0], f.bookmark)[1:]
+-	return f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--prune", "--filter=tree:0", f.url}, family)...)
++	return f.transfer(ctx, run, filepath.Join(dir, ".git"), dir, slices.Concat([]string{"--filter=tree:0", f.url}, family)...)
+ }
+ 
+ func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir string) error {

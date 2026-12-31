@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/workspace/bookmark.go b/packages/daemon/internal/workspace/bookmark.go
+index c45cf69901d8..6ef9e73aad6f 100644
+--- a/packages/daemon/internal/workspace/bookmark.go
++++ b/packages/daemon/internal/workspace/bookmark.go
+@@ -129,6 +129,9 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
+ 			return err
+ 		}
+ 	}
++	if _, err := runCheckedOnClone(ctx, run, cloneDir, "abandon", "-r", `(visible() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | tags())) & files(root:"deleted.txt")`); err != nil {
++		return err
++	}
+ 	return RecordCreated(workspace.Dir, time.Now())
+ }
+ 
