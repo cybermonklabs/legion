@@ -20,9 +20,8 @@ package inboxsql
 // view's page read 433 ms and its count 7.4 s at 10,000 dismissed Agent threads (INFRA-450's a14).
 //
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (unreadDirectRepliesCTE), which the conversation window reads and whose count per session
-// user_agent_unread keeps for the Agents page's New replies badge: a session's own reply under a
-// root this person targeted at that session, newer than the
+// (unreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
+// read: a session's own reply under a root this person targeted at that session, newer than the
 // later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
 // (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
 // they have read by its id (user_agent_reply_read). The reads here ask that question of one root
@@ -105,7 +104,11 @@ func MyAgentRootFilter(row string) string {
 }
 
 // myAgentDismissedRootSet is the person's own dismissal marks, read once per statement as the set
-// the Inbox's own two states test their roots against.
+// the Inbox's own two states test their roots against, and MyAgentDismissedRoot is that test. What
+// "dismissed" means on the Agent half is a mark existing, with no comparison of two times: the
+// trigger of migration 20261105093507 clears the mark in the transaction the session's reply is
+// written in, as user_threads_record clears a Reply thread's (20261105093501), so a thread that
+// came back carries no mark to find.
 //
 // The set is read once and hashed rather than probed per root, which is the difference between
 // reading the person's marks and reading one index entry for every thread they have ever
@@ -171,10 +174,11 @@ var (
 	// thread: the mark alone says it is dismissed (MyAgentDismissedRoot), so the test is one
 	// anti-join against the person's own marks rather than a walk of every thread they ever
 	// dismissed. The unread state leaves them out too, and may: a dismissal marks every reply in
-	// the thread read by id, and a later reply either clears the mark or is itself marked read.
+	// the thread read by id, and a reply written since cleared the mark in its own transaction, so
+	// a root that still carries one holds nothing unread.
 	MyAgentUnreadRoots = MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
+		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
 		where ` + MyAgentRootFilter("m") + `
@@ -187,7 +191,7 @@ var (
 	)`
 	MyAgentInboxRoots = MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
+		select m.id as root_id, null::timestamptz as dismissed_at
 		from messages m
 		where ` + MyAgentRootFilter("m") + `
 		  and not ` + MyAgentDismissedRoot("m.id") + `
@@ -200,7 +204,7 @@ var (
 const MyAgentRowColumns = `
 	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
-	       agent.unread_count, agent.unread_reply_ids, r.muted`
+	       agent.unread_count, agent.unread_reply_ids`
 
 // MyAgentRowsSelect is what a list read selects over a state's roots.
 var MyAgentRowsSelect = MyAgentRowColumns + MyAgentRootsWithFacts

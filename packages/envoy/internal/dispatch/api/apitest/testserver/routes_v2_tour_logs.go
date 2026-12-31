@@ -86,20 +86,6 @@ func logsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"kind": {"reply,agent"}}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/me/inbox/dismissed/{kind}/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Root for Done."}, "alice")
-				return TourRequest{As: alice, Path: map[string]string{"id": root.ID, "kind": "reply"}}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"state": {"unread"}}, As: alice}

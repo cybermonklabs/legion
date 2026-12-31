@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [
+        "as_of_cost_test.go",
         "as_of_meaning_cost_test.go",
         "command_bar_runs_test.go",
         "embedding_project_key_test.go",

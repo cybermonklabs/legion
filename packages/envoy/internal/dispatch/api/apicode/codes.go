@@ -61,7 +61,7 @@ var (
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
 	//carry:part issues_codes.go
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "The server runs without its database, so it cannot serve a route that needs it; on a credential route, the secrets broker could not read its own store; on the paged agents list, the listener's answer could not be stored.")
+	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable, "The server runs without its database, so it cannot serve a route that needs it; on a credential route, the secrets broker could not read its own store.")
 	//carry:part posts_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
@@ -114,7 +114,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part search_codes.go
 
-	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more, or is above 0 on a list that pages only by after and before.")
+	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest, "The offset query is not one integer of 0 or more.")
 
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
@@ -319,7 +319,7 @@ var (
 var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound, "No /api/v2 route serves the method and path; GET /api/v2 lists every route.")
 
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "An after or before of a log or of the agents list does not have the form of that list's position, or a log's after is beyond the last position written; the error names the parameter and the position.")
+	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest, "A log's after or before does not have the form of the log's position, or after is beyond the last position written; the error names the parameter and the position.")
 	//carry:part legion_codes.go
 
 	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest, "An edit of a comment's body names no ETag in If-Match, or names *. Name the ETag of the body the edit was made over.")
@@ -342,8 +342,6 @@ var (
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound, "The file names no source map a dashboard build stored: it is no chunk's map, named <chunk>.js.map, no build stored it, or this server holds no dashboard build's files.")
 
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable, "The process's source map reads are at capacity, or the store's read did not end in time. Retry after the seconds Retry-After gives.")
-
-	InboxMuteHeld = v2Only("INBOX_MUTE_HELD", http.StatusServiceUnavailable, "This server creates no new Inbox mute while its setting for them is off, so nothing was muted. A mute that exists stays, and restoring its thread still ends it.")
 	//carry:part legion_codes.go
 )
 

@@ -12,8 +12,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/me/replies",
 	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:   core.SightUntilPrivateForAPI,
-	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. " +
-		"It leaves out an open ask waiting on the caller, except that state=dismissed keeps its muted thread so the caller can restore it. " +
+	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. It leaves out an open ask already listed as waiting on them. " +
 		"agent lists their direct messages to an agent session holding a reply, including those taken as a turn except / or ! commands taken as a turn; reply,agent lists both in one order. " +
 		"?state= is unread (the default), which lists the rows somebody else has written in since they read them, newest reply first; inbox, every row in their Inbox, read or not, dismissed ones aside, newest reply first; or dismissed, what they have dismissed out of it, newest dismissal first, 200 rows at a time from ?cursor= (the next_cursor of the page before it; limit and offset are 400 INVALID_QUERY there, and cursor is 400 INVALID_QUERY under any other state). " +
 		"Each row names the thread, its owner, its issue's own priority (priority, left out where it sets none), the priority that issue resolves to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, null where it is the issue's own), those two always present and null on a row with no issue, its project, the thread's subject, its root's deep link (an agent row's is the session's live view), root_author, the actor who wrote the thread's root in the shape of the reply's author (the ask's asker, the root comment's author or the root message's author, as stored, so a root the Legion daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest write's author, first line and time, the caller's read mark, whether it is unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
@@ -25,7 +24,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"configured, artifact_id and approval, the latter two null for a missing document. state=unread, " +
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
-		"Inbox Type filter draws the thread by that type. A muted dismissal carries muted: true.",
+		"Inbox Type filter draws the thread by that type.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listMyReplies(arg0, arg1)
 	},
