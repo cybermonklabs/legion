@@ -21,7 +21,7 @@ func TestOnlyAListenersOwnGrantReachesItsAccountReplies(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy.listener.host%2Eexample.legacy", natsgrant.ListenerAccountReplyPrefix(dotted, "legacy"))
 	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
 	machines := []string{"example-host-a", "example-dispatch", dotted}
-	grants, err := natsgrant.Grants("ses_a", machines, tableProjects, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", machines, tableProjects, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, machine := range machines {
 		replies := natsgrant.ReplyRoot + ".listener." + bus.ListenerSpelling(machine) + ".>"

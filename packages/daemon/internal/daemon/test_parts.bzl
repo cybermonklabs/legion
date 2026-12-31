@@ -15,8 +15,6 @@ _PLUGIN_PACK = [
 
 _NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
-    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
-    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
 _KEPT_PROPERTY = [
