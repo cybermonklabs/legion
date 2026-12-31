@@ -544,14 +544,7 @@ func (w *idleRigTaskWork) eligibility(issue, attempt string, number uint64, task
 	if refused := taskFakeLaunchMissing(of, task); refused != "" {
 		return http.StatusNotFound, refused
 	}
-	given := idleRigTaskGiven{key: of}
-	if at := slices.IndexFunc(w.held[issue], func(held idleRigTaskGiven) bool { return held.key == of }); at >= 0 {
-		given = w.held[issue][at]
-	}
 	rows := w.launches[issue+"/"+attempt]
-	if refused := taskFakeLaunchStale(given, w.slots[issue+"/"+of], attempt, rows, number); refused != "" {
-		return http.StatusConflict, refused
-	}
 	if refused := taskFakeLaunchSessionRefusal(w.teams[issue+"/"+attempt], rows, headers); refused != "" {
 		return http.StatusForbidden, refused
 	}
