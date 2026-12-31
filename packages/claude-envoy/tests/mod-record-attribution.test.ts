@@ -304,3 +304,45 @@ test.each([
   expect(await session.attributeRow(noteOf(token)[phase])).toEqual(answer)
   expect(warned).toEqual(save === "fails" ? [expect.stringContaining("no space left")] : [])
 })
+
+test.each(["card", "person's message"] as const)(
+  "a %s whose append was refused is not written again once a Stop has ended it",
+  async (kind) => {
+    const sent = Promise.withResolvers<string | undefined>()
+    const session = modSession({
+      link: {
+        connected: () => true,
+        async request(_call, args) {
+          sent.resolve((args as ModCallArguments["session.message"]).attributionToken)
+          return { as: "row", uuid: "held-1", waits: true } as never
+        },
+      },
+      warn: () => undefined,
+    })
+    let isStopped = false
+    const saves = async (): Promise<void> => undefined
+    const input = {
+      content: [],
+      mayWrite: async () => {
+        if (isStopped) throw new Error("a Stop ended this message")
+      },
+      text: cardOf("mark"),
+    }
+    const { end } =
+      kind === "card"
+        ? await session.show(input)
+        : await session.deliver({
+            ...input,
+            attribute: saves,
+            messageId: "message-1",
+            saveAttempt: saves,
+          })
+    const token = await sent.promise
+    if (token === undefined) throw new Error("the message went out without its token")
+    const ask = noteOf(token)["before-write"]
+    expect(await session.attributeRow(ask)).toEqual({ saved: true })
+    isStopped = true
+    expect(await session.attributeRow(ask)).toEqual({ saved: false, ended: true })
+    await expect(end).rejects.toThrow("a Stop ended this message")
+  },
+)

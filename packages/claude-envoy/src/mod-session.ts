@@ -99,6 +99,7 @@ export interface ModSession extends ModStopSession {
     readonly serverVerifiedAbsent?: true
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly mayWrite?: () => Promise<void>
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<DeliveredMessage>
@@ -323,6 +324,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly ended: (error: unknown) => void
+    readonly mayWrite: (() => Promise<void>) | undefined
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
@@ -492,7 +494,8 @@ export function modSession(options: ModSessionOptions): ModSession {
           ended: (error) => {
             if (card !== undefined) fail(card, error)
           },
-          saveAttempt: mayWrite,
+          mayWrite,
+          saveAttempt: async () => undefined,
           save: async () => undefined,
         })
       const answer = await written(
@@ -527,8 +530,9 @@ export function modSession(options: ModSessionOptions): ModSession {
           delete row.attempting
           delete row.saving
         }
-        row.attempting ??= row.saveAttempt()
         try {
+          await row.mayWrite?.()
+          row.attempting ??= row.saveAttempt()
           await row.attempting
         } catch (error) {
           row.ended(error)
@@ -561,6 +565,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         attribute &&
         attributed({
           ended: (error) => fail(message, error),
+          mayWrite: input.mayWrite,
           saveAttempt: input.saveAttempt,
           save: attribute,
         })
