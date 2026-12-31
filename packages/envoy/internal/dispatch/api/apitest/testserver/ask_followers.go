@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 func OpenAskAs(t *testing.T, handler http.Handler, issueKey, sessionID, question string) string {
@@ -31,5 +31,5 @@ func ReadAskFollowers(t *testing.T, handler http.Handler, askID string) []string
 	if response.Code != http.StatusOK {
 		t.Fatalf("get ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, response).Followers)
+	return apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, response).Followers)
 }

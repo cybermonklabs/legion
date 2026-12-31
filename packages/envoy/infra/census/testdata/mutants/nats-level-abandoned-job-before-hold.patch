@@ -1,0 +1,14 @@
+# nats-level-abandoned-job-before-hold: a census without a hold's id deletes the finished Job of the hold that stands before it reads the hold.
+# package: ./infra/census/
+# must fail: TestLoginLevelStartChecksForAHoldBeforeDeletingAnAbandonedJob
+--- a/packages/envoy/infra/census/start.go
++++ b/packages/envoy/infra/census/start.go
+@@ -120,7 +120,7 @@
+ 			if !remove || job.DeletionTimestamp != nil {
+ 				continue
+ 			}
+-			if !holdRead {
++			if req.HoldID != "" && !holdRead {
+ 				if _, reason := readHold(ctx, req, deps); reason != nil {
+ 					return Result{NoReading: reason}, nil
+ 				}

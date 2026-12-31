@@ -13,9 +13,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,19 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
-
-func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
-	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load stored document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode stored document: %v", err)
-	}
-	return doc
-}
 
 func appendStringEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -50,7 +37,7 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 
 func storedBlockID(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	for _, child := range loadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
+	for _, child := range apitest.LoadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
 		if element, ok := child.(*crdt.YXmlElement); ok {
 			if id, ok := element.GetAttribute(pmdoc.BlockIDAttr); ok && id != "" {
 				return id
@@ -186,7 +173,7 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			for _, counter := range []struct {
 				name string
 				want int
-			}{{api.DocumentRepairsMetricForTest, 1}, {api.UnguardedReplacementsMetricForTest, 0}} {
+			}{{documents.DocumentRepairsMetricForTest, 1}, {documents.UnguardedReplacementsMetricForTest, 0}} {
 				if sample, want := apitest.CounterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
 					t.Errorf("after the repair the counter reads %q, want %q", sample, want)
 				}

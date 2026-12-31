@@ -2,11 +2,11 @@ package core
 
 import (
 	"context"
-
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -45,7 +45,11 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		return nil, err
 	}
 	if parent.ID != "" {
-		if err := originalReferenceReadable(ctx, q, caller, ProjectPathMessageForAPI, StepPath{"id": parent.ID}); err != nil {
+		err := originalReferenceReadable(ctx, q, caller, ProjectPathMessageForAPI, StepPath{"id": parent.ID})
+		if issueKey == nil && errors.Is(err, ErrStepTargetUnreadable) {
+			err = ErrReplyParentOutsideConversation
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -53,7 +57,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		return nil, err
 	}
 	if input.InReplyToBlock != nil {
-		if _, _, err := s.PlanReplyBlock(ctx, q, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
+		if _, _, err := s.PlanReplyBlock(ctx, q, actor, AnsweredMessage(parent.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
 			return nil, err
 		}
 	}
@@ -74,7 +78,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		if !held {
 			return nil, ErrStepTargetUnreadable
 		}
-		if _, err := VisiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: issueKey}, bodyPersonMentions(input.Body, s.Deps.Origins), nil); err != nil {
+		if _, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: issueKey}, threads.PeopleIn(input.Body, s.Deps.Origins), nil); err != nil {
 			return nil, err
 		}
 	}

@@ -7,10 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-type deploysTestOptions struct {
+type DeploysTestOptions struct {
 	DeployRecorderRows core.DeployRecorderRows
 }
 
-func deploysTestInput(options deploysTestOptions) api.DeploysDepsInput {
+func deploysTestInput(options DeploysTestOptions) api.DeploysDepsInput {
 	return api.DeploysDepsInput{DeployRecorderRows: options.DeployRecorderRows}
 }

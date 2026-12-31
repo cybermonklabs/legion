@@ -35,7 +35,7 @@ var createdAgain = []createAgain{
 	},
 }
 
-func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session string, path deletePath) {
+func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session string, storedByPath uint64, path deletePath) {
 	t.Helper()
 	for _, again := range createdAgain {
 		t.Run(again.name, func(t *testing.T) {
@@ -62,6 +62,7 @@ func deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T, session 
 			}
 
 			floor := path(t, consumers, session, filters)
+			end.lastSeq += storedByPath
 
 			requireFloorBeforeTheStreamsFirst(t, consumers, logs, session, id, floor, lastSeq+pastTheEnd-1, end)
 			createdAtTheStreamsFirstSequence(t, again, owner, consumers, logs, session, id, floor, held)
@@ -139,7 +140,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 // If this test fails because it is brittle, delete it.
 func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
+	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_deleted_past_end", 0, func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
 		var deleted SessionConsumerDelete
@@ -159,7 +160,7 @@ func TestADeregistrationsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheS
 // If this test fails because it is brittle, delete it.
 func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
+	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_swept_past_end", 0, func(t *testing.T, consumers *SessionConsumers, session string, _ []string) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
 		var listed map[string]*jetstream.ConsumerInfo
@@ -189,7 +190,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 // If this test fails because it is brittle, delete it.
 func TestADroppedPendingStartPastTheEndRecordsTheSequenceBeforeTheStreamsFirst(t *testing.T) {
 	t.Parallel()
-	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_dropped_past_end", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64 {
+	deletePastEndRecordsTheSequenceBeforeTheStreamsFirst(t, "ses_dropped_past_end", 1, func(t *testing.T, consumers *SessionConsumers, session string, filters []string) uint64 {
 		t.Helper()
 		ctx := testwait.Context(t)
 		name, _ := SessionConsumerName(session)

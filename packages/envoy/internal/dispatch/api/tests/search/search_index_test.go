@@ -85,8 +85,17 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
 		t.Fatal(err)
 	}
+	if restored != "force_custom_plan" {
+		t.Fatalf("keyword plan policy = %q, want force_custom_plan, so the BM25 read is planned for its values", restored)
+	}
+	if err := keyword.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
 	if restored != "force_generic_plan" {
-		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+		t.Fatalf("pooled plan policy after the keyword read = %q, want its original force_generic_plan", restored)
 	}
 }
 
@@ -185,23 +194,6 @@ func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.St
 	}
 	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
 		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
-	}
-}
-
-func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
 	}
 }
 

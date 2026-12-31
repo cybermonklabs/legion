@@ -18,7 +18,7 @@ body: |-
   (`natsgrant.Edge`) holds neither bucket. A grant cannot narrow what every listener user of the
   fleet can still do to a bucket whose key it may write: purge it with a rollup header, change its
   stream's configuration through the update the raises need, and read every reply through
-  `_INBOX.>`. The infra README's "Permission sets" says so.
+  `_INBOX.>`.
   Upgrading a single-VM hub (`gcp:NatsHub`) that has a `listener`, `machineId`, `listenerMachineId`
   or `dispatchMachineId` user to this release replaces its VM once, and a single-VM hub with none
   of them keeps its VM; a clustered hub (`gcp:ClusteredNatsHub`) reloads its users instead.

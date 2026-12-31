@@ -144,3 +144,53 @@ func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 		t.Error("Masked(nil, text) is not nil")
 	}
 }
+
+type hiddenAnswer struct{ answer error }
+
+func (hiddenAnswer) Error() string   { return "the answer came too late" }
+func (hiddenAnswer) Timeout() bool   { return true }
+func (h hiddenAnswer) Unwrap() error { return h.answer }
+
+// Each code and description Refusal gives stands in the text the error prints, and it gives none
+// of an answer that the text withholds.
+func TestRefusalGivesWhatTheErrorsTextPrints(t *testing.T) {
+	const endpoint, words = "https://issuer.example/token", "the client is not registered"
+	refused := func(change func(*oauth2.RetrieveError)) error {
+		answer := &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_client", ErrorDescription: words}
+		if change != nil {
+			change(answer)
+		}
+		return answer
+	}
+	leaky := refused(func(answer *oauth2.RetrieveError) {
+		answer.ErrorDescription = "https://user:" + failureSecret + "@host.example"
+	})
+	cut := refused(func(answer *oauth2.RetrieveError) { answer.Body = make([]byte, AnswerLimit) })
+	own := refused(func(answer *oauth2.RetrieveError) { answer.ErrorCode = "own_code" })
+	for _, c := range []struct {
+		name              string
+		err               error
+		code, description string
+	}{
+		{"a printed answer", CauseAt(refused(nil), endpoint, endpoint), "invalid_client", words},
+		{"a printed answer under two causes", fmt.Errorf("exchange: %w: %w", errors.New("unavailable"), CauseAt(refused(nil), endpoint, endpoint)), "invalid_client", words},
+		{"a description that may hold a credential", CauseAt(leaky, endpoint, endpoint), "invalid_client", descriptionNotPrinted},
+		{"an endpoint that holds a credential", CauseAt(refused(nil), endpoint+"?key=k", endpoint+"?key=k"), "", ""},
+		{"an answer cut at the limit", CauseAt(cut, endpoint, endpoint), "", ""},
+		{"a registered code alone", Class(refused(nil)), "invalid_client", ""},
+		{"a code of the server's own", Class(own), "", ""},
+		{"a timeout that hides the answer it wraps", CauseAt(fmt.Errorf("%s: %w", failureSecret+"@host.example/a?b", hiddenAnswer{refused(nil)}), endpoint, endpoint), "", ""},
+		{"no answer", CauseAt(errors.New("no answer"), endpoint, endpoint), "", ""},
+		{"no error", nil, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, description := Refusal(c.err)
+			if code != c.code || description != c.description {
+				t.Errorf("Refusal(%v) = %q, %q, want %q, %q", c.err, code, description, c.code, c.description)
+			}
+			if c.err != nil && (!strings.Contains(c.err.Error(), code) || !strings.Contains(c.err.Error(), description)) {
+				t.Errorf("the error prints %q, which lacks the code %q or the description %q", c.err, code, description)
+			}
+		})
+	}
+}

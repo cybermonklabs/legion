@@ -3,7 +3,7 @@
 # must fail: TestTheCensusListensForTheWholeWait
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -427,6 +427,9 @@
+@@ -454,6 +454,9 @@
  		switch {
  		case err == nil:
  			answers = append(answers, msg.Data)
@@ -11,5 +11,5 @@
 +				return answers, nil
 +			}
  		case ctx.Err() != nil:
- 			return nil, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
+ 			return answers, fmt.Errorf("natscensus: %s: %w", subject, ctx.Err())
  		case wait.Err() != nil:

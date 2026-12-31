@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,29 +47,35 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
 	types := asof.AskStateTypes()
-	if _, err := db.Pool.Exec(ctx, `
-		with other_asks as (
-			insert into asks (id, issue_key, author, question, options)
-			select md5('outside ask ' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'An unrelated ask', '[]'
-			from generate_series(1, 4000) n returning id
-		)
-		insert into events (issue_key, seq, type, actor, payload, notify)
-		select i.key, i.last_seq + row_number() over (), s.type, '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('id', a.id), false
-		from issues i cross join other_asks a cross join unnest($2::text[]) as s(type)
-		where i.key = $1`, noise.Key, types); err != nil {
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			with other_asks as (
+				insert into asks (id, issue_key, author, question, options)
+				select md5('outside ask ' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'An unrelated ask', '[]'
+				from generate_series(1, 4000) n returning id
+			)
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select i.key, i.last_seq + row_number() over (), s.type, '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('id', a.id), false
+			from issues i cross join other_asks a cross join unnest($2::text[]) as s(type)
+			where i.key = $1`, noise.Key, types)
+		return err
+	}); err != nil {
 		t.Fatalf("seed outside asks and all their state event types: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
-	answers := "/api/v1/agents/" + apitest.AsOfAgentSession + "/answers"
+	answers := "/api/v2/agents/" + apitest.AsOfAgentSession + "/answers"
 	const singleAskRoute = "GET /api/v1/asks/{id}"
 	routes := []asOfProbeRead{
 		{route: "GET /api/v1/issues/{key}/asks", target: list + "?state=all&thread=1", caller: "alice"},
 		{route: singleAskRoute, target: one, caller: "alice"},
-		{route: "GET /api/v1/agents/{session_id}/answers", target: answers, caller: "alice"},
+		{route: "GET /api/v2/agents/{session_id}/answers", target: answers, caller: "alice"},
 	}
 	for _, read := range routes {
 		r := httptest.NewRequestWithContext(context.WithValue(ctx, probedRead{}, read), http.MethodGet, read.target, nil)
@@ -79,7 +86,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", read.route, response.Code, response.Body)
 		}
 		if read.target == answers {
-			feed := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			feed := apitest.DecodeBody[core.PageForTest[displaymodel.SessionAnswerWithTrees]](t, response)
 			if len(feed.Items) != 1 || feed.Items[0].ID != ask.ID || feed.Items[0].Kind != model.SessionAnswerKindAnswer {
 				t.Fatalf("%s: want the seeded answer, got %+v", read.route, feed.Items)
 			}

@@ -133,7 +133,7 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 		}
 	}
 	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + core.TestHookV2PatternForTest(readCheckHook)}
-	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 	for _, name := range hooked {
 		if slices.ContainsFunc(without, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name }) {
 			t.Errorf("the table without the test hooks mounts %s", name)

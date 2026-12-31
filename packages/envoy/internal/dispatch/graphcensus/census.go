@@ -76,7 +76,16 @@ type projection struct {
 	// excludes those addresses from both comparisons, so a row no store entry answers by design
 	// is no difference.
 	pastBound string
-	unmarked  string
+	// unmarked counts the rows of the kind's table that name no node and are no difference: an
+	// asks or ask_followers row a process of an earlier release wrote, which graph_edges' old
+	// arms answer. It is a full
+	// `select count(*)` of the rows of the kind's own population - an ask's
+	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
+	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
+	// The row side reads marked rows alone, and the census reports the count as a class of its
+	// own, which the handoff's list for the root names as the test of the three old arms. Empty
+	// for a kind whose row names no node only by a defect.
+	unmarked string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for
@@ -96,8 +105,9 @@ type projection struct {
 	emptyAgrees bool
 	// mayBeEmpty says a deployment can hold no row of this kind - no run of the command bar, no
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
-	// it either (Unpopulated leaves it out). The run and frame kinds and the visibility and state
-	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind are such kinds.
+	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
+	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
+	// and project kind of a document's blocks are such kinds.
 	mayBeEmpty bool
 }
 
@@ -239,8 +249,9 @@ func (r *StoreReport) Unpopulated() []string {
 // unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
 // (projection.emptyAgrees). A table of the earlier release whose rows no backfill has marked yet
 // is not that store: its kind checked no row while rows stand, and it refuses. A kind a
-// deployment may hold none of - a run and its frames, and the visibility and state of a run, a
-// lens, a finding, a risk, a constraint and a lens kind - is the other: it
+// deployment may hold none of - a run and its frames, the visibility and state of a run, a
+// lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
+// document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
@@ -269,7 +280,7 @@ func (r *StoreReport) Refused() bool {
 // that no row projects, named with its state.
 //
 // Two writes can state one fact twice by design and nothing here reads wrong for it: a tuple at
-// the source_event sentinel is outside both repeat keys, and the backfill writes every fact it
+// the source_event sentinel is outside every repeat key, and the backfill writes every fact it
 // cannot date from a row's own event at that sentinel, so two runs at once that both read a row
 // before either names its node each append a tuple stating the same fact. The current read takes
 // the newest asserting tuple per far end, which is that same fact, and this census counts nodes
@@ -342,8 +353,8 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
-// census reads the store only over a database that records every required migration this binary
-// embeds (store.UnappliedRequiredMigrations): an earlier build may hold a store of
+// census reads the store only over a database that records every migration this binary
+// embeds (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -355,7 +366,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := store.UnappliedRequiredMigrations(ctx, tx)
+	unapplied, err := store.UnappliedMigrations(ctx, tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}

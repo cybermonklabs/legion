@@ -29,6 +29,7 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
+import { UnreadDot } from "./ThreadTitle";
 import { AskHandOnWritesContext } from "./useAskHandOn";
 import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -46,6 +47,7 @@ export function AskShortRow({
   row,
   section,
   selected,
+  unread = false,
   viewer,
   withinIssue,
 }: Omit<InboxRowProps, "marked" | "onMark"> &
@@ -53,6 +55,7 @@ export function AskShortRow({
   ShortRowProps & {
     age: string | undefined;
     ask: InboxRow;
+    unread?: boolean;
     viewer: string;
     withinIssue?: string;
   }): ReactNode {
@@ -175,14 +178,19 @@ export function AskShortRow({
           case "text":
             return phone ? question : null;
           case "title":
-            return phone ? (
-              <AgentName
-                actor={ask.author}
-                className="min-w-0 grow truncate text-sm font-semibold"
-                kind="static"
-              />
-            ) : (
-              <span className="min-w-0 grow truncate text-sm">{question}</span>
+            return (
+              <>
+                {phone ? (
+                  <AgentName
+                    actor={ask.author}
+                    className="min-w-0 grow truncate text-sm font-semibold"
+                    kind="static"
+                  />
+                ) : (
+                  <span className="min-w-0 grow truncate text-sm">{question}</span>
+                )}
+                {unread ? <UnreadDot /> : null}
+              </>
             );
           default:
             return shortRowMark(row, part);

@@ -40,13 +40,15 @@ type HostEvent = "connected" | "refused" | "reconnected" | "closed";
 
 interface Presented {
   readonly path: string;
+  readonly problem: string;
+  readonly listDiffers: string;
   readonly trade: number;
   readonly tradedAtMs: number;
 }
 
 const REFUSED = "Authorization Violation";
 
-const NO_TOKEN: Presented = { path: "", trade: 0, tradedAtMs: 0 };
+const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0, tradedAtMs: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -90,6 +92,8 @@ const given = (token: BrokerToken): NatsToken => {
   if (!trades.has(token.accessToken)) {
     trades.set(token.accessToken, {
       path: token.path,
+      problem: token.pathProblem,
+      listDiffers: token.listDiffers,
       trade: trades.size + 1,
       tradedAtMs: clientTime(),
     });
@@ -135,9 +139,10 @@ const connection = await connectNats(
     ...natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
     reconnectDelayHandler: brokerRedialDelays(broker, () => 0),
   },
-  NATS_DIAL_PLAN,
+  { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
   {
     credential,
+    random: () => 0,
     onRetry: (error) => {
       if (natsRefusal(error) === REFUSED) tell("refused", presented);
     },
@@ -164,5 +169,6 @@ for await (const status of statuses) {
 }
 await closed;
 client.close();
-tell("closed");
+const { problem, listDiffers } = presented;
+tell("closed", { problem, listDiffers });
 process.exit(0);

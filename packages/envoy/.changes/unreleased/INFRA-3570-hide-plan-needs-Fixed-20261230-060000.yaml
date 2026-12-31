@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  More issue reads leave out an issue the caller cannot see.
+  A plan task's need of another issue, or of a task of it, is left out of each task's `needs` in `GET /api/v1/issues/{key}/steps`, `GET /api/v2/issues/{key}/step-tasks` and the plan versions of `GET /api/v2/issues/{key}?include=blocker_evidence`.
+  An issue whose `blocked_by` names the issue read is left out of `blocks` in `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}?include=blocks`, and of the `dependents` of `include=blocker_evidence`.
+  A caller who sees the other issue gets the same answer as before.
+time: 2026-12-30T06:00:00Z
+custom:
+  Issue: INFRA-3570

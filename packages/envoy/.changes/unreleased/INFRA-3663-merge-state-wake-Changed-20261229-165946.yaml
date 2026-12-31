@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch replaces the five-second merge-state listing with a watch of the stored records.
+  When a pull request update, base push or subscription leaves a record owing a read, the watch
+  wakes the reader. The reader checks stored work when the watch attaches or reattaches and
+  waits at known deadlines for retries and confirmation reads.
+time: 2026-12-29T16:59:46Z
+custom:
+  Issue: INFRA-3663

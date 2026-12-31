@@ -42,6 +42,12 @@ func newSeverableDialer(dial func(ctx context.Context, network, address string) 
 
 type socketSlot struct{}
 
+func recordSocket(ctx context.Context, conn net.Conn) {
+	if slot, ok := ctx.Value(socketSlot{}).(*net.Conn); ok && *slot == nil {
+		*slot = conn
+	}
+}
+
 func (d *severableDialer) connect(_ context.Context, network, address string) (net.Conn, error) {
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
@@ -241,9 +247,7 @@ func (c *Client) Sever() {
 	if current.dialer != nil {
 		current.dialer.sever()
 	}
-	if reset := severResetHook.Load(); reset != nil {
-		(*reset)()
-	}
+	afterSeverReset()
 	markClosing(current.conn)
 	current.conn.Close()
 }

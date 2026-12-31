@@ -1,5 +1,5 @@
 {
-  "description": "The push that tells a role's holder that mail waits (src/envoy-native-role-push.ts and native's role_push.go): pushes, each with the push that its text decodes to, and refusals. The encoder writes a push's text again, or its canonical where it has one. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal. session_frames are frames of a session's mail whose body the push reader takes for a push, so Nats-Stream alone tells the two apart.",
+  "description": "The push that tells a role's holder that mail waits (src/envoy-native-role-push.ts and native's role_push.go): pushes, each with the push that its text decodes to, and refusals. The encoder writes a push's text again, or its canonical where it has one. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal. session_frames are frames of a session's mail whose body the push reader takes for a push, so a header has to tell the two apart: a frame has Nats-Stream, and a push has none.",
   "pushes": [
     {
       "name": "a push names a role and its holder's epoch",

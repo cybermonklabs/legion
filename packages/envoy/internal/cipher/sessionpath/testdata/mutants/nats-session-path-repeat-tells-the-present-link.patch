@@ -1,0 +1,19 @@
+# nats-session-path-repeat-tells-the-present-link: a repeated change is answered with the link that is stored now, so a run that was given up learns it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestARepeatAfterANewLinkGetsItsChangeWithItsOwnLink
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -95,7 +95,12 @@
+ 
+ func (s Store) decide(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest, made *RecordedChange) (verdict, error) {
+ 	if made != nil {
+-		path, err := s.pathNow(ctx, tx, r.Session)
++		row, found, err := s.storedPath(ctx, tx, r.Session, "")
++		path, link := row.path, row.link
++		if err == nil && !found {
++			path, link, err = withoutARow(made)
++		}
++		made.Link = link
+ 		return verdict{changed: answer(path, made)}, err
+ 	}
+ 	if r.restores() && rules.Offer != Restoring {

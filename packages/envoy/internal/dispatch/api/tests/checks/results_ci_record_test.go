@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func workflowRunsFixture(t *testing.T, name string, count int) []apitest.CiWorkflowRun {
@@ -297,7 +299,7 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 				apitest.DeliverListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{held()})
 			},
 			read: func(t *testing.T, key, head string, number int) {
-				if _, err := api.NewGateReader((*api.ServerDepsForTest(rig.Served)), nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
+				if _, err := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(rig.Served)), nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
 					t.Fatalf("the gate's answer of %s at %s: %v", key, head, err)
 				}
 			}},
@@ -487,7 +489,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
 			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
-			answers, err := api.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
+			answers, err := apiMoveDelivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
 				*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head, Checks: []displaymodel.CheckBlock{block},
 					PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
@@ -506,6 +508,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 	t.Parallel()
 	github := newLegacyEachHeadGitHub()
 	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/entries": true}, github)
+	writer := github.record.Writer()
 	testserver.IssueInRepository(t, handler, "RESOA", "acme/widgets", "One answer")
 	testserver.IssueInRepository(t, handler, "RESOE", "acme/entries", "One answer under workflows entries")
 	storeOneAnswerMap(t, database)
@@ -520,15 +523,16 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
 			apitest.WriteHead(t, database, row.repo, number, head, "open", key)
 			github.Set(row.repo, head, row.runs...)
-			if row.alone {
-				apitest.RecordListenerCIRuns(t, github.record, row.repo, number, head, row.runs)
-			} else {
-				apitest.DeliverListenerCIRuns(t, github.record, row.repo, number, head, row.runs, row.workflows...)
+			if _, err := writer.RecordRuns(testnats.Context(t), apitest.ListenerCIObservations(row.repo, number, head, row.runs)); err != nil {
+				t.Fatalf("record %s#%d's check runs: %v", row.repo, number, err)
+			}
+			if !row.alone {
+				apitest.DeliverListenerCISuites(t, github.record, row.repo, number, head, row.runs, row.workflows...)
 			}
 
 			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
 			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
-			answers, _, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
+			answers, _, _, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
 				Checks: []displaymodel.CheckBlock{block}, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
 		})

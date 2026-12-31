@@ -18,7 +18,7 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
+	return r.inItemBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
 				if err := r.writeDocument(ctx, tx, index); err != nil {
@@ -67,20 +67,18 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 			r.tableRow = tableRow
 			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets})
 			markdown, schemaVersion = rendered, pmdoc.DocumentSince(tree)
-			if record != nil && document.Primary && number == document.Versions {
+			if document.Primary && number == document.Versions {
 				drawn.latestTree = tree
 			}
-		case record != nil && r.form.HasTextForm():
+		case r.form.HasTextForm():
 			tree, err := pmdoc.ParseRendering(markdown)
 			if err != nil {
 				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
 			}
 			schemaVersion = pmdoc.DocumentSince(tree)
 		}
-		if record != nil {
-			if err := record(number, markdown, schemaVersion); err != nil {
-				return drawnDocument{}, err
-			}
+		if err := record(number, markdown, schemaVersion); err != nil {
+			return drawnDocument{}, err
 		}
 	}
 	return drawn, nil
@@ -103,8 +101,11 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.HasTaskRunStarts() {
-			var err error
-			starts, err = versions.TaskRunStarts(number, markdown, starts)
+			ids, err := versions.StoredPlanTaskIDs(markdown)
+			if err != nil {
+				return fmt.Errorf("version %d task run starts: %w", number, err)
+			}
+			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, ids, &starts)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
@@ -286,7 +287,11 @@ func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset
 		return "", nil, "", nil, fmt.Errorf("the version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			offsets[1].ID, offsets[1].Type, tables)
 	}
-	rows, err := pmdoc.TableRows(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
+	if err != nil {
+		return "", nil, "", nil, fmt.Errorf("validate the generated markdown: %w", err)
+	}
+	rows, err := valid.TableRows()
 	if err != nil {
 		return "", nil, "", nil, fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}

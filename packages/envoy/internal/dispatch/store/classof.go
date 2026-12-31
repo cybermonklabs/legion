@@ -16,7 +16,7 @@ const (
 	Write = sqlclass.Write
 	// Copy is a COPY ... FROM.
 	Copy = sqlclass.Copy
-	// Bookkeeping changes rows of the request keys' and the edit queue's own tables alone.
+	// Bookkeeping changes rows of the request keys', the invocations' and the edit queue's own tables alone.
 	Bookkeeping = sqlclass.Bookkeeping
 )
 

@@ -54,7 +54,37 @@ var checkMarksCase = carryCase{
 	},
 }
 
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase}
+// checkRunCase is a check's run: how the check is run, such as the name of the test it runs. The
+// body, negative_control, when, serves, surface and every other attribute of the check stay part of
+// what was approved, and so does each check added or removed.
+var checkRunCase = carryCase{
+	change: "the run of its check blocks, which says how a check is run and not what it asserts",
+	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
+		if approved {
+			return tree, false
+		}
+		return withApprovedCheckRuns(tree, input.approved)
+	},
+}
+
+// movedProseCase is prose outside the typed blocks, such as a document's queue instructions, moved
+// to another place with its words unchanged. Prose added, removed or reworded is no move.
+var movedProseCase = carryCase{
+	change: "the place of its prose outside its blocks, moved with its words unchanged",
+	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
+		if approved {
+			return withoutProseOf(tree, input.version)
+		}
+		return withoutProseOf(tree, input.approved)
+	},
+}
+
+// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
+// which no other case carries, carries over them too: editing only execution instructions needs no
+// new approval.
+var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
+
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -98,6 +128,81 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 		}
 		return withoutNewCheckMarks(node, earlier)
 	})
+}
+
+type checkRun struct {
+	run  string
+	held bool
+}
+
+func checkRunOf(node *pmdoc.Node) checkRun {
+	run, held := pmdoc.CheckOf(node).Run()
+	return checkRun{run: run, held: held}
+}
+
+// withApprovedCheckRuns shows each check block of version that the approved tree also holds with
+// the approved block's run, so a version that changes only runs renders as the approved one.
+func withApprovedCheckRuns(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
+	runs := map[string]checkRun{}
+	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
+		if node.Type == "check" {
+			runs[node.ID()] = checkRunOf(node)
+		}
+		return true
+	})
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		earlier, exists := runs[node.ID()]
+		if !exists || checkRunOf(node) == earlier {
+			return node, false
+		}
+		shown := *node
+		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+		view := pmdoc.CheckOf(&shown)
+		if earlier.held {
+			view.SetRun(earlier.run)
+		} else {
+			view.ClearRun()
+		}
+		return &shown, true
+	})
+}
+
+// withoutProseOf leaves out each top-level block of tree outside the typed blocks whose Markdown
+// other holds at its top level too, as many times as other holds it, so that prose moved to
+// another place leaves both trees and prose added, removed or reworded stays in one of them.
+func withoutProseOf(tree, other *pmdoc.Node) (*pmdoc.Node, bool) {
+	held := map[string]int{}
+	for _, child := range other.Children {
+		if markdown, prose := untypedBlockMarkdown(child); prose {
+			held[markdown]++
+		}
+	}
+	kept, took := make([]*pmdoc.Node, 0, len(tree.Children)), false
+	for _, child := range tree.Children {
+		if markdown, prose := untypedBlockMarkdown(child); prose && held[markdown] > 0 {
+			held[markdown]--
+			took = true
+			continue
+		}
+		kept = append(kept, child)
+	}
+	if !took {
+		return tree, false
+	}
+	if len(kept) == 0 {
+		kept = append(kept, &pmdoc.Node{Type: "paragraph"})
+	}
+	copied := *tree
+	copied.Children = kept
+	return &copied, true
+}
+
+func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
+	if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
+		return "", false
+	}
+	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	return markdown, err == nil
 }
 
 // CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
@@ -156,18 +261,15 @@ func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 	return blocks
 }
 
-func holdsCheckMark(tree *pmdoc.Node) bool {
+// holdsBlockOf reports whether tree holds a block of one of the named types, whose marks, run or
+// moved prose a carry can be over.
+func holdsBlockOf(tree *pmdoc.Node, types ...string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(node)
+		held = slices.Contains(types, node.Type)
 		return !held
 	})
 	return held
-}
-
-func checkBlockMarked(node *pmdoc.Node) bool {
-	marks := checkMarksOf(node)
-	return marks.subject || marks.program
 }
 
 func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, bool) {
@@ -236,10 +338,6 @@ func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.
 	return &copied, true
 }
 
-func carryVerdict(input carryInput) (string, bool, error) {
-	return carryVerdictOver(input, carryCases[:])
-}
-
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
 	approvedText, err := pmdoc.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
@@ -294,14 +392,16 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 
 var turnCases = []carryCase{attributeRemovalCase}
 
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
-	logger := ledgerFrom(ctx).logger()
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
+	logger, served := ledgerFrom(ctx).logger(), pmdoc.ServedSchema()
 	if tree == nil {
 		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		tree = parsed
+		tree, overtaken = parsed, false
+	} else if overtaken && !textSaysTree(stored.Text, tree) {
+		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -312,10 +412,22 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, err
 	}
 	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	if overtaken && pmdoc.ServedSchema() != served {
+		return false, nil
+	}
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
+}
+
+func textSaysTree(markdown string, tree *pmdoc.Node) bool {
+	parsed, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return false
+	}
+	same, err := renderSame(parsed, tree)
+	return err == nil && same
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {

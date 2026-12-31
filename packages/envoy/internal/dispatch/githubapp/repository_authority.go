@@ -9,10 +9,15 @@ import (
 	"strings"
 )
 
+type repositoryVariables struct {
+	Name  string `json:"name"`
+	Owner string `json:"owner"`
+}
+
 func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, repo string) (Repository, error) {
 	body, status, _, _, err := c.graphQLAs(ctx, as,
 		"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }",
-		map[string]any{"owner": owner, "name": repo}, responseLimit, GraphQLTargeted)
+		repositoryVariables{Name: repo, Owner: owner}, responseLimit, GraphQLTargeted)
 	if err != nil {
 		return Repository{}, err
 	}

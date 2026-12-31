@@ -53,7 +53,7 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
-readonly next_baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
+readonly baseline_migrations='packages/envoy/internal/dispatch/store/migrations/+([0-9])_baseline.up.sql'
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
@@ -108,7 +108,7 @@ kept_comment_id() {
 }
 
 baseline_decisions_line() {
-  [[ ("$1" == "$baseline_migration" || "$1" == "$next_baseline_migration") && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
+  [[ "$1" == $baseline_migrations && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
     sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
       grep -qxF "$2"
 }
@@ -332,7 +332,23 @@ step_admission() {
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* ]] || printf 'the Decisions tab' ;;
+        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* &&
+        "$bare" != "treeViewPanel(${quoted_word})" ]] || printf 'the Decisions tab' ;;
+    packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx)
+      [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${quoted_word};" ]] ||
+        printf 'the Decisions view of the conversation tree (TreeViewName)' ;;
+    packages/dispatch/web/src/features/conversation-tree/TreeViewTab.test.tsx | packages/dispatch/web/src/features/conversation-tree/tree-margin.test.tsx | packages/dispatch/e2e/conversation-tree-acts.e2e.ts)
+      ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/web/src/features/conversation-tree/views/DecisionsView.test.tsx)
+      ! word_only_in "$text" "drawView(${quoted_word}" ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx)
+      ! word_only_in "$text" "presetPath(issue.key, ${quoted_word})" ||
+        printf 'test material: the Decisions filter of the issue page'"'"'s address' ;;
+    packages/dispatch/e2e/issue-page-q.ts)
+      ! word_only_in "$text" "[data-signal=${quoted_word}]" ||
+        printf 'test material: the Decisions tab'"'"'s signal in the filter row' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
         printf 'the Decisions tab of the filter row (PRESET_ORDER)'
@@ -380,7 +396,8 @@ step_admission() {
         "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
     packages/dispatch/e2e/decision-change-key.e2e.ts)
-      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
+      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" &&
+        "$bare" != "for (const view of [${quoted_word}, ${dq}conversation${dq}] as const) {" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
     packages/dispatch/e2e/held-focus.e2e.ts)
       [[ "$bare" != "await openPreset(page, issue.key, ${quoted_word});" ]] ||
@@ -406,12 +423,15 @@ step_admission() {
         printf 'the Decisions tab the dispatch://KEY/decisions route opens (IssueTab)'
       elif [[ "$bare" == "${quoted_word}," && ("$declaration" == PLAIN_ISSUE_TABS || "$declaration" == ISSUE_TABS) ]]; then
         printf 'the dispatch://KEY/decisions route (%s)' "$declaration"
+      elif [[ "$bare" == "${quoted_word}," && "$declaration" == TREE_MODE_KINDS ]]; then
+        printf 'the Decisions view of the conversation tree (TREE_MODE_KINDS)'
       elif [[ "$bare" == "const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, ${quoted_word}] as const;" ]]; then
         printf 'the dispatch://KEY/decisions route (ISSUE_TAB_ROUTES)'
       fi
       ;;
     packages/dispatch/web/src/features/refs/routes.test.ts)
-      [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* ]] ||
+      [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* &&
+        "$bare" != "for (const view of [${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]) {" ]] ||
         printf 'test material: the dispatch://KEY/decisions route' ;;
     packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx)
       if [[ "$text" == *"DecisionsRead[${quoted_word}]"* ]]; then
@@ -764,8 +784,8 @@ pass words "the matcher flags each of the ${#planted[@]} planted sentences"
 readonly api_dir="$root/packages/envoy/internal/dispatch/api"
 readonly page_path=docs/site/src/content/docs/dispatch/issues-and-projects.md
 for named in \
-  '"/api/v1/issues/{key}/decisions" route_api_v1_issues_{key}_decisions+get.go' \
-  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
+  '"/api/v1/issues/{key}/decisions" issues/route_api_v1_issues_{key}_decisions+get.go' \
+  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" documents/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
   route="${named% *}"
   route_file="$api_dir/${named##* }"
   [[ -r "$route_file" ]] || fail words "read the route description of $route" "$route_file cannot be read"

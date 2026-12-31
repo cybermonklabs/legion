@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -34,6 +35,14 @@ type pendingEvent struct {
 	mayBeSent     bool
 	asksUnfollow  bool
 	reachesNobody bool
+	anyPrivate    bool
+}
+
+func (e *pendingEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
 }
 
 type recordIssue struct {
@@ -119,7 +128,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -177,6 +186,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.anyPrivate,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -208,10 +218,15 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 				item.failure = fmt.Errorf("decode event actor: %w", err)
 				item.failureLog = "dispatch outbox: decode event actor"
-			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-				item.failure = fmt.Errorf("decode event payload: %w", err)
-				item.failureLog = "dispatch outbox: decode event payload"
 			} else {
+				var decodeErr error
+				item.event.Payload, decodeErr = model.DecodeEventPayload(item.event.Type, payload)
+				if decodeErr != nil {
+					if item.due {
+						deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
+					}
+					item.event.Payload = model.UndecodedEventPayload(payload)
+				}
 				item.event, item.asksUnfollow = asPublished(item.event)
 				if refused != nil {
 					if err := json.Unmarshal(refused, &item.refused); err != nil {

@@ -115,7 +115,7 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 				State:  core.TelemetryConfiguredForTest,
 				Window: delivery.DeliveryWindowView{From: clock.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest), To: clock},
 				Segments: []telemetry.IssueSegment{{
-					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: minutes, ComputedAt: at,
+					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: &minutes, ComputedAt: &at,
 				}},
 				Stages: []telemetry.IssueStage{}, StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
 			},
@@ -161,16 +161,24 @@ func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root s
 	}
 }
 
-func recomputeOfView(t *testing.T, frame core.DeliveryLiveView) func(core.DeliveryHubNoteForTest) bool {
+func recomputeOfView(t *testing.T, frame core.DeliveryLiveView, othersSeen ...string) func(core.DeliveryHubNoteForTest) bool {
+	t.Helper()
+	key := keyOfView(t, frame, othersSeen...)
+	return func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == key && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseChangeForTest
+	}
+}
+
+func keyOfView(t *testing.T, frame core.DeliveryLiveView, othersSeen ...string) string {
 	t.Helper()
 	spec, refusal := core.ParseDeliveryLiveViewForTest(frame)
 	if refusal == nil && core.DeliveryLiveSpecKindForTest(&spec) == core.LegionBoardViewForTest {
-		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, []string{core.DeliveryLiveSpecProjectForTest(&spec)})
+		seen := append([]string{core.DeliveryLiveSpecProjectForTest(&spec)}, othersSeen...)
+		slices.Sort(seen)
+		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, seen)
 	}
 	if refusal != nil {
 		t.Fatalf("read the %s view: %+v", frame.Kind, refusal)
 	}
-	return func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == core.DeliveryLiveSpecKeyForTest(&spec) && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseChangeForTest
-	}
+	return core.DeliveryLiveSpecKeyForTest(&spec)
 }

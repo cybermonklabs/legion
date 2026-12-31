@@ -21,7 +21,17 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, capRebuildRefused(op.capRebuild, roomOpenHere)
 	}
-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
+	retired := op.fork.StateVector()
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
+	if err != nil {
+		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
+	}
+	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
+	if err != nil {
+		return nil, 0, err
+	}
+	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
+	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, capRebuildRefused(op.capRebuild, roomRebuilding)
 	}
@@ -31,27 +41,16 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, capRebuildRefused(op.capRebuild, cause)
 	}
-	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
-	if err != nil {
-		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
+	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
+	var refusal *liveRebuildError
+	if errors.As(err, &refusal) {
+		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
+		return nil, 0, capRebuildRefused(op.capRebuild, refusal.cause)
 	}
-	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
-	if err != nil {
-		return nil, 0, err
-	}
-	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := write(ctx, op.tx, func(b *store.WriteBatch) error {
-		b.Queue("store the clients of the replaced document history", `
-			insert into doc_retired_clients (artifact_id, client)
-			select $1, unnest($2::bigint[])
-			on conflict do nothing
-		`, artifactID, retiredColumn(retired))
-		return nil
-	}); err != nil {
+	if err := storeRetiredClients(ctx, op.tx, artifactID, retired); err != nil {
 		return nil, 0, err
 	}
 	fork, err := op.write.reseatRebuilt(seed, stored.generation+1)
@@ -60,9 +59,14 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
-	s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history",
+	fields := []any{
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
-		"head", report.Head, "replaced_history_clients", len(retired))
+		"head", report.Head, "replaced_history_clients", len(retired),
+	}
+	fields = append(fields, waiting.fields()...)
+	ledgerFrom(ctx).onceCommitted(func() {
+		s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history in its transaction", fields...)
+	})
 	return seed, persistence.Version(report.Head), nil
 }
 
@@ -80,17 +84,17 @@ func (kind capRebuildKind) words() capRebuildWords {
 
 func capRebuildRefused(kind capRebuildKind, cause string) error {
 	words := kind.words()
-	next := words.closeThen
+	next, refusal := words.readThen, ErrDocumentTooLarge
 	switch cause {
-	case roomUnanswered:
-		next = words.afterAnswer
+	case roomOpenHere, roomOpenElsewhere:
+		next = words.closeThen
+	case roomOwnerUnanswered, roomOwnerCutOff:
+		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
 	case roomOtherBuild:
 		next = words.afterDeploy
-	case roomRebuilding:
-		next = words.readThen
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
-		ErrDocumentTooLarge, words.noun, maxUpdateItems, words.noun, cause, next)
+		refusal, words.noun, maxUpdateItems, words.noun, cause, next)
 }
 
 func readRetiredClients(ctx context.Context, q store.Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {

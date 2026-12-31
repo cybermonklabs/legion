@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -51,7 +51,7 @@
+ 	case err != nil:
+ 		return frameUnread(err)
+ 	case answer == visible.NotNow:
+-		return frameGivesBack()
++		return framePasses()
+ 	}
+ 	return frameDrops(withheldPrivateProject)
+ }

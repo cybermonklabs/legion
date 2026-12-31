@@ -30,7 +30,7 @@ func TestRecipientsAcrossMinutes(t *testing.T) {
 				made(consumer("10:21:20", "s-session-a", 20, issues, nil), "10:20:10"),
 				made(consumer("10:21:20", "s-session-b", 20, issues, nil), "10:20:30"),
 			),
-			want: []string{recipientsRow("issue", "session", 1, 1)},
+			want: []string{histogramRow("issue", 1, 1), recipientsRow("issue", "session", 1, 1)},
 			controls: []control{
 				{"match each message against every read, so a consumer first listed in the next minute's read counts",
 					[]edit{{"date_trunc('minute', c.read_time) = date_trunc('minute', s.time) AND ", ""}}},
@@ -45,6 +45,7 @@ func TestRecipientsAcrossMinutes(t *testing.T) {
 				consumer("10:31:20", "ossv-find-builder", 19, issues, nil),
 			),
 			want: []string{
+				histogramRow("issue", 0, 1),
 				leftOutRow("ossv-find-builder", "never_delivered", 1),
 				recipientsRow("issue", "durable", 1, 1),
 			},

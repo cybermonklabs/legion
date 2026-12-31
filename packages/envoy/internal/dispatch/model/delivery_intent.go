@@ -124,6 +124,23 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	return window
 }
 
+// DeliveryFrame is the frame a direct message or a mention goes to its session as: the post's event,
+// and the delivery attempt that carries it, which tells the session how the post reached it.
+type DeliveryFrame struct {
+	Event    Event         `json:"event"`
+	Delivery FrameDelivery `json:"delivery"`
+}
+
+// FrameDelivery is the delivery attempt a DeliveryFrame carries. CommentID and Target are of a
+// mention alone, since a message's event names the message and its target. The members stand in
+// the order of their JSON names, which keeps a frame the same bytes in every release that sends it.
+type FrameDelivery struct {
+	Attempt   int    `json:"attempt"`
+	CommentID string `json:"comment_id,omitempty"`
+	Mode      string `json:"mode"`
+	Target    string `json:"target,omitempty"`
+}
+
 // IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
 // (RetryDeadline).
 const IntentMaxRetryAge = 24 * time.Hour
@@ -162,15 +179,6 @@ const (
 	IntentKept    = "kept"
 	IntentFailed  = "failed"
 	IntentRefused = "refused"
-)
-
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents), which store's
-// TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
 )
 
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
@@ -223,16 +231,12 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // Fence is the outbox's hold on one relay's writes (RelayFunc). Hold locks the outbox's
 // publisher hold inside a transaction of the relay, as that transaction's last statement before
 // its commit, and refuses once the process lost the hold, so a process past its hold writes
-// nothing; nil holds nothing, a relay a test runs with no outbox. OnAnswered is the outbox's kill
-// point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
-// it once the listener has answered its send and before any write that records the answer, and
-// never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production. Deadline is when the hold
-// ends, nil for a relay that a test runs with no outbox: a send that waited before it left reads it,
-// and the relay answers ErrFencePassed where it had passed.
+// nothing; nil holds nothing, a relay a test runs with no outbox. Deadline is when the hold ends, nil
+// for a relay that a test runs with no outbox: a send that waited before it left reads it, and the
+// relay answers ErrFencePassed where it had passed.
 type Fence struct {
+	FenceHooks
 	Hold        func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered  func()
 	OnDelivered func(destination string)
 	Deadline    func() time.Time
 }
@@ -247,13 +251,6 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
-}
-
-// Answered calls f.OnAnswered, where it is set.
-func (f Fence) Answered() {
-	if f.OnAnswered != nil {
-		f.OnAnswered()
-	}
 }
 
 // Delivered calls f.OnDelivered, where it is set.

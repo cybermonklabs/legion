@@ -1,0 +1,8 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Authorize private plan and step records from their physical project lane and
+  the session's recorded credential scope, even when the project listing is
+  empty, missing or behind. Unknown credential scope leaves the record pending;
+  another project's scope cannot receive it.

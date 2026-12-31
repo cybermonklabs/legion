@@ -404,7 +404,7 @@ func declaredExcerptRecord(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, live := declaredRespelledDocument(t, database, service, "excerpt-respelled", v)
 	before := excerptFreshnessOf(t, database, document)
-	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live)
+	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live, pmdoc.ServedSchema())
 	if err != nil {
 		t.Fatalf("the excerpt record over %s: %v", v.name, err)
 	}

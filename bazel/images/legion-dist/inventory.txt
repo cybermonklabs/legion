@@ -15,6 +15,7 @@ opt/legion/pi-dispatch/dist/dispatch.js
 opt/legion/pi-dispatch/dist/extension.js
 opt/legion/pi-dispatch/package.json
 opt/legion/pi-envoy/bin/dispatch
+opt/legion/pi-envoy/dist/ask-form-question.js
 opt/legion/pi-envoy/dist/build-commit
 opt/legion/pi-envoy/dist/dispatch.js
 opt/legion/pi-envoy/dist/envoy.js
