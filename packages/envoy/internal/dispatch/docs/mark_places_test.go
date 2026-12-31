@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const placesMarkID = "00000000-0000-4000-8000-0000000000f7"
@@ -50,8 +55,13 @@ var (
 
 func newPlacesDocument(t *testing.T, kind placesKind, holdsBlock bool) *placesDocument {
 	t.Helper()
+	return newPlacesDocumentSettling(t, kind, holdsBlock, time.Hour)
+}
+
+func newPlacesDocumentSettling(t *testing.T, kind placesKind, holdsBlock bool, settle time.Duration) *placesDocument {
+	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = settle
 	seedServiceText(t, service, artifactID, "a red\n\nseparator\n\nthe blue\n\ntail\n")
 	settleCurrentGeneration(t, service, artifactID)
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -89,7 +99,11 @@ func newPlacesDocument(t *testing.T, kind placesKind, holdsBlock bool) *placesDo
 
 func (d *placesDocument) peerWrites(layout string) {
 	d.t.Helper()
-	editAsPeer(d.t, d.service, d.artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+	editAsPeer(d.t, d.service, d.artifactID, d.laidOut(layout))
+}
+
+func (d *placesDocument) laidOut(layout string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = nil
 		for _, line := range strings.Split(layout, "|") {
 			name, text, _ := strings.Cut(line, ":")
@@ -111,7 +125,7 @@ func (d *placesDocument) peerWrites(layout string) {
 			tree.Children = append(tree.Children, block)
 		}
 		return tree
-	})
+	}
 }
 
 func (d *placesDocument) settles(layout string) {
@@ -529,5 +543,119 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 				t.Errorf("the anchor reads %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+type placesPage struct {
+	*statusFramePage
+	document *placesDocument
+	undo     *crdt.UndoManager
+}
+
+func (d *placesDocument) opensPage() *placesPage {
+	d.t.Helper()
+	d.ids["entered"] = "00000000-0000-4000-8000-0000000000e7"
+	page := dialWritableStatusFramePage(d.t, newTestServer(d.t, d.service).URL, d.artifactID)
+	page.handshake()
+	undo := crdt.NewUndoManager(page.doc, []crdt.SharedType{page.doc.GetXmlFragment(fragmentName)})
+	testcleanup.Add(d.t, undo.Destroy)
+	return &placesPage{statusFramePage: page, document: d, undo: undo}
+}
+
+func (p *placesPage) sends(edit func()) {
+	p.t.Helper()
+	sent, answers := p.doc.StateVector(), len(p.statuses)
+	edit()
+	p.sendSync(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(p.doc, sent)))
+	p.readUntil("the room's answer to the page's edit", func() bool { return len(p.statuses) > answers })
+	if p.statuses[len(p.statuses)-1] != 1 {
+		p.t.Fatalf("the room refused the page's edit: %v", p.statuses)
+	}
+}
+
+func (p *placesPage) writes(layout string) {
+	p.t.Helper()
+	p.sends(func() {
+		fragment := p.doc.GetXmlFragment(fragmentName)
+		if err := p.doc.TransactE(func(txn *crdt.Transaction) error {
+			tree, err := treeOfTransaction(txn, fragment)
+			if err != nil {
+				return err
+			}
+			return pmdoc.Update(txn, fragment, p.document.laidOut(layout)(tree))
+		}); err != nil {
+			p.t.Fatalf("edit the page: %v", err)
+		}
+	})
+}
+
+func (p *placesPage) undoes() {
+	p.t.Helper()
+	p.sends(func() {
+		if !p.undo.Undo() {
+			p.t.Fatal("the page held nothing to undo")
+		}
+	})
+}
+
+func (d *placesDocument) awaits(what string, want placesAnchor) {
+	d.t.Helper()
+	testwait.Until(d.t, what, func() (placesAnchor, bool) {
+		got := d.reads()
+		return got, got == want
+	})
+}
+
+func TestAnUndoneSplitOrJoinLeavesTheCommentOnTheBlockOfItsWords(t *testing.T) {
+	t.Parallel()
+	undone := placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail"}
+	for _, row := range []struct {
+		name, layout string
+		settled      placesAnchor
+	}{
+		{
+			name: "a split before the words", layout: "red:a red|separator:separator|own:the |entered:[blue]|tail:tail",
+			settled: placesAnchor{block: "blue", quote: "blue", marked: "a red|separator|the |[blue]|tail"},
+		},
+		{
+			name: "a join into the paragraph above", layout: "red:a red|separator:separatorthe [blue]|tail:tail",
+			settled: placesAnchor{block: "separatorthe blue", quote: "blue", marked: "a red|separatorthe [blue]|tail"},
+		},
+	} {
+		t.Run(row.name+", undone after its settlement", func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocumentSettling(t, placesOpenComment, true, 20*time.Millisecond)
+			page := document.opensPage()
+			page.writes(row.layout)
+			document.awaits("the timer's settlement of the edit to move the comment", row.settled)
+			page.undoes()
+			document.awaits("the timer's settlement of the undo to move the comment back", undone)
+		})
+		t.Run(row.name+", undone before a settlement", func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, placesOpenComment, true)
+			page := document.opensPage()
+			page.writes(row.layout)
+			page.undoes()
+			settleCurrentGeneration(t, document.service, document.artifactID)
+			if got := document.reads(); got != undone {
+				t.Errorf("after the settlement the anchor reads %+v, want %+v", got, undone)
+			}
+		})
+	}
+}
+
+func TestTheNextEditMovesACommentThatAnOlderServerLeftOnTheBlockAbove(t *testing.T) {
+	t.Parallel()
+	document := newPlacesDocument(t, placesOpenComment, true)
+	pinAnchorBlock(t, document.service, document.kind, placesMarkID, document.ids["separator"])
+	left := placesAnchor{block: "separator", quote: "blue", marked: "a red|separator|the [blue]|tail"}
+	if got := document.reads(); got != left {
+		t.Fatalf("before the edit the anchor reads %+v, want %+v", got, left)
+	}
+	document.settles("red:a red|separator:separator|own:the [blue]|tail:tail one")
+	want := placesAnchor{block: "the blue", quote: "blue", marked: "a red|separator|the [blue]|tail one"}
+	if got := document.reads(); got != want {
+		t.Errorf("after the edit the anchor reads %+v, want %+v", got, want)
 	}
 }
