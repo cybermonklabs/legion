@@ -68,7 +68,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		})
 	}
 	held := map[string]bool{}
-	namedPlain, logged := map[string]bool{}, map[string]bool{}
+	namedPlain := map[string]bool{}
 	readings := 0
 	for _, target := range targets {
 		for _, variant := range variantsOf(route, cut) {
