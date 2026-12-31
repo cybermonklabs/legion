@@ -76,7 +76,7 @@ import {
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
-import { failedReadLine } from "./failed-read-line";
+import { useFailedReadLine } from "./failed-read-line";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -335,11 +335,11 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const commentsFailure = failedReadLine(queryClient, "comments", commentsQuery.queryKey, comments);
+  const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
-    failedReadLine(queryClient, "questions", asksKey, asks),
-    failedReadLine(queryClient, "messages", messagesKey, messages),
-    failedReadLine(queryClient, "handoffs", handoffsKey, handoffs),
+    useFailedReadLine("questions", asksKey, asks),
+    useFailedReadLine("messages", messagesKey, messages),
+    useFailedReadLine("handoffs", handoffsKey, handoffs),
   ].filter((failure) => failure !== null);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
   const [turnList, setTurnList] = useState<HTMLElement | null>(null);

@@ -13,7 +13,12 @@ import {
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
-import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  notifyManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -58,6 +63,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
+import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -2097,6 +2103,9 @@ test.each([
   }
 );
 
+const ONE_TRY = {
+  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+};
 const COMMENTS_FAILED = "Could not refresh the comments. Showing what was last loaded.";
 
 test.each([
@@ -2147,7 +2156,7 @@ test.each([
     const write = spyOn(api, "acceptComment").mockRejectedValue(
       new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
     );
-    const client = newQueryClient();
+    const client = new DispatchQueryClient(ONE_TRY);
     client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
     client.setQueryData(["whoami"], { login: viewer });
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
@@ -2271,7 +2280,7 @@ test.each(CONVERSATION_READS)(
     const read = api[list] as Mock<() => Promise<unknown>>;
     const again = Promise.withResolvers<unknown>();
     read.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-    const client = newQueryClient();
+    const client = new DispatchQueryClient(ONE_TRY);
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
     try {
       expect((await screen.findByText(failedLoad(what))).closest('[role="alert"]')).not.toBeNull();
@@ -2314,9 +2323,7 @@ test.each(CONVERSATION_READS)(
     const read = api[list] as Mock<() => Promise<unknown>>;
     const again = Promise.withResolvers<unknown>();
     read.mockResolvedValue(answer("kept"));
-    const client = new DispatchQueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-    });
+    const client = new DispatchQueryClient(ONE_TRY);
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
     try {
       await screen.findByText(words.kept);
@@ -2359,6 +2366,58 @@ test.each(CONVERSATION_READS)(
     }
   }
 );
+
+test("a refresh of the comments that failed is still told once a later page of them is read, until all of them are read again", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const second = Promise.withResolvers<CommentThreadPage>();
+  const third = Promise.withResolvers<CommentThreadPage>();
+  const page = (id: string, before: string, remaining: number) => ({
+    ...commentThreadPage([comment(id)]),
+    before,
+    remaining,
+  });
+  let down = false;
+  list.mockImplementation(async (_issue, asked) => {
+    if (asked?.before === "older-1") return second.promise;
+    if (asked?.before === "older-2") return third.promise;
+    if (down) throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+    return page("kept", "older-1", 2);
+  });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { ...ONE_TRY.defaultOptions.queries, retryDelay: 0 } },
+  });
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const pagesRead = () => client.getQueryData(queryKey)?.pages.length;
+  notifyManager.setScheduler(oneTaskNotifications());
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    down = true;
+    act(() => void client.invalidateQueries({ exact: true, queryKey }));
+    await act(async () => second.resolve(page("second", "older-2", 1)));
+    await screen.findByText(COMMENTS_FAILED);
+    expect(pagesRead()).toBe(2);
+
+    await act(async () => third.resolve(commentThreadPage([comment("late")])));
+    await waitFor(() => expect(pagesRead()).toBe(3));
+    await screen.findByText(BODY_WORDS.late);
+    await afterFrameAndTasks();
+    expect(screen.getAllByText(COMMENTS_FAILED)).toHaveLength(1);
+
+    down = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+  } finally {
+    second.resolve(commentThreadPage([]));
+    third.resolve(commentThreadPage([]));
+    view.unmount();
+    notifyManager.setScheduler((tell) => tell());
+    client.clear();
+    stub.restore();
+  }
+});
 
 test("a decided suggestion whose decision could not be read says Rejected and who resolved the thread, with no failure line of its own, and names the person who rejected it once a later read succeeds", async () => {
   const user = userEvent.setup();
@@ -2417,7 +2476,7 @@ test("each of four failed reads has its own line, and a Retry takes away its lin
       new ApiError(503, { code: "UNAVAILABLE", error: "down" })
     );
   }
-  const client = newQueryClient();
+  const client = new DispatchQueryClient(ONE_TRY);
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   const said = () =>
     screen.getAllByRole("alert").map((line) => line.querySelector("p")?.textContent);
