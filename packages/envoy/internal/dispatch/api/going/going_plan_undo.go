@@ -269,7 +269,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		if goingCallEffect(l.Effect) {
 			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l, atCommit)
 			if err != nil {
-				return out, err
+				return out, s.nameReversedIssues(ctx, err, person, signIn, found)
 			}
 			if visible {
 				found = append(found, goingReversal{landing: l, line: line})
@@ -278,7 +278,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
-			return out, err
+			return out, s.nameReversedIssues(ctx, err, person, signIn, found)
 		}
 		if visible {
 			found = append(found, goingReversal{landing: l, line: line})
@@ -302,6 +302,49 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 type goingReversal struct {
 	landing goingplan.Landing
 	line    goingplan.UndoLine
+}
+
+func (s *Server) nameReversedIssues(ctx context.Context, err error, person model.Actor, signIn core.GoingGrant, found []goingReversal) error {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if !ok || refused.Code != apicode.WriteConflict {
+		return err
+	}
+	pool := s.Deps.Store.Pool
+	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
+		return err
+	}
+	var lines []goingplan.UndoLine
+	if len(found) != 0 {
+		reader, err := s.GoingPlanReader(ctx, pool, person)
+		if err != nil {
+			return err
+		}
+		if lines, err = readableGoingReversals(ctx, reader, found); err != nil {
+			return err
+		}
+	}
+	var reversed []string
+	for _, line := range lines {
+		at := slices.IndexFunc(found, func(reversal goingReversal) bool {
+			return reversal.landing.Plan == line.Plan && reversal.landing.Row == line.Row
+		})
+		if at < 0 {
+			continue
+		}
+		switch effect := found[at].landing.Effect; effect.Kind {
+		case "create", "claim", "field":
+			putBack := slices.ContainsFunc(goingplan.Own(line.Fields), func(field goingplan.UndoField) bool { return field.OK })
+			if putBack && !slices.Contains(reversed, effect.Item) {
+				reversed = append(reversed, effect.Item)
+			}
+		}
+	}
+	refused.Message = "another write was in the way of this reversal; the same request goes on with the rest"
+	if len(reversed) != 0 {
+		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
+			strings.Join(reversed, ", "))
+	}
+	return err
 }
 
 func readableGoingReversals(ctx context.Context, reader *core.PlanBackend, found []goingReversal) ([]goingplan.UndoLine, error) {
