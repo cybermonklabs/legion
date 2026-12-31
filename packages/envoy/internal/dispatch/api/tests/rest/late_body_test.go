@@ -207,7 +207,8 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				if row.step && version == "/api/v2" {
 					whole := sent
 					key, sent = "cut", whole[:len(whole)-1]
-					cut := servedBy(pair.B.Handler, lateWrite(func() { pair.B.Clock.Advance(revokedWithin) }))
+					cut := httptest.NewRecorder()
+					pair.B.Handler.ServeHTTP(cut, lateWrite(func() { pair.B.Clock.Advance(10 * time.Second) }))
 					if named := stepsNamed(t, cut); cut.Code != http.StatusBadRequest || !maps.Equal(named, map[string]string{"first": "answered 201"}) {
 						t.Errorf("a cut body as late, its credential live: %d naming the steps %v, want 400 naming the first", cut.Code, named)
 					}
