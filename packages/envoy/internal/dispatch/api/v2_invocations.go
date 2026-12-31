@@ -81,12 +81,12 @@ func (s *server) readInvocationSteps(ctx context.Context, owner, id string, refu
 		left join lateral (
 			select s.step_key, k.status,
 			       k.status is null and coalesce(k.leased_at >= statement_timestamp() - make_interval(secs => $3), false) as live_lease,
-			       k.recovery is not null as has_recovery,
+			       k.recovery is not null and not (k.recovery ? '`+pointOutside+`' and k.committed_at is not null) as has_recovery,
 			       k.committed_at is not null as committed
 			from request_invocation_steps s
 			join request_keys k on k.login = s.login and k.idempotency_key = s.physical_key
 			where s.login = i.login and s.generation = i.generation
-			  and (not $5::boolean or k.committed_at is not null or k.recovery is not null)
+			  and (not $5::boolean or k.committed_at is not null or k.recovery is not null or k.status between 200 and 299)
 		) step on true
 		where i.login = $1 and i.invocation_id = $2
 		  and i.created_at >= statement_timestamp() - make_interval(secs => $4)

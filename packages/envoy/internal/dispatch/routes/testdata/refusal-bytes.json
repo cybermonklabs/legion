@@ -40,7 +40,7 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback access_denied: fixed issuer refusal\"}\n"
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n"
   },
   "auth-params-missing-code": {
     "status": 400,
@@ -64,7 +64,7 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: oidc: exchange code: oauth2: \\\"invalid_grant\\\"\"}\n"
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n"
   },
   "auth-signin-record-failed": {
     "status": 500,
@@ -314,6 +314,12 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_ENDED\",\"error\":\"the GitHub link was ended while it completed; start again in Settings\"}\n"
   },
+  "github-link-complete-exchange-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not exchange the code; start again in Settings\"}\n"
+  },
   "github-link-complete-form-too-large": {
     "status": 400,
     "content_type": "application/json",
@@ -356,11 +362,29 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_PERSON_CHANGED\",\"error\":\"this GitHub link was started by another person or session; start again in Settings\"}\n"
   },
+  "github-link-complete-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to exchange the code; start again in Settings\"}\n"
+  },
   "github-link-complete-unconfigured": {
     "status": 503,
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server\"}\n"
+  },
+  "github-link-complete-user-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to read the account at /user; start again in Settings\"}\n"
+  },
+  "github-link-complete-user-unanswered": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_FAILED\",\"error\":\"GitHub could not read the account at /user; start again in Settings\"}\n"
   },
   "github-link-start-machine-credential": {
     "status": 403,
@@ -379,6 +403,12 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)\"}\n"
+  },
+  "github-member-kind-unread": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"INTERNAL\",\"error\":\"the GitHub proxy could not read what kind of member its caller is\"}\n"
   },
   "github-method-not-allowed": {
     "status": 405,

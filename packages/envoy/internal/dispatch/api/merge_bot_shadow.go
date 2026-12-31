@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -131,9 +132,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
-		core.WriteError(w, r, apicode.GitHubAppUnconfigured, err.Error())
+		core.WriteError(w, r, apicode.GitHubAppUnconfigured, "the app has no private key configured")
 	case errors.As(err, &unread):
-		core.WriteError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read %s: %s", unread.what, githubapp.Reason(unread.err)))
+		s.Log().Warn("dispatch: the merge bot's shadow report could not read GitHub", append([]any{"code", apicode.GitHubUnreadable.Name(),
+			"operation", core.RouteName(r.Context()), "read", unread.what}, apirefusal.LogFields(unread.err)...)...)
+		core.WriteError(w, r, apicode.GitHubUnreadable, "Dispatch could not read "+unread.what+" from GitHub")
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
