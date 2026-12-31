@@ -206,7 +206,7 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 func (s *rigServer) reload(t *testing.T, text string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(s.path, []byte(s.head+text), 0o600))
-	require.NoError(t, s.srv.Reload())
+	require.NoError(t, testnats.ReloadFile(t, s.srv, s.path))
 }
 
 func (s *rigServer) account(t *testing.T, conn *natsgo.Conn) string {
