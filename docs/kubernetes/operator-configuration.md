@@ -76,7 +76,6 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` runs the same check.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
   A kept pod uses its recorded overlays, subject to the mount checks below.
-  An Oh My Pi role with no overlay starts with `PI_CONFIG_FILES=:`, which names no file: Oh My Pi fills an empty list from the checkout's or the home's `.env`.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
   A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
@@ -900,6 +899,7 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   Oh My Pi reads `PI_CONFIG_FILES` in order.
   Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
   The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
+  With no file to name, the list is `:`, which names no file: Oh My Pi fills an empty list from the checkout's or the home's `.env`.
   The shim passes the list through.
   Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
