@@ -1034,6 +1034,46 @@ test("a second tab of the same browser follows an edit of a saved row: it shows 
     expect(server.sent).toHaveLength(1);
   }));
 
+for (const key of ["{Enter}", "e"]) {
+  test(`a new row that was saved and holds more words in another tab opens with ${key === "e" ? "e" : "Enter"} in this one, and its words are saved once when it is left`, () =>
+    withServer(async (server) => {
+      const tree = await openTree();
+      const entry = keptLinesEntry(READER.id, KEY);
+      const begun = "Begun in the other tab";
+      const node = server.nodes.find((each) => rowOf(each) === POST);
+      if (node === undefined) throw new Error("the fixture holds no post");
+      server.nodes = [...server.nodes, { ...node, id: "c-new", text: begun }];
+      const line = {
+        after: null,
+        key: "line:new",
+        kind: "post",
+        parent: null,
+        savedText: begun,
+        stored: { id: "c-new", kind: "comment" },
+        text: `${begun}, and more.`,
+      };
+      act(() => {
+        window.localStorage.setItem(entry, JSON.stringify([line]));
+        window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+      });
+      const shown = await waitFor(() => {
+        const row = tree.view
+          .getAllByRole("treeitem")
+          .find((each) => each.textContent?.includes(line.text));
+        if (row === undefined) throw new Error("this tab does not show the words of the other");
+        return row;
+      });
+      act(() => shown.focus());
+      await tree.user.keyboard(key);
+      const field = await tree.view.findByDisplayValue(line.text, {}, { timeout: 500 });
+      expect(document.activeElement).toBe(field);
+      act(() => field.blur());
+      await waitFor(() => expect(textOf(server, "comment/c-new")).toBe(line.text));
+      await rest(20);
+      expect(server.sent).toHaveLength(1);
+    }));
+}
+
 for (const { kind, row: id } of EDITS) {
   for (const way of ["closed", "open"] as const) {
     test(`words typed into a saved ${kind}, whose row somebody else changed while ${way === "closed" ? "the tab was closed" : "it was open"}, are not sent over the newer words when the row is left; they stay with the note and go out once their person changes them`, () =>

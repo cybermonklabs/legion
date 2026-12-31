@@ -890,7 +890,8 @@ function ReadersTree({
     if (selected === null) return;
     const line = lineOf.get(selected);
     if (line !== undefined) {
-      if (line.stored === undefined || line.failed !== undefined) lines.reopen(line.key);
+      const waits = unsaved(line) && !lines.sending.has(line.key);
+      if (line.stored === undefined || line.failed !== undefined || waits) lines.reopen(line.key);
       return;
     }
     const row = tree.rows.get(selected);
