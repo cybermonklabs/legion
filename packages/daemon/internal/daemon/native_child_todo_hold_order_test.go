@@ -330,3 +330,93 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		})
 	}
 }
+
+func TestASlottedChildReentersOnItsOwnTodoWhileWaitingOnALink(t *testing.T) {
+	t.Parallel()
+	const blocker = "CAPTURE-899"
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	fields := func() map[string]any {
+		return map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{dispatch.LegionLabel}}
+	}
+	link := fields()
+	link["blocked_by"], link["changed"] = []string{blocker}, []string{"blocked_by"}
+	todo := fields()
+	todo["blocked_by"] = []string{blocker}
+	log := []json.RawMessage{
+		nativeStatusMove(writeChild, 6, person, "in_progress", fields()),
+		nativeStatusMove(writeChild, 7, person, "in_progress", link),
+		issueEvent(writeChild, 8, "issue.role_holders_changed", daemon, map[string]any{"holders": []any{}}),
+		nativeStatusMove(writeChild, 9, person, "todo", todo),
+	}
+	for _, readFirst := range []bool{true, false} {
+		name := "todo event first"
+		if readFirst {
+			name = "listing first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			slot := record.Slot{Issue: writeChild, Index: 1, AdmittedAt: catchUpClock()}
+			r := newHeldChildRig(t, log, 6, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := tx.Exec(ctx, `update issues set phase = 'admitted', issue_state = 'admitted', status = 'in_progress', handed_over = true
+					where key = $1`, writeChild); err != nil {
+					return err
+				}
+				return records.PutSlot(ctx, tx, slot)
+			})
+			r.snaps.snapshot.Parent, r.snaps.snapshot.Labeled = nil, true
+			r.snaps.snapshot.Admission.BlockedBy = []string{blocker}
+			r.w.admission.UseTaskAdmission(func(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+				if issue == writeChild {
+					return r.snaps.WorkflowSnapshot(ctx, issue)
+				}
+				return dispatch.WorkflowSnapshot{Issue: issue, Project: "CAPTURE", Open: true, Status: "in_progress", Revision: 1,
+					Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+			}, func(string) {})
+			r.held("before its todo", "", 0)
+			listed := func() {
+				t.Helper()
+				r.snaps.at("todo", 9)
+				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo",
+					Rank: "B", Parent: new(writeRoot), HandedOver: true, BlockedBy: []string{blocker}, LastSeq: 9}
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("list the slotted child at its todo: %v", err)
+				}
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), "slotted-child-todo-listing", intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("apply the retained listing at its todo: %v", err)
+				}
+			}
+			r.snaps.at("in_progress", 7)
+			if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7}); err != nil {
+				t.Fatalf("apply the blocker link: %v", err)
+			}
+			r.snaps.at("todo", 9)
+			if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.role_holders_changed", Event: 1008, Revision: 8}); err != nil {
+				t.Fatalf("read the role holders just before todo: %v", err)
+			}
+			if readFirst {
+				listed()
+			}
+			if err := r.queue.reconcile(t.Context(), nativeLifecycleHint(writeChild, 9)); err != nil {
+				t.Fatalf("apply the person's todo: %v", err)
+			}
+			if !readFirst {
+				listed()
+			}
+			r.resumed("after its own todo while waiting on the link", 9)
+			seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				slots, err := records.Slots(ctx, tx)
+				if err != nil {
+					return err
+				}
+				for _, kept := range slots {
+					if kept.Issue == slot.Issue && kept.Index == slot.Index && kept.AdmittedAt.Equal(slot.AdmittedAt) {
+						return nil
+					}
+				}
+				t.Errorf("slots after the child's todo = %+v, want the child's original slot %+v", slots, slot)
+				return nil
+			})
+		})
+	}
+}
