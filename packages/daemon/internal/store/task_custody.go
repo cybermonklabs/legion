@@ -163,6 +163,17 @@ func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskG
 	})
 }
 
+// OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
+func (s *Store) OutsideTaskReleased(ctx context.Context, grant OutsideTaskGrant, releaseID string) (bool, error) {
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read whether an outside grant's release is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var released bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_outside_grants g join task_issue_custody c on c.team_run = g.team_run
+			where c.issue = $1 and g.team_run = $2::uuid and g.issue = $3 and g.task_key = $4 and g.attempt = $5::uuid and g.release_id = $6::uuid)`,
+			grant.Team, grant.TeamRun, grant.Issue, grant.Task, grant.Attempt, releaseID).Scan(&released)
+		return released, err
+	})
+}
+
 func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run string) ([]string, error) {
 	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside grants that still need release evidence", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select distinct candidate.issue from (

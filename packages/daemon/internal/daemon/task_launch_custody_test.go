@@ -821,6 +821,15 @@ func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task 
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}, nil
 }
 
+func (c *taskReleaseTestClient) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if issue != custodyTestIssue || after != 0 {
+		return dispatch.EventPage{Last: after}, nil
+	}
+	parked, err := json.Marshal(map[string]any{"seq": 1, "issue_key": issue, "type": "issue.updated", "created_at": time.Unix(0, 0).UTC(),
+		"payload": map[string]any{"key": issue, "status": "backlog", "labels": []string{"legion"}, "changed": []string{"status"}}})
+	return dispatch.EventPage{Events: []json.RawMessage{parked}, Last: 1}, err
+}
+
 func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
 	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team ||
 		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 {

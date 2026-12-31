@@ -3,9 +3,9 @@ body: |-
   A root that a person moved to backlog and then back to todo now launches its unfinished task
   again. Before, the stop closed the task in Dispatch and nothing opened it again, so the root's
   architect started but the task's worker never did. The stop now closes the task under a release
-  name that the daemon can make again after a restart. Once the todo admits the issue again and
-  the stopped workers have ended, the daemon opens the task once, and Dispatch gives it a new
-  attempt.
+  name that the daemon can make again after a restart. Once the stopped workers have ended, the
+  daemon opens the task once, also while the issue is still parked. The todo then starts it, and
+  Dispatch gives it a new attempt.
 time: 2026-12-31T04:31:30Z
 custom:
   Issue: INFRA-9179

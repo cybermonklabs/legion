@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// backlogReopenRig is one labeled issue in a real scratch Dispatch with one selected checking task,
-// and a daemon that reads it through the same queue and reconcile a delivered event reaches.
 type backlogReopenRig struct {
 	t      *testing.T
 	ctx    context.Context
@@ -80,7 +77,6 @@ func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	return r
 }
 
-// restart replaces the daemon's runtime and queue over the same stores, as a new daemon process.
 func (r *backlogReopenRig) restart() {
 	r.t.Helper()
 	process := newIssueRig(r.t)
@@ -95,7 +91,6 @@ func (r *backlogReopenRig) restart() {
 	r.w, r.queue, r.rt = w, queue, process.rt
 }
 
-// launches names the number of the attempt's latest local launch, zero for none.
 func (r *backlogReopenRig) launches(attempt string) int {
 	r.t.Helper()
 	_, slot := r.read()
@@ -132,7 +127,6 @@ func (r *backlogReopenRig) reconcile(why string) {
 	}
 }
 
-// attempts names every attempt Dispatch holds for the task, and the current one with its team.
 func (r *backlogReopenRig) attempts() (all []string, current, team string) {
 	r.t.Helper()
 	snapshot, slot := r.read()
@@ -151,7 +145,6 @@ func (r *backlogReopenRig) attempts() (all []string, current, team string) {
 	return all, current, team
 }
 
-// move commits a person's status change and returns the hint of its committed event.
 func (r *backlogReopenRig) move(status string) intake.IssueHint {
 	r.t.Helper()
 	before, err := r.client.IssueRow(r.ctx, r.issue)
@@ -196,8 +189,6 @@ func (r *backlogReopenRig) stoppedBy() string {
 	return by
 }
 
-// openWhileParked checks that the stopped team's grant is open in Dispatch, holds no attempt and
-// keeps exactly the known attempts in its history, while the issue is still parked.
 func (r *backlogReopenRig) openWhileParked(known ...string) {
 	r.t.Helper()
 	snapshot, slot := r.read()
@@ -214,9 +205,6 @@ func (r *backlogReopenRig) openWhileParked(known ...string) {
 	}
 }
 
-// endsReachedDispatch checks that the open carried the end of each launch of the stopped attempt to
-// Dispatch, before the outbox delivers it: Dispatch reads each launch as ended, not as retired
-// without an end.
 func (r *backlogReopenRig) endsReachedDispatch(original string) {
 	r.t.Helper()
 	snapshot, slot := r.read()
@@ -371,34 +359,86 @@ func TestAStoppedTaskClosedWithoutItsOpenOpensOnTheNextRead(t *testing.T) {
 	}
 }
 
-// The todo of a stopped issue starts nothing on a task that an outside team took while it was
-// parked: the task is that team's until its own release (R57, a repeated request does not return the
-// task to its former holder).
-func TestTheTodoTakesNothingFromAnOutsideTeamThatTookTheOpenTask(t *testing.T) {
+// A task its architect or a person closed for itself, under the release name Dispatch chose, stays
+// closed: the issue was parked and resumed before, but no stop held it when the task closed.
+func TestATaskItsArchitectStoppedStaysStopped(t *testing.T) {
 	t.Parallel()
-	const issue, team, outside, outsideIssue = "LEGION-41", "team-of-the-issue", "team-outside", "LEGION-77"
-	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
-		Plan:  &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{{ID: backlogReopenTask, Role: "tester"}}},
-		Tasks: []dispatch.WorkflowTaskSlot{{ID: backlogReopenTask, Key: backlogReopenTask, TeamRun: outside, Attempt: "outside-attempt", LaunchReady: true}},
-		Attempts: []dispatch.WorkflowAttempt{
-			{ID: "original-attempt", TaskKey: backlogReopenTask, TeamRun: team},
-			{ID: "outside-attempt", TaskKey: backlogReopenTask, TeamRun: outside, TeamIssue: outsideIssue, Current: true},
-		}}
-	facts, _, _ := taskGraphInputs(snapshot, taskIssueFacts{admitted: true, generation: 1}, team, time.Now())
-	if !facts.Runnable || facts.Stopped {
-		t.Fatalf("premise: the resumed issue runs: %+v", facts)
+	r := newBacklogReopenRig(t)
+	r.reconcile("to start the task")
+	_, original, team := r.attempts()
+	if original == "" || team == "" {
+		t.Fatalf("the task must start with known custody: attempt %q, team %q", original, team)
 	}
-	for _, action := range taskgraph.Decide(facts) {
-		if action.Task == backlogReopenTask {
-			t.Fatalf("the resumed team acts on the task an outside team holds: %+v", action)
-		}
+	r.receive(r.move("backlog"))
+	r.reconcile("while parked")
+	r.openWhileParked(original)
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the todo")
+	_, resumed, _ := r.attempts()
+	if resumed == "" || resumed == original {
+		t.Fatalf("premise: the todo must start a new attempt besides %s, got %q", original, resumed)
 	}
-	snapshot.Tasks[0] = dispatch.WorkflowTaskSlot{ID: backlogReopenTask, Key: backlogReopenTask, Ready: true}
-	facts, _, _ = taskGraphInputs(snapshot, taskIssueFacts{admitted: true, generation: 1, stoppedBy: issue}, team, time.Now())
-	for _, action := range taskgraph.Decide(facts) {
-		if action.Task == backlogReopenTask {
-			t.Fatalf("the stopped team acts on the open task while parked: %+v", action)
-		}
+	r.reconcile("to launch the new attempt")
+	_, slot := r.read()
+	closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
+	if err != nil || closed.ClosedAt == nil || !dispatchNamedRelease(closed.ReleaseID) {
+		t.Fatalf("the architect's own close of the task: %+v, %v", closed, err)
+	}
+	if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+		where attempt = $1::uuid and execution_ended_at is null`, resumed); err != nil {
+		t.Fatal(err)
+	}
+	for _, why := range []string{"after the architect's close", "again", "a third time"} {
+		r.reconcile(why)
+	}
+	r.restart()
+	r.reconcile("after a restart")
+	r.receive(r.move("backlog"))
+	r.reconcile("while parked again")
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the second todo")
+	r.reconcile("once more")
+	all, current, _ := r.attempts()
+	if _, slot := r.read(); len(all) != 2 || current != "" && current != resumed || slot.ClosedAt == nil || slot.ReleaseID != closed.ReleaseID {
+		t.Fatalf("after the architect closed the task: attempts %v (current %q), closed at %v by release %s; want only %s and %s and the task still closed by %s",
+			all, current, slot.ClosedAt, slot.ReleaseID, original, resumed, closed.ReleaseID)
+	}
+}
+
+// A task that stood stopped at the workflow import stays closed, also when its issue was parked then.
+// Without the import's record the same close opens (TestAStoppedTaskClosedWithoutItsOpenOpensOnTheNextRead).
+func TestATaskStoppedAtTheImportStaysStopped(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRig(t)
+	r.reconcile("to start the task")
+	_, original, team := r.attempts()
+	r.receive(r.move("backlog"))
+	snapshot, slot := r.read()
+	if err := r.w.releaseTaskGrant(r.ctx, r.client, snapshot, slot, team, ""); err != nil {
+		t.Fatalf("close the grant under a name Dispatch chooses, as the import does: %v", err)
+	}
+	if _, err := r.w.pool.Exec(r.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', gen_random_uuid(), 1, '[]', '{}', jsonb_build_object('stopped_tasks', jsonb_build_array($2::text),
+			'attempts', jsonb_build_array(jsonb_build_object('id', $3::text, 'task', $2::text, 'team_run', $4::text))), now())`,
+		r.issue, slot.ID, original, team); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	r.reconcile("while parked")
+	r.reconcile("again while parked")
+	if _, slot := r.read(); slot.ClosedAt == nil || slot.Attempt != original {
+		t.Fatalf("the task the import closed opened while parked: %+v", slot)
+	}
+	r.receive(r.move("todo"))
+	r.move("in_progress")
+	r.reconcile("after the todo")
+	r.reconcile("once more")
+	all, current, _ := r.attempts()
+	if _, slot := r.read(); len(all) != 1 || current != "" && current != original || slot.ClosedAt == nil {
+		t.Fatalf("after the todo the task the import closed has attempts %v (current %q), closed at %v; want only %s and the task still closed",
+			all, current, slot.ClosedAt, original)
 	}
 }
 

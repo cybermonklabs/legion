@@ -347,6 +347,15 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return nil
 	}
 	if slot.ClosedAt != nil {
+		if source.Open && slot.ReleaseID == outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot) {
+			released, err := w.bootStore.OutsideTaskReleased(ctx, outsideTaskGrantOf(source.Issue, attempt), slot.ReleaseID)
+			if err != nil {
+				return err
+			}
+			if released {
+				return w.openReleasedOutsideTask(ctx, client, source, slot, attempt)
+			}
+		}
 		_, err := w.endTaskGrant(ctx, source.Issue, slot.Key, attempt.TeamRun)
 		return err
 	}
@@ -386,4 +395,15 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) openReleasedOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, slot.ReleaseID)
+	if taskCustodyRefusal(err) || err == nil && !owned {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return w.openTaskGrant(ctx, client, source.Issue, attempt.TeamRun, receipt, source.Open)
 }

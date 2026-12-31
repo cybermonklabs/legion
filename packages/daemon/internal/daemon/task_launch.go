@@ -1579,9 +1579,6 @@ func stopTaskReleaseID(issue string, slot dispatch.WorkflowTaskSlot) string {
 	return taskReleaseID("stop", 0, issue, issue, slot)
 }
 
-// reopenAfterRelease opens the stopped tasks (reopenStoppedTasks). A task this read closed is in no
-// snapshot it holds, and a task without a launch has no end that would read the issue again, so the
-// read asks Dispatch for the issue's tasks once more after it closed one.
 func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string, closed bool) error {
 	if closed && snapshot.Open && team != "" {
 		client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
@@ -1600,11 +1597,6 @@ func (w *workflowRuntime) reopenAfterRelease(ctx context.Context, snapshot dispa
 	return w.reopenStoppedTasks(ctx, snapshot, team)
 }
 
-// reopenStoppedTasks opens each task of the issue's own team that the issue's stop closed, once the
-// team's agents and the work they left on the task have ended, as R57 sets. The issue may still be
-// stopped: its own team then starts nothing until it runs again (R36), and an eligible team outside
-// the stopped tree may take the open task meanwhile. A task closed for itself, by its architect or a
-// person, or one the workflow import closed, stays closed (closedByTheIssuesStop).
 func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
 	if !snapshot.Open || team == "" {
 		return nil
@@ -1631,6 +1623,9 @@ func (w *workflowRuntime) reopenStoppedTasks(ctx context.Context, snapshot dispa
 		}
 		if waiting != "" {
 			w.logStoppedTaskKeptClosed(snapshot, slot, waiting)
+			if w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
 			continue
 		}
 		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
@@ -1664,12 +1659,6 @@ func dispatchNamedRelease(id string) bool {
 	return err == nil && parsed.Version() == 4
 }
 
-// closedByTheIssuesStop reports whether the stop of the issue closed the task. This build names the
-// release of each task its stop closes (stopTaskReleaseID). An earlier build closed them under a name
-// Dispatch chose, as Dispatch does for the close of one task by its architect or a person and for a
-// task that stood stopped at the workflow import, so such a release counts only where the issue's own
-// Dispatch log shows the issue held by a stop when the task closed and the import did not close it.
-// The answer for a release never changes, so each is read once.
 func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, error) {
 	if slot.ReleaseID == stopTaskReleaseID(snapshot.Issue, slot) {
 		return true, nil
@@ -1919,11 +1908,6 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
 }
 
-// openEndedTaskGrant opens a released grant with its exact launch ends. Each recorded end reaches
-// Dispatch first, so a launch the open retires reads as ended, not as retired without an end: the
-// outbox may deliver the same end later, and Dispatch accepts the repeat. The task of a closed
-// issue stays closed: the release is done once its launches have ended, and the open is skipped,
-// or refused when the issue closed after the caller read it.
 func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
 	put := func(ended dispatch.TaskLaunchEnd, written report.LaunchExecution) error {
 		execution, ok := client.(dispatch.TaskLaunchExecutionClient)
