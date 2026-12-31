@@ -50,7 +50,6 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
-In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 In the document editor, Redo of a list key restores the caret to where the key left it.
 This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
@@ -66,11 +65,16 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+In a document that takes text, `Tab` and `Shift+Tab` never leave the text.
+In a table they move to the next or the previous cell.
+Where they can move no item and no cell, nothing changes, and a line names the way out for a few seconds.
+This holds on a document's page, in an issue's Conversation row and in a priority description.
+
+To leave the text with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
-Outside a list, both keys move focus as before.
+In a document that you can only read, and outside a list in a writing box, `Tab` and `Shift+Tab` move the focus.
 The existing send and close keys do not change.
 
 ## Versions
@@ -262,6 +266,7 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
+A document stores a new picture without the link around it for now, and keeps the link of each picture that it holds with one.
 
 ### Suggestions
 
@@ -320,7 +325,7 @@ Choose the chip to see the review history. Beside it:
   names the latest one, for example **Approve v13**.
 - **Request changes** asks you for a reason, which goes back to the agent.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
@@ -432,10 +437,11 @@ to open it for search alone.
 
 ![The search palette with actions for the current page above search results](/legion/media/dispatch/palette.png)
 
-Search covers issue titles, the latest text of every document, comments, asks and their answers,
-messages, and the text files uploaded to an issue or a project, by the first 1 MiB of their latest
-version. A query needs at least two characters and can be up to 1,000. You can use quotes for a
-phrase, `OR` between words, and `-` before a word to leave it out: `"merge queue" -draft`.
+Search covers issue titles, the latest text of every document, comments, asks and their answers, and
+messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
+project, by the first 1 MiB of their latest version. A query needs at least two characters and can be
+up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
+out: `"merge queue" -draft`.
 
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes
