@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -49,19 +50,60 @@ type fencedWriteKey struct{}
 type fencedWrite struct {
 	project string
 	epoch   int64
+	refused atomic.Pointer[legion.StaleEpochError]
 }
 
 // WithFencedWrite marks ctx as a write that the fence of project let through at epoch.
 func WithFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
-	return context.WithValue(ctx, fencedWriteKey{}, fencedWrite{project: project, epoch: epoch})
+	return context.WithValue(ctx, fencedWriteKey{}, &fencedWrite{project: project, epoch: epoch})
+}
+
+// KeepFenceRefusal keeps refused, the fence's refusal of a transaction of the write that ctx is
+// marked as (WithFencedWrite), for FenceRefusal. Work that outlives the request can call it.
+func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
+	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+		write.refused.CompareAndSwap(nil, refused)
+	}
+}
+
+// FenceRefusal is the first refusal that the fence gave a transaction of the write that ctx is
+// marked as, and nil where it refused none. A fence only rises, so the write commits nothing more
+// after it. The code that opened the transaction may drop the error: no refusal but this one
+// answers the write (WriteError), and a step that can end a write with nothing committed asks for
+// it first.
+func FenceRefusal(ctx context.Context) error {
+	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+		if refused := write.refused.Load(); refused != nil {
+			return refused
+		}
+	}
+	return nil
 }
 
 func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
 	if r == nil {
 		return false
 	}
-	own, ok := r.Context().Value(fencedWriteKey{}).(fencedWrite)
+	own, ok := r.Context().Value(fencedWriteKey{}).(*fencedWrite)
 	return ok && own.project == stale.Project && own.epoch == stale.Epoch
+}
+
+func writeFenceRefusal(w http.ResponseWriter, r *http.Request, instead apicode.Code) bool {
+	if r == nil || instead == apicode.StaleEpoch {
+		return false
+	}
+	refused := FenceRefusal(r.Context())
+	if refused == nil {
+		return false
+	}
+	w.Header().Del("Retry-After")
+	w.Header().Del("WWW-Authenticate")
+	WriteError(w, r, apicode.StaleEpoch, staleTransactionMessage(refused))
+	return true
+}
+
+func staleTransactionMessage(stale error) string {
+	return stale.Error() + "; this write's transaction rolled back"
 }
 
 func refusesFenceRaiser(_ *Server, r *http.Request, actor model.Actor, _ bool) bool {

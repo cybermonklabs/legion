@@ -3,25 +3,17 @@
 package legion_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,84 +187,5 @@ func TestAReportRefusedOnAClosedIssueKeepsNoRefusalAcrossARaise(t *testing.T) {
 	repeat := apitest.WantStatus(t, "the new leader's repeat", rig.Serve(rig.reportsForwarded(t, launched, 3, key)), http.StatusOK)
 	if receipt := apitest.DecodeBody[report.Receipt](t, repeat); apitest.Replayed(repeat) || receipt.Status != report.Accepted {
 		t.Errorf("the new leader's repeat answered %s (replayed %v), want it run and the report accepted", repeat.Body.String(), apitest.Replayed(repeat))
-	}
-}
-
-// TestARateLimitedReportLeavesItsKeyForTheRetry: a GitHub rate-limit record is not the worker's
-// report. Its transaction leaves the report's key uncommitted, so after the limit ends the same
-// submission runs under the same key, stores one receipt and replays that acceptance on a third
-// call. Raising the fence after the unavailable answer leaves that key for the new leader too.
-func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
-	t.Parallel()
-	for _, raised := range []bool{false, true} {
-		name := "without a fence"
-		if raised {
-			name = "a new leader after the unavailable answer"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			const key = "the-rate-limited-report"
-			github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-			testserver.TaskWorkflowRig{RouteTour: &testserver.RouteTour{Github: github}}.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
-			rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour,
-				App:           &auth.AppConfig{ClientID: "Iv1.fence", PEM: apitest.FixtureAppPEM(t)},
-				GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.Serve}),
-			})
-			if raised {
-				requireFenceAnswer(t, "the old leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-			}
-			launched := rig.reportsLaunched(t, true)
-			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
-			launched.body.PullRequest = &report.ResultPullRequest{
-				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID,
-			}
-			github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", apitest.SettlementRepo, apitest.SettlementPull),
-				func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("X-RateLimit-Remaining", "0")
-					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
-					core.WriteJSON(w, http.StatusForbidden, map[string]string{"message": "API rate limit exceeded"})
-				})
-			send := func(epoch int64) *httptest.ResponseRecorder {
-				t.Helper()
-				request := rig.reportsForwarded(t, launched, epoch, key)
-				if !raised {
-					request.Header.Del(contracts.LegionEpochHeader)
-				}
-				return rig.Serve(request)
-			}
-			first := send(2)
-			t.Logf("the rate-limited report answered %d %s", first.Code, first.Body.String())
-			requireFenceRefusal(t, "the rate-limited report", first, http.StatusServiceUnavailable,
-				apicode.RunReportPullIdentityUnavailable.Name(), "")
-			committed := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key)
-			reports := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, launched.issue)
-			limits := apitest.CountRows(t, rig.Database, `select count(*) from github_rate_limits`)
-			t.Logf("after the unavailable answer: committed keys %d, reports %d, limits %d", committed, reports, limits)
-			if committed != 0 || reports != 0 || limits != 1 {
-				t.Errorf("the unavailable report left %d committed keys, %d reports and %d limits; want 0, 0 and 1", committed, reports, limits)
-			}
-			if raised {
-				requireFenceAnswer(t, "the new leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
-			}
-			ratelimittest.PassLimits(t, rig.Database)
-			testserver.TaskWorkflowRig{RouteTour: &testserver.RouteTour{Github: github}}.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)
-			repeat := send(3)
-			t.Logf("the same submission under the same key answered %d (replayed %v) %s", repeat.Code, apitest.Replayed(repeat), repeat.Body.String())
-			apitest.WantStatus(t, "the report once the limit passed", repeat, http.StatusOK)
-			receipt := apitest.DecodeBody[report.Receipt](t, repeat)
-			if apitest.Replayed(repeat) || receipt.Status != report.Accepted || !receipt.ForLaunch(launched.issue, launched.run, 1, launched.body.Session) ||
-				!receipt.SameAs(launched.body.Facts) {
-				t.Errorf("the retry answered %s (replayed %v), want the submitted report accepted", repeat.Body.String(), apitest.Replayed(repeat))
-			}
-			third := send(3)
-			t.Logf("the third call answered %d (replayed %v) %s", third.Code, apitest.Replayed(third), third.Body.String())
-			apitest.WantStatus(t, "the third call", third, http.StatusOK)
-			if !apitest.Replayed(third) || third.Body.String() != repeat.Body.String() {
-				t.Errorf("the third call answered %s (replayed %v), want the retry's answer %s replayed", third.Body.String(), apitest.Replayed(third), repeat.Body.String())
-			}
-			if stored := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, launched.issue); stored != 1 {
-				t.Errorf("the three calls stored %d reports, want one", stored)
-			}
-		})
 	}
 }

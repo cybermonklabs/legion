@@ -109,9 +109,10 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 		return s.refusingGate(route, refuses, handler)
 	}
 	admitted := s.RecordBorrowedSession(handler)
-	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
+	judgedTransaction := func(ctx context.Context, outcome string, stale *legion.StaleEpochError) {
 		s.countFenceCheck(fenceCheckTransaction, outcome)
 		if stale != nil {
+			core.KeepFenceRefusal(ctx, stale)
 			slog.Info(legionFenceRefusedMessage, "route", name, "project", stale.Project, "epoch", stale.Epoch, "named", stale.Epoch > 0,
 				"fence", stale.Fence, "code", apicode.StaleEpoch.Name(), "check", fenceCheckTransaction)
 		}
@@ -150,8 +151,10 @@ func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(core.WithFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.FenceStepHooks)), project, epoch))
+		write := core.WithFencedWrite(r.Context(), project, epoch)
+		fenced := r.WithContext(store.WithFenceStep(write, legion.TransactionStep(project, epoch, func(outcome string, stale *legion.StaleEpochError) {
+			judgedTransaction(write, outcome, stale)
+		}, s.FenceStepHooks)))
 		if s.AfterFenceCheck != nil {
 			s.AfterFenceCheck()
 		}
