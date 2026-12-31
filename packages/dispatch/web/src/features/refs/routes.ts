@@ -88,7 +88,6 @@ export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const
 export const INBOX_TYPE_VALUES = ["question", "decision", "approval", "reply"] as const;
 export type InboxFilterType = (typeof INBOX_TYPE_VALUES)[number];
 
-// The address and the Type field use the same value for all three non-ask thread types.
 export function inboxFilterType(type: InboxThreadType): InboxFilterType;
 export function inboxFilterType(type: string): string;
 export function inboxFilterType(type: string): string {
@@ -539,13 +538,16 @@ export function itemRoute(
 
 export function documentItemPath(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
-  item: DocumentItem & { blockID?: string }
+  item: DocumentItem & { blockID?: string },
+  version?: number
 ): string {
-  const route = documentRoute(artifact);
+  const route = documentRoute(artifact, version);
   if (item.blockID !== undefined) {
     return `${buildReferencePath(route)}${blockFragment(item.blockID)}`;
   }
-  return addressPath(buildReferencePath(route), new URLSearchParams({ [item.kind]: item.id }));
+  const path = new URL(buildReferencePath(route), SAME_SITE_PROBE_ORIGIN);
+  path.searchParams.set(item.kind, item.id);
+  return `${path.pathname}${path.search}`;
 }
 
 export function issueArtifactItemPath(

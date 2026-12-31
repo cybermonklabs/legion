@@ -34,7 +34,7 @@ import { useTooltips } from "../../components/tooltips";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -82,7 +82,8 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { emptyDraftRefusal } from "./draft-store";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -97,6 +98,7 @@ import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
+import { heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
@@ -110,6 +112,7 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   onChangeEnd?: () => void;
   readThread?: boolean;
+  versionsRead?: VersionsRead | undefined;
 }
 
 interface AnswerPress extends AskPress {
@@ -171,6 +174,7 @@ export interface AskAnswerForm {
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
   readonly pickHeld: boolean;
+  readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionBackRefusal: string | null;
   readonly questionLabel: () => string;
@@ -194,13 +198,19 @@ export interface AskAnswerForm {
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsettled: string | undefined;
+  readonly unsentAfterAnswer: boolean;
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
+  readonly versionHold: string | null;
   readonly words: AnswerWords;
 }
 
 function answerSubject(askId: string): string {
   return `answer:${askId}`;
+}
+
+function withStrandedReply(note: string, reply: string): string {
+  return note.trim() === "" ? reply : `${note}\n\n${reply}`;
 }
 
 export function useAnswerWords(words: AnswerWords): string {
@@ -246,6 +256,7 @@ export function useAskAnswerForm({
   onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
+  versionsRead,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
@@ -481,9 +492,12 @@ export function useAskAnswerForm({
         setJustAnswered(updatedAsk);
         if (!changed) setLandedOn(press.ask.id);
       }
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+      if (held === "" || held === (press.input.text ?? "").trim()) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      }
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;
@@ -626,12 +640,15 @@ export function useAskAnswerForm({
   const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
     openApproval && !draft.writtenSettled ? draft.text : ""
   );
+  const strandedReplyKept = useWordsFact(
+    draftWords,
+    (note) => withStrandedReply(note, strandedReply).length <= DRAFT_KEPT_UNITS
+  );
   useLayoutEffect(() => {
-    if (strandedReply.trim() === "" || !clearReplyDraft(ask.id, strandedReply)) return;
-    setAnswerDraft(ask.id, (current) =>
-      current.trim() === "" ? strandedReply : `${current}\n\n${strandedReply}`
-    );
-  }, [ask.id, strandedReply]);
+    if (strandedReply.trim() === "" || !strandedReplyKept) return;
+    if (!clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) => withStrandedReply(current, strandedReply));
+  }, [ask.id, strandedReply, strandedReplyKept]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";
@@ -757,8 +774,14 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack
       ? refused.question_back_no_retry
       : null;
+  const versionHold =
+    heldForVersion(displayedAsk.approval, versionsRead) ??
+    heldForVersion(ask.approval, versionsRead);
   const answerRefusal =
-    questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    versionHold ??
+    questionBackRefusal ??
+    submitHint ??
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -861,16 +884,24 @@ export function useAskAnswerForm({
   useEffect(() => {
     if (completed !== null && answerReadAgain) spendAnswer();
   }, [answerReadAgain, completed, spendAnswer]);
+  const answeredText = justAnswered?.answer?.text ?? "";
   const unsentAnswer = useWordsFact(words, (text) =>
-    completed !== null && justAnswered === null ? text : ""
+    completed !== null && (justAnswered === null || text.trim() !== answeredText.trim()) ? text : ""
   );
   const reasonFieldShownBefore = useRef(false);
-  const upload = useDraftUpload((text: string, askId: string) => {
-    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
-    appendUploadText(field, words.read(), text, () => {
-      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
-      if (askId === ask.id) setQuestionChoice(false);
-    });
+  const upload = useDraftUploadWithCounter<string>({
+    add: (count, askId) => startDraftUploads(`answer:${askId}`, count),
+    pending: useDraftUploads(`answer:${ask.id}`),
+    settle: (text, askId) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+        appendUploadText(field, words.read(), text, () => {
+          setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+          if (askId === ask.id) setQuestionChoice(false);
+        });
+      }
+      settleDraftUpload(`answer:${askId}`);
+    },
   });
   const tooltips = useTooltips();
   const waitsForRead = !tooltips;
@@ -896,9 +927,11 @@ export function useAskAnswerForm({
   const refusing = isSubmitting || awaitingRead;
   const formNow = {
     answerRefusal,
+    approveRefusal: versionHold ?? questionBackRefusal,
     choice: questionChoice,
     clarificationRefusal,
     questionBackRefusal,
+    versionHold,
   };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
   const held = refusing ? (heldForm ?? formNow) : null;
@@ -952,6 +985,7 @@ export function useAskAnswerForm({
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
+    approveRefusal: shown.approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -1006,8 +1040,11 @@ export function useAskAnswerForm({
     toggleOther,
     threadQuery,
     unsettled: inInbox ? inboxHold?.unsettled : undefined,
+    unsentAfterAnswer:
+      completed?.answer != null && (justAnswered !== null || completed.answer.user === viewer),
     unsentAnswer,
     upload,
+    versionHold: shown.versionHold,
     words,
   };
 }

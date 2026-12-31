@@ -79,6 +79,13 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
 
 const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
+export function sendsFromFocus(card: Element | null, focus: Element | null): boolean {
+  if (card === null || focus === null || !card.contains(focus)) return false;
+  if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
+  const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+  return outside === null || !card.contains(outside);
+}
+
 export function useAskCardKeys(
   card: () => Element | null,
   lead: readonly KeyBinding[],
@@ -86,14 +93,6 @@ export function useAskCardKeys(
 ): void {
   const actions = () => askCardActions(card());
   const realOptions = () => allInOwnCard(card(), "[data-ask-option]");
-  const holdsSendFocus = () => {
-    const held = card();
-    const focus = document.activeElement;
-    if (held === null || focus === null || !held.contains(focus)) return false;
-    if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
-    const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
-    return outside === null || !held.contains(outside);
-  };
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -175,7 +174,7 @@ export function useAskCardKeys(
       label: "Send the answer, or the question back",
       palette: false,
       run: () => actions()?.send(),
-      when: () => actions() !== undefined && holdsSendFocus(),
+      when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),
     },
     {
       effect: "moves nothing",

@@ -22,6 +22,7 @@ import {
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
 import { answerFormOf } from "./answer-form-element";
+import { sendsFromFocus } from "./ask-card-keys";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
@@ -458,7 +459,10 @@ export function landAmongRows(
     stops === "rows"
       ? walk
       : walk.flatMap((candidate) => {
-          const controls = focusableIn(candidate).filter((control) => !takesText(control));
+          const controls = focusableIn(candidate).filter(
+            (control) =>
+              !takesText(control) && !sendsFromFocus(control.closest("[data-ask-card]"), control)
+          );
           return candidate === next ? controls : controls.reverse();
         });
   return landFirstInSight(candidates);

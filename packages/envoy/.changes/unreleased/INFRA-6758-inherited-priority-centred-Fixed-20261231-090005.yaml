@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the card head, the origin after an inherited priority is centred on the priority and has room before the urgency word.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758
