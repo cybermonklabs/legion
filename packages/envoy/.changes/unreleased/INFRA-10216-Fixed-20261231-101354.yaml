@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `merge-window` check no longer names a pull request as a possible holder only because GitHub has not answered whether it conflicts. GitHub drops that answer for many pull requests at each push to the default branch. A pull request that GitHub's other facts, its own CI, its design gate or the results of its Dispatch issue already keep out is now left out also while that answer is missing.
+time: 2026-12-31T10:13:54Z
+custom:
+  Issue: INFRA-10216

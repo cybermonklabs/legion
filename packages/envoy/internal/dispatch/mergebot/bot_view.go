@@ -236,13 +236,16 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI
-// records its read folded keep their version (Records), unless a check the listener's CI record
-// could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
-// (Snapshot.EventCIEvidence) folds none of those records, so Records neither keeps nor fences its
-// answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read again each time: no
-// input of the digest moves when a read of its evidence starts to fail. That read takes the fact on
+// GitHub has not answered mergeable or conflicting, unless the bot would leave it out also where
+// GitHub answers MERGEABLE: GitHub drops that answer at each push to the base, and a head that
+// GitHub's other facts, its own ci or its issue keep out holds nothing whatever GitHub answers
+// next. An answer that read every fact is kept in Takes, and given again while its digest stands
+// (takeDigest) and the CI records its read folded keep their version (Records), unless a check the
+// listener's CI record could not decide decided it (IssueResults.RecordUndecided). A read in the
+// event serving mode (Snapshot.EventCIEvidence) folds none of those records, so Records neither
+// keeps nor fences its answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read
+// again each time: no input of the digest moves when a read of its evidence starts to fail. That
+// read takes the fact on
 // the pull request's own ci from the answer before it while the digest stands, since GitHub answers
 // that fact and the digest holds the checks at the head. Neither an answer nor that fact is kept
 // where the pull request's own ci stopped at its limit (OwnCIStoppedAtLimit, R16): the digest holds
@@ -262,6 +265,16 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return mergewindow.BotTake{}
 	}
 	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
+	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable {
+		answered := *pr.GitHubReadiness
+		answered.Conflict = mergewindow.MergeableYes
+		mergeable := pr
+		mergeable.GitHubReadiness = &answered
+		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
+			return take
+		}
+		return takeOf(r, pr)
+	}
 	waitingChecks, canHold := requiredChecksWhileRunning(pr, s, base)
 	if !r.Ready && !canHold {
 		return takeOf(r, pr)

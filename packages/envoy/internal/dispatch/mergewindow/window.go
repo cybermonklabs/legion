@@ -1132,7 +1132,7 @@ func (w *window) addPeerUnread(f *facts, q question) string {
 	if !q.queueHead && !w.queueUnread(q.q) {
 		r := w.readiness[q.q]
 		switch r.Fact {
-		case UnreadState, UnreadChecks, unreadMergeability:
+		case UnreadState, UnreadChecks, UnreadMergeability:
 			peer = fact == r.Unread
 		default:
 			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q)
