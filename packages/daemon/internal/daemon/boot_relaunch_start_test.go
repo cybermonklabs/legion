@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1017,18 +1018,19 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 
 // TestTheLaunchAfterALostSessionKeepsItsTasksBranch: an agent's session is lost and its process runs on,
 // so the next launch is bound to that process before it has a brief. The brief sends the agent to the
-// branch that the lost launch named and to that branch's own working copy, where its unpushed work is. A
-// lost launch that named no branch ran before the daemon named any, and its successor's brief says so.
+// branch that the lost launch named, in that branch's own working copy, where its unpushed work is. A lost
+// launch that named no branch ran before the daemon named any, so the brief assigns no working copy. A
+// branch of an imported placement comes before any that a launch recorded, so each row takes it out.
 func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209.first"
 	for _, tc := range []struct {
-		name          string
-		named         *string
-		brief, absent string
+		name  string
+		named *string
+		want  string
 	}{
-		{"the lost launch named one", new(branch), "working-copy --branch " + branch + "`", "stay on that branch instead"},
-		{"the lost launch named none", nil, "stay on that branch instead", "working-copy --branch"},
+		{"the lost launch named one", new(branch), branch},
+		{"the lost launch named none", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1054,18 +1056,35 @@ func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
 			m.Wait()
 			p.deliverSettled()
 			m.Wait()
-			if next := p.launched(); next.Launch != lost.Launch+1 || next.ProcessGeneration != m.Claim().Generation {
+			next := p.launched()
+			if next.Launch != lost.Launch+1 || next.ProcessGeneration != m.Claim().Generation {
 				t.Fatalf("the launch after the lost session is %+v, want launch %d bound to generation %d", next, lost.Launch+1, m.Claim().Generation)
+			}
+			var stored *string
+			if err := p.st.Pool().QueryRow(p.ctx, `select branch from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3`, next.Issue, next.Attempt, next.Launch).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(stored, tc.named) {
+				t.Errorf("the launch after the lost session is stored with branch %s, want %s", branchText(stored), branchText(tc.named))
 			}
 			prompts := conn.Prompts()
 			if len(prompts) != 1 {
 				t.Fatalf("the agent was sent %d tasks, want one: %+v", len(prompts), prompts)
 			}
-			if brief := prompts[0].Message; !strings.Contains(brief, tc.brief) || strings.Contains(brief, tc.absent) {
-				t.Errorf("the brief after the lost session lacks %q or holds %q:\n%s", tc.brief, tc.absent, brief)
+			_, raw, marked := strings.Cut(prompts[0].Message, "\n\nTask report identity: ")
+			var identity reportTaskIdentity
+			if err := json.Unmarshal([]byte(raw), &identity); !marked || err != nil || identity.Branch != tc.want {
+				t.Errorf("the brief after the lost session has the task identity %s (%v), want branch %q", raw, err, tc.want)
 			}
 		})
 	}
+}
+
+func branchText(branch *string) string {
+	if branch == nil {
+		return "none"
+	}
+	return strconv.Quote(*branch)
 }
 
 func TestALaunchIsNotReservedForAProcessItsClaimNoLongerRuns(t *testing.T) {
