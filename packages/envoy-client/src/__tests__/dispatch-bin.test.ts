@@ -169,7 +169,12 @@ function codegraphOperatorFixture() {
           return Response.json({ job: "cgb-fixture", state: "failed", outcome: "refused" });
         }
         if (++probeReads === 1) return Response.json({ job: "cgb-fixture", state: "open" });
-        return Response.json({ job: "cgb-fixture", state: "done", outcome: "ok", result: probeResult });
+        return Response.json({
+          job: "cgb-fixture",
+          state: "done",
+          outcome: "ok",
+          result: probeResult,
+        });
       }
       if (request.method === "GET") {
         return Response.json(
@@ -252,7 +257,11 @@ test("codegraph operator CLI preserves scope and keys writes", async () => {
     ];
     for (const { args, method, path, body } of cases) {
       const result = await run(...args);
-      expect({ args, status: result.status, err: result.err }).toEqual({ args, status: 0, err: "" });
+      expect({ args, status: result.status, err: result.err }).toEqual({
+        args,
+        status: 0,
+        err: "",
+      });
       const request = requests.shift();
       expect(request).toEqual({
         method,
@@ -264,8 +273,13 @@ test("codegraph operator CLI preserves scope and keys writes", async () => {
     }
     expect(requests).toEqual([]);
     const replay = await run(
-      "codegraph-source", "withdraw", "--test", "--generation", generation,
-      "--request-key", "fixture:retry-2"
+      "codegraph-source",
+      "withdraw",
+      "--test",
+      "--generation",
+      generation,
+      "--request-key",
+      "fixture:retry-2"
     );
     expect(replay.status).toBe(0);
     expect(requests[0]?.key).toBe("fixture:retry-2");
@@ -289,7 +303,13 @@ test("codegraph source add sends an exact numeric ID for guarded authorization-o
     expect(requests).toEqual([]);
 
     const accepted = await run(
-      "codegraph-source", "add", repo, "--test", "--authorization-only", "--repository-id", "471006"
+      "codegraph-source",
+      "add",
+      repo,
+      "--test",
+      "--authorization-only",
+      "--repository-id",
+      "471006"
     );
     expect(accepted.status).toBe(0);
     expect(requests.map(({ method, path, body }) => ({ method, path, body }))).toEqual([
@@ -308,14 +328,26 @@ test("codegraph operator CLI surfaces fault refusal and requires probe test scop
   const { run, requests, stop } = codegraphOperatorFixture();
   try {
     const result = await run(
-      "codegraph-source", "fault", "--repo", repo, "--kind", "hold-publish-until", "--seconds", "7200"
+      "codegraph-source",
+      "fault",
+      "--repo",
+      repo,
+      "--kind",
+      "hold-publish-until",
+      "--seconds",
+      "7200"
     );
     expect(result.status).not.toBe(0);
     expect(result.out + result.err).toContain("no test source");
     expect(requests).toHaveLength(1);
     expect(requests[0]?.body).toEqual({ repo, kind: "hold-publish-until", seconds: 7200 });
     const probe = await run(
-      "codegraph-source", "probe", "--repo", repo, "--worker", "fixture-worker"
+      "codegraph-source",
+      "probe",
+      "--repo",
+      repo,
+      "--worker",
+      "fixture-worker"
     );
     expect(probe.status).not.toBe(0);
     expect(probe.out + probe.err).toContain("--test");
@@ -328,20 +360,47 @@ test("codegraph operator CLI surfaces fault refusal and requires probe test scop
 test("codegraph operator CLI waits for a probe result and exits nonzero on a worker refusal", async () => {
   const { run, requests, stop } = codegraphOperatorFixture();
   try {
-    const probe = await run("codegraph-source", "probe", "--test", "--repo", repo, "--worker", "fixture-worker");
+    const probe = await run(
+      "codegraph-source",
+      "probe",
+      "--test",
+      "--repo",
+      repo,
+      "--worker",
+      "fixture-worker"
+    );
     expect({ status: probe.status, err: probe.err }).toEqual({ status: 0, err: "" });
-    expect(JSON.parse(probe.out)).toEqual({ job: "cgb-fixture", state: "done", outcome: "ok", result: probeResult });
+    expect(JSON.parse(probe.out)).toEqual({
+      job: "cgb-fixture",
+      state: "done",
+      outcome: "ok",
+      result: probeResult,
+    });
     expect(requests.splice(0)).toEqual([
       {
-        method: "POST", path: "/api/v2/codegraph-fetch-probes", key: expect.any(String),
+        method: "POST",
+        path: "/api/v2/codegraph-fetch-probes",
+        key: expect.any(String),
         body: { repo, worker: "fixture-worker", test: true },
       },
       { method: "GET", path: "/api/v2/codegraph-fetch-probes/cgb-fixture", key: null, body: null },
       { method: "GET", path: "/api/v2/codegraph-fetch-probes/cgb-fixture", key: null, body: null },
     ]);
-    const refused = await run("codegraph-source", "probe", "--test", "--repo", repo, "--worker", "unknown");
+    const refused = await run(
+      "codegraph-source",
+      "probe",
+      "--test",
+      "--repo",
+      repo,
+      "--worker",
+      "unknown"
+    );
     expect(refused.status).not.toBe(0);
-    expect(JSON.parse(refused.out)).toEqual({ job: "cgb-fixture", state: "failed", outcome: "refused" });
+    expect(JSON.parse(refused.out)).toEqual({
+      job: "cgb-fixture",
+      state: "failed",
+      outcome: "refused",
+    });
   } finally {
     stop();
   }

@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
+import { codegraphReleaseTag, resolveCodegraphRelease } from "./dispatch-codegraph-release";
 import { REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
-import { codegraphReleaseTag, resolveCodegraphRelease } from "./dispatch-codegraph-release";
 import { DispatchClient, DispatchUnreachableError } from "./dispatch-http";
 import { messageFor } from "./errors";
 
@@ -30,7 +30,8 @@ const FAULTS = ["invariant", "hold-publish", "hold-publish-until", "fail-upload"
 const PROBE_WAIT_MS = (2_700 + 300) * 1_000;
 const PROBE_POLL_MS = 2_000;
 
-export const CODEGRAPH_SOURCE_SENTENCE = "Manage the repositories that receive shared CodeGraph bases.";
+export const CODEGRAPH_SOURCE_SENTENCE =
+  "Manage the repositories that receive shared CodeGraph bases.";
 export const CODEGRAPH_ENGINE_SENTENCE = "Manage the engines that build shared CodeGraph bases.";
 
 function required(values: FlagValues, key: string): string {
@@ -52,7 +53,8 @@ function settingsOf(value: FlagValues[string]): Record<string, string> {
   const settings = new Map<string, string>();
   for (const assignment of Array.isArray(value) ? value : []) {
     const separator = typeof assignment === "string" ? assignment.indexOf("=") : -1;
-    if (typeof assignment !== "string" || separator <= 0) throw new Error("use --setting NAME=VALUE");
+    if (typeof assignment !== "string" || separator <= 0)
+      throw new Error("use --setting NAME=VALUE");
     const name = assignment.slice(0, separator);
     if (settings.has(name)) throw new Error(`--setting repeats ${name}`);
     settings.set(name, assignment.slice(separator + 1));
@@ -130,16 +132,29 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
       body(values, positional) {
         const id = values["repository-id"];
         const repositoryId = id === undefined ? undefined : Number(id);
-        if (repositoryId !== undefined &&
-            (typeof id !== "string" || !/^[0-9]+$/.test(id) || !Number.isSafeInteger(repositoryId) || repositoryId <= 0)) {
-          throw new Error("--repository-id must be a positive integer within JavaScript's safe integer range");
+        if (
+          repositoryId !== undefined &&
+          (typeof id !== "string" ||
+            !/^[0-9]+$/.test(id) ||
+            !Number.isSafeInteger(repositoryId) ||
+            repositoryId <= 0)
+        ) {
+          throw new Error(
+            "--repository-id must be a positive integer within JavaScript's safe integer range"
+          );
         }
         const test = values.test === true;
         const authorization_only = values["authorization-only"];
         if (authorization_only && (!test || repositoryId === undefined)) {
           throw new Error("--authorization-only requires --test and --repository-id");
         }
-        return { repo: repository(values, positional), branch: values.branch, test, repositoryId, authorization_only };
+        return {
+          repo: repository(values, positional),
+          branch: values.branch,
+          test,
+          repositoryId,
+          authorization_only,
+        };
       },
     },
     remove: {
@@ -147,26 +162,48 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
       usage: "remove REPO [--test]",
       positional: true,
       flags: { repo: flag },
-      body: (values, positional) => ({ repo: repository(values, positional), test: values.test === true }),
+      body: (values, positional) => ({
+        repo: repository(values, positional),
+        test: values.test === true,
+      }),
     },
     list: { route: "codegraph-sources", usage: "list [--test]" },
     withdraw: {
       route: "codegraph-withdrawals",
       usage: "withdraw --generation UUID [--test]",
       flags: { generation: flag },
-      body: (values) => ({ generation: required(values, "generation"), test: values.test === true }),
+      body: (values) => ({
+        generation: required(values, "generation"),
+        test: values.test === true,
+      }),
     },
     "fault-status": holdStatus(replacement),
     "fault-clear": clearHold(replacement),
     fault: {
-      route: (values) => values.kind === replacement ? "codegraph-test-holds" : "codegraph-source-faults",
-      usage: "fault --repo REPO --kind KIND [--bucket REGION] [--seconds N] [--every-attempt]\n      dispatch codegraph-source fault --test --kind hold-replacement --repository-id ID --hash SHA256 --seconds N",
-      flags: { repo: flag, kind: flag, bucket: flag, seconds: flag, "every-attempt": switchFlag, hash: flag, "repository-id": flag },
+      route: (values) =>
+        values.kind === replacement ? "codegraph-test-holds" : "codegraph-source-faults",
+      usage:
+        "fault --repo REPO --kind KIND [--bucket REGION] [--seconds N] [--every-attempt]\n      dispatch codegraph-source fault --test --kind hold-replacement --repository-id ID --hash SHA256 --seconds N",
+      flags: {
+        repo: flag,
+        kind: flag,
+        bucket: flag,
+        seconds: flag,
+        "every-attempt": switchFlag,
+        hash: flag,
+        "repository-id": flag,
+      },
       body(values) {
         const kind = required(values, "kind");
         if (kind === replacement) {
-          if (values.repo !== undefined || values.bucket !== undefined || values["every-attempt"] !== undefined) {
-            throw new Error("hold-replacement requires --repository-id and accepts neither --repo, --bucket nor --every-attempt");
+          if (
+            values.repo !== undefined ||
+            values.bucket !== undefined ||
+            values["every-attempt"] !== undefined
+          ) {
+            throw new Error(
+              "hold-replacement requires --repository-id and accepts neither --repo, --bucket nor --every-attempt"
+            );
           }
           return { ...holdSelection(kind, values), seconds: positiveInteger(values, "seconds") };
         }
@@ -179,10 +216,21 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
           throw new Error("--bucket must be us-west1 or us-central1");
         }
         const seconds = values.seconds === undefined ? undefined : Number(values.seconds);
-        if (seconds !== undefined && (!/^[0-9]+$/.test(String(values.seconds)) || !Number.isSafeInteger(seconds) || seconds === 0)) {
+        if (
+          seconds !== undefined &&
+          (!/^[0-9]+$/.test(String(values.seconds)) ||
+            !Number.isSafeInteger(seconds) ||
+            seconds === 0)
+        ) {
           throw new Error("--seconds must be a positive integer");
         }
-        return { repo: repository(values), kind, bucket, seconds, every_attempt: values["every-attempt"] };
+        return {
+          repo: repository(values),
+          kind,
+          bucket,
+          seconds,
+          every_attempt: values["every-attempt"],
+        };
       },
     },
     probe: {
@@ -201,9 +249,14 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
       usage: "fault --test --kind hold-retirement --hash SHA256 --seconds N --disposable",
       flags: { hash: flag, kind: flag, seconds: flag, disposable: switchFlag },
       body(values) {
-        if (required(values, "kind") !== retirement) throw new Error("--kind must be hold-retirement");
+        if (required(values, "kind") !== retirement)
+          throw new Error("--kind must be hold-retirement");
         if (values.disposable !== true) throw new Error("hold-retirement requires --disposable");
-        return { ...holdSelection(retirement, values), seconds: positiveInteger(values, "seconds"), disposable: true };
+        return {
+          ...holdSelection(retirement, values),
+          seconds: positiveInteger(values, "seconds"),
+          disposable: true,
+        };
       },
     },
     "fault-status": holdStatus(retirement),
@@ -214,7 +267,8 @@ const actions: Record<Command, Readonly<Record<string, OperatorAction>>> = {
       flags: { release: flag, setting: { ...flag, multiple: true } },
       body(values) {
         const release = required(values, "release");
-        if (!codegraphReleaseTag.test(release)) throw new Error("use a release tag such as v1.2.3-fork.1");
+        if (!codegraphReleaseTag.test(release))
+          throw new Error("use a release tag such as v1.2.3-fork.1");
         return { release, settings: settingsOf(values.setting), test: values.test === true };
       },
     },
@@ -231,7 +285,9 @@ export function isCodegraphCommand(name: string | undefined): name is Command {
 
 export function codegraphHelp(command: Command): string {
   return [
-    ...Object.values(actions[command]).map(({ usage }, index) => `${index === 0 ? "Usage:" : "      "} dispatch ${command} ${usage}`),
+    ...Object.values(actions[command]).map(
+      ({ usage }, index) => `${index === 0 ? "Usage:" : "      "} dispatch ${command} ${usage}`
+    ),
     "",
     command === CODEGRAPH_SOURCE_COMMAND ? CODEGRAPH_SOURCE_SENTENCE : CODEGRAPH_ENGINE_SENTENCE,
     "",
@@ -250,9 +306,20 @@ interface OperatorIO {
   stderr(text: string): void;
 }
 
-async function waitForProbe(client: DispatchClient, path: string, receipt: unknown, signal: AbortSignal, io: OperatorIO): Promise<number> {
-  if (receipt === null || typeof receipt !== "object" || !("job" in receipt) || typeof receipt.job !== "string" ||
-      !/^[a-z0-9][a-z0-9-]*$/.test(receipt.job)) {
+async function waitForProbe(
+  client: DispatchClient,
+  path: string,
+  receipt: unknown,
+  signal: AbortSignal,
+  io: OperatorIO
+): Promise<number> {
+  if (
+    receipt === null ||
+    typeof receipt !== "object" ||
+    !("job" in receipt) ||
+    typeof receipt.job !== "string" ||
+    !/^[a-z0-9][a-z0-9-]*$/.test(receipt.job)
+  ) {
     throw new Error("Dispatch returned an invalid fetch probe receipt");
   }
   const job = receipt.job;
@@ -261,31 +328,53 @@ async function waitForProbe(client: DispatchClient, path: string, receipt: unkno
       signal.throwIfAborted();
       const answer = await client.readRoute(`${path}/${job}`);
       const status = "payload" in answer ? answer.payload : undefined;
-      if (status === null || typeof status !== "object" || !("job" in status) || status.job !== job ||
-          !("state" in status) || (status.state !== "open" && status.state !== "done" && status.state !== "failed")) {
+      if (
+        status === null ||
+        typeof status !== "object" ||
+        !("job" in status) ||
+        status.job !== job ||
+        !("state" in status) ||
+        (status.state !== "open" && status.state !== "done" && status.state !== "failed")
+      ) {
         throw new Error("Dispatch returned an invalid fetch probe status");
       }
       if (status.state !== "open") {
         io.stdout(`${JSON.stringify(status, null, 2)}\n`);
         const { state } = status;
-        const succeeded = state === "done" && "outcome" in status && status.outcome === "ok" &&
-          "result" in status && status.result !== null && typeof status.result === "object";
+        const succeeded =
+          state === "done" &&
+          "outcome" in status &&
+          status.outcome === "ok" &&
+          "result" in status &&
+          status.result !== null &&
+          typeof status.result === "object";
         return succeeded ? 0 : REFUSED;
       }
-      await (io.sleep ?? ((ms, stop) => wait(ms, undefined, { signal: stop })))(PROBE_POLL_MS, signal);
+      await (io.sleep ?? ((ms, stop) => wait(ms, undefined, { signal: stop })))(
+        PROBE_POLL_MS,
+        signal
+      );
     }
   } catch (error) {
     throw new Error(`fetch probe ${job}: ${messageFor(signal.aborted ? signal.reason : error)}`);
   }
 }
 
-export async function runCodegraphCommand(command: Command, args: readonly string[], env: Readonly<Record<string, string>>, io: OperatorIO): Promise<number> {
+export async function runCodegraphCommand(
+  command: Command,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+  io: OperatorIO
+): Promise<number> {
   const [verb, ...rest] = args;
   if (verb === "--help" || rest.includes("--help")) {
     io.stdout(`${codegraphHelp(command)}\n`);
     return 0;
   }
-  const spec = verb === undefined || !Object.hasOwn(actions[command], verb) ? undefined : actions[command][verb];
+  const spec =
+    verb === undefined || !Object.hasOwn(actions[command], verb)
+      ? undefined
+      : actions[command][verb];
   const commandText = `dispatch ${command}${verb === undefined ? "" : ` ${verb}`}`;
   let body: Body | undefined;
   let path: string;
@@ -295,7 +384,11 @@ export async function runCodegraphCommand(command: Command, args: readonly strin
     const { values, positionals } = parseArgs({
       args: rest,
       allowPositionals: spec.positional === true,
-      options: { ...spec.flags, test: switchFlag, ...(spec.body === undefined ? {} : { "request-key": flag }) },
+      options: {
+        ...spec.flags,
+        test: switchFlag,
+        ...(spec.body === undefined ? {} : { "request-key": flag }),
+      },
     });
     if (positionals.length > 1) throw new Error("name one repository");
     body = spec.body?.(values, positionals[0]);
@@ -304,7 +397,8 @@ export async function runCodegraphCommand(command: Command, args: readonly strin
     path = `/api/v2/${route}${query ? `?${query}` : body === undefined && values.test === true ? "?test=true" : ""}`;
     if (body !== undefined) {
       key = typeof values["request-key"] === "string" ? values["request-key"] : randomUUID();
-      if (!IDEMPOTENCY_KEY_PATTERN.test(key)) throw new Error("--request-key must be a valid Dispatch Idempotency-Key");
+      if (!IDEMPOTENCY_KEY_PATTERN.test(key))
+        throw new Error("--request-key must be a valid Dispatch Idempotency-Key");
     }
   } catch (error) {
     io.stderr(`${commandText} was not called: ${messageFor(error)}\n`);
@@ -319,20 +413,27 @@ export async function runCodegraphCommand(command: Command, args: readonly strin
   try {
     const fetchImpl = io.fetchImpl ?? fetch;
     if (command === CODEGRAPH_ENGINE_COMMAND && verb === "add" && body !== undefined) {
-      const metadata = await resolveCodegraphRelease(body.release as string, body.settings as Record<string, string>, fetchImpl);
+      const metadata = await resolveCodegraphRelease(
+        body.release as string,
+        body.settings as Record<string, string>,
+        fetchImpl
+      );
       body = { ...body, ...metadata };
     }
     const probe = command === CODEGRAPH_SOURCE_COMMAND && verb === "probe";
     const callerSignals = io.signal === undefined ? [] : [io.signal];
-    const probeSignal = probe ? AbortSignal.any([AbortSignal.timeout(PROBE_WAIT_MS), ...callerSignals]) : undefined;
+    const probeSignal = probe
+      ? AbortSignal.any([AbortSignal.timeout(PROBE_WAIT_MS), ...callerSignals])
+      : undefined;
     const client = new DispatchClient(url, credential, fetchImpl, {
       userAgent: io.userAgent,
       signal: probeSignal ?? io.signal,
       deadlineMs: probe ? PROBE_WAIT_MS : undefined,
     });
-    const answer = body === undefined
-      ? await client.readRoute(path)
-      : await client.sendRoute("POST", path, JSON.stringify(body), key);
+    const answer =
+      body === undefined
+        ? await client.readRoute(path)
+        : await client.sendRoute("POST", path, JSON.stringify(body), key);
     if (probeSignal !== undefined) {
       if (answer.status !== 202 || !("payload" in answer)) {
         throw new Error("Dispatch returned an invalid fetch probe receipt");

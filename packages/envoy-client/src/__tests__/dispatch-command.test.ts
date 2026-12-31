@@ -41,16 +41,27 @@ test("codegraph operator CLI stops polling a queued probe on cancellation", asyn
   const requests: string[] = [];
   const out: string[] = [];
   const err: string[] = [];
-  const fetchImpl: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
-    const path = new URL(String(input)).pathname;
-    requests.push(path);
-    if (path === "/api/v2/codegraph-fetch-probes") {
-      return Response.json({ job: "cgb-fixture" }, { status: 202 });
-    }
-    return Response.json({ job: "cgb-fixture", state: "open" });
-  }, { preconnect: fetch.preconnect });
+  const fetchImpl: typeof fetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0]) => {
+      const path = new URL(String(input)).pathname;
+      requests.push(path);
+      if (path === "/api/v2/codegraph-fetch-probes") {
+        return Response.json({ job: "cgb-fixture" }, { status: 202 });
+      }
+      return Response.json({ job: "cgb-fixture", state: "open" });
+    },
+    { preconnect: fetch.preconnect }
+  );
   const status = await runDispatchCli(
-    ["codegraph-source", "probe", "--test", "--repo", "github.com/example/fixture", "--worker", "fixture-worker"],
+    [
+      "codegraph-source",
+      "probe",
+      "--test",
+      "--repo",
+      "github.com/example/fixture",
+      "--worker",
+      "fixture-worker",
+    ],
     { DISPATCH_URL: "https://dispatch.example", DISPATCH_TOKEN: fixtureSecret("dsp") },
     {
       ...noFiles,
@@ -60,12 +71,15 @@ test("codegraph operator CLI stops polling a queued probe on cancellation", asyn
       sleep: async () => controller.abort(new Error("fixture cancelled")),
       stdout: (text) => out.push(text),
       stderr: (text) => err.push(text),
-    },
+    }
   );
   expect(status).not.toBe(0);
   expect(out).toEqual([]);
   expect(err.join("")).toContain("fetch probe cgb-fixture: fixture cancelled");
-  expect(requests).toEqual(["/api/v2/codegraph-fetch-probes", "/api/v2/codegraph-fetch-probes/cgb-fixture"]);
+  expect(requests).toEqual([
+    "/api/v2/codegraph-fetch-probes",
+    "/api/v2/codegraph-fetch-probes/cgb-fixture",
+  ]);
 });
 
 function shellWords(line: string): string[] {
@@ -993,10 +1007,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {
