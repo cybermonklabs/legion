@@ -662,6 +662,21 @@ func (w *liveWrite) releaseFork() {
 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
 }
 
+func (s *Service) releasePassedFork(write *liveWrite) {
+	if write == nil || write.fork == nil || len(write.updates) > 0 {
+		return
+	}
+	switch live := s.srv.GetDoc(write.artifactID); {
+	case live == nil && write.cold:
+		return
+	case live != nil && !write.cold:
+		if point, _, err := s.pointNow(write.artifactID, live); err == nil && point == write.point {
+			return
+		}
+	}
+	write.releaseFork()
+}
+
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
 		return s.forkLive(ctx, write)
