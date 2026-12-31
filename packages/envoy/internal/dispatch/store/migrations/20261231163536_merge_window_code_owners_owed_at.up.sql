@@ -3,10 +3,10 @@
 -- The time Dispatch last applied a push to the default branch that owes the CODEOWNERS file a read:
 -- a forced push, one that creates or deletes the branch, one whose commits touch the file or are too
 -- many to tell, or one that does not say. A reconcile or repair pass reads it as it begins, and
--- where the stored tip moved during the pass, it does not store the file it read unless this time
--- and code_owners_owed are still as it read them. A push that says it does not touch the file
--- changes neither, so the file at the tip the pass read is the file at the tip the push stored, and
--- the read counts.
+-- where the stored tip moved during the pass, it stores the file it read only where GitHub answered
+-- the tip the pass began with and this time and code_owners_owed are still as it read them. A push
+-- that says it does not touch the file changes neither, so the file at the tip the pass read is the
+-- file at the tip the push stored, and the read counts.
 --
 -- Additive: a nullable column with no default is a catalog change that rewrites no row. The release
 -- before names its columns of merge_window_repositories and never reads this one, so rollback is

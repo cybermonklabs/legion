@@ -525,24 +525,20 @@ func parkWindowMove(t *testing.T, r *WindowReconcile, move windowBaseMoveOwed) {
 
 // A push event applied while the repair pass asks GitHub to compare its tip with the stored one
 // leaves the pass's answer about a tip that is no longer the stored one, even where the branch
-// moved away and back to the same commit. The pass marks no rewrite and keeps the stored tip, and
-// the next pass asks again. Where the pushes may change the CODEOWNERS file, the pass also keeps
-// the file stored for that tip and leaves read_at. Where each push says it does not touch the file,
-// the file at GitHub's older tip is the stored tip's file, so the pass stores it and renews read_at.
+// moved away and back to the same commit. The pass marks no rewrite, keeps the stored tip and the
+// CODEOWNERS file stored for it, and leaves read_at, and the next pass asks again. That holds also
+// where each push says it does not touch the file: GitHub answered an older tip than the one the
+// pass began with, and no push that Dispatch applied says the file there is the stored tip's.
 //
 // Fails where the pass judges the stored tip by its commit alone: it marks a rewrite and moves the
 // stored base back to GitHub's older tip, which a push just left. Fails too where the pass stores
-// the older tip's CODEOWNERS file beside the newer stored tip after a push that may change it, or
-// renews read_at without the file of the stored tip. Fails too where any push makes the read not
-// count: the pass raced by pushes that do not touch the file keeps read_at.
+// the older tip's CODEOWNERS file beside the newer stored tip, or renews read_at without the file
+// of the stored tip.
 func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, owed, content string
-		renewed             bool
-	}{
-		{name: "pushes that may change CODEOWNERS", owed: "true", content: "skills/ @sjawhar\n"},
-		{name: "pushes that do not touch CODEOWNERS", owed: "false", content: "README.md @sjawhar\n", renewed: true},
+	for _, row := range []struct{ name, owed string }{
+		{name: "pushes that may change CODEOWNERS", owed: "true"},
+		{name: "pushes that do not touch CODEOWNERS", owed: "false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -589,9 +585,9 @@ func TestARepairKeepsABaseTipPushedAgainDuringItsComparison(t *testing.T) {
 			if err := r.pool.QueryRow(ctx, `select content from merge_window_code_owners where repo = 'acme/widgets'`).Scan(&content); err != nil {
 				t.Fatal(err)
 			}
-			if readAt, _ := windowReadAt(t, ctx, r.pool); content != row.content || readAt.After(before) != row.renewed {
-				t.Errorf("after the pass whose comparison a push outran, the stored CODEOWNERS file is %q and read_at %s (was %s); want %q and read_at renewed %t",
-					content, readAt, before, row.content, row.renewed)
+			if readAt, _ := windowReadAt(t, ctx, r.pool); content != "skills/ @sjawhar\n" || !readAt.Equal(before) {
+				t.Errorf("after the pass whose comparison a push outran, the stored CODEOWNERS file is %q and read_at %s; want the stored tip's file kept and read_at kept at %s",
+					content, readAt, before)
 			}
 		})
 	}

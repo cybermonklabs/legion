@@ -819,13 +819,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var recoveredFiles, filesPending int
 	var recoveryCurrent bool
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
-		if codeOwnersSwitchedOn {
-			// The window does not follow the file while no rule asks for it, so a file stored before
-			// judges only where it is the file of the tip this pass read.
-			if _, err := tx.Exec(writeCtx, `delete from merge_window_code_owners where repo = $1 and base_sha <> $2`, full, queue.base); err != nil {
-				return false, err
-			}
-		}
 		if owners != nil {
 			read, err := writeWindowCodeOwners(writeCtx, tx, full, queue.branch, queue.base, prior, priorMovedAt, priorOwed, priorOwedAt, *owners)
 			if err != nil {
@@ -891,6 +884,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 			complete, queue.started, unknown, queue.private, forced, lagging, priorMovedAt, slices.Contains(left, windowLeftCodeOwners)).Scan(&changed)
+		if err == nil && codeOwnersSwitchedOn && !codeOwnersRead {
+			// The window does not follow the file while no rule asks for it, so a file stored before
+			// judges only where it is the file of the tip the repository keeps.
+			_, err = tx.Exec(writeCtx, `delete from merge_window_code_owners o using merge_window_repositories r
+				where o.repo = $1 and r.repo = o.repo and o.base_sha <> r.base_sha`, full)
+		}
 		if err == nil && recovery != nil {
 			recoveredFiles, filesPending, recoveryCurrent, err = storeWindowFileRecovery(writeCtx, tx, full, recovery)
 		}
