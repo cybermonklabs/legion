@@ -166,7 +166,7 @@ func (r *scratchRepo) runLines(text string, commands ...string) (printed string)
 				break
 			}
 		}
-		shell := exec.Command("sh", "-ec", lines)
+		shell := exec.Command("sh", "-euc", lines)
 		shell.Dir = r.dir
 		shell.Env = append(os.Environ(), "TMPDIR="+tmp, "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
 		out, err := shell.CombinedOutput()
@@ -528,6 +528,38 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			runs: []string{"git -c core.editor=true rebase"}, then: addEntry,
 		},
 		{
+			name: "a rebase that stops in a merge, and a migration of the branch",
+			state: func(c *baselinedCheckout) {
+				const file = storeDir + "/store.go"
+				c.git("switch", "-q", "--force-create", "a-side")
+				c.hold(file, "// of the side\n")
+				c.committed()
+				c.git("switch", "-q", "--force-create", "a-branch", "main")
+				c.hold(file, "// of the branch\n")
+				c.hold(migrationsPath+"/"+own, "select 5;\n")
+				c.committed()
+				merge := exec.Command("git", "-c", "user.name=ACME", "-c", "user.email=ci@example.com", "merge", "-q", "--strategy-option=ours", "--no-edit", "a-side")
+				merge.Dir = c.dir
+				if out, err := merge.CombinedOutput(); err != nil {
+					c.t.Fatalf("merge the side: %v\n%s", err, out)
+				}
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.git("fetch", "-q", "origin", "main")
+				rebase := exec.Command("git", "-c", "user.name=ACME", "-c", "user.email=ci@example.com", "rebase", "-q", "--rebase-merges", "FETCH_HEAD")
+				rebase.Dir = c.dir
+				if out, err := rebase.CombinedOutput(); err == nil {
+					c.t.Fatalf("the rebase has no conflict\n%s", out)
+				}
+				if _, err := os.Stat(filepath.Join(c.dir, ".git", "MERGE_HEAD")); err != nil {
+					c.t.Fatalf("the rebase does not stop in a merge: %v", err)
+				}
+				c.hold(file, "// of both\n")
+				c.git("add", file)
+			},
+			code: exitNoAnswer, first: noRebase, not: []string{"2. ", "     git merge ", noMerge},
+			runs: []string{"git -c core.editor=true rebase"}, then: "A cut starts from the migrations of main", thenCode: exitNoAnswer,
+		},
+		{
 			name: "a cut has begun, and origin does not answer",
 			state: func(c *baselinedCheckout) {
 				c.onBranch()
@@ -829,7 +861,7 @@ func TestThePrintedCommitsLeaveOtherStagedWork(t *testing.T) {
 	_, stdout, _ := c.run()
 	_, entry, _ := strings.Cut(stdout, "     issue=<issue>\n")
 	entry, _, _ = strings.Cut(entry, "\n\n")
-	lines := exec.Command("sh", "-ec", "issue=EXAMPLE-1\n"+entry)
+	lines := exec.Command("sh", "-euc", "issue=EXAMPLE-1\n"+entry)
 	lines.Dir = c.dir
 	lines.Env = append(os.Environ(), "GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com")
 	if out, err := lines.CombinedOutput(); err != nil {
@@ -870,6 +902,11 @@ func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 			c.begin(nextName)
 		}, []string{"git rm ", "rm -f ", "git checkout "}},
 		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
+		{"another commit holds its changelog entry", func(c *baselinedCheckout) {
+			c.calibratedCut()
+			c.hold(entriesPath+"/EXAMPLE-1-Changed-20261210-000000.yaml", "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+			c.committed()
+		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

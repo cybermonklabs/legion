@@ -127,7 +127,7 @@ var newCheckoutText = steps(`
        new="$old-$branch" &&
        git worktree add --no-track -b "$branch" "$new" {{.main}} &&
 {{- range .copied}}
-       cp {{.}} "$new"/{{.}} && git -C "$new" add {{.}} &&
+       mkdir -p "$(dirname "$new"/{{.}})" && cp {{.}} "$new"/{{.}} && git -C "$new" add {{.}} &&
 {{- end}}
        cd "$new"
 {{- if .changed}} &&
@@ -342,12 +342,16 @@ The baseline that failed is %s
 `, baseline)
 }
 
-func undoOf(name, base string) string {
-	return fmt.Sprintf(`     git rm --quiet --force --ignore-unmatch %[1]s/%[2]s
-     rm -f %[1]s/%[2]s
-     git checkout %[3]s -- %[4]s %[5]s
+func undoOf(name, base, entry string) string {
+	added := migrationsPath + "/" + name
+	if entry != "" {
+		added += " " + quoted(entry)[0]
+	}
+	return fmt.Sprintf(`     git rm --quiet --force --ignore-unmatch %[1]s
+     rm -f %[1]s
+     git checkout %[2]s -- %[3]s %[4]s
    If a commit holds the cut, commit the undo too:
-     git commit -m "chore(dispatch): undo the cut of %[2]s" -- %[1]s/%[2]s %[4]s %[5]s`, migrationsPath, name, base, pinsPath, calibration.Path)
+     git commit -m "chore(dispatch): undo the cut of %[5]s" -- %[1]s %[3]s %[4]s`, added, base, pinsPath, calibration.Path, name)
 }
 
 var mergeText = steps(`
@@ -483,7 +487,7 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 		"again":            again,
 		"server":           serverDir,
 		"rows":             rowsDir,
-		"undo":             undoOf(baseline.Name, done.base),
+		"undo":             undoOf(baseline.Name, done.base, done.entry),
 	})
 	return printed(calibrationText, values)
 }
@@ -714,7 +718,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"shard":        storeTest + "_shard_",
 		"shards":       shards,
 		"minutes":      minutesOfTheTests,
-		"undo":         undoOf(baseline.Name, main.base),
+		"undo":         undoOf(baseline.Name, main.base, done.entry),
 		"older":        nil,
 	})
 	if done.older != nil {

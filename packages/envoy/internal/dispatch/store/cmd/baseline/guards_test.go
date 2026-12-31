@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"fmt"
@@ -176,6 +177,9 @@ func proxyOf(t *testing.T, server string, refused int) (proxied string, stop fun
 	var mu sync.Mutex
 	var open []net.Conn
 	stop = func() {
+		if raw, err := listener.(*net.TCPListener).SyscallConn(); err == nil {
+			_ = raw.Control(func(fd uintptr) { _ = syscall.Shutdown(int(fd), syscall.SHUT_RDWR) })
+		}
 		_ = listener.Close()
 		mu.Lock()
 		defer mu.Unlock()
@@ -220,15 +224,17 @@ func proxyOf(t *testing.T, server string, refused int) (proxied string, stop fun
 
 func TestACommitOfMainThatDoesNotLoadStopsTheChoiceOfTheSource(t *testing.T) {
 	t.Parallel()
-	c := newCutCheckout(t, nil)
-	broken := c.commit(c.set.with(crafted{"notes.up.sql": "select 5;\n"}))
-	c.setMain(c.commit(c.set.with(crafted{"20261203000000_more.up.sql": "select 5;\n"})))
-	code, _, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
-	if code != exitNoAnswer {
-		t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+	for _, name := range []string{"notes.up.sql", "n\u00f6tes.up.sql"} {
+		c := newCutCheckout(t, nil)
+		broken := c.commit(c.set.with(crafted{name: "select 5;\n"}))
+		c.setMain(c.commit(c.set.with(crafted{"20261203000000_more.up.sql": "select 5;\n"})))
+		code, _, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, name+" at "+broken)
+		c.requireUnchanged()
 	}
-	requireWords(t, stderr, "notes.up.sql at "+broken)
-	c.requireUnchanged()
 }
 
 func TestEachConnectionThatFailsBeforeTheReplaysAsksForTheServer(t *testing.T) {
@@ -683,7 +689,7 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 				break
 			}
 		}
-		shell := exec.Command("sh", "-ec", lines)
+		shell := exec.Command("sh", "-euc", lines)
 		shell.Dir = c.dir
 		shell.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"), "LEGION_REMOTE_TEST="+filepath.Join(tools, "remote"), "TMPDIR="+tools)
 		if out, err := shell.CombinedOutput(); err != nil {

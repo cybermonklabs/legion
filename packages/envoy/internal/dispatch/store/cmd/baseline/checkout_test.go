@@ -264,7 +264,7 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 		pruneFile  = commandDir + "/prune.go"
 		storeTestB = storeDir + "/walk it_test.go"
 		newTest    = storeDir + "/new_test.go"
-		newInDir   = commandDir + "/an author's own file.go"
+		newInDir   = commandDir + "/of \u00e9mile/an author's own file.go"
 		storeFile  = storeDir + "/store.go"
 	)
 	lines := func(edits map[int]string) string {
@@ -359,7 +359,7 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 					t.Errorf("the new checkout holds %s with the text\n%s\nwant\n%s", name, text, want)
 				}
 			}
-			changes := strings.Split(strings.ReplaceAll(next.gitText("status", "--porcelain", "--untracked-files=all"), `"`, ""), "\n")
+			changes := strings.Split(strings.ReplaceAll(next.gitText("-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"), `"`, ""), "\n")
 			slices.Sort(changes)
 			slices.Sort(want)
 			if !slices.Equal(changes, want) {

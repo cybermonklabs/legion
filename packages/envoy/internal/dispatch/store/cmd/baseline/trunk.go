@@ -79,6 +79,7 @@ func (m *trunk) readMerge(ctx context.Context, repo string) error {
 	for _, name := range files[1:] {
 		if _, err := os.Stat(name); err == nil {
 			m.unfinished = rebase
+			return nil
 		}
 	}
 	text, err := os.ReadFile(files[0])
