@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -66,6 +67,27 @@ type refusedError struct{ error }
 
 func (e refusedError) Unwrap() error { return e.error }
 
+// ErrSessionRefused is Record's answer for a session that the path its wake would take refuses as
+// a target (pathTakes), and the failure of a send of a stored wake whose session the listener's
+// send route refuses.
+var ErrSessionRefused = errors.New("the path of the broker's receipt refuses the session as a target")
+
+// pathTakes reports whether the path of a wake names session as a target: the listener's send
+// route takes the target of a message whose source is not an agent as contracts.ServiceSendTarget
+// says, and the broker's own lane (lane) takes fewer names on top, the ones its subject can name
+// (native.BrokerWakeSubject). The route trims a target before it reads it, so a name with spaces
+// around it, which ServiceSendTarget refuses, would reach the session of the trimmed name.
+func pathTakes(lane bool, session string) bool {
+	if !contracts.ServiceSendTarget(session) {
+		return false
+	}
+	if lane {
+		_, err := native.BrokerWakeSubject(session)
+		return err == nil
+	}
+	return true
+}
+
 const recordWake = `insert into session_wakes (nonce, event_id, dedupe_key, session_id, request_id, state, lane, recorded_at, send_after)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`
 
@@ -75,10 +97,15 @@ func (w *Wakes) Recording() bool {
 	return w.OnLane || w.Listener != nil
 }
 
-// Record writes in tx, the transaction that ends requestID as state, the wake owed to sessionID.
+// Record writes in tx, the transaction that ends requestID as state, the wake owed to sessionID,
+// on the path w.OnLane names. A session that path refuses as a target (pathTakes) is
+// ErrSessionRefused, and Record writes nothing for it.
 func (w *Wakes) Record(ctx context.Context, tx pgx.Tx, sessionID, requestID, state string, now time.Time) error {
 	if !w.Recording() {
 		return nil
+	}
+	if !pathTakes(w.OnLane, sessionID) {
+		return fmt.Errorf("%w: %q, the session of request %s", ErrSessionRefused, sessionID, requestID)
 	}
 	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), bus.PublishDedupePrefix+id.New(), sessionID, requestID, state, w.OnLane, now); err != nil {
 		return fmt.Errorf("record the wake of request %s: %w", requestID, err)
@@ -169,9 +196,17 @@ func (w *Wakes) giveUp(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// send sends owed on the path it was recorded with. A wake through the listener whose session its
+// send route refuses as a target (pathTakes), one recorded before Record held a session to that
+// rule, is refused here and never sent: the route trims a target before it reads it, so a name with
+// spaces around it would reach the session of the trimmed name. The lane's subject takes no such
+// name (Lane.send).
 func (w *Wakes) send(ctx context.Context, owed owedWake) error {
 	if owed.Lane {
 		return w.Lane.send(ctx, owed)
+	}
+	if !pathTakes(false, owed.SessionID) {
+		return refusedError{fmt.Errorf("%w: %q", ErrSessionRefused, owed.SessionID)}
 	}
 	eventID, err := w.Listener.send(ctx, owed)
 	if err != nil {

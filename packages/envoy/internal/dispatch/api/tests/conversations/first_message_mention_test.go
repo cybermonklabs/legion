@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -52,7 +53,13 @@ func newKeepingListener(t *testing.T, client *envoybustest.Client) *keepingListe
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			claim, err := contracts.RoleClaimOf(strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix))
+			if err != nil {
+				t.Errorf("read the role of the publish on %s: %v", input.Topic, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			role := claim.Key
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
 				input.Topic, envoybustest.PublishDedupePrefix+input.IdempotencyKey)
 			item.SourceEventID = envoybustest.DispatchPostEventID(*input.DispatchPost)
@@ -150,7 +157,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != contracts.RoleTopicPrefix+role || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
+	if item.Topic != subjectnamestest.RoleTopic(role) || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}

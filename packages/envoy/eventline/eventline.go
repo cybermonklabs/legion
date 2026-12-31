@@ -10,9 +10,6 @@
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
 // the bytes they hold, is lost, and its number is a gap.
-//
-// The package imports no package of this module, since the daemon, a Go module of its own,
-// imports it.
 package eventline
 
 import (
@@ -22,11 +19,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // Program is a program that writes lines, as the stamp names it.
@@ -90,11 +90,8 @@ type Log struct {
 
 	queueMu     sync.Mutex
 	issued      uint64
-	closed      bool
 	queue       chan queued
 	queuedBytes atomic.Int64
-	ended       chan struct{}
-	written     chan struct{}
 
 	mu        sync.Mutex
 	marking   bool
@@ -131,16 +128,36 @@ func Start(program Program, replica string, opts ...Option) *Log {
 
 // InstallForTest installs a Log as Start does, writing to w and with no check that it is the
 // process's first, and answers it with the function that installs again the Log installed before
-// it and ends this one: its marks stop, it takes no more lines, and its writer writes what was
-// queued and ends, the function waiting for that at most drainWait. It is eventlinetest's; a
-// program calls Start.
+// it and ends this one: its marks stop, and its writer writes what was queued and ends, so that no
+// line written after the function returned reaches w. The function waits for that at most
+// drainWait; where w takes nothing for longer, the writer ends once w has taken what was queued. A
+// second call does nothing. It is eventlinetest's; a program calls Start.
 func InstallForTest(program Program, replica string, w io.Writer, opts ...Option) (log *Log, restore func()) {
 	l := newLog(program, replica, w, opts)
 	previous := installed.Swap(l)
-	return l, func() {
+	return l, sync.OnceFunc(func() {
 		installed.Store(previous)
-		l.stop()
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), drainWait)
+		defer cancel()
+		l.endMarks(ctx.Done())
+		written := make(chan struct{})
+		go func() { l.queue <- queued{handler: writerEnd{written: written}} }()
+		select {
+		case <-written:
+		case <-ctx.Done():
+		}
+	})
+}
+
+type writerEnd struct {
+	slog.Handler
+	written chan struct{}
+}
+
+func (e writerEnd) Handle(context.Context, slog.Record) error {
+	close(e.written)
+	runtime.Goexit()
+	return nil
 }
 
 func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
@@ -156,8 +173,6 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,
 		queue:          make(chan queued, o.queueLength),
-		ended:          make(chan struct{}),
-		written:        make(chan struct{}),
 		quit:           make(chan struct{}),
 	}
 	l.handler = NewHandler(w).WithAttrs([]slog.Attr{
@@ -221,35 +236,25 @@ func Hand(h slog.Handler, r slog.Record) {
 	kept.AddAttrs(attrs...)
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
-	if !l.closed {
-		l.enqueueLocked(queued{handler: h, record: kept})
-	}
+	l.enqueueLocked(queued{handler: h, record: kept})
 }
 
-// Flush returns once the writer has written every line and record queued before the call, and at
-// once where the Log has ended (InstallForTest's restore). It is for a test that reads what the
-// Log wrote.
+// Flush returns once the writer has written every line and record queued before the call. It is
+// for a test that reads what the Log wrote, before it ends the Log: once InstallForTest's restore
+// has ended the writer, Flush does not return.
 func (l *Log) Flush() {
-	l.queueMu.Lock()
-	closed := l.closed
-	l.queueMu.Unlock()
-	if !closed {
-		l.flush(nil)
-	}
+	l.flush(nil)
 }
 
 func (l *Log) flush(done <-chan struct{}) {
 	flushed := make(chan struct{})
 	select {
 	case l.queue <- queued{flushed: flushed}:
-	case <-l.written:
-		return
 	case <-done:
 		return
 	}
 	select {
 	case <-flushed:
-	case <-l.written:
 	case <-done:
 	}
 }
@@ -324,40 +329,9 @@ func (l *Log) endMarks(done <-chan struct{}) {
 	}
 }
 
-func (l *Log) stop() {
-	ctx, cancel := context.WithTimeout(context.Background(), drainWait)
-	defer cancel()
-	l.endMarks(ctx.Done())
-	l.queueMu.Lock()
-	closing := !l.closed
-	l.closed = true
-	l.queueMu.Unlock()
-	if !closing {
-		return
-	}
-	close(l.ended)
-	select {
-	case <-l.written:
-	case <-ctx.Done():
-	}
-}
-
 func (l *Log) writeQueued() {
-	defer close(l.written)
-	for {
-		select {
-		case entry := <-l.queue:
-			l.writeEntry(entry)
-		case <-l.ended:
-			for {
-				select {
-				case entry := <-l.queue:
-					l.writeEntry(entry)
-				default:
-					return
-				}
-			}
-		}
+	for entry := range l.queue {
+		l.writeEntry(entry)
 	}
 }
 
@@ -377,9 +351,6 @@ func (l *Log) mark() {
 	}
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
-	if l.closed {
-		return
-	}
 	l.issued++
 	m.lastLine = l.issued - 1
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(eventMark, l.issued, m.attrs())})
@@ -391,9 +362,6 @@ func (l *Log) write(event string, attrs ...slog.Attr) {
 	}
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
-	if l.closed {
-		return
-	}
 	l.issued++
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(event, l.issued, attrs)})
 }
@@ -453,43 +421,8 @@ func attrBytes(a slog.Attr) int64 {
 	return n
 }
 
-// NewHandler is the handler every line is written through: one JSON object a line, at INFO, in
-// the form internal/logging's NewCloudHandler writes for Cloud Logging, whatever handler the
-// program writes its other logs with. Of slog's built-in keys, time is written in UTC with its
-// nanoseconds, level as severity in Cloud Logging's names, and msg as message. No line carries a
-// duration, so unlike NewCloudHandler it writes a time.Duration as slog does.
+// NewHandler is the handler every line is written through, whatever handler the program writes its
+// other logs with: one JSON object a line, at INFO, in the form Cloud Logging reads.
 func NewHandler(w io.Writer) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
-}
-
-func cloudAttr(groups []string, a slog.Attr) slog.Attr {
-	if len(groups) > 0 {
-		return a
-	}
-	switch a.Key {
-	case slog.TimeKey:
-		if a.Value.Kind() == slog.KindTime {
-			a.Value = slog.TimeValue(a.Value.Time().UTC())
-		}
-	case slog.LevelKey:
-		if level, ok := a.Value.Any().(slog.Level); ok {
-			return slog.String("severity", cloudSeverity(level))
-		}
-	case slog.MessageKey:
-		return slog.Attr{Key: "message", Value: a.Value}
-	}
-	return a
-}
-
-func cloudSeverity(level slog.Level) string {
-	switch {
-	case level < slog.LevelInfo:
-		return "DEBUG"
-	case level < slog.LevelWarn:
-		return "INFO"
-	case level < slog.LevelError:
-		return "WARNING"
-	default:
-		return "ERROR"
-	}
+	return logging.NewCloudHandler(w)
 }

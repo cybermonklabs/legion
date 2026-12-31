@@ -9,19 +9,14 @@ import (
 	"time"
 )
 
-func nonTransactionalHeader(sql string) bool { return headerLine(sql) == nonTransactionalMarker }
-
-func headerLine(sql string) string {
+func nonTransactionalHeader(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
-	return strings.TrimSuffix(line, "\r")
+	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
 const directivePrefix = "-- pgmigrate:"
 
 const nonTransactionalMarker = directivePrefix + "non-transactional"
-
-// OneQueryMarker is the first line of a migration that a runner applies with ExecOneQuery.
-const OneQueryMarker = directivePrefix + "one-query"
 
 func misplacedMarker(name, sql string, header int) error {
 	body := sql
@@ -40,11 +35,6 @@ func misplacedMarker(name, sql string, header int) error {
 			return fmt.Errorf(
 				"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
 				name, lineOf(sql, token.start), nonTransactionalMarker)
-		}
-		if token.start != 0 && text == OneQueryMarker {
-			return fmt.Errorf(
-				"migration %s line %d: the %s marker is read on the first line alone, so this file would hold its locks over several trips: put the marker on its first line, and any replaces line after it",
-				name, lineOf(sql, token.start), OneQueryMarker)
 		}
 		if directive, ok := baselineDirectiveAt(text); ok {
 			if line := lineOf(sql, token.start); line > header {

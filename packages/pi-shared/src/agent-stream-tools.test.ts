@@ -317,7 +317,7 @@ const BEFORE_TOOL_KINDS = {
     '{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1,"publishedAt":1000}',
   ],
   replay:
-    '{"frames":[{"kind":"message","message":{"at":40,"id":"u40","parts":[{"text":"list files","type":"text"}],"role":"user","streaming":false},"seq":1000001,"v":1},{"kind":"message","message":{"at":50,"id":"a50","parts":[{"text":"Listing.","type":"text"},{"argsText":"{\\n  \\"command\\": \\"ls\\"\\n}","toolCallId":"call-1","toolName":"bash","type":"tool-call","title":"ls"}],"role":"assistant","streaming":false},"seq":1000002,"v":1},{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1}],"session_id":"s1","v":1,"transcriptSources":{"kind":"none"}}',
+    '{"frames":[{"kind":"message","message":{"at":40,"id":"u40","parts":[{"text":"list files","type":"text"}],"role":"user","streaming":false},"seq":1000001,"v":1},{"kind":"message","message":{"at":50,"id":"a50","parts":[{"text":"Listing.","type":"text"},{"argsText":"{\\n  \\"command\\": \\"ls\\"\\n}","toolCallId":"call-1","toolName":"bash","type":"tool-call","title":"ls"}],"role":"assistant","streaming":false},"seq":1000002,"v":1},{"kind":"tool-result","result":{"at":60,"isError":true,"output":"a.ts","toolCallId":"call-1","toolName":"bash"},"seq":1000003,"v":1}],"session_id":"s1","v":1,"seq":1000003,"transcriptSources":{"kind":"none"}}',
 };
 
 test("without a describer, a publisher sends the bytes it sent before tool kinds, live and in a replay", () => {

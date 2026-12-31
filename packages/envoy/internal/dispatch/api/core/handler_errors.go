@@ -96,30 +96,11 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	if original.ArtifactID == "" {
 		return &filtered
 	}
-	pool := s.Deps.Store.Pool
-	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
+	names, err := s.participantsSeen(ctx, viewer, original)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		slog.Warn("dispatch: read whom a concurrent edit refusal may name", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewer.Reads(project) {
-		return &filtered
-	}
-	candidates := make([]string, 0, len(original.Participants))
-	for _, participant := range original.Participants {
-		if login, ok := ActorPerson(participant); ok {
-			candidates = append(candidates, login)
-		}
-	}
-	if len(candidates) == 0 {
-		return &filtered
-	}
-	names, err := ProjectNamedPeople(ctx, pool, viewer, project, candidates)
-	if err != nil {
-		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
-		return &filtered
-	}
-	slices.Sort(names)
 	for _, participant := range original.Participants {
 		if login, ok := ActorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
@@ -128,6 +109,33 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		}
 	}
 	return &filtered
+}
+
+func (s *Server) participantsSeen(ctx context.Context, viewer model.Viewer, lost *docs.ErrEditLost) ([]string, error) {
+	defer AuthTimeOf(ctx).Span()()
+	pool := s.Deps.Store.Pool
+	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &lost.ArtifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the project of its document: %w", err)
+	}
+	if project == "" || !viewer.Reads(project) {
+		return nil, nil
+	}
+	candidates := make([]string, 0, len(lost.Participants))
+	for _, participant := range lost.Participants {
+		if login, ok := ActorPerson(participant); ok {
+			candidates = append(candidates, login)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	names, err := ProjectNamedPeople(ctx, pool, viewer, project, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read its visible participants: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
@@ -224,14 +232,22 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var credentialRefusal *WriteCredentialRefusal
+	if errors.As(err, &credentialRefusal) {
+		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
+		s.WriteAuthenticationError(w, r, credentialRefusal.Err)
+		return
+	}
 	err = s.uploadRefusal(err)
+	if r != nil {
+		err = s.RefuseWriteConflict(r.Context(), err)
+	}
 	if value := refusedLongValue(r, err); value != nil {
 		WriteError(w, r, value.Code, value.Name+" is too long to store")
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
 	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -379,10 +395,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var invalidPrecondition *docs.ErrInvalidPrecondition
 	if errors.As(err, &invalidPrecondition) {
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
 		return
 	}
 	var turn *store.TurnRefusedError
@@ -559,6 +571,7 @@ func init() {
 		(*Server).WriteHandlerError,
 		(*Server).logHandlerError,
 		(*Server).WriteAuthenticationError,
+		writeSignInUnavailable,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).WriteUploadDocumentError,
@@ -571,6 +584,10 @@ func init() {
 		WriteError,
 		writeErrorAt,
 		WriteBody,
+		(*Server).GoingAgentFailed,
+		(*Server).GoingWorkerError,
+		(*Server).goingRowCheckRefusal,
+		GoingAgentRefusal,
 		writeNodeRefusal,
 	)
 }

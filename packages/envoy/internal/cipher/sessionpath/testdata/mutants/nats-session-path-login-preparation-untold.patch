@@ -3,19 +3,19 @@
 # must fail: TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -12,7 +12,6 @@
+@@ -11,7 +11,6 @@
+ 	"context"
  	"embed"
- 	"errors"
  	"fmt"
 -	"log/slog"
  	"net"
  	"slices"
- 	"strings"
-@@ -202,7 +201,6 @@
- 		}
+ 	"strconv"
+@@ -175,7 +174,6 @@
+ 				}
+ 			}
+ 			if left = slices.DeleteFunc(left, func(err error) bool { return err == nil }); len(left) > 0 {
+-				slog.Warn("the NATS login's database: connections without the statements of a login", "pool", pool.use, "connections", len(left), "error", left[0])
+ 			}
+ 		}()
  	}
- 	if left = slices.DeleteFunc(left, func(err error) bool { return err == nil }); len(left) > 0 {
--		slog.Warn("the NATS login's database: connections without the statements of a login", "pool", p.use, "connections", len(left), "error", left[0])
- 	}
- }
- 

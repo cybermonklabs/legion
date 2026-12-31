@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -20,9 +19,11 @@ import (
 )
 
 const (
-	loginDatabasePause = 2 * time.Second
-	loginDatabaseDial  = 5 * time.Second
-	loginDatabaseRead  = 5 * time.Second
+	loginDatabaseWait      = 5 * time.Second
+	loginDatabasePause     = 2 * time.Second
+	loginDatabaseDial      = 5 * time.Second
+	loginDatabaseRead      = 5 * time.Second
+	loginDatabaseMigration = 2 * pgmigrate.MigrationStatementTimeout
 )
 
 type loginDatabase struct {
@@ -31,17 +32,7 @@ type loginDatabase struct {
 	label   atomic.Pointer[func(kind, id string) string]
 	unread  atomic.Pointer[natscallout.ReadResult]
 	ready   chan struct{}
-	// goesOn is closed once the tables are ready, or once this copy need not let another one serve until they are.
-	goesOn chan struct{}
-	goOn   func()
-	away   atomic.Bool
-	told   sync.Once
-}
-
-func newLoginDatabase(database *logindb.Database, metrics *natscallout.Metrics) *loginDatabase {
-	goesOn := make(chan struct{})
-	return &loginDatabase{Database: database, metrics: metrics, ready: make(chan struct{}),
-		goesOn: goesOn, goOn: sync.OnceFunc(func() { close(goesOn) })}
+	due     sync.Once
 }
 
 func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
@@ -50,7 +41,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return newLoginDatabase(logindb.In(broker, schema), metrics), nil
+		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
@@ -60,33 +51,28 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return newLoginDatabase(database, metrics), nil
+	return &loginDatabase{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
-// start waits for the tables where they stand in the auth service's own database, without which it does nothing. Where
-// they have a database of their own the start goes on beside them, and turn says whether this copy serves already.
-func (l *loginDatabase) start(ctx context.Context, anotherServes func(context.Context) (bool, error)) error {
+func (l *loginDatabase) start(ctx context.Context) error {
 	if !l.Apart() {
-		return l.prepareOverSilence(ctx)
+		return l.prepare(ctx)
 	}
-	go l.keepPreparing(ctx)
-	go l.awaitTurn(ctx, anotherServes)
+	refused := make(chan error, 1)
+	go l.keepPreparing(ctx, refused)
+	wait := time.NewTimer(loginDatabaseWait)
+	defer wait.Stop()
+	select {
+	case err := <-refused:
+		return err
+	case <-l.ready:
+	case <-wait.C:
+	case <-ctx.Done():
+	}
 	return nil
 }
 
-func (l *loginDatabase) prepareOverSilence(ctx context.Context) error {
-	for {
-		err := l.prepare(ctx)
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			return err
-		}
-		slog.Warn("the NATS login's database gave no answer; the start asks again over a new connection", "error", err)
-	}
-}
-
-// keepPreparing ends the process where the database refuses this release, except where the copy went on because the
-// database was away: by the time that it answers, such a copy has let the operator in and given out tokens for a while.
-func (l *loginDatabase) keepPreparing(ctx context.Context) {
+func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error) {
 	failing, refusing := false, false
 	for {
 		err := l.prepare(ctx)
@@ -97,15 +83,22 @@ func (l *loginDatabase) keepPreparing(ctx context.Context) {
 		case err == nil:
 			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
 			return
-		case refusal && !l.away.Load():
-			fatal(err)
+		case refusal:
+			select {
+			case refused <- err:
+			default:
+			}
 		}
 		if !failing || refusal && !refusing {
-			slog.Error("the NATS login's database is not ready: until it is, this copy waits while another one serves, and else goes on: at the hub it lets the operator alone in, and its tokens name no mail path", "error", err)
+			slog.Error("the NATS login's database cannot be read: the hub admits the operator alone until it can", "error", err)
 			failing, refusing = true, refusal
 		}
-		if clock.Real().Sleep(ctx, loginDatabasePause) != nil {
+		pause := time.NewTimer(loginDatabasePause)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
 			return
+		case <-pause.C:
 		}
 	}
 }
@@ -134,7 +127,6 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 	l.label.Store(&label)
 	l.metrics.CountRead(natscallout.ReadLabelKey, natscallout.ReadOK)
 	close(l.ready)
-	l.goOn()
 	return nil
 }
 
@@ -145,39 +137,12 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	if err != nil || !due {
 		return err
 	}
-	l.told.Do(func() { slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema) })
-	return l.Migrate(ctx)
-}
-
-func (l *loginDatabase) awaitTurn(ctx context.Context, anotherServes func(context.Context) (bool, error)) {
-	waiting, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() {
-		defer stop()
-		select {
-		case <-l.goesOn:
-		case <-waiting.Done():
-		}
-	}()
-	if logindb.AwaitTurn(waiting, anotherServes) != nil {
-		return
-	}
-	l.goOn()
-	asking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+	l.due.Do(func() {
+		slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
+	})
+	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
 	defer cancel()
-	l.away.Store(l.Answers(asking) != nil)
-}
-
-var errTablesDue = errors.New("the tables of the NATS login are not yet as this release needs them, or cannot be read, and another copy may serve in the place of this one until they can")
-
-// turn fails until this copy goes on.
-func (l *loginDatabase) turn() error {
-	select {
-	case <-l.goesOn:
-		return nil
-	default:
-		return errTablesDue
-	}
+	return l.Migrate(migrating)
 }
 
 func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {

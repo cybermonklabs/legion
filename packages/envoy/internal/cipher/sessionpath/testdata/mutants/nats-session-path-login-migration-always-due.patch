@@ -3,12 +3,12 @@
 # must fail: TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -79,7 +79,7 @@
- 	if len(check.Refusals) > 0 {
- 		return false, fmt.Errorf("migrate the tables of the NATS login: %w", pgmigrate.Labelled(versionTable, errors.Join(check.Refusals...)))
+@@ -59,7 +59,7 @@
+ 		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
  	}
--	return len(check.Pending)+len(check.Backfills) > 0, nil
-+	return true, nil
+ 	check := pgmigrate.CheckRecorded(migrations, recorded)
+-	return len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0, nil
++	return check != nil, nil
  }
  
- // Migrate makes the login's tables, and takes the ones that are there as they are. Each migration is
+ // Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx

@@ -3,19 +3,15 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -197,11 +193,7 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 			}
 
 			through.route("")
-			began := time.Now()
 			s.start(t, settings)
-			if took := time.Since(began); took < loginTurn {
-				t.Errorf("a copy without its tables was at the hub after %s, want it to look for another one for %s first", took, loginTurn)
-			}
 			token, told, problem := p.token(t, s.brokers[0])
 			if told != "" || problem != "try_again" {
 				t.Errorf("a token names the path %q and the problem %q while the login's database is away, want none and try_again", told, problem)
@@ -254,8 +246,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			first := login.hold(row.statement...)
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 			began := time.Now()
-			s.brokers = []*brokerProcess{startBroker(t, brokerOptions{Binary: s.binary, Env: append(slices.Clone(s.env),
-				offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable+"="+address, operatorAndDaemon)})}
+			s.start(t, []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon})
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
@@ -266,7 +257,6 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.brokers[0].AwaitRecord(t, loginAnswering, nil)
 			s.session(t, "ses_released").releasedToken(t, s.brokers[0])
 			s.requireSecretReleased(t, "example-host")
 			if err := s.connectAccount(t, pathOperator); err != nil {
@@ -421,195 +411,75 @@ func TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost(t *testin
 	inAfterASilence(sessions[1+poolSize:])
 }
 
-// slowAtASignInsTables passes each connection on, and holds the first message that names a table of a sign-in for wait.
-func slowAtASignInsTables(wait time.Duration) func(ctx context.Context, client, server net.Conn) {
-	return func(ctx context.Context, client, server net.Conn) {
-		go func() {
-			defer client.Close()
-			_, _ = io.Copy(client, server)
-		}()
-		slowed := false
-		sent := make([]byte, 64<<10)
-		for {
-			n, err := client.Read(sent)
-			if err != nil {
-				return
-			}
-			if !slowed && (bytes.Contains(sent[:n], []byte("session_paths")) || bytes.Contains(sent[:n], []byte("nats_hold"))) {
-				slowed = true
-				if clock.Real().Sleep(ctx, wait) != nil {
-					return
-				}
-			}
-			if _, err := server.Write(sent[:n]); err != nil {
-				return
-			}
-		}
-	}
-}
-
-// preparedStatements is what a copy prepared on each of its connections that are open. PostgreSQL shows only the last
-// statement of a connection, and a later one of any kind hides the pool that the connection belongs to.
-type preparedStatements struct {
-	mu   sync.Mutex
-	open map[net.Conn][]string
-}
-
-func (p *preparedStatements) relay(t *testing.T, databaseURL string) string {
-	t.Helper()
-	throughARelay, _ := storetest.Relay(t, databaseURL, "disable", p.pass)
-	return throughARelay
-}
-
-func (p *preparedStatements) pass(_ context.Context, client, server net.Conn) {
-	go func() {
-		defer client.Close()
-		_, _ = io.Copy(client, server)
-	}()
-	defer func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		delete(p.open, client)
-	}()
-	in := bufio.NewReader(client)
-	for message, err := postgresMessage(in, false); err == nil; message, err = postgresMessage(in, true) {
-		if message[0] == 'P' {
-			_, rest, _ := bytes.Cut(message[5:], []byte{0})
-			statement, _, _ := bytes.Cut(rest, []byte{0})
-			p.add(client, string(statement))
-		}
-		if _, err := server.Write(message); err != nil {
-			return
-		}
-	}
-}
-
-func (p *preparedStatements) add(conn net.Conn, statement string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.open == nil {
-		p.open = map[net.Conn][]string{}
-	}
-	p.open[conn] = append(p.open[conn], statement)
-}
-
-func (p *preparedStatements) connections(of func(statements []string) bool) (count int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, statements := range p.open {
-		if of(statements) {
-			count++
-		}
-	}
-	return count
-}
-
-func hasEach(wanted []string) func(statements []string) bool {
-	return func(statements []string) bool {
-		return !slices.ContainsFunc(wanted, func(statement string) bool { return !slices.Contains(statements, statement) })
-	}
-}
-
-func deletesPathsOrLists(statements []string) bool {
-	return slices.ContainsFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "delete from ") && (strings.Contains(statement, "session_paths") || strings.Contains(statement, "session_lists"))
-	})
-}
-
-// preparedBy is the statements that a pool with ready prepares on each of its connections, once the tables are made.
-func preparedBy(t *testing.T, databaseURL string, ready func(schema string) func(context.Context, *pgx.Conn) error) []string {
-	t.Helper()
-	conn := connectTo(t, databaseURL)
-	var schema string
-	if err := conn.QueryRow(t.Context(), `select current_schema()`, pgx.QueryExecModeExec).Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the tables of a sign-in to be made", func() (string, bool) {
-		err := ready(schema)(t.Context(), conn)
-		return fmt.Sprint(err), err == nil
-	})
-	rows, err := conn.Query(t.Context(), `select statement from pg_prepared_statements`, pgx.QueryExecModeExec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(statements) == 0 {
-		t.Fatalf("a pool prepares %d statements on a connection, %v, want one at least", len(statements), err)
-	}
-	return statements
-}
-
 func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	t.Parallel()
-	type opened struct{ paths, holds int }
-	readsTheHold := func(schema string) func(context.Context, *pgx.Conn) error {
-		return natshold.Store{Schema: schema}.PrepareRead
+	type opened struct{ paths, holds, others int }
+	count := func(t *testing.T, watch *pgx.Conn) (now opened) {
+		t.Helper()
+		if err := watch.QueryRow(t.Context(), `select count(*) filter (where query ~ 'session_(paths|lists)'), count(*) filter (where query like '%nats_hold%'), count(*)
+			from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`).Scan(&now.paths, &now.holds, &now.others); err != nil {
+			t.Fatal(err)
+		}
+		now.others -= now.paths + now.holds
+		return now
 	}
 	_, holdPublic := holdKeyText(t)
 	sizes := []string{"BROKER_NATS_PATH_POOL_SIZE=3", "BROKER_NATS_HOLD_POOL_SIZE=4"}
 	t.Run("a-hub", func(t *testing.T) {
 		t.Parallel()
-		loginURL, prepared := storetest.DatabaseURL(t), &preparedStatements{}
+		loginURL := storetest.DatabaseURL(t)
 		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-		s.start(t, slices.Concat(sizes, []string{offersNative, config.NATSLoginDatabaseVariable + "=" + prepared.relay(t, loginURL),
+		s.start(t, slices.Concat(sizes, []string{offersNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
 			"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}))
-		ofASignIn, ofTheHold := preparedBy(t, loginURL, preparesASignIn), preparedBy(t, loginURL, readsTheHold)
+		watch := connectTo(t, loginURL)
 		testwait.Until(t, "the pools to have the 3 and 4 connections of their settings before a sign-in", func() (opened, bool) {
-			now := opened{prepared.connections(hasEach(ofASignIn)), prepared.connections(hasEach(ofTheHold))}
-			return now, now == opened{3, 4}
+			now := count(t, watch)
+			return now, now.paths == 3 && now.holds == 4
 		})
 	})
-	const opening = 2 * time.Second
-	for name, tables := range map[string]struct {
-		setting string
-		slow    func(ctx context.Context, client, server net.Conn)
-	}{
-		"a-hub-before-its-first-sign-in": {config.NATSLoginDatabaseVariable, func(ctx context.Context, client, server net.Conn) {
+	t.Run("a-hub-before-its-first-sign-in", func(t *testing.T) {
+		t.Parallel()
+		const opening = 2 * time.Second
+		loginURL := storetest.DatabaseURL(t)
+		slowToOpen, _ := storetest.Relay(t, loginURL, "disable", func(ctx context.Context, client, server net.Conn) {
 			if clock.Real().Sleep(ctx, opening) == nil {
 				(&databaseReads{}).pass(ctx, 0, client, server)
 			}
-		}},
-		"a-hub-on-the-auth-services-database-before-its-first-sign-in": {"BROKER_DATABASE_URL", slowAtASignInsTables(opening)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			tablesURL := storetest.DatabaseURL(t)
-			slowToOpen, _ := storetest.Relay(t, tablesURL, "disable", tables.slow)
-			holdKey, holdPublic := holdKeyText(t)
-			settings := func(tablesURL string) []string {
-				return []string{offersNative, startsOnNative, tables.setting + "=" + tablesURL,
-					"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
-			}
-			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-			s.start(t, settings(tablesURL))
-			s.holdWriters(t, holdKey)
-			p := s.session(t, "ses_first")
-
-			s.start(t, settings(slowToOpen))
-			if !s.operatorMayWrite(t) {
-				t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
-			}
-			if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
-				t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
-			}
 		})
-	}
+		holdKey, holdPublic := holdKeyText(t)
+		settings := func(loginURL string) []string {
+			return []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
+				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
+		}
+		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+		s.start(t, settings(loginURL))
+		s.holdWriters(t, holdKey)
+		p := s.session(t, "ses_first")
+
+		s.start(t, settings(slowToOpen))
+		if !s.operatorMayWrite(t) {
+			t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
+		}
+		if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
+			t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
+		}
+	})
 	for name, settings := range map[string][]string{
 		"no-hub":                         nil,
 		"no-hub-with-the-paths-settings": {offersNative, "BROKER_NATS_NATIVE_SESSIONS=ses_named", "BROKER_NATS_NEW_SESSION_PATH=legacy", namesPrograms},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, prepared := newPathStandOn(t, storetest.URL(t), pathBuild("7s")), &preparedStatements{}
-			s.startWithoutAHub(t, append(slices.Clone(settings), "BROKER_DATABASE_URL="+prepared.relay(t, s.databaseURL))...)
-			testwait.Until(t, "the copy to delete old paths and lists, which it begins after it has opened its pools", func() (int, bool) {
-				deleting := prepared.connections(deletesPathsOrLists)
-				return deleting, deleting > 0
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			s.startWithoutAHub(t, settings...)
+			watch := connectTo(t, s.databaseURL)
+			testwait.Until(t, "the copy to delete old paths and lists, which it begins after it has opened its pools", func() (opened, bool) {
+				now := count(t, watch)
+				return now, now.paths > 0
 			})
 			testwait.Pause(time.Second)
-			pools := opened{prepared.connections(hasEach(preparedBy(t, s.databaseURL, preparesASignIn))), prepared.connections(hasEach(preparedBy(t, s.databaseURL, readsTheHold)))}
-			if deleting := prepared.connections(deletesPathsOrLists); pools != (opened{}) || deleting > 2 {
-				t.Errorf("a copy that serves no hub keeps %d connections for a sign-in and %d for the hold, and deletes old paths and lists on %d, want none, none and at most two", pools.paths, pools.holds, deleting)
+			if now := count(t, watch); now.paths > 2 || now.holds > 0 {
+				t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the two that delete old paths and lists", now.paths, now.holds)
 			}
 		})
 	}
@@ -804,111 +674,21 @@ func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {
 	}
 }
 
-const (
-	recordsAnother  = `insert into nats_login_schema_migrations (version, name, checksum) values (9001, '9001_another_branch.up.sql', repeat('ab', 32))`
-	namesTheRefusal = "9001_another_branch.up.sql"
-)
-
 func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct{ recordedBefore, anotherServes bool }{
-		"recorded-before-the-start":            {recordedBefore: true},
-		"recorded-after-no-copy-served":        {},
-		"recorded-after-another-copy-served":   {anotherServes: true},
-		"recorded-before-with-another-serving": {recordedBefore: true, anotherServes: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			loginURL := storetest.URL(t)
-			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-			settings := []string{operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
-			if row.anotherServes {
-				s.start(t, settings)
-				s.awaitServing(t, 1)
-			}
-			conn := connectTo(t, loginURL)
-			if row.recordedBefore {
-				if _, err := conn.Exec(t.Context(), recordsAnother); err != nil {
-					t.Fatal(err)
-				}
-			}
-			held, err := conn.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
-			if _, err := held.Exec(t.Context(), `select pg_advisory_xact_lock($1)`, migrationsLock); err != nil {
-				t.Fatal(err)
-			}
-			broker := s.startWaiting(t, append(settings, laterRelease(t, loginChange))...)
-			if !row.recordedBefore {
-				if row.anotherServes {
-					requireStaysOut(t, ninetySeconds, "before its migrations could refuse the database, while another one serves", func() {}, broker)
-				} else {
-					broker.AwaitRecord(t, loginAnswering, nil)
-				}
-				if _, err := held.Exec(t.Context(), recordsAnother); err != nil {
-					t.Fatal(err)
-				}
-				if err := held.Commit(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			testwait.Receive(t, "the refused copy to end", broker.Exited)
-			exit, refusals := broker.Cmd.ProcessState.ExitCode(), recordsWith(broker.Log(), "broker: fatal", nil)
-			if exit == 0 || len(refusals) != 1 {
-				t.Fatalf("the start exited %d with %d fatal lines, want a refusal:\n%s", exit, len(refusals), broker.Log())
-			}
-			if refusal := fmt.Sprint(refusals[0]["error"]); !strings.Contains(refusal, "NATS login") || !strings.Contains(refusal, namesTheRefusal) {
-				t.Errorf("the start was refused with %q, want the login's tables and the other migration's name", refusal)
-			}
-			if row.recordedBefore && len(recordsWith(broker.Log(), loginAnswering, nil)) > 0 {
-				t.Error("the copy joined the hub before the refusal that its database held from the start")
-			}
-			if row.anotherServes {
-				s.requireOperatorAndSecret(t, "example-host")
-			}
-		})
-	}
-}
-
-func TestARefusalAfterTheLoginsDatabaseWasAwayEndsNoCopyThatServes(t *testing.T) {
-	t.Parallel()
 	loginURL := storetest.URL(t)
-	if _, err := connectTo(t, loginURL).Exec(t.Context(), recordsAnother); err != nil {
+	conn := connectTo(t, loginURL)
+	if _, err := conn.Exec(t.Context(), `update nats_login_schema_migrations set name = '0001_another_branch.up.sql' where version = 1`); err != nil {
 		t.Fatal(err)
 	}
-	through, address, database := awayFrom(t, loginURL)
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	s.start(t, []string{operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + address, laterRelease(t, loginChange)})
-	through.route(database)
-	testwait.Eventually(t, "the copy to log the refusal", func() bool { return strings.Contains(s.brokers[0].Log(), namesTheRefusal) })
-	testwait.Pause(time.Second)
-	if err := s.connectAccount(t, pathOperator); err != nil {
-		t.Errorf("the hub refused the operator after the login's database came back with another build's migration: %v", err)
+	exit, out := startRefusedBroker(t, s.binary, append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL))
+	refusals := recordsWith(out, "broker: fatal", nil)
+	if exit == 0 || len(refusals) != 1 {
+		t.Fatalf("the start exited %d with %d fatal lines, want a refusal:\n%s", exit, len(refusals), out)
 	}
-	s.requireSecretReleased(t, "example-host")
-}
-
-func TestANewCopyStaysOutWhileACopyOfTheReleaseBeforeServes(t *testing.T) {
-	t.Parallel()
-	loginURL := storetest.DatabaseURL(t)
-	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	release, settings := s.binary, []string{offersNative, startsOnNative, operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
-	s.runs(t, releaseBefore(t))
-	s.start(t, settings)
-	s.awaitServing(t, 1)
-	p := s.session(t, "ses_during")
-	p.requireAdmittedOn(t, "native")
-
-	free := holdTable(t, loginURL, `select from session_path_changes`)
-	s.runs(t, release)
-	broker := s.startWaiting(t, append(settings, laterRelease(t, loginChange))...)
-	requireStaysOut(t, ninetySeconds, "while a copy of the release before serves", func() { p.requireAdmittedOn(t, "native") }, broker)
-	free()
-	broker.AwaitRecord(t, loginAnswering, nil)
-	if !loginChange.made(t, connectTo(t, loginURL)) {
-		t.Error("the new copy joined the hub before it had changed the tables")
+	if refusal := fmt.Sprint(refusals[0]["error"]); !strings.Contains(refusal, "NATS login") || !strings.Contains(refusal, "0001_another_branch.up.sql") {
+		t.Errorf("the start was refused with %q, want the login's tables and the other migration's name", refusal)
 	}
 }
 

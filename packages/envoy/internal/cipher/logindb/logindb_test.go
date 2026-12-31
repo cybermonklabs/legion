@@ -2,11 +2,8 @@ package logindb_test
 
 import (
 	"context"
-	"io"
-	"net"
 	"net/url"
-	"sync"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,8 +72,10 @@ func TestTheTablesStandInTheOneSchemaOfTheAddress(t *testing.T) {
 		_, err := logindb.Open(t.Context(), setting, at(searchPath), time.Minute)
 		require.ErrorContains(t, err, setting, "the search_path %q", searchPath)
 	}
-	_, err = logindb.Open(t.Context(), setting, at("example_login")+"&SEARCH_PATH=example_login", time.Minute)
-	require.ErrorContains(t, err, "more than once")
+	for _, twice := range []string{"&SEARCH_PATH=example_login", "&idle_in_transaction_session_timeout=1&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=1"} {
+		_, err = logindb.Open(t.Context(), setting, at("example_login")+twice, time.Minute)
+		require.ErrorContains(t, err, "more than once", twice)
+	}
 }
 
 func TestOpenAsksNothingOfTheDatabase(t *testing.T) {
@@ -118,8 +117,7 @@ func TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer(t *testing.T) {
 	record(`update nats_login_schema_migrations set name = '0001_another_build.up.sql' where version = 1`)
 	require.True(t, pgmigrate.IsRefusal(login.Migrate(t.Context())), "another build's file for a version of this release has to stop the start")
 	record(`insert into nats_login_schema_migrations select 2, applied_at, name, checksum, applied_checksum from nats_login_schema_migrations where version = 9999`)
-	_, err = login.MigrationDue(t.Context())
-	require.True(t, pgmigrate.IsRefusal(err), "the question gave %v where each version is recorded and one has another build's file", err)
+	requireDue(t, login, true, "where each version is recorded and one has another build's file")
 }
 
 func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {
@@ -160,9 +158,9 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
 	defer endRelay()
 	login, watch, uncut := open(t, address), open(t, databaseURL), open(t, storetest.DatabaseURL(t))
-	made := func(in *logindb.Database, like string) (tables []string) {
+	made := func(in *logindb.Database) (tables []string) {
 		t.Helper()
-		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(tablename::text order by tablename) from pg_tables where schemaname = 'public' and tablename like $1`, like).Scan(&tables))
+		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(tablename::text order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
 		return tables
 	}
 
@@ -173,24 +171,20 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	testwait.Receive(t, "the migration's connection to go silent", silent)
 	cut()
 	require.ErrorIs(t, testwait.Receive(t, "the migration to end with its time", ended), context.Canceled)
-	require.Empty(t, made(watch, `session\_path%`), "tables that the cut migration left")
+	require.Empty(t, made(watch), "tables that the cut migration left")
 
 	require.NoError(t, login.Migrate(testwait.Context(t)))
 	require.NoError(t, uncut.Migrate(t.Context()))
-	require.Equal(t, made(uncut, "%"), made(watch, "%"))
+	require.Equal(t, made(uncut), made(watch))
 	requireDue(t, login, false, "after the migration that was made whole")
 	_, err := login.LabelKey(t.Context())
 	require.NoError(t, err)
 }
 
-// betweenTrips is a statement of the runner in a transaction that holds the lock of the migrations and that
-// waits for one more.
-const betweenTrips = "create table if not exists \"nats_login_schema_migrations\""
-
 func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServer(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
-	address, silent, endRelay := silentFrom(t, databaseURL, betweenTrips)
+	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
 	defer endRelay()
 	first, next, operator := open(t, address), open(t, databaseURL), open(t, databaseURL)
 	migrating, cut := context.WithCancel(t.Context())
@@ -219,49 +213,29 @@ func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServe
 	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
 }
 
-func TestAMigrationWhoseStatementReachesTheServerInPartHoldsNobodyUp(t *testing.T) {
-	t.Parallel()
-	databaseURL := storetest.DatabaseURL(t)
-	var cut atomic.Bool
-	inPart := make(chan struct{})
-	address, _ := storetest.Relay(t, databaseURL, "disable", func(_ context.Context, client, server net.Conn) {
-		var answers sync.WaitGroup
-		answers.Go(func() {
-			defer client.Close()
-			_, _ = io.Copy(client, server)
-		})
-		copyThrough(server, client, withoutTheEndOf("pg_advisory_xact_lock(", server, &cut, inPart))
-		_ = server.Close()
-		answers.Wait()
-	})
-	first, next, operator := open(t, address), open(t, databaseURL), open(t, databaseURL)
-	firstEnded, nextEnded := make(chan error, 1), make(chan error, 1)
-	go func() { firstEnded <- first.Migrate(t.Context()) }()
-	testwait.Receive(t, "a statement to reach the server in part", inPart)
-	testwait.Until(t, "the server to hold the lock of the migrations for a statement without its end", func() (state string, as bool) {
-		require.NoError(t, operator.Pool.QueryRow(t.Context(), `select coalesce((select a.state || ' ' || a.wait_event from pg_locks l join pg_stat_activity a using (pid)
-			where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database()), '')`).Scan(&state))
-		return state, state == "active ClientRead"
-	})
-	go func() { nextEnded <- next.Migrate(t.Context()) }()
-
-	require.NoError(t, testwait.Receive(t, "the next copy's migration to end", nextEnded))
-	require.NoError(t, testwait.Receive(t, "the first copy's migration to end over a new connection", firstEnded))
-	requireDue(t, operator, false, "after both copies made the tables")
+func spelled(params map[string]string, name string) map[string]string {
+	found := map[string]string{}
+	for given, value := range params {
+		if strings.EqualFold(given, name) {
+			found[given] = value
+		}
+	}
+	return found
 }
 
 func TestTheServerEndsASilentMigrationByItself(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
 	for named, want := range map[string]string{"": "1min", "&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=90000": "90s"} {
+		login := open(t, databaseURL+named)
 		var limit string
-		require.NoError(t, logindb.InTx(t.Context(), open(t, databaseURL+named).Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
-			return false, tx.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit)
-		}))
+		require.NoError(t, login.Pool.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit))
 		require.Equal(t, want, limit, "the time that the server gives a connection that says nothing within a transaction, with %q in the address", named)
+		require.Equal(t, map[string]string{"idle_in_transaction_session_timeout": login.Pool.Config().ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]},
+			spelled(login.Pool.Config().ConnConfig.RuntimeParams, "idle_in_transaction_session_timeout"), "the setting goes out once")
 	}
 
-	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", betweenTrips)
+	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", "create table session_paths")
 	defer endRelay()
 	first, next := open(t, address), open(t, databaseURL)
 	migrating, cut := context.WithCancel(t.Context())

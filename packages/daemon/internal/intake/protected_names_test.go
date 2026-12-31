@@ -25,7 +25,7 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 				t.Fatal(err)
 			}
 			names := consumernames.DaemonDurables(project)
-			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
+			grant := pc.Deny(natsgrant.Listener("m", nil), natsgrant.SessionListenerOwner("m"))
 			for _, consumer := range consumers {
 				name := consumer.Name
 				if !slices.Contains(names, name) {

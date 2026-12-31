@@ -30,8 +30,8 @@ const FirstLockTimeout = 2 * time.Second
 // it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
-// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
-// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
+// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -303,10 +303,6 @@ const (
 
 const LockTimeoutRetryBudget = 3 * time.Minute
 
-// LongestPause is the longest that a runner sends nothing on its connection: the pause between two tries of a lock,
-// after the diagnosis of its holder.
-const LongestPause = LockTimeoutRetryPauseMax + LockTimeout + diagnosisCleanupTimeout
-
 // LockRefusedRetryPause is the pause after an attempt whose NOWAIT was refused and that the lock watch never saw waiting.
 // Nothing queued behind it, so the next one may come soon; an attempt that waited for a lock held up every later write
 // and pauses longer.
@@ -397,11 +393,6 @@ func lostDeadlock(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
 }
 
-func ranPastStatementTimeout(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && strings.Contains(pgErr.Message, "statement timeout")
-}
-
 func lostSerialization(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
@@ -451,8 +442,6 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " lost a deadlock"
 		case refusedAtOnce(err):
 			lost = what + " was refused a lock"
-		case ranPastStatementTimeout(err):
-			lost = what + " ran past its statement_timeout"
 		case lostSerialization(err):
 			lost = what + " could not serialize"
 		}
@@ -607,13 +596,14 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Postgres cancels a statement whose lock wait outlasts lock_timeout saying only "canceling
 // statement due to lock timeout", so Exec reports that cancellation as a *LockTimeoutError naming
 // the migration, the bound that ran out (the first lock's timeout for the first lock, or l's
-// Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
-// watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
-// on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, a wait for ACCESS EXCLUSIVE or of a backend that holds it on a relation that readers can
-// see, and Exec reports that as a *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
+// Timeout for the migration's statements, given as holding unless the migration sets its own), the
+// lock it wanted and the sessions holding it, as the watch last saw them. Where l is a run's (ForRun),
+// the watch also cancels, from the attempt's cut on (budgetCut: once the attempt would take the run
+// past its retry budget) and while it can read, a wait for ACCESS EXCLUSIVE or of a backend that
+// holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
+// RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
+// rolled back. Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
 // before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
 // (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
@@ -626,9 +616,6 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	}
 	if migration.Baseline != nil || IsBaselineText(migration.SQL) {
 		return fmt.Errorf("migration %s is a baseline; Exec runs an ordinary migration, and a runner runs a baseline only on an empty version table (ExecBaseline)", migration.Name)
-	}
-	if migration.OneQuery {
-		return fmt.Errorf("migration %s is marked %s; Exec holds the migration's locks over several trips (ExecOneQuery holds them for one)", migration.Name, OneQueryMarker)
 	}
 	if err := migration.statementTimeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -726,7 +713,14 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
 		}
 	}
-	lock := lockTables(tables, "share update exclusive mode")
+	qualified := make([]string, len(tables))
+	for i, table := range tables {
+		qualified[i] = table.Qualified
+		if table.Only {
+			qualified[i] = "only " + qualified[i]
+		}
+	}
+	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
 	bound := LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}
 	err = l.watchExec(ctx, tx.Conn(), bound, signIn, false, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
@@ -742,17 +736,6 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		}
 	}
 	return nil
-}
-
-func lockTables(tables []FirstLockTable, mode string) string {
-	qualified := make([]string, len(tables))
-	for i, table := range tables {
-		qualified[i] = table.Qualified
-		if table.Only {
-			qualified[i] = "only " + qualified[i]
-		}
-	}
-	return "lock table " + strings.Join(qualified, ", ") + " in " + mode
 }
 
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent, answered func(), opts ...watchOption) error {
@@ -844,7 +827,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 
 func mayBeTheCutsCancel(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !ranPastStatementTimeout(err)
+	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
 }
 
 func DiagnoseLockTimeout(ctx context.Context, err error) {
@@ -1062,7 +1045,6 @@ type LockTimeoutError struct {
 	Drop             bool
 	CallerRetries    bool
 	FirstLock        bool
-	OneQuery         bool
 	Timeout          time.Duration
 	RunDeadline      bool
 	RetryBudget      time.Duration
@@ -1105,8 +1087,6 @@ func (e *LockTimeoutError) Error() string {
 	}
 	if refusedAtOnce(e.Err) {
 		fmt.Fprintf(&b, "%s was refused a lock that it asks for with NOWAIT%s", subject, effect)
-	} else if e.OneQuery {
-		fmt.Fprintf(&b, "%s gave up waiting for a lock%s: its query waits %s for the advisory lock of the runners and for each lock that keeps no read out, and %s for each that its text needs beside them", subject, effect, e.Timeout, oneQueryLockTimeout)
 	} else if e.Wait == nil {
 		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
@@ -1139,8 +1119,6 @@ func (e *LockTimeoutError) Error() string {
 		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
 	case e.CallerRetries:
 		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
-	case e.OneQuery:
-		fmt.Fprintf(&b, "; end the holder or let it finish: %v", e.Err)
 	default:
 		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
 	}
@@ -1154,15 +1132,14 @@ const watchReadings = 25
 func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }
 
 const (
-	selectSessions = `
+	lockWaitColumns = `
+	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
+		coalesce((
 			select json_agg(json_build_object(
 				'pid', a.pid, 'user', a.usename, 'application', a.application_name,
 				'state', a.state, 'xact_age', (extract(epoch from now() - a.xact_start) * 1000000000)::bigint)
 				order by a.xact_start)
-			from pg_stat_activity a`
-	lockWaitColumns = `
-	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
-		coalesce((` + selectSessions + `
+			from pg_stat_activity a
 			where a.pid = any((select pg_blocking_pids(w.pid))::int[])
 		), '[]'),
 		statement_timestamp()`

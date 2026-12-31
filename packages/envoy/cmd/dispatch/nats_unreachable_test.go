@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -228,16 +230,7 @@ type agentViewFrame struct {
 
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "agent", "view": map[string]string{"kind": "agent", "session_id": streamedSessionID}}); err != nil {
 		t.Fatalf("subscribe the live socket to the agent view: %v", err)
@@ -353,6 +346,79 @@ func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant
 
 func (w lineWant) String() string { return w.what }
 
+type serverLogForm struct {
+	name    string
+	handler func(io.Writer) slog.Handler
+	current bool
+}
+
+var serverLogForms = []serverLogForm{
+	{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
+	{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
+	{"Cloud Logging's JSON", logging.NewCloudHandler, true},
+}
+
+func (form serverLogForm) line(t *testing.T, at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	var written strings.Builder
+	record := slog.NewRecord(at, level, message, 0)
+	record.AddAttrs(attrs...)
+	if err := form.handler(&written).Handle(t.Context(), record); err != nil {
+		t.Fatalf("%s: write %q: %v", form.name, message, err)
+	}
+	return written.String()
+}
+
+func (form serverLogForm) info(t *testing.T, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	return form.line(t, time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, attrs...)
+}
+
+func TestALineOfTheServersLogIsFoundInTheFormsOfItsBuild(t *testing.T) {
+	t.Parallel()
+	for _, form := range serverLogForms {
+		for _, row := range []struct {
+			message string
+			attrs   []slog.Attr
+			want    lineWant
+		}{
+			{"dispatch: connect the outbox's reply path", nil, logLine("dispatch: connect the outbox's reply path")},
+			{"dispatch: listening", []slog.Attr{slog.String("addr", "127.0.0.1:1234")}, logLine("dispatch: listening", "addr", "127.0.0.1:1234")},
+		} {
+			for _, earlierBuild := range []bool{false, true} {
+				process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234, earlierBuild: earlierBuild}
+				if process.loggedLine(row.want) {
+					t.Errorf("%s, earlier build %t: an empty log holds a line of %s", form.name, earlierBuild, row.want)
+				}
+				line := form.info(t, row.message, row.attrs...)
+				if _, err := process.Output.Write([]byte(line)); err != nil {
+					t.Fatal(err)
+				}
+				read := form.current || earlierBuild
+				if got := process.loggedLine(row.want); got != read {
+					t.Errorf("%s, earlier build %t: the log %q holds a line of %s = %t, want %t", form.name, earlierBuild, line, row.want, got, read)
+				}
+				if got, want := process.listening(), read && row.message == listeningMessage; got != want {
+					t.Errorf("%s, earlier build %t: the log %q says that the server listens = %t, want %t", form.name, earlierBuild, line, got, want)
+				}
+			}
+		}
+	}
+	for _, damaged := range []struct{ name, line string }{
+		{"no time", `{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+		{"slog's name of a severity", `{"time":"2026-12-18T17:51:17.021Z","severity":"WARN","message":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+		{"two envelopes", `{"time":"2026-12-18T17:51:17.021Z","severity":"INFO","message":"dispatch: listening","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:1234"}`},
+	} {
+		process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234}
+		if _, err := process.Output.Write([]byte(damaged.line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if process.listening() {
+			t.Errorf("a line with %s says that the server listens: %s", damaged.name, damaged.line)
+		}
+	}
+}
+
 func (p *dispatchProcess) serverLines() []dispatchlog.Line {
 	return p.linesOf(p.Output.String())
 }
@@ -362,80 +428,6 @@ func (p *dispatchProcess) linesOf(output string) []dispatchlog.Line {
 		return dispatchlog.ServerLinesEitherForm(output)
 	}
 	return dispatchlog.ServerLines(output)
-}
-
-func (p *dispatchProcess) logLines(parts ...string) []string {
-	var matched []string
-	for line := range strings.Lines(p.Output.String()) {
-		if holdsAll(line, parts...) {
-			matched = append(matched, strings.TrimRight(line, "\n"))
-		}
-	}
-	return matched
-}
-
-func holdsAll(line string, parts ...string) bool {
-	for _, part := range parts {
-		if !strings.Contains(line, part) {
-			return false
-		}
-	}
-	return true
-}
-
-func (p *dispatchProcess) logged(parts ...string) bool {
-	return len(p.logLines(parts...)) > 0
-}
-
-func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
-	t.Helper()
-	lines := p.logLines(parts...)
-	if len(lines) == 0 {
-		t.Fatalf("the process logged no line holding %v:\n%s", parts, p.Output.String())
-	}
-	stamp, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "time="), " ")
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil {
-		t.Fatalf("read the time of %q: %v", lines[0], err)
-	}
-	return at
-}
-
-func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts ...string) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !p.logged(parts...) {
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return
-			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
-		if p.logged(parts...) {
-			return nil, true
-		}
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return nil, true
-			}
-			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
-		default:
-		}
-		return p.Output, false
-	})
 }
 
 func (p *dispatchProcess) linesMatching(want lineWant) []dispatchlog.Line {
@@ -568,7 +560,7 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 	return messages
 }
 
-var deliveryDurables = []string{"delivery-events", "delivery-jobs"}
+var deliveryDurables = []string{"delivery-events"}
 
 func seedDeliverySettings(t *testing.T, database *store.Store) {
 	t.Helper()

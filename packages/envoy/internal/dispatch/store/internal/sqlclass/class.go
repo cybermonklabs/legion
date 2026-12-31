@@ -66,8 +66,7 @@ var bookkeepingTables = [...]string{
 	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
 }
 
-// BookkeepingTables is the tables that hold a request's own bookkeeping and nothing that a reader
-// of Dispatch sees.
+// BookkeepingTables is the tables whose rows alone a statement of the class Bookkeeping changes.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
 // IsBookkeepingTable reports whether name, a table of the schema public, is one of BookkeepingTables.

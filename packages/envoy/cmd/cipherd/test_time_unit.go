@@ -2,9 +2,6 @@
 
 package main
 
-import "github.com/sjawhar/envoy/internal/cipher/logindb"
-
 func init() {
 	testTimeUnitAllowed = true
-	logindb.ShortenForTests(&replicaBeat, &replicaLiveFor)
 }

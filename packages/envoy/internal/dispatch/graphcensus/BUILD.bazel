@@ -79,6 +79,7 @@ go_test(
         "backfill_walk_plan_test.go",
         "block_text_reads_test.go",
         "census_decisions_test.go",
+        "census_document_blocks_test.go",
         "census_node_side_plan_test.go",
         "census_reasoning_authors_test.go",
         "census_roles_test.go",
