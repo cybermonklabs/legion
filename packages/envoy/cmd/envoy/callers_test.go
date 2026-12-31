@@ -89,9 +89,9 @@ func hasFlag(cmd *cobra.Command, token string) bool {
 	name, _, _ := strings.Cut(strings.TrimLeft(token, "-"), "=")
 	name = word(name)
 	if strings.HasPrefix(token, "--") {
-		return cmd.Flags().Lookup(name) != nil || cmd.InheritedFlags().Lookup(name) != nil
+		return name == "help" || cmd.Flags().Lookup(name) != nil || cmd.InheritedFlags().Lookup(name) != nil
 	}
-	return cmd.Flags().ShorthandLookup(name) != nil || cmd.InheritedFlags().ShorthandLookup(name) != nil
+	return name == "h" || cmd.Flags().ShorthandLookup(name) != nil || cmd.InheritedFlags().ShorthandLookup(name) != nil
 }
 
 func flagToken(token string) bool {
@@ -115,7 +115,7 @@ func (c formCheck) problem(command string) string {
 			break
 		}
 		cmd = sub
-		if cmd.Runnable() {
+		if !cmd.HasSubCommands() {
 			i++
 			break
 		}
@@ -130,12 +130,16 @@ func (c formCheck) problem(command string) string {
 		}
 		return ""
 	}
-	if !cmd.Runnable() {
-		if next == "" {
+	if cmd.HasSubCommands() {
+		lacking := slices.DeleteFunc(flags, func(flag string) bool { return hasFlag(cmd, flag) })
+		if next == "" && len(lacking) == 0 {
 			return ""
 		}
 		if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
 			return oldFormProblem(row)
+		}
+		if next == "" {
+			return fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), word(lacking[0]))
 		}
 		return fmt.Sprintf("%s has no command %s", cmd.CommandPath(), next)
 	}
