@@ -5,7 +5,8 @@
 // New resolves the caller's environment once: the session predicate (agentsession.Detect) and,
 // with ENVOY_AGENT_SOCKET, one agentsocket.Client that the Ops keeps for its lifetime, so the first
 // valid GET /session binds it and a later different session refuses every call (SESSION_CHANGED).
-// Each operation that needs the session reads it through that client with agentsession.Resolve.
+// Each operation that needs the session reads it with agentsession.Resolve through that client,
+// converting the answer as agentsocket.ReadSession does, so the binding holds from the first read.
 // The listener settings (envoysettings) and the listener client (listenerclient) are made on the
 // first operation that calls the listener, for the owner session, and kept: a traded broker
 // credential renews itself inside listenerclient's transport.
@@ -29,11 +30,17 @@ package envoyops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket"
+	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -62,13 +69,162 @@ type Ops struct {
 	config    Config
 	detection agentsession.Detection
 	socket    *agentsocket.Client
+
+	mu       sync.Mutex
+	settings *envoysettings.Settings
+	clients  map[string]*listenerclient.Client
 }
 
 // New runs the session predicate and, with a socket, makes the one socket client; it reads no
 // socket, file or network. ENVOY_AGENT_SOCKET_KIND=go-harness without ENVOY_AGENT_SOCKET is an
 // error (GO_HARNESS_WITHOUT_SOCKET).
 func New(config Config) (*Ops, error) {
-	return nil, notBuilt()
+	if config.Lookup == nil {
+		config.Lookup = func(string) (string, bool) { return "", false }
+	}
+	detection := agentsession.Detect(config.Lookup, config.Ancestry)
+	if detection.Socket == "" && detection.GoHarness {
+		return nil, &Error{Code: CodeGoHarnessWithoutSocket, Detail: agentsession.ErrGoHarnessWithoutSocket.Error(), Applied: listenerclient.AppliedNo}
+	}
+	o := &Ops{config: config, detection: detection, clients: map[string]*listenerclient.Client{}}
+	if detection.Socket != "" {
+		kind := ""
+		if detection.GoHarness {
+			kind = agentsession.GoHarnessKind
+		}
+		o.socket = agentsocket.New(agentsocket.Options{Path: detection.Socket, Kind: kind, Timeout: config.SocketTimeout})
+	}
+	return o, nil
+}
+
+type resolved struct {
+	detection agentsession.Detection
+	socket    *agentsocket.Session
+}
+
+func (o *Ops) resolve(ctx context.Context) (resolved, error) {
+	if o.socket == nil {
+		return resolved{detection: o.detection}, nil
+	}
+	var held agentsocket.Session
+	read := func(ctx context.Context, _ string) (agentsession.SocketSession, error) {
+		session, err := o.socket.Session(ctx)
+		if err != nil {
+			return agentsession.SocketSession{}, err
+		}
+		held = session
+		answer := agentsession.SocketSession{Session: session.Session, Reply: agentsession.ReplyAbsent}
+		if session.ReplyAddress.Present {
+			answer.Reply = agentsession.ReplyNull
+			if session.ReplyAddress.Value != nil {
+				answer.Reply, answer.ReplyAddress = agentsession.ReplyGiven, *session.ReplyAddress.Value
+			}
+		}
+		return answer, nil
+	}
+	detection, err := agentsession.Resolve(ctx, o.config.Lookup, o.config.Ancestry, read)
+	if err != nil {
+		return resolved{}, o.socketSessionError(err)
+	}
+	return resolved{detection: detection, socket: &held}, nil
+}
+
+func (o *Ops) socketSessionError(err error) error {
+	var refusal *agentsocket.Error
+	if errors.As(err, &refusal) {
+		copied := *refusal
+		copied.Detail = refusal.Detail + " (reading the session of the agent socket " + o.detection.Socket + "; no session variable stands in for it)"
+		return &copied
+	}
+	return &Error{Code: CodeInvalidSocketSession, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+}
+
+func registrationRefusal(r resolved) error {
+	if r.socket == nil || r.socket.RegistrationError == "" {
+		return nil
+	}
+	return &Error{Code: CodeRegistrationFailed, Detail: "the agent socket reports that this session is not registered with Envoy (" + r.socket.RegistrationError + "), so nothing was sent", Applied: listenerclient.AppliedNo}
+}
+
+func (o *Ops) loadSettings() (envoysettings.Settings, error) {
+	if o.settings != nil {
+		return *o.settings, nil
+	}
+	loaded, err := envoysettings.Load(o.config.Lookup, o.config.SettingsPath)
+	if err != nil {
+		return envoysettings.Settings{}, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
+	if !loaded.Enabled {
+		return envoysettings.Settings{}, &Error{Code: CodeEnvoyOff, Detail: "Envoy is off: " + loaded.OffReason, Applied: listenerclient.AppliedNo}
+	}
+	o.settings = &loaded
+	return loaded, nil
+}
+
+func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Client, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if client := o.clients[owner]; client != nil {
+		return client, nil
+	}
+	settings, err := o.loadSettings()
+	if err != nil {
+		return nil, err
+	}
+	bearer, err := settings.Bearer(ctx)
+	if err != nil {
+		return nil, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
+	lookup := o.config.Lookup
+	client, err := listenerclient.New(ctx, listenerclient.Options{
+		BaseURL:      settings.URL,
+		UserAgent:    o.config.UserAgent,
+		Bearer:       bearer,
+		Lookup:       func(name string) string { value, _ := lookup(name); return value },
+		OwnerSession: owner,
+		Managed:      o.detection.Socket != "",
+		NoRetry:      o.detection.GoHarness,
+		Transport:    o.config.Transport,
+	})
+	if err != nil {
+		return nil, err
+	}
+	o.clients[owner] = client
+	return client, nil
+}
+
+func messageBody(m Message, key, source string) listenerwire.MessageBody {
+	return listenerwire.MessageBody{
+		SourceSession: source, Message: m.Text, IdempotencyKey: key,
+		InReplyTo: m.InReplyTo, Supersedes: m.Supersedes, Urgency: m.Urgency, ExpectsReply: m.ExpectsReply, ExpiresAt: m.ExpiresAt,
+	}
+}
+
+func invalid(detail string) *Error {
+	return &Error{Code: CodeInvalidRequest, Detail: detail, Applied: listenerclient.AppliedNo}
+}
+
+func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, key string) (*listenerclient.Client, string, error) {
+	if err := registrationRefusal(r); err != nil {
+		return nil, "", err
+	}
+	if r.socket != nil && o.detection.GoHarness {
+		if _, err := agentsocket.CheckWrite(*r.socket, agentsocket.Write{Route: route, Destination: destination, Key: key}); err != nil {
+			return nil, "", err
+		}
+	}
+	client, err := o.listener(ctx, r.detection.Session)
+	if err != nil {
+		return nil, "", err
+	}
+	if r.socket != nil {
+		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
+		if err != nil {
+			return nil, "", err
+		}
+		key = prepared.Key
+	}
+	return client, key, nil
 }
 
 // Detection is what the session predicate decided at New. With a socket, its Session and
@@ -95,9 +251,23 @@ type SendInput struct {
 
 // Send sends one direct message, naming the reply address as source_session. In a Go harness
 // the socket's turn and reply grant decide the key and whether the message may go, and a lost
-// answer is not repeated.
+// answer is not repeated. A kept message (KEPT) and a taken key (KEY_TAKEN) return the
+// listener's result beside the *listenerclient.Error: Raw, Status and Headers, and for KEPT the
+// decoded Value.
 func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[listenerwire.SendResponse], error) {
-	return listenerclient.Result[listenerwire.SendResponse]{}, notBuilt()
+	var none listenerclient.Result[listenerwire.SendResponse]
+	if strings.TrimSpace(in.Session) == "" {
+		return none, invalid("a direct message needs a target session")
+	}
+	r, err := o.resolve(ctx)
+	if err != nil {
+		return none, err
+	}
+	client, key, err := o.prepareWrite(ctx, r, "envoy.send", in.Session, in.Message.IdempotencyKey)
+	if err != nil {
+		return none, err
+	}
+	return client.Send(ctx, listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, r.detection.ReplyAddress), TargetSession: in.Session})
 }
 
 // PublishInput is one publication to Topic. A nil Keep sends no keep member; Payload is the
@@ -109,9 +279,41 @@ type PublishInput struct {
 	Payload *string
 }
 
-// Publish publishes one message to a topic, naming the owner session as source_session.
+// Publish publishes one message to a topic, naming the owner session as source_session. A kept
+// message (KEPT) and a taken key (KEY_TAKEN) return the listener's result beside the
+// *listenerclient.Error: Raw, Status and Headers, and for KEPT the decoded Value.
 func (o *Ops) Publish(ctx context.Context, in PublishInput) (listenerclient.Result[listenerwire.PublishResponse], error) {
-	return listenerclient.Result[listenerwire.PublishResponse]{}, notBuilt()
+	var none listenerclient.Result[listenerwire.PublishResponse]
+	if strings.TrimSpace(in.Topic) == "" {
+		return none, invalid("a publication needs a topic")
+	}
+	r, err := o.resolve(ctx)
+	if err != nil {
+		return none, err
+	}
+	client, key, err := o.prepareWrite(ctx, r, "envoy.publish", in.Topic, in.Message.IdempotencyKey)
+	if err != nil {
+		return none, err
+	}
+	body := messageBody(in.Message, key, r.detection.Session)
+	body.Payload = in.Payload
+	return client.Publish(ctx, listenerwire.PublishRequest{MessageBody: body, Topic: in.Topic, Keep: in.Keep})
+}
+
+func (f SessionFilter) query() listenerwire.SessionsQuery {
+	return listenerwire.SessionsQuery{
+		Machine: f.Machine, Dir: f.Dir, Title: f.Title, IncludeUnresponsive: f.IncludeUnresponsive,
+		OmitSubagents: !f.Subagents, OmitUntitled: !f.Untitled,
+	}
+}
+
+func (o *Ops) reader(ctx context.Context) (resolved, *listenerclient.Client, error) {
+	r, err := o.resolve(ctx)
+	if err != nil {
+		return resolved{}, nil, err
+	}
+	client, err := o.listener(ctx, r.detection.Session)
+	return r, client, err
 }
 
 // SessionFilter holds the listener's selectors of GET /v1/sessions. Machine empty is every
@@ -128,12 +330,43 @@ type SessionFilter struct {
 // ListSessions reads one page of at most limit sessions (1 to listenerwire.MaxSessionPageLimit).
 // The result's Raw is the page's bytes, a bare JSON array.
 func (o *Ops) ListSessions(ctx context.Context, filter SessionFilter, limit int) (listenerclient.Result[[]listenerwire.SessionInfo], error) {
-	return listenerclient.Result[[]listenerwire.SessionInfo]{}, notBuilt()
+	var none listenerclient.Result[[]listenerwire.SessionInfo]
+	if limit < 1 || limit > listenerwire.MaxSessionPageLimit {
+		return none, invalid("the page limit must be from 1 to 1000")
+	}
+	_, client, err := o.reader(ctx)
+	if err != nil {
+		return none, err
+	}
+	query := filter.query()
+	query.Limit = limit
+	return client.Sessions(ctx, query)
 }
 
 // ListAllSessions reads every page of the filter's sessions, as listenerclient.AllSessions does.
 func (o *Ops) ListAllSessions(ctx context.Context, filter SessionFilter) (listenerclient.SessionsList, error) {
-	return listenerclient.SessionsList{}, notBuilt()
+	_, client, err := o.reader(ctx)
+	if err != nil {
+		return listenerclient.SessionsList{}, err
+	}
+	return client.AllSessions(ctx, filter.query())
+}
+
+func record(ctx context.Context, client *listenerclient.Client, session string) (*SessionRecord, error) {
+	result, err := client.Sessions(ctx, listenerwire.SessionsQuery{IDs: []string{session}, IncludeUnresponsive: true})
+	if err != nil {
+		return nil, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(result.Raw, &rows); err != nil {
+		return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener's session list could not be read", Applied: listenerclient.AppliedNo, Status: result.Status}
+	}
+	for i, value := range result.Value {
+		if value.SessionID == session && i < len(rows) {
+			return &SessionRecord{Value: value, Raw: rows[i]}, nil
+		}
+	}
+	return nil, nil
 }
 
 // SessionRecord is one session as the listener lists it: the decoded value and its bytes.
@@ -145,7 +378,25 @@ type SessionRecord struct {
 // ViewSession reads one session from the listener, unresponsive sessions included. A session
 // the listener does not list is SESSION_NOT_FOUND.
 func (o *Ops) ViewSession(ctx context.Context, session string) (SessionRecord, error) {
-	return SessionRecord{}, notBuilt()
+	if strings.TrimSpace(session) == "" {
+		return SessionRecord{}, invalid("name a session")
+	}
+	_, client, err := o.reader(ctx)
+	if err != nil {
+		return SessionRecord{}, err
+	}
+	found, err := record(ctx, client, session)
+	if err != nil {
+		return SessionRecord{}, err
+	}
+	if found == nil {
+		return SessionRecord{}, &Error{Code: CodeSessionNotFound, Detail: "the listener lists no session " + session, Applied: listenerclient.AppliedNo}
+	}
+	return *found, nil
+}
+
+func (o *Ops) noSession() error {
+	return &Error{Code: CodeNoSession, Detail: "this process names no Envoy session: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
 }
 
 // Self is the calling session: the owner session, the reply address (empty: none) and what
@@ -161,7 +412,48 @@ type Self struct {
 
 // ViewSelf reads the calling session. With no session it fails with NO_SESSION.
 func (o *Ops) ViewSelf(ctx context.Context) (Self, error) {
-	return Self{}, notBuilt()
+	if o.socket != nil {
+		r, err := o.resolve(ctx)
+		if err != nil {
+			return Self{}, err
+		}
+		return Self{Session: r.detection.Session, ReplyAddress: r.detection.ReplyAddress, Reason: r.detection.Reason, Socket: r.socket}, nil
+	}
+	if o.detection.Session == "" {
+		return Self{}, o.noSession()
+	}
+	client, err := o.listener(ctx, o.detection.Session)
+	if err != nil {
+		return Self{}, err
+	}
+	found, err := record(ctx, client, o.detection.Session)
+	if err != nil {
+		return Self{}, err
+	}
+	return Self{Session: o.detection.Session, ReplyAddress: o.detection.ReplyAddress, Reason: o.detection.Reason, Record: found}, nil
+}
+
+func (o *Ops) broadcastQuery(r resolved, in BroadcastInput) (listenerwire.SessionsQuery, error) {
+	query := in.Filter.query()
+	if query.Machine == "" && !in.AllMachines {
+		if machine, _ := o.config.Lookup("ENVOY_MACHINE_ID"); strings.TrimSpace(machine) != "" {
+			query.Machine = strings.TrimSpace(machine)
+		} else {
+			hostname := o.config.Hostname
+			if hostname == nil {
+				hostname = os.Hostname
+			}
+			name, err := hostname()
+			if err != nil || name == "" {
+				return query, invalid("this machine has no name to select its sessions: set ENVOY_MACHINE_ID, name a machine or select every machine")
+			}
+			query.Machine = name
+		}
+	}
+	if r.detection.Session != "" {
+		query.ExcludeIDs = []string{r.detection.Session}
+	}
+	return query, nil
 }
 
 // BroadcastInput is one broadcast: the filter's sessions on this machine (ENVOY_MACHINE_ID, else
@@ -177,7 +469,15 @@ type BroadcastInput struct {
 
 // PreviewBroadcast reads every page of the broadcast's recipients and writes nothing.
 func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (listenerclient.SessionsList, error) {
-	return listenerclient.SessionsList{}, notBuilt()
+	r, client, err := o.reader(ctx)
+	if err != nil {
+		return listenerclient.SessionsList{}, err
+	}
+	query, err := o.broadcastQuery(r, in)
+	if err != nil {
+		return listenerclient.SessionsList{}, err
+	}
+	return client.AllSessions(ctx, query)
 }
 
 // BroadcastStep is the write to one recipient: Answer when it was sent, else Err.
@@ -190,7 +490,23 @@ type BroadcastStep struct {
 
 // Applied says whether the step's write took effect: yes for a sent step, else its error's
 // applied value (yes for a kept message, unknown when the write may have landed).
-func (s BroadcastStep) Applied() string { return "" }
+func (s BroadcastStep) Applied() string {
+	if s.Err == nil {
+		return listenerclient.AppliedYes
+	}
+	var listener *listenerclient.Error
+	var socket *agentsocket.Error
+	var own *Error
+	switch {
+	case errors.As(s.Err, &listener):
+		return listener.Applied
+	case errors.As(s.Err, &socket):
+		return socket.Applied
+	case errors.As(s.Err, &own):
+		return own.Applied
+	}
+	return listenerclient.AppliedUnknown
+}
 
 // BroadcastResult is a broadcast's outcome: the invocation id, the total of the listing it sent
 // to, and each recipient's step, sent or failed.
@@ -204,7 +520,53 @@ type BroadcastResult struct {
 // Broadcast reads the recipients again and sends to each. A failure before the first write is
 // the error; a failed write is a step in Failed, and the others still go.
 func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult, error) {
-	return BroadcastResult{}, notBuilt()
+	invocation := in.InvocationID
+	if invocation == "" {
+		invocation = uuid.NewString()
+	}
+	if _, err := listenerclient.BroadcastKey(invocation, ""); err != nil {
+		return BroadcastResult{InvocationID: invocation}, err
+	}
+	result := BroadcastResult{InvocationID: invocation}
+	r, err := o.resolve(ctx)
+	if err != nil {
+		return result, err
+	}
+	if err := registrationRefusal(r); err != nil {
+		return result, err
+	}
+	client, err := o.listener(ctx, r.detection.Session)
+	if err != nil {
+		return result, err
+	}
+	query, err := o.broadcastQuery(r, in)
+	if err != nil {
+		return result, err
+	}
+	list, err := client.AllSessions(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	result.Total = list.Total
+	for _, recipient := range list.Items {
+		key, _ := listenerclient.BroadcastKey(invocation, recipient.SessionID)
+		step := BroadcastStep{Session: recipient.SessionID, Key: key}
+		if r.socket != nil {
+			if _, step.Err = o.socket.PrepareWrite(ctx, agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID, Key: key}); step.Err != nil {
+				result.Failed = append(result.Failed, step)
+				continue
+			}
+		}
+		answer, err := client.Send(ctx, listenerwire.SendRequest{MessageBody: messageBody(in.Message, key, r.detection.ReplyAddress), TargetSession: recipient.SessionID})
+		if err != nil {
+			step.Err = err
+			result.Failed = append(result.Failed, step)
+			continue
+		}
+		step.Answer = &answer
+		result.Sent = append(result.Sent, step)
+	}
+	return result, nil
 }
 
 // FollowResult is a subscription's answer in the socket's form. On the listener path Listener
@@ -216,7 +578,48 @@ type FollowResult struct {
 
 // Follow adds topics to the calling session's subscriptions and keeps the rest.
 func (o *Ops) Follow(ctx context.Context, topics []string) (FollowResult, error) {
-	return FollowResult{}, notBuilt()
+	if len(topics) == 0 {
+		return FollowResult{}, invalid("name a topic to follow")
+	}
+	if o.socket != nil {
+		if _, err := o.resolve(ctx); err != nil {
+			return FollowResult{}, err
+		}
+		answer, err := o.socket.Subscribe(ctx, topics)
+		return FollowResult{Answer: answer}, err
+	}
+	if o.detection.Session == "" {
+		return FollowResult{}, o.noSession()
+	}
+	client, err := o.listener(ctx, o.detection.Session)
+	if err != nil {
+		return FollowResult{}, err
+	}
+	result, err := client.Subscribe(ctx, listenerwire.SubscribeRequest{SessionID: o.detection.Session, Topics: topics})
+	if err != nil {
+		return FollowResult{}, err
+	}
+	answer := agentsocket.SubscribeAnswer{Added: []string{}, Already: []string{}, Refused: []agentsocket.TopicRefusal{}, Warnings: result.Value.Warnings}
+	if answer.Warnings == nil {
+		answer.Warnings = []string{}
+	}
+	for _, topic := range topics {
+		if contains(result.Value.Topics, topic) {
+			answer.Added = append(answer.Added, topic)
+		} else {
+			answer.Refused = append(answer.Refused, agentsocket.TopicRefusal{Topic: topic, Reason: "the listener's answer does not list it"})
+		}
+	}
+	return FollowResult{Answer: answer, Listener: &result}, nil
+}
+
+func contains(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
 }
 
 // UnfollowInput names the topics to remove, or All for every topic the session may remove. It
@@ -235,7 +638,36 @@ type UnfollowResult struct {
 
 // Unfollow removes topics from the calling session's subscriptions.
 func (o *Ops) Unfollow(ctx context.Context, in UnfollowInput) (UnfollowResult, error) {
-	return UnfollowResult{}, notBuilt()
+	if in.All == (len(in.Topics) > 0) {
+		return UnfollowResult{}, invalid("name the topics to remove or remove all of them, not both")
+	}
+	topics := in.Topics
+	if in.All {
+		topics = nil
+	}
+	if o.socket != nil {
+		if _, err := o.resolve(ctx); err != nil {
+			return UnfollowResult{}, err
+		}
+		answer, err := o.socket.Unsubscribe(ctx, topics)
+		return UnfollowResult{Answer: answer}, err
+	}
+	if o.detection.Session == "" {
+		return UnfollowResult{}, o.noSession()
+	}
+	client, err := o.listener(ctx, o.detection.Session)
+	if err != nil {
+		return UnfollowResult{}, err
+	}
+	result, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: o.detection.Session, Topics: topics})
+	if err != nil {
+		return UnfollowResult{}, err
+	}
+	removed := result.Value.Removed
+	if removed == nil {
+		removed = []string{}
+	}
+	return UnfollowResult{Answer: agentsocket.UnsubscribeAnswer{Removed: removed, Kept: []string{}}, Listener: &result}, nil
 }
 
 // TopicsResult is the calling session's subscriptions. On the listener path every topic's
@@ -249,19 +681,64 @@ type TopicsResult struct {
 
 // Topics reads the calling session's subscriptions.
 func (o *Ops) Topics(ctx context.Context) (TopicsResult, error) {
-	return TopicsResult{}, notBuilt()
+	if o.socket != nil {
+		r, err := o.resolve(ctx)
+		if err != nil {
+			return TopicsResult{}, err
+		}
+		return TopicsResult{Topics: r.socket.Topics, Refused: r.socket.Refused, RegistrationError: r.socket.RegistrationError}, nil
+	}
+	if o.detection.Session == "" {
+		return TopicsResult{}, o.noSession()
+	}
+	client, err := o.listener(ctx, o.detection.Session)
+	if err != nil {
+		return TopicsResult{}, err
+	}
+	result, err := client.Interest(ctx, o.detection.Session)
+	if err != nil {
+		return TopicsResult{}, err
+	}
+	topics := make([]agentsocket.Topic, 0, len(result.Value.Topics))
+	for _, topic := range result.Value.Topics {
+		topics = append(topics, agentsocket.Topic{Topic: topic, Source: "registry"})
+	}
+	return TopicsResult{Topics: topics, Refused: []agentsocket.TopicRefusal{}, Listener: &result}, nil
 }
 
 // Inbox reads at most limit messages (1 to 50) of the calling session's local program, newest
 // first. It needs a socket.
 func (o *Ops) Inbox(ctx context.Context, limit int) (agentsocket.InboxAnswer, error) {
-	return agentsocket.InboxAnswer{}, notBuilt()
+	if o.socket == nil {
+		return agentsocket.InboxAnswer{}, &Error{Code: CodeNoSocket, Detail: "the inbox is the local program's, and " + agentsession.SocketVar + " names no agent socket: " + o.detection.Reason, Applied: listenerclient.AppliedNo}
+	}
+	if limit < 1 || limit > 50 {
+		return agentsocket.InboxAnswer{}, invalid("the inbox limit must be from 1 to 50")
+	}
+	if _, err := o.resolve(ctx); err != nil {
+		return agentsocket.InboxAnswer{}, err
+	}
+	return o.socket.Inbox(ctx, limit)
 }
 
 // ViewRole reads a role's live holder from the listener. A role with no live holder is
 // ROLE_NOT_HELD, returned with the lookup that holds the listener's refusal.
 func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLookup, error) {
-	return listenerclient.RoleLookup{}, notBuilt()
+	if strings.TrimSpace(role) == "" {
+		return listenerclient.RoleLookup{}, invalid("name a role")
+	}
+	_, client, err := o.reader(ctx)
+	if err != nil {
+		return listenerclient.RoleLookup{}, err
+	}
+	lookup, err := client.Role(ctx, role)
+	if err != nil {
+		return lookup, err
+	}
+	if lookup.NoHolder != nil {
+		return lookup, &Error{Code: CodeRoleNotHeld, Detail: "the role " + role + " has no live holder (" + string(lookup.NoHolder.Reason) + ")", Applied: listenerclient.AppliedNo}
+	}
+	return lookup, nil
 }
 
 // ClaimResult is a role change's answer in the socket's form. On the listener path Listener
@@ -273,13 +750,58 @@ type ClaimResult struct {
 
 // ClaimRole takes a role for the calling session.
 func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
-	return ClaimResult{}, notBuilt()
+	if strings.TrimSpace(role) == "" {
+		return ClaimResult{}, invalid("name a role")
+	}
+	if o.socket != nil {
+		if _, err := o.resolve(ctx); err != nil {
+			return ClaimResult{}, err
+		}
+		answer, err := o.socket.Role(ctx, role)
+		return ClaimResult{Answer: answer}, err
+	}
+	if o.detection.Session == "" {
+		return ClaimResult{}, o.noSession()
+	}
+	client, err := o.listener(ctx, o.detection.Session)
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	result, err := client.SetRole(ctx, listenerwire.RoleSetRequest{SessionID: o.detection.Session, Role: role})
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	warnings := result.Value.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	return ClaimResult{Answer: agentsocket.RoleAnswer{Role: role, Warnings: warnings}, Listener: &result}, nil
 }
 
 // CompletionRequest is the GET /v1/sessions request that completes a session id. It carries the
 // configured bearer when there is one and never trades a credential.
 func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
-	return nil, notBuilt()
+	o.mu.Lock()
+	settings, err := o.loadSettings()
+	o.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	bearer, err := settings.Bearer(ctx)
+	if err != nil {
+		return nil, &Error{Code: CodeSettings, Detail: err.Error(), Applied: listenerclient.AppliedNo}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
+	if err != nil {
+		return nil, invalid("the listener address could not make a request")
+	}
+	if o.config.UserAgent != "" {
+		request.Header.Set("User-Agent", o.config.UserAgent)
+	}
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	return request, nil
 }
 
 // Error is a refusal of this package: Code says what, Detail says it in words with no secret,
@@ -307,7 +829,3 @@ const (
 	CodeGoHarnessWithoutSocket = "GO_HARNESS_WITHOUT_SOCKET"
 	CodeInvalidRequest         = "INVALID_REQUEST"
 )
-
-func notBuilt() *Error {
-	return &Error{Code: "NOT_BUILT", Detail: "this operation is not built in this step", Applied: listenerclient.AppliedNo}
-}
