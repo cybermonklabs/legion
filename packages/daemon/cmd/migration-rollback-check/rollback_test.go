@@ -238,26 +238,26 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
-	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone"}` + "\n"
+	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone\n"}` + "\n"
 	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
 	packages := `{"Package":"` + store + `","Action":"pass"}` + "\n" + `{"Package":"` + record + `","Action":"fail"}` + "\n"
 	oldFailure := func(message string) string {
-		return `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"record_test.go:7: ` + message + `"}` + "\n" +
+		return `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"record_test.go:7: ` + message + `\n"}` + "\n" +
 			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"fail"}` + "\n"
 	}
 	recordPass := `{"Package":"` + record + `","Test":"TestOldRead","Action":"pass"}` + "\n"
-	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone"}` + "\n"
+	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone\n"}` + "\n"
 	base := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + packages
 	failure := oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms")
-	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1"}` + "\n"
+	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1\n"}` + "\n"
 	good := clone + pass + recordClone + recordPass + progress + failure + packages
 	traceSummary := func(count string) string {
 		return `{"Package":"` + record + `","Action":"output","Output":"sqlcheck: ` + count +
-			` statements sent under a tree scope; 0 of them the daemon's reads of tree state across the project, or not classed"}` + "\n"
+			` statements sent under a tree scope; 0 of them the daemon's reads of tree state across the project, or not classed\n"}` + "\n"
 	}
 	historicalFailure := func(column string) string {
 		const test = "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask"
-		return `{"Package":"` + store + `","Test":"` + test + `","Action":"output","Output":"migration_20261225235305_test.go:50: the store reads legion-legion-legion-2-implementer with EndKeptTask false (found false, error ERROR: column ` + column + ` does not exist (SQLSTATE 42703)), want true"}` + "\n" +
+		return `{"Package":"` + store + `","Test":"` + test + `","Action":"output","Output":"migration_20261225235305_test.go:50: the store reads legion-legion-legion-2-implementer with EndKeptTask false (found false, error ERROR: column ` + column + ` does not exist (SQLSTATE 42703)), want true\n"}` + "\n" +
 			`{"Package":"` + store + `","Test":"` + test + `","Action":"fail"}` + "\n"
 	}
 	failedStorePackages := strings.Replace(packages, `"Action":"pass"`, `"Action":"fail"`, 1)
@@ -272,7 +272,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
 		{"ordered historical failure changed", historicalBase, historicalMigrated + historicalFailure("d.native_task_start_binding") + failedStorePackages, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask failure changed", ""},
-		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection"}` + "\n", "package failure changed", ""},
+		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection\n"}` + "\n", "package failure changed", ""},
 		{"missing outcome", base, clone + pass + recordClone + recordPass + packages, "has no migrated result", ""},
 		{"no migrated clone", base, pass + recordPass + failure + packages, "no passing test against a candidate-migrated database", ""},
 		{"empty baseline", packages, good, "UNKNOWN", ""},
@@ -337,7 +337,12 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 	output := func(name string, lines ...string) string {
 		var events strings.Builder
 		for _, line := range lines {
-			events.WriteString(event(record, name, "output", line+"\n"))
+			line += "\n"
+			for len(line) > 1024 {
+				events.WriteString(event(record, name, "output", line[:1024]))
+				line = line[1024:]
+			}
+			events.WriteString(event(record, name, "output", line))
 		}
 		return events.String()
 	}
@@ -425,6 +430,11 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 		events.WriteString(result(parent, "fail"))
 		return events.String()
 	}
+	long := func(missing string) string {
+		return "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18; the cases are " +
+			strings.Repeat("record.(*Postgres).HolderClaims statement=1 form=generic ", 20) + "and none of " + missing
+	}
+	const giveUp, due = "record.(*Postgres).countIntakeGiveUp", "record.(*Postgres).countOutboxDue"
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
@@ -480,6 +490,19 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 			baseline:   run(false, lanes("01:00:44", []string{"lane_1", "lane_3", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
 			migrated:   run(true, lanes("01:14:17", []string{"lane_2", "lane_1", "lane_3"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
 			wantOutput: parent + " not covered: fails on the untouched v41.29.0 schema\nfence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: " + parent + " (<duration>)\n--- FAIL: " + parent + "/lane_1 (<duration>)\n--- FAIL: " + parent + "/lane_2 (<duration>)\n--- PASS: " + parent + "/lane_3 (<duration>)\n",
+		},
+		{
+			name:     "the end of a line longer than 1024 bytes differs",
+			baseline: run(false, measured("01:00:44", "18.93s", long(giveUp))),
+			migrated: run(true, measured("01:14:17", "8.82s", long(due))),
+			wantError: changed(test, compared(strings.TrimSpace(long(giveUp))),
+				compared(strings.TrimSpace(long(due)))),
+		},
+		{
+			name:       "a line longer than 1024 bytes is the same on both schemas",
+			baseline:   run(false, measured("01:00:44", "18.93s", long(giveUp))),
+			migrated:   run(true, measured("01:14:17", "8.82s", long(giveUp))),
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.TrimSpace(long(giveUp))) + "\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
