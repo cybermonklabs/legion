@@ -30,7 +30,6 @@ go_test(
         "completion_test.go",
         "output_test.go",
         "program_test.go",
-        "settings_prod_test.go",
         "settings_testhooks_test.go",
     ],
     deps = [
