@@ -338,13 +338,14 @@ func roomProofHTTPAppend(t *testing.T, process *dispatchProcess, artifactID, mar
 }
 
 type processRoomFaults struct {
-	DropSent     []string `json:"drop_sent,omitempty"`
-	DropReceived []string `json:"drop_received,omitempty"`
-	Hold         []string `json:"hold,omitempty"`
-	DropLegacy   []string `json:"drop_legacy,omitempty"`
-	RereadOff    bool     `json:"reread_off,omitempty"`
-	OwnerClosed  bool     `json:"owner_closed,omitempty"`
-	Held         int      `json:"held,omitempty"`
+	DropSent       []string `json:"drop_sent,omitempty"`
+	DropReceived   []string `json:"drop_received,omitempty"`
+	Hold           []string `json:"hold,omitempty"`
+	DropLegacy     []string `json:"drop_legacy,omitempty"`
+	RereadOff      bool     `json:"reread_off,omitempty"`
+	RereadTicksOff bool     `json:"reread_ticks_off,omitempty"`
+	OwnerClosed    bool     `json:"owner_closed,omitempty"`
+	Held           int      `json:"held,omitempty"`
 }
 
 func setProcessRoomFaults(t *testing.T, process *dispatchProcess, faults processRoomFaults) {
