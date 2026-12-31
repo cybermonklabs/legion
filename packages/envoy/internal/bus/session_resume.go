@@ -75,7 +75,7 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 	if fault != nil {
 		err = fault(sessionID)
 	}
-	header := msgIDHeader(id.New())
+	header := msgIDHeader(physicalMessageID(id.New()))
 	if record.Restart != "" {
 		maps.Copy(header, expectLastSubjectSequence(over))
 	}

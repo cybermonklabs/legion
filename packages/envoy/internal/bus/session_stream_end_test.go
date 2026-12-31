@@ -730,7 +730,7 @@ func TestAConsumerThatAnotherListenerMadeAfterALossIsNoLongerInDoubt(t *testing.
 			if err != nil {
 				t.Fatalf("encode the resume record: %v", err)
 			}
-			if _, err := first.owner.publishStoredRaw(testwait.Context(t), SessionResumeSubject(first.session), data, msgIDHeader(id.New())); err != nil {
+			if _, err := first.owner.publishStoredRaw(testwait.Context(t), SessionResumeSubject(first.session), data, msgIDHeader(physicalMessageID(id.New()))); err != nil {
 				t.Fatalf("write the resume record as an older listener does: %v", err)
 			}
 			registers(t, first, streamStateOf(t, first.consumers).firstSeq, true)
