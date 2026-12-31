@@ -1,4 +1,4 @@
-import { PRIVATE_PROJECT_SUBJECT_PREFIX } from "../src/envoy-native-subjects";
+import { projectWakeSubject } from "../src/envoy-native-subjects";
 import { legionProjectToken } from "../src/legion-roles";
 import { legionWakeSubject, SUBJECT_MAX_BYTES } from "../src/subject";
 import { goConcat, splitAtSentinels } from "./gen-go-words";
@@ -15,7 +15,10 @@ function refusalOfEmptyToken(): string {
 }
 
 export function renderLegionProjectTokenGo(): string {
-  const wakeSubject = goConcat(splitAtSentinels(legionWakeSubject(sentinel), sentinel), ["token"]);
+  const publicWake = goConcat(splitAtSentinels(legionWakeSubject(sentinel), sentinel), ["token"]);
+  const privateWake = goConcat(splitAtSentinels(projectWakeSubject(sentinel, true), sentinel), [
+    "project",
+  ]);
   const [refusalBefore, refusalAfter] = splitAtSentinels(refusalOfEmptyToken(), sentinel);
   if (refusalBefore !== "") {
     throw new Error("legionProjectToken's refusal no longer opens with the field it names");
@@ -51,25 +54,25 @@ func LegionProjectToken(project string) (string, error) {
 	return token, nil
 }
 
-// ProjectWakeSubject is the wake lane of project: the wake subject of its token
-// (LegionProjectToken), so INFRA wakes on ${legionWakeSubject("infra")}; a private project's lane
-// is ${JSON.stringify(PRIVATE_PROJECT_SUBJECT_PREFIX)}, the project and a dot, then that subject, which needs the
-// project to be one subject token. A subject past the bus's longest is refused.
+// ProjectWakeSubject is the subject of project's wakes. A public project's is the wake subject of
+// its token (LegionProjectToken): ${projectWakeSubject("INFRA", false)} for INFRA. A private
+// project's is the shared wake subject behind the project's private prefix,
+// ${projectWakeSubject("INFRA", true)}, which needs the project to be one subject token.
+// A subject past the bus's longest is refused.
 func ProjectWakeSubject(project string, private bool) (string, error) {
 	token, err := LegionProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	subject := ${wakeSubject}
 	if !private {
-		return subject, nil
+		return ${publicWake}, nil
 	}
 	if !utf8.ValidString(project) || strings.ContainsFunc(project, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	}) {
 		return "", fmt.Errorf("private project %q is not one subject token", project)
 	}
-	subject = ${JSON.stringify(PRIVATE_PROJECT_SUBJECT_PREFIX)} + project + "." + subject
+	subject := ${privateWake}
 	if len(subject) > ${SUBJECT_MAX_BYTES} {
 		return "", fmt.Errorf("the wake subject of private project %q is longer than ${SUBJECT_MAX_BYTES} bytes", project)
 	}

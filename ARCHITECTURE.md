@@ -127,7 +127,7 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
-  Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
+  Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
   `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
   The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.
   The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
@@ -135,6 +135,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
   The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
+  The worker's `publish_worker` job holds `release-publish-legion`, so the Legion releases of both groups go one at a time.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.

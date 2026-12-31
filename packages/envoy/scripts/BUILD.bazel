@@ -14,22 +14,19 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
-tool_harness_test(
-    name = "corpus_copy_test",
+harness_test(
+    name = "scoped_daemon_proof_test",
     size = "small",
-    src = "corpus-copy.test.sh",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "scoped_daemon_proof_test",
+    ],
     data = [
-        "corpus-copy.sh",
-        "corpus-copy-tables.txt",
-        "testdata/corpus-copy/versions.sql",
-        "//bazel/sh:load-function.sh",
-        "//bazel/sh:test-lib.sh",
+        "scoped-daemon-proof.py",
+        "scoped_daemon_proof_test.py",
     ],
-    services = ["postgres_dispatch"],
-    tools = [
-        "jq",
-        "postgresql",
-    ],
+    tags = ["block-network"],
 )
 
 tool_harness_test(
@@ -45,8 +42,8 @@ tool_harness_test(
         "daemon_release_gate_test.py",
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-running-daemon.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
-        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -156,6 +153,7 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        "fixtures/pg-url.json",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
     ],
@@ -191,10 +189,7 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = [
-        "corpus-copy-tables.txt",
-        "fixtures/pg-url.json",
-    ],
+    srcs = ["fixtures/pg-url.json"],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -336,7 +331,10 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    data = [
+        "lib/hub-file.sh",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
 )
@@ -982,11 +980,13 @@ sh_binary(
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -1000,7 +1000,13 @@ sh_binary(
         ":pinned_jq",
         "//bazel/go:test2json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/session:__pkg__",
+    ],
 )
 
 tool_harness_test(

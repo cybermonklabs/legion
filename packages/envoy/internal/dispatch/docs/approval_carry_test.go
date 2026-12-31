@@ -78,9 +78,9 @@ const (
 	openBody      = "How many regions take the first wave?\n:::\n"
 )
 
-func ownAndOpenRows() map[string]model.Ask {
+func ownAndOpenRows() map[string]asks.Ask {
 	text := "The quiet one first."
-	return map[string]model.Ask{
+	return map[string]asks.Ask{
 		"own": {
 			ID: "own-ask", State: "answered", Urgency: "low", Question: "Which region goes first?",
 			Options: []model.AskOption{{Label: "East", Description: "The quiet one."}, {Label: "West", Description: "The busy one."}},
@@ -387,7 +387,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 		user := model.CanonicalLogin(by)
 		return versionAsks{
 			nodes:   map[string]*pmdoc.Node{"wave": wave},
-			rows:    map[string]model.Ask{"wave": {ID: "wave-ask", State: asks.StateAnswered, Answer: &model.AskAnswer{User: by, Selected: []string{}, At: at, Act: act}}},
+			rows:    map[string]asks.Ask{"wave": {ID: "wave-ask", State: asks.StateAnswered, Answer: &model.AskAnswer{User: by, Selected: []string{}, At: at, Act: act}}},
 			answers: map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true, State: asks.StateAnswered, AnsweredBy: user, AnsweredAt: &at}}},
 		}
 	}

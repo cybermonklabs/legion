@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,16 +39,17 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	if len(first) != len(testserver.OpenAPIVersions) || len(second) != len(first) {
-		t.Fatalf("two runs rendered %d and %d documents, want one per version, %d", len(first), len(second), len(testserver.OpenAPIVersions))
+	want := len(testserver.OpenAPIVersions) + 1
+	if len(first) != want || len(second) != want {
+		t.Fatalf("two runs rendered %d and %d documents, want %d: one per version, and the test hooks' own", len(first), len(second), want)
 	}
 	for index := range first {
 		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for the /api/v%d document: %d and %d bytes",
-				first[index].Version, len(first[index].Bytes), len(second[index].Bytes))
+			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
+				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
 		}
 		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("the /api/v%d document does not end with a newline", first[index].Version)
+			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
 }
@@ -56,8 +60,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, document := testserver.ReadOpenAPITreeOf(t, version)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -81,6 +84,39 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 		sort.Strings(unresolved)
 		if len(unresolved) > 0 {
 			t.Fatalf("references the document does not declare:\n\t%s", strings.Join(unresolved, "\n\t"))
+		}
+	})
+}
+
+func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
+	t.Parallel()
+	slot := regexp.MustCompile(`\{([^{}]+)\}`)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
+		slots := 0
+		for path, item := range document.Paths {
+			for method, operation := range item {
+				name := strings.ToUpper(method) + " " + path
+				if operation.ID == "" {
+					t.Errorf("%s has no operationId", name)
+				}
+				declared := map[string]bool{}
+				for _, parameter := range operation.Parameters {
+					key := parameter.In + " " + parameter.Name
+					if declared[key] || parameter.Name == "" {
+						t.Errorf("%s: repeated or unnamed parameter %q", name, key)
+					}
+					declared[key] = true
+				}
+				for _, found := range slot.FindAllStringSubmatch(path, -1) {
+					slots++
+					if !declared["path "+found[1]] {
+						t.Errorf("%s declares no path parameter %s", name, found[1])
+					}
+				}
+			}
+		}
+		if slots == 0 {
+			t.Fatal("no path of the document has a parameter, so this test proves nothing")
 		}
 	})
 }
@@ -129,32 +165,49 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	for _, version := range testserver.OpenAPIVersions {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			raw := testserver.RenderOpenAPI(t, version)
-			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	for _, file := range files {
+		t.Run(filepath.Base(file.Path), func(t *testing.T) {
+			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
 			if err != nil {
 				t.Fatal(err)
 			}
 			document := read.(map[string]any)
 			compiler := jsonschema.NewCompiler()
 			compiler.DefaultDraft(jsonschema.Draft2020)
-			location := fmt.Sprintf("https://example.com/plain-refusals-v%d.json", version)
+			location := "https://example.com/plain-refusals/" + filepath.Base(file.Path)
 			if err := compiler.AddResource(location, document); err != nil {
 				t.Fatal(err)
 			}
 			contract := &testserver.TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 			checked := 0
-			for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
-				if route.Version != version {
+			for _, route := range routes {
+				if testserver.OpenAPIPathOf(route) != file.Path {
 					continue
 				}
 				for _, refusal := range core.ApiRouteRichRefusalsForTest(route, route.Shape) {
 					checked++
 					status := fmt.Sprint(refusal.Status)
-					schema := contract.SchemaAt(t, "paths", route.Pattern, strings.ToLower(route.Method),
-						"responses", status, "content", "application/json", "schema")
-					body := map[string]any{"code": "REFUSED", "error": "The request was refused."}
+					mediaType, plain := "application/json", []byte(`{"code":"REFUSED","error":"The request was refused."}`)
+					if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
+						mediaType = apirefusal.ProblemContentType
+						if plain, err = apirefusal.ProblemOf("REFUSED", "Refused", refusal.Status, plain); err != nil {
+							t.Fatal(err)
+						}
+					}
+					schema, err := contract.CompileAt("paths", route.Pattern, strings.ToLower(route.Method),
+						"responses", status, "content", mediaType, "schema")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var body map[string]any
+					if err := json.Unmarshal(plain, &body); err != nil {
+						t.Fatal(err)
+					}
 					if err := schema.Validate(body); err != nil {
 						t.Errorf("%s %s %s rejects a plain refusal: %v", route.Method, route.Pattern, status, err)
 					}
@@ -162,10 +215,26 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s %s accepts a non-string refusal message", route.Method, route.Pattern, status)
 					}
+					if _, plainOnly := refusal.Body.(core.ErrorBodyForTest); plainOnly {
+						continue
+					}
+					answered := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method), "responses", status, "content", mediaType, "schema")
+					if refs := openAPIAnyOfRefs(answered); len(refs) < 2 {
+						t.Errorf("%s %s %s answers %v, want an anyOf that holds its rich refusal beside the plain one", route.Method, route.Pattern, status, answered)
+					}
 				}
 			}
 			if checked == 0 {
 				t.Fatal("no route declares a refusal, so this test read nothing")
+			}
+			if file.Path != api.OpenAPIDocumentPath {
+				return
+			}
+			conflict := openAPIAnyOfRefs(apitest.OpenAPIAt(document, "paths", "/api/v1/issues/{key}", "patch", "responses", "409", "content", "application/json", "schema"))
+			for _, want := range []string{api.SchemaPrefix + "ForeignChildOpenError", api.SchemaPrefix + "ErrorBody"} {
+				if !slices.Contains(conflict, want) {
+					t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %v, which does not name %s", conflict, want)
+				}
 			}
 		})
 	}
@@ -223,14 +292,13 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+	const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+	workspaceSeen := false
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var misplaced []string
-		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
-		workspaceSeen := false
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
-			if version == core.ApiV2ForTest && path == workspacePath {
+			if path == workspacePath {
 				workspaceSeen = true
 				want := []any{"issue", "worktree", "pod"}
 				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
@@ -251,9 +319,6 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
-		if version == core.ApiV2ForTest && !workspaceSeen {
-			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
-		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)
@@ -262,6 +327,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 			t.Fatal("the document declares no enum at all, so this test proves nothing")
 		}
 	})
+	if !workspaceSeen {
+		t.Errorf("no document has the workflow attempt's workspace at %s", workspacePath)
+	}
 }
 
 // JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a
@@ -275,8 +343,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -661,7 +728,10 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				{prefix + "/issues/{key}", "patch", "409", `{"code":"PARENT_STATUS_CONFLICT","error":"refused","issues":[],"changed":[]}`, true},
 				{prefix + "/issues/{key}", "get", "default", `{"code":"ISSUE_NOT_FOUND","error":"refused"}`, false},
 			} {
-				schema := contract.SchemaAt(t, "paths", row.path, row.method, "responses", row.status, "content", "application/json", "schema")
+				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", "application/json", "schema")
+				if err != nil {
+					t.Fatal(err)
+				}
 				var body map[string]any
 				if err := json.Unmarshal([]byte(row.body), &body); err != nil {
 					t.Fatal(err)
@@ -670,7 +740,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 					t.Fatalf("%s %s %s without steps: %v", row.method, row.path, row.status, err)
 				}
 				body["steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201)}}
-				err := schema.Validate(body)
+				err = schema.Validate(body)
 				if row.keyed {
 					if err != nil {
 						t.Errorf("%s %s %s rejects durable steps: %v", row.method, row.path, row.status, err)
@@ -700,14 +770,46 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	}
 }
 
-func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
+// The hooks' own document describes the test hooks at both of their paths, and only the keyed writes
+// at /api/v2 declare the headers.
+func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testing.T) {
+	t.Parallel()
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPITestHooksDocumentPath })
+	if at < 0 {
+		t.Fatalf("RenderOpenAPI rendered no %s", api.OpenAPITestHooksDocumentPath)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
+		t.Fatal(err)
+	}
+	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	hooks := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
+		return testserver.OpenAPIPathOf(route) != api.OpenAPITestHooksDocumentPath
+	})
+	if keyed := requireInvocationHeaders(t, document, hooks); keyed == 0 {
+		t.Fatal("no test hook is a keyed write, so this test read no header")
+	}
+}
+
+// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
+// headers and no other route declares one. It returns how many keyed writes it read.
+func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
+	keyed := 0
 	names := []string{
 		contracts.IdempotencyKeyHeader,
 		contracts.DispatchInvocationIDHeader,
 		contracts.DispatchInvocationDigestHeader,
 	}
-	for _, route := range api.OpenAPIRoutesForTest(version) {
+	for _, route := range routes {
+		want := route.Version == core.ApiV2ForTest && core.KeyedMethodForTest(route)
+		if want {
+			keyed++
+		}
 		operation := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method))
 		parameters, _ := operation["parameters"].([]any)
 		headers := map[string]map[string]any{}
@@ -727,7 +829,6 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 		}
 		for _, name := range names {
 			parameter, present := headers[name]
-			want := version == core.ApiV2ForTest && core.KeyedMethodForTest(route)
 			if present != want {
 				t.Errorf("%s %s declares %s: %t, want %t", route.Method, route.Pattern, name, present, want)
 			}
@@ -737,6 +838,12 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 			}
 		}
 	}
+	return keyed
+}
+
+func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
+	t.Helper()
+	requireInvocationHeaders(t, document, api.OpenAPIRoutesForTest(version))
 	if version != core.ApiV2ForTest {
 		return
 	}

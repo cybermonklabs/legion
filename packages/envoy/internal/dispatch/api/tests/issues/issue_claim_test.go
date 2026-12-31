@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func awaitLookup(t *testing.T, lookups <-chan int, want int) {
-	t.Helper()
-	if got := testwait.Receive(t, fmt.Sprintf("the request's listener lookup %d", want), lookups); got != want {
-		t.Fatalf("listener lookup %d, want lookup %d", got, want)
-	}
-}
 
 type claimEventRow struct {
 	Type    string         `json:"type"`
@@ -677,7 +669,7 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 			"actor": apitest.ClaimActorBody("session-two", "Second agent"),
 		})
 	}()
-	awaitLookup(t, lookups, 1)
+	apitest.AwaitLookup(t, lookups, 1)
 
 	live.Set("session-three")
 	moved := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -736,7 +728,7 @@ func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 			"actor": apitest.ClaimActorBody("session-two", "Second agent"),
 		})
 	}()
-	awaitLookup(t, lookups, 1)
+	apitest.AwaitLookup(t, lookups, 1)
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("human release: status=%d body=%s", response.Code, response.Body.String())
@@ -802,7 +794,7 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 	contested := make(chan *httptest.ResponseRecorder, 1)
 	go func() { contested <- claim("session-nine") }()
 	for attempt, next := range changes {
-		awaitLookup(t, lookups, attempt+1)
+		apitest.AwaitLookup(t, lookups, attempt+1)
 		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("human release: status=%d body=%s", response.Code, response.Body.String())
 		}

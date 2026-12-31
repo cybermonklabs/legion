@@ -1,6 +1,6 @@
 {
   "delete": {
-    "description": "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a token revoked already included. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+    "description": "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a token revoked already included. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
     "operationId": "deleteApiV2MeAgentTokensById",
     "parameters": [
       {
@@ -53,6 +53,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -63,6 +72,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -72,10 +90,28 @@
         }
       },
       "204": {
-        "description": "No Content"
+        "description": "No Content",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -109,6 +145,8 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -132,14 +170,16 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "session"
   },
   "patch": {
-    "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential holding p0, settings or issue-create can grant that scope, even to a token that already holds it, since the set sent is the whole set. Each of them may be held alone or removed by omission; settings writes Dispatch settings. Answers the token, with no plaintext; it keeps its expires_at. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+    "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential holding p0, settings or issue-create can grant that scope, even to a token that already holds it, since the set sent is the whole set. Each of them may be held alone or removed by omission; settings writes Dispatch settings. Answers the token, with no plaintext; it keeps its expires_at. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
     "operationId": "patchApiV2MeAgentTokensById",
     "parameters": [
       {
@@ -202,6 +242,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -212,6 +261,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -222,6 +280,15 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -257,6 +324,8 @@
       "BROWSER_SIGN_IN_REQUIRED": 403,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -282,9 +351,11 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TOKEN_SCOPES_INPUT": 400,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "session"
