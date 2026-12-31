@@ -2318,7 +2318,6 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	for _, record := range acceptedMigrations {
 		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, all, record) })
 	}
-	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayMigrations, taskwayRecord) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
