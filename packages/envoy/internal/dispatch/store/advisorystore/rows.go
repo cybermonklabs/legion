@@ -404,11 +404,10 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// An ordinary move takes one project's IssueRank key, waiting; a create, after its project's
-	// owner lock, only tries its project's key, and a move between equal neighbours, after its owner
-	// locks, tries the keys of the moved issue's project and of each project of the run it renumbers
-	// (boardrank.TryRankKeys), tries added after the row's keys were captured. A create of release
-	// 59.7.2 or earlier still waits for the key.
+	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
+	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
