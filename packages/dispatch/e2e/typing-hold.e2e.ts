@@ -22,6 +22,7 @@ import {
   getArtifactText,
   getAsk,
   getIssue,
+  listArtifactComments,
   listPriorities,
   patchIssue,
   requestApproval,
@@ -723,7 +724,7 @@ async function actsOnNothingInTheInbox(
 
 for (const width of [1440, 390]) {
   // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
-  test(`a reply typed on and sent after its document in the reading pane is gone answers no question of the Inbox and moves nothing, ${width} px wide`, async ({
+  test(`a reply goes on in its box while its document in the reading pane is gone and after it is back, and is sent as one, ${width} px wide`, async ({
     browser,
   }) => {
     const seeded = await seedAThreadBetweenQuestions();
@@ -733,11 +734,23 @@ for (const width of [1440, 390]) {
       await page.setViewportSize({ height: 900, width });
       const transport = await documentTransport(page);
       const box = await replyInThePane(page, seeded.thread);
+      const block = inboxPane(page).locator("[data-dispatch-thread-anchor]");
+      await expect(block).toHaveCount(1);
       transport.hold();
       await switchTheSchema(transport);
-      await expect(box).toHaveCount(0);
-      await actsOnNothingInTheInbox(page, seeded);
-      await expectLine(page, lineWords.coming);
+      await expect(block).toHaveCount(0);
+      await page.keyboard.type("just 1 hour");
+      await expect(box).toHaveValue("It is just 1 hour");
+      await transport.release();
+      await expect(block.getByText("One hour.")).toBeVisible();
+      await expect(box).toBeFocused();
+      await page.keyboard.type(", not 2");
+      await expect(heldLine(page)).toHaveCount(0);
+      await page.keyboard.press("Control+Enter");
+      await expect
+        .poll(async () => (await listArtifactComments(seeded.artifactId)).map(({ body }) => body))
+        .toContain("It is just 1 hour, not 2");
+      for (const id of seeded.asks) expect((await getAsk(id)).ask.state).toBe("open");
     } finally {
       await alice.close();
     }
@@ -774,7 +787,7 @@ test("a reply typed on and sent after somebody else deleted its paragraph answer
 });
 
 // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
-test("a key after a reply in the reading pane went as the connection closed and was refused moves nothing in the Inbox", async ({
+test("a reply in the reading pane that went as the connection closed and was refused stays in its box, and the next keys go into it", async ({
   browser,
 }) => {
   const seeded = await seedAThreadBetweenQuestions();
@@ -791,12 +804,16 @@ test("a key after a reply in the reading pane went as the connection closed and 
     const route = await sent.held;
     transport.hold();
     await switchTheSchema(transport);
-    await expect(box).toHaveCount(0);
-    const refused = page.waitForResponse((response) => response.request() === route.request());
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
     await route.fulfill(REFUSED_WRITE);
-    await refused;
-    await actsOnNothingInTheInbox(page, seeded);
-    await expect(heldLine(page)).toHaveCount(1);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type("just 1 hour, not 2");
+    await expect(box).toHaveValue(/^It is ?just 1 hour, not 2$/u);
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    for (const id of seeded.asks) expect((await getAsk(id)).ask.state).toBe("open");
   } finally {
     await alice.close();
   }

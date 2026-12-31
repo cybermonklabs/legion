@@ -83,7 +83,9 @@ Each concern goes through one module (paths under `web/src/`):
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
-  A writing box anywhere in the Inbox's reading pane counts as a box of the document that the pane draws, because the pane draws its boxes beside the document and takes them away with it, or for another person's act; in a pane that draws no document nothing is held.
+  A writing box anywhere in the Inbox's reading pane counts as a box of the document that the pane draws, because the pane takes it away when it can no longer draw the document, or for another person's act; in a pane that draws no document nothing is held.
+  The boxes in the pane's foot stay while the document is only away, as after a closed connection: the answer box of the selected question stands outside the document, and `features/doc/AnchoredThread.tsx` keeps the thread that is drawn at its block, so its reply goes on and nothing is held.
+  The boxes of the other questions in the pane's document stand in it and go with it.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
   Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.

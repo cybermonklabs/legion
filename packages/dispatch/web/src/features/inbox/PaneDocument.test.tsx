@@ -7,7 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
-import { api } from "../../api/client";
+import { answerIssueComments } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery } from "../../api/queries";
 import type { Artifact, CommentRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -424,6 +425,95 @@ async function writeAReply(createEditor: (inner: CreateEditor) => CreateEditor) 
     },
     user,
   };
+}
+
+test("a reply that is being written keeps its box, its text and the cursor while its document is away, and the thread is back in the document after it", async () => {
+  const stop = holdKeysOfALostText();
+  const { box, returnsAs, runtime, user, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await user.keyboard("{ArrowLeft}");
+    await act(async () => runtime.refuse());
+    expect(screen.queryByTestId("anchored-slot")).toBeNull();
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("!");
+    expect(box).toHaveValue("Three i!s");
+    await returnsAs(2);
+    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("?");
+    expect(box).toHaveValue("Three i!?s");
+  } finally {
+    view.unmount();
+    stop();
+  }
+});
+
+test("another thread that is opened while the document is away has its own box and is drawn with its own block", async () => {
+  const { box, rerender, returnsAs, runtime, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await act(async () => runtime.refuse());
+    rerender(
+      issueThread({
+        anchor: {
+          artifact_id: "artifact-1",
+          block_id: "rollout",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "Rollout",
+          version: 1,
+        },
+        thread_id: "comment-9",
+      })
+    );
+    expect(box.isConnected).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await returnsAs(2);
+    expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply that went as its document closed and was refused is back in its box with the cursor", async () => {
+  const stop = holdKeysOfALostText();
+  const answer = Promise.withResolvers<never>();
+  answerIssueComments().mockReturnValue(answer.promise);
+  const { box, runtime, user, view } = await writeAReply(drawAnchoredBlock);
+  try {
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await act(async () => runtime.refuse());
+    await act(async () =>
+      answer.reject(
+        new ApiError(400, { code: "INVALID_ARGUMENT", error: "The write was refused." })
+      )
+    );
+    await waitFor(() => expect(box).toHaveValue("Three is"));
+    expect(document.activeElement).toBe(box);
+    await user.keyboard(" enough");
+    expect(box).toHaveValue("Three is enough");
+  } finally {
+    view.unmount();
+    stop();
+  }
+});
+
+for (const document of ["stands", "is away"] as const) {
+  test(`another thread on the same block takes over neither the box nor its text while the document ${document}`, async () => {
+    const { box, rerender, runtime, view } = await writeAReply(drawAnchoredBlock);
+    try {
+      if (document === "is away") await act(async () => runtime.refuse());
+      rerender(issueThread({ thread_id: "comment-9" }));
+      const next = await screen.findByRole("textbox", { name: "Reply" });
+      expect(next).toHaveValue("");
+      expect(next).not.toBe(box);
+      expect(next).not.toHaveFocus();
+      rerender(issueThread());
+      expect(await screen.findByDisplayValue("Three is")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
 }
 
 test("the keys after a reply's document came back without its block act on nothing until a press", async () => {

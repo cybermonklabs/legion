@@ -23,7 +23,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
@@ -96,6 +95,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
@@ -1548,9 +1548,11 @@ export function ProofDocument({
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
-        {anchoredThread === undefined || anchoredHost === undefined
-          ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {anchoredThread === undefined ? null : (
+          <AnchoredThread key={anchoredThread.blockId} slot={anchoredHost?.slot}>
+            {anchoredThread.children}
+          </AnchoredThread>
+        )}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}
