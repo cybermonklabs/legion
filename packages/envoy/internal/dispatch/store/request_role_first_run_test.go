@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-var openRoleRelease = []int{openRoleMigration, 20261229080401, 20261229080402, 20261229080403, 20261229080404}
+const lastOfOpenRole = 20261229080525
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy
@@ -53,8 +53,8 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
-// its open policy by then. The release before stands on every file but those of openRoleRelease, so a later migration that
-// needs the role goes on that list.
+// its open policy by then. The release before stands on no file from openRoleMigration
+// to lastOfOpenRole, and on no later one that names the role.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -68,7 +68,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > openRoleMigration && !slices.Contains(openRoleRelease, migration.Version) {
+			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) {
 				others = append(others, migration.Version)
 			}
 		}
