@@ -7,6 +7,7 @@ go_library(
         "edges.go",
         "order.go",
         "prompts.go",
+        "refused.go",
         "runner.go",
         "saved.go",
         "socket.go",
@@ -18,6 +19,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
@@ -38,6 +40,7 @@ go_test(
         "kill_test.go",
         "late_test.go",
         "order_test.go",
+        "refused_test.go",
         "restart_test.go",
         "rig_test.go",
         "saved_test.go",
