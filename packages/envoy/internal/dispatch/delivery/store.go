@@ -585,7 +585,6 @@ type JobsListing struct {
 	attempt  *int
 }
 
-func ListedWhileRunning() JobsListing { return JobsListing{} }
 func ListedAfterEnd(attempt *int) JobsListing {
 	return listedAfterEnd(attempt, true)
 }
@@ -644,7 +643,7 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
 	current := true
-	err = appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
+	write := func(q dbWriter) error {
 		var found, proved bool
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
@@ -689,7 +688,12 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
 		}
 		return nil
-	})
+	}
+	if final {
+		err = appliedInTx(ctx, pool, effectRunJobs, write)
+	} else {
+		err = duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return write(tx) })
+	}
 	if err != nil {
 		return err
 	}
@@ -720,12 +724,6 @@ func jobsComplete(jobs []DeliveryRunJob) bool {
 
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
-}
-
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
 }
 
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {

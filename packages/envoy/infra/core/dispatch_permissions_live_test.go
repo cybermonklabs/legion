@@ -60,7 +60,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		t.Parallel()
 
 		requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
-		requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
 		requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 		requireDurablesAcknowledge(t, live.js)
 		requireIssueEventPublished(t, live.process, live.conn, live.port)
@@ -105,7 +104,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 		live := startLiveDispatch(t, dispatch, grant)
 		t.Parallel()
 
-		requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
 		requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
 		requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
 		refused := [][]string{{"Publish", deliveryCreate}, {"Publish", deliveryFallbackCreate}}
@@ -180,7 +178,6 @@ func testClientPermissions() core.Permissions {
 	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
-		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
 	)
 	return client
@@ -307,7 +304,6 @@ func requireDurablesAcknowledge(t *testing.T, js natsgo.JetStreamContext) {
 	require.NoError(t, err)
 	for durable, sequence := range map[string]uint64{
 		bus.DispatchDeliveryDurable:    jobAck.Sequence,
-		bus.DispatchJobDurable:         jobAck.Sequence,
 		bus.DispatchLegionStateDurable: stateAck.Sequence,
 	} {
 		testwait.Until(t, fmt.Sprintf("consumer %s to acknowledge stream sequence %d", durable, sequence), func() (string, bool) {
