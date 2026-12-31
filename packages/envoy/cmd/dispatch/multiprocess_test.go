@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -725,6 +726,9 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 
 	perMessage := map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if message.item.Topic == "" || strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
+			continue
+		}
 		perMessage[message.item.DedupeKey+" on "+message.item.Topic]++
 	}
 	if len(perMessage) == 0 {
@@ -2083,6 +2087,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.waitDelivered(t)
+	apitest.AwaitNoSettlementOwed(t, pair.database)
 
 	stopped, unfinished := scene.stopInsideAWrite(t, publisher, scene.issues[0])
 	stop := scene.writeAtRate(t, 4, standby)
@@ -3655,7 +3660,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	pair := newPair(t)
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
 		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
-	waitOutABucketBoundary(t, time.Hour)
+	waitOutABucketBoundary(t)
 	fake := startGitHubFake(t)
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
@@ -3695,6 +3700,10 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	fake.Release()
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
+	var redeliveryPeriod int64
+	if err := pair.database.Pool.QueryRow(testwait.Context(t), `select period_ns from duty_passes where lease = 'webhook-redelivery'`).Scan(&redeliveryPeriod); err != nil || time.Duration(redeliveryPeriod) != duty.LeasePeriod(redeliver.Interval) {
+		t.Errorf("the webhook-redelivery pass recorded the period %v (%v), want %v, the period of redeliver.Interval", time.Duration(redeliveryPeriod), err, duty.LeasePeriod(redeliver.Interval))
+	}
 
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
@@ -3775,10 +3784,15 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	waitOutABucketBoundary(t, duty.LeasePeriod(redeliver.Interval))
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
+	interval := 100 * 365 * 24 * time.Hour
+	if period := duty.LeasePeriod(interval); time.Since(time.Unix(0, 0)) >= period {
+		t.Fatalf("the webhook redelivery interval %v has a lease period of %v, shorter than the time since 1970, so its current period began after 1970 and the two processes' first passes may fall in two periods", interval, period)
+	}
+	t.Logf("the webhook redelivery interval is %v: its one lease period of %v began in 1970", interval, duty.LeasePeriod(interval))
+	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = interval.String()
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
@@ -3806,9 +3820,9 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	}
 }
 
-func waitOutABucketBoundary(t *testing.T, period time.Duration) {
+func waitOutABucketBoundary(t *testing.T) {
 	t.Helper()
-	const margin = 45 * time.Second
+	const period, margin = time.Hour, 45 * time.Second
 	left := period - time.Duration(time.Now().UnixNano()%period.Nanoseconds())
 	if left >= margin {
 		return
