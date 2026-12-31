@@ -1293,6 +1293,7 @@ What each part is for:
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.
   A repository cache that is not ready can keep the pod past that bound.
+  So can a running turn of an agent of a role in `acp_roles`, or a job that it declared a wait for.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the

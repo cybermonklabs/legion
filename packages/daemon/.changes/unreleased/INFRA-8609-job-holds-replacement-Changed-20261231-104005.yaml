@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    A planned replacement of a pod no longer ends the running turn of an agent that has its task by
+    command, or a job that the agent declared a wait for. It waits for them past the limit of the update
+    round, with no time limit. At the limit the project's controller hears once which roles the pod waits
+    for a job of. An agent of the old way still loses its turn and its jobs at the limit.
+time: 2026-12-31T10:40:05Z
+custom:
+    Issue: INFRA-8609
