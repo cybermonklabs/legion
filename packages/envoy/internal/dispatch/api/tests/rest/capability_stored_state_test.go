@@ -228,16 +228,18 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 	for _, row := range []struct {
 		name, question, body string
 		status               int
+		code                 string
 	}{
 		{"a decline of an open ask that names an edit it never had", matrixAskFollow,
-			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict},
-		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK},
-		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK},
+			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_EDITED"},
+		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK, ""},
+		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK, ""},
 		{"an answer of an open ask that names a former answer", matrixAskResolveOpen,
-			`{"state":"answered","text":"West.","expected_edited_at":null,"expected_answer_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict},
-		{"a decline of an answered ask", matrixAskAnswered, `{"state":"declined"}`, http.StatusConflict},
+			`{"state":"answered","text":"West.","expected_edited_at":null,"expected_answer_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_ANSWER_CHANGED"},
+		{"a decline of an answered ask with a stale revision", matrixAskAnswered,
+			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_ANSWERED"},
 		{"an answer of an answered ask that names no former answer", matrixAskAnswered,
-			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict},
+			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict, "ASK_ANSWERED"},
 	} {
 		ask := rig.RowID(t, matrixAskBy(row.question)["ask"])
 		step := judge(ask, row.body)
@@ -253,8 +255,8 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 			}
 			continue
 		}
-		if refusal := apitest.GateRefusalOf(response); step.Verdict != api.VerdictDeniedForTest || step.Code != refusal.Code {
-			t.Errorf("%s: the check is %+v, and the call answered %d %s", row.name, step, response.Code, response.Body)
+		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != api.VerdictDeniedForTest || step.Code != row.code {
+			t.Errorf("%s: the check is %+v, and the call answered %d %s, want %s from both", row.name, step, response.Code, response.Body, row.code)
 		}
 	}
 }

@@ -21,6 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requireNotDeclinable(t *testing.T, what string, response *httptest.ResponseRecorder) {
@@ -77,7 +80,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 			apitest.DeclineBody(nil), token.Token))
 	requireNotDeclinable(t, "a person's decline of an approval request on /api/v2",
 		apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
-			map[string]any{"state": "declined", "reason": note}, "alice"))
+			map[string]any{"state": "declined", "reason": note, "expected_edited_at": "2026-12-28T00:00:00Z"}, "alice"))
 	requireNotDeclinable(t, "an agent's decline of an approval request on /api/v2 with the person's token",
 		apitest.AgentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
 			map[string]any{"state": "declined", "actor": map[string]any{"kind": "session", "id": apitest.ActingSession}}, token.Token))
@@ -318,8 +321,6 @@ func TestADeclineOfAReadableOpenApprovalRequestAnswersItsNoteAndIssueStatusCheck
 	apitest.RequireAskState(t, database, "after the declines of the approval request alice may not read", hiddenApproval, "open")
 }
 
-// openRewordableAsk opens an ask that the asking session can reword, as an agent does between a person's
-// read of the ask and their decline of it.
 func openRewordableAsk(t *testing.T, handler http.Handler, issueKey, question string) apitest.EditableAsk {
 	t.Helper()
 	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
@@ -408,11 +409,99 @@ func TestADeclineOnAPIV2ThatNamesTheVersionItReadDeclinesThatVersionAlone(t *tes
 		decline(read.ID, map[string]any{"expected_edited_at": *first.EditedAt}), http.StatusConflict, apicode.AskEdited)
 	requireRefused("a decline whose expected_edited_at is not a timestamp", read.ID,
 		decline(read.ID, map[string]any{"expected_edited_at": 7}), http.StatusBadRequest, apicode.InvalidAnswer)
+	requireRefused("a decline whose expected_edited_at is a string the ask's edited_at is not", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": "yesterday"}), http.StatusConflict, apicode.AskEdited)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+read.ID, nil, "alice")
+	apitest.RequireTaken(t, "read the latest wording on v2", response, http.StatusOK)
+	served := apitest.DecodeBody[apitest.EditableAsk](t, response)
+	if served.EditedAt == nil || *served.EditedAt != *latest.EditedAt {
+		t.Fatalf("v2 read of ask %s: body=%s, want edited_at %q", read.ID, response.Body, *latest.EditedAt)
+	}
 	requireDeclined("a decline that names the version the ask holds", read.ID,
-		decline(read.ID, map[string]any{"expected_edited_at": *latest.EditedAt}))
+		decline(read.ID, map[string]any{"expected_edited_at": *served.EditedAt}))
+	requireDeclined("the person's repeat of their decline, which is not compared with expected_edited_at", read.ID,
+		decline(read.ID, map[string]any{"expected_edited_at": nil}))
 
 	unnamed := openRewordableAsk(t, handler, issue.Key, "Which transport, declined with no version named?")
 	rewordAsk(t, handler, unnamed, "Which transport, reworded and then declined with no version named?")
 	requireDeclined("a decline that names no version, as each caller did before expected_edited_at", unnamed.ID,
 		decline(unnamed.ID, map[string]any{}))
+
+	legacy := openRewordableAsk(t, handler, issue.Key, "Which transport, declined on v1?")
+	rewordAsk(t, handler, legacy, "Which transport, reworded before declining on v1?")
+	requireDeclined("a v1 decline of a reworded ask", legacy.ID,
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+legacy.ID+"/decline", apitest.DeclineBody(nil), "alice"))
+}
+
+const holdAskEditEvents = `
+	create function hold_ask_edit_event() returns trigger language plpgsql as $$
+	begin
+		perform pg_advisory_xact_lock(tg_argv[0]::bigint);
+		return new;
+	end $$;
+	create trigger hold_ask_edit_event before insert on events for each row
+		when (new.type = 'ask.edited') execute function hold_ask_edit_event('1043101');`
+
+// A decline on /api/v2 reads the ask on the pool, holding no lock, and only then takes the ask's owner
+// lock, which an agent's reword of the ask takes too. A reword that commits while the decline waits for
+// that lock changes the wording the person would decline, so the decline compares expected_edited_at
+// with the ask it reads under the lock: it is 409 ASK_EDITED, the ask stays open in its new words, and
+// no ask.resolved is written.
+//
+// The reword stops at its ask.edited event, holding the owner lock, behind a transaction of the test's
+// own (holdAskEditEvents). The decline, sent with the edited_at the person read before the reword,
+// queues behind the reword on its own pinned backend (OneConnectionHandler), and the test's transaction
+// then lets the reword go on and commit.
+func TestADeclineThatWaitsBehindARewordOfItsAskIsRefusedAsEdited(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	ctx := context.Background()
+	issue := apitest.CreateInteractionIssue(t, handler, "DER", "A decline behind a reword", "A spec")
+	read := openRewordableAsk(t, handler, issue.Key, "Which transport, as the person read it before the reword?")
+	if _, err := database.Pool.Exec(ctx, holdAskEditEvents); err != nil {
+		t.Fatalf("install the trigger that holds the reword: %v", err)
+	}
+	declineHandler, declinePID := testserver.OneConnectionHandler(t, deps)
+	testserver.AwaitSettledDocuments(t, database)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the reword: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1043101)`); err != nil {
+		t.Fatalf("take the key the reword waits on: %v", err)
+	}
+	reworded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reworded <- apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+read.ID, map[string]any{
+			"question": "Which transport, reworded while the person declined?", "actor": apitest.SessionActor(),
+		})
+	}()
+	apitest.WaitForDatabaseLocks(t, holder, 1)
+	declined := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		declined <- apitest.DispatchRequest(t, declineHandler, http.MethodPut, "/api/v2/asks/"+read.ID+"/state",
+			map[string]any{"state": "declined", "reason": "Not mine to decide.", "expected_edited_at": read.EditedAt}, "alice")
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, declinePID, declined); early {
+		t.Fatalf("the decline answered %d before it queued behind the reword: %s", answer.Code, answer.Body.String())
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the reword go on: %v", err)
+	}
+	if reword := testwait.Receive(t, "the reword to answer after it was let go", reworded); reword.Code != http.StatusOK {
+		t.Fatalf("the reword answers status=%d body=%s, want 200", reword.Code, reword.Body.String())
+	}
+	decline := testwait.Receive(t, "the decline that waited behind the reword to answer", declined)
+	if code, _ := testserver.RefusalOf(t, decline); decline.Code != http.StatusConflict || code != apicode.AskEdited.Name() {
+		t.Fatalf("the decline that waited behind the reword answers status=%d body=%s, want 409 %s",
+			decline.Code, strings.TrimSpace(decline.Body.String()), apicode.AskEdited.Name())
+	}
+	apitest.RequireAskState(t, database, "after the decline that waited behind the reword", read.ID, "open")
+	for _, payload := range apitest.EventPayloads(t, handler, issue.Key, "ask.resolved") {
+		if payload["id"] == read.ID {
+			t.Fatalf("the ask the reword changed under the decline has an ask.resolved event: %v", payload)
+		}
+	}
 }
