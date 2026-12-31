@@ -200,6 +200,18 @@ function ownSessionRead(
   return jsonRead(body);
 }
 
+function ownAnswersPage(session: string, asked: URL, now: bigint): ServedRead | undefined {
+  if (asked.pathname !== `/api/v2/agents/${encodeURIComponent(session)}/answers`) return undefined;
+  const query = asked.searchParams;
+  if ([...query.keys()].some((key) => !["command_outcomes", "limit", "offset"].includes(key)))
+    return undefined;
+  return jsonPage([], query, {
+    session_id: session,
+    from: goTime(now - SESSION_ANSWERS_WINDOW_NS),
+    to: null,
+  });
+}
+
 type MarkedRead = ServedRead & {
   marks?: Pick<DispatchReadLine, "from" | "approvalPaths">;
 };
@@ -220,10 +232,34 @@ function servedByTheRun(replay: DispatchReplay, asked: URL, now: bigint): Marked
   const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
   for (const session of [replay.session, ...(replay.sessions ?? [])]) {
-    const own = ownSessionRead(session, asked.pathname, asked.searchParams, now);
+    const own =
+      ownSessionRead(session, asked.pathname, asked.searchParams, now) ??
+      ownAnswersPage(session, asked, now);
     if (own !== undefined) return { ...own, marks: { from: "session" } };
   }
   return undefined;
+}
+
+const CHECKS_READ = /^\/api\/v2\/issues\/([^/]+)\/checks$/;
+const CapturedResults = z.looseObject({ checks: z.array(z.unknown()).nullable() });
+
+function capturedResultsPath(asked: URL): string | undefined {
+  const [, issue] = CHECKS_READ.exec(asked.pathname) ?? [];
+  return issue === undefined ? undefined : `/api/v1/issues/${issue}/results`;
+}
+
+function capturedChecksRead(
+  captured: ReadonlyMap<string, CapturedRead>,
+  asked: URL
+): MarkedRead | undefined {
+  const read = captured.get(capturedResultsPath(asked) ?? "");
+  if (read === undefined || !("body" in read)) return undefined;
+  const query = asked.searchParams;
+  if ([...query.keys()].some((name) => name !== "limit" && name !== "offset")) return undefined;
+  const { status, contentType, body } = read;
+  if (status !== 200) return { status, contentType, body };
+  const { checks, ...document } = CapturedResults.parse(parsedJson(body));
+  return jsonPage(checks ?? [], query, document);
 }
 
 const HANDOFF_READ = /^\/api\/v2\/(?:issues\/[^/]+\/handoffs|handoffs\/[^/]+)$/;
@@ -393,7 +429,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
               replay,
               asked,
               atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-            ) ?? capturedHandoffRead(byPath, asked))
+            ) ??
+            capturedChecksRead(byPath, asked) ??
+            capturedHandoffRead(byPath, asked))
           : undefined;
       if (served !== undefined) {
         if (served.uncaptured === true) {
@@ -413,7 +451,8 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       }
       const answer = byPath.get(capturedRoute);
       if (!answer) {
-        const { path = capturedRoute, latest = path } = capturedHandoffPaths(asked);
+        const { path = capturedResultsPath(asked) ?? capturedRoute, latest = path } =
+          capturedHandoffPaths(asked);
         const withheld = replay.withheld.includes(path) || replay.withheld.includes(latest);
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");

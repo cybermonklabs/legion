@@ -2,6 +2,7 @@ import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test"
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
+  DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
@@ -2341,6 +2342,7 @@ test("reads every page of what people wrote to a session, an answer and a declin
   });
 
   expect((await client.allSessionAnswers("session-1")) as unknown).toEqual({
+    session_id: "session-1",
     since: from,
     total: 201,
     items,
@@ -2349,6 +2351,85 @@ test("reads every page of what people wrote to a session, an answer and a declin
     "?command_outcomes=true&limit=200&offset=0",
     "?command_outcomes=true&limit=200&offset=199",
   ]);
+});
+
+function readAt(asOf: string) {
+  const absent = new Set<string>();
+  return {
+    absent,
+    read: {
+      asOf,
+      absent: (pointers: readonly string[]) => {
+        for (const pointer of pointers) absent.add(pointer);
+      },
+    },
+  };
+}
+
+test("reads every page of an issue's checks at a past time, and names what each page leaves out", async () => {
+  const past = "2026-11-10T12:00:00Z";
+  const checks = Array.from({ length: 201 }, (_, index) => ({ block_id: `k${index}` }));
+  const asked: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const { pathname, search, searchParams } = new URL(String(input));
+    expect(pathname).toBe("/api/v2/issues/DSP-1/checks");
+    asked.push(search);
+    const offset = Number(searchParams.get("offset"));
+    return Response.json(
+      {
+        issue: "DSP-1",
+        verification_artifact_id: null,
+        items: checks.slice(offset, offset + 200),
+        total: checks.length,
+        limit: 200,
+        offset,
+      },
+      {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: past,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: offset === 0 ? "/items/*/ci" : "/items/*/repo",
+        },
+      }
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const { absent, read } = readAt(past);
+
+  expect((await client.issueResults("DSP-1", undefined, read)) as unknown).toEqual({
+    issue: "DSP-1",
+    verification_artifact_id: null,
+    checks,
+  });
+  expect(asked.map((search) => new URLSearchParams(search).getAll("as_of"))).toEqual([
+    [past],
+    [past],
+  ]);
+  expect([...absent]).toEqual(["/items/*/ci", "/items/*/repo"]);
+});
+
+test("asks once for the answers that a past time leaves out, and answers no items", async () => {
+  const past = "2026-11-10T12:00:00Z";
+  const from = "2026-11-07T12:00:00Z";
+  const { fetchImpl, requests } = fakeFetch([
+    Response.json(
+      { session_id: "session-1", from, to: null, limit: 200, offset: 0 },
+      {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: past,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+        },
+      }
+    ),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const { absent, read } = readAt(past);
+
+  expect((await client.allSessionAnswers("session-1", read)) as unknown).toEqual({
+    session_id: "session-1",
+    since: from,
+  });
+  expect(requests).toHaveLength(1);
+  expect([...absent]).toEqual(["/items", "/total"]);
 });
 
 test("asks for the states of more than 100 sessions in requests of at most 100, and leaves out a session Envoy does not list", async () => {

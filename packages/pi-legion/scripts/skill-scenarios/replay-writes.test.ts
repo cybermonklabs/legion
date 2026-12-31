@@ -360,6 +360,56 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   ]);
 });
 
+test("a captured results read answers the page of checks that dispatch results asks for", async () => {
+  const checks = ["k1", "k2", "k3"].map((block_id) => ({ block_id, results: [] }));
+  const document = { issue: "DEMO-21", verification_artifact_id: "artifact-9" };
+  const refusal = { error: "issue not found", code: "NOT_FOUND" };
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
+    reads: [
+      capturedAnswer("/api/v1/issues/DEMO-21/results", { ...document, checks }),
+      capturedAnswer("/api/v1/issues/DEMO-22/results", { ...document, checks: null }),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/results", refusal), status: 404 },
+      embeddedSchema,
+    ],
+    withheld: ["/api/v1/issues/DEMO-24/results"],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
+  });
+  const read = async (path: string) => {
+    const answer = await fetch(new URL(path, server.url));
+    return [answer.status, await answer.json()];
+  };
+  try {
+    expect(await read("/api/v2/issues/DEMO-21/checks?limit=2&offset=1")).toEqual([
+      200,
+      { ...document, items: checks.slice(1), total: 3, limit: 2, offset: 1 },
+    ]);
+    expect(await read("/api/v2/issues/DEMO-22/checks?limit=200&offset=0")).toEqual([
+      200,
+      { ...document, items: [], total: 0, limit: 200, offset: 0 },
+    ]);
+    expect(await read("/api/v2/issues/DEMO-23/checks?limit=200&offset=0")).toEqual([404, refusal]);
+    for (const path of [
+      "/api/v2/issues/DEMO-21/checks?at=abc1234",
+      "/api/v2/issues/DEMO-24/checks",
+      "/api/v2/issues/DEMO-25/checks",
+    ]) {
+      expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+  expect(lines.map((line) => JSON.parse(line)).filter((line) => !line.captured)).toMatchObject([
+    { path: "/api/v2/issues/DEMO-21/checks?at=abc1234" },
+    { path: "/api/v2/issues/DEMO-24/checks", withheld: true },
+    { path: "/api/v2/issues/DEMO-25/checks" },
+  ]);
+});
+
 test.each([
   ["whose writes are answered", true],
   ["whose writes are not answered", false],
