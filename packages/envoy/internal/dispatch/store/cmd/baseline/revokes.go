@@ -9,6 +9,7 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -41,8 +42,10 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []strin
 			switch s := node.Node.(type) {
 			case *pg_query.Node_GrantStmt:
 				if carried(node, roles) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
-					kept = append(kept, node)
-					files[node] = m.Name
+					for _, revoke := range oneForEachTable(node) {
+						kept = append(kept, revoke)
+						files[revoke] = m.Name
+					}
 				}
 			case *pg_query.Node_DropStmt:
 				for _, revoke := range kept {
@@ -51,6 +54,8 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared, roles []strin
 						return slices.ContainsFunc(s.DropStmt.Objects, func(dropped *pg_query.Node) bool { return sameObject(object, dropped) })
 					})
 				}
+			case *pg_query.Node_AlterTableStmt:
+				dropColumnsIn(kept, s.AlterTableStmt)
 			case *pg_query.Node_DoStmt:
 				if !mayDropInBlock.MatchString(statement) {
 					continue
@@ -95,6 +100,45 @@ func keepsForTheRoles(revoke *pg_query.GrantStmt) bool {
 	return len(revoke.Grantees) > 0
 }
 
+func oneForEachTable(revoke *pg_query.Node) []*pg_query.Node {
+	grant := revoke.GetGrantStmt()
+	if !slices.ContainsFunc(grant.Privileges, func(right *pg_query.Node) bool { return len(right.GetAccessPriv().Cols) > 0 }) {
+		return []*pg_query.Node{revoke}
+	}
+	var each []*pg_query.Node
+	for i := range grant.Objects {
+		one := proto.Clone(revoke).(*pg_query.Node)
+		one.GetGrantStmt().Objects = one.GetGrantStmt().Objects[i : i+1]
+		each = append(each, one)
+	}
+	return each
+}
+
+func dropColumnsIn(revokes []*pg_query.Node, alter *pg_query.AlterTableStmt) {
+	table := &pg_query.Node{Node: &pg_query.Node_RangeVar{RangeVar: alter.Relation}}
+	for _, command := range alter.Cmds {
+		change := command.GetAlterTableCmd()
+		if change.GetSubtype() != pg_query.AlterTableType_AT_DropColumn {
+			continue
+		}
+		for _, revoke := range revokes {
+			grant := revoke.GetGrantStmt()
+			if len(grant.Privileges) == 0 || len(grant.Objects) == 0 || !sameObject(grant.Objects[0], table) {
+				continue
+			}
+			grant.Privileges = slices.DeleteFunc(grant.Privileges, func(right *pg_query.Node) bool {
+				access := right.GetAccessPriv()
+				ofColumns := len(access.Cols) > 0
+				access.Cols = slices.DeleteFunc(access.Cols, func(column *pg_query.Node) bool { return column.GetString_().GetSval() == change.Name })
+				return ofColumns && len(access.Cols) == 0
+			})
+			if len(grant.Privileges) == 0 {
+				grant.Objects = nil
+			}
+		}
+	}
+}
+
 func renameIn(revokes []*pg_query.Node, rename *pg_query.RenameStmt) {
 	renamed := rename.Object
 	if rename.Relation != nil {
@@ -127,7 +171,8 @@ func renameIn(revokes []*pg_query.Node, rename *pg_query.RenameStmt) {
 func sameObject(a, b *pg_query.Node) bool {
 	aName, aTypes, aAny := objectOf(a)
 	bName, bTypes, bAny := objectOf(b)
-	return aName == bName && (aAny || bAny || slices.Equal(aTypes, bTypes))
+	ofOneKind := (a.GetObjectWithArgs() == nil) == (b.GetObjectWithArgs() == nil)
+	return ofOneKind && aName == bName && (aAny || bAny || slices.Equal(aTypes, bTypes))
 }
 
 func objectOf(object *pg_query.Node) (name string, types []string, anyTypes bool) {

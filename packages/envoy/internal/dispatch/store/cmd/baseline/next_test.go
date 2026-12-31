@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,179 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
 )
-
-const (
-	nextOlder = "20261201000000_baseline.up.sql"
-	nextA     = "0001_a.up.sql"
-	nextB     = "0002_b.up.sql"
-	nextC     = "20261202000000_c.up.sql"
-	nextLate  = "20261130000000_late.up.sql"
-	nextName  = "20261210000000_baseline.up.sql"
-
-	nextRunner    = "example-runner"
-	nextProcessor = "Example CPU @ 2.70GHz"
-)
-
-const nextStoreBuild = "go_test(\n    name = \"store_test\",\n    shards = 7,  # keep\n)\n"
-
-const nextWorkflow = "jobs:\n  calibrate:\n    strategy:\n      matrix:\n        runner: [" + nextRunner + "]\n        run: [1, 2, 3]\n"
-
-type cutCheckout struct {
-	*scratchRepo
-	server    string
-	set       crafted
-	ranInFull string
-	recorded  string
-	lookPath  func(program string) (string, error)
-	at        string
-	do        func()
-}
-
-func (r *scratchRepo) hold(name, text string) {
-	r.t.Helper()
-	file := filepath.Join(r.dir, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
-	t.Helper()
-	server := testServer(t)
-	repo := newScratchRepo(t)
-	repo.hold(pinsPath, "{}\n")
-	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
-	repo.hold(workflowPath, nextWorkflow)
-	repo.hold(storeBuildPath, nextStoreBuild)
-	first := crafted{
-		nextA: "create table next_a (id integer primary key, made_at timestamptz not null default now());\ninsert into next_a (id) values (2), (1);\n",
-		nextB: "create table next_b (id integer primary key);\n",
-	}
-	source := repo.commit(first)
-	repo.git("tag", "legion-envoy-v1.0.0")
-	repo.setMain(source)
-	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ran := first.with(crafted{nextOlder: older, nextC: "create index next_a_made_at on next_a (made_at);\n"}).with(more)
-	ranInFull := repo.commit(ran)
-	tip := ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
-	repo.commit(tip)
-	repo.git("tag", "legion-envoy-v1.1.0")
-	repo.setMain("HEAD")
-	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, recorded: copyOfVersions(t, migrated(t, server, ran))}
-}
-
-func copyOfVersions(t *testing.T, database testdb.Scratch) string {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	var copied bytes.Buffer
-	if _, err := conn.PgConn().CopyTo(ctx, &copied, recordedQuery); err != nil {
-		t.Fatal(err)
-	}
-	return writeRecorded(t, copied.String())
-}
-
-func writeRecorded(t *testing.T, text string) string {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "recorded.tsv")
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return file
-}
-
-func (c *cutCheckout) run(args ...string) (int, string, string) {
-	c.t.Helper()
-	return c.runOn("template0", args...)
-}
-
-func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
-	c.t.Helper()
-	stdout, stderr := watched{at: c.at, do: c.do}, bytes.Buffer{}
-	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
-	if c.lookPath == nil {
-		next.lookPath = exec.LookPath
-	}
-	code := next.run(append([]string{"--repo", c.dir}, args...))
-	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
-	return code, stdout.String(), stderr.String()
-}
-
-func (c *cutCheckout) changes() []string {
-	c.t.Helper()
-	if status := c.git("status", "--porcelain", "--untracked-files=all"); status != "" {
-		return strings.Split(status, "\n")
-	}
-	return nil
-}
-
-func (c *cutCheckout) requireUnchanged() {
-	c.t.Helper()
-	if changes := c.changes(); len(changes) > 0 {
-		c.t.Errorf("the run changed the checkout: %q", changes)
-	}
-}
-
-func recordOf(baseline string, job int, setBlocks int64) calibration.Record {
-	return calibration.Record{
-		Baseline:  baseline,
-		Commit:    strings.Repeat("c", 40),
-		Job:       fmt.Sprintf("https://example.com/job/%d", job),
-		Runner:    nextRunner,
-		Processor: nextProcessor,
-		Load:      "59.84",
-		Race:      true,
-		Set:       calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
-		Replay:    calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
-		Newest:    calibration.Migration{Files: 3, Time: 6 * time.Second, Blocks: 300_000},
-	}
-}
-
-func recordsIn(t *testing.T, records ...calibration.Record) string {
-	t.Helper()
-	dir := t.TempDir()
-	for i, record := range records {
-		run := filepath.Join(dir, fmt.Sprintf("cold-migration-calibration-%d", i+1))
-		if err := os.Mkdir(run, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(run, "calibration.json"), record.Text(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
-func requireWords(t *testing.T, text string, words ...string) {
-	t.Helper()
-	for _, w := range words {
-		if !strings.Contains(text, w) {
-			t.Errorf("the output does not hold %q", w)
-		}
-	}
-}
-
-func requireNoWords(t *testing.T, text string, words ...string) {
-	t.Helper()
-	for _, w := range words {
-		if strings.Contains(text, w) {
-			t.Errorf("the output holds %q", w)
-		}
-	}
-}
 
 func (c *cutCheckout) goesOn(says, not []string, args ...string) {
 	c.t.Helper()
@@ -382,9 +210,9 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
-	lowest := recordOf(nextName, 2, 450_000)
+	lowest := recordOf(nextName, 2, 300_000)
 	lowest.Processor, lowest.Load = "Quiet CPU", "0.31"
-	lowest.Replay.Time, lowest.Newest.Time = lowest.Replay.Time/2, lowest.Newest.Time/2
+	lowest.Set.Time, lowest.Replay.Time, lowest.Newest.Time = lowest.Set.Time/2, lowest.Replay.Time/2, lowest.Newest.Time/2
 	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 400_000)))
 	if code != exitDone {
 		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
@@ -397,7 +225,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "400000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")

@@ -205,7 +205,7 @@ Each record names the processor and the load average before the measurement, for
 A new baseline needs a new calibration, and so does a change of the machines, of the calibration's test or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
 A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
-A baseline takes many blocks of its own, a large part of them for its grants, one for each column, so a cut gains little until many files stand after the newest baseline.
+A baseline takes many blocks of its own, so a cut gains little until many files stand after the newest baseline.
 
 **An empty database starts from the newest baseline.**
 A baseline is one schema file in place of the older files that it names.
@@ -222,6 +222,7 @@ Each run first fetches `main` and the release tags from `origin`, because an old
 A baseline covers only files that every deployed database ran, because a file that one of them still lacks can need an edit, and the baseline would keep the result of the older text.
 So the source of a cut is the newest commit of `main` whose files all of them record, and a file that merged late with a low number stays out of it until a release ran it.
 The proof of a new baseline compares it with the texts of that commit, and does not see an edit that a covered file got on `main` later.
+So each later run on the branch names the covered files in which `main` changed a statement after that commit, and a change that alters the schema or the rows of a new database needs a new cut.
 A baseline carries the rights that its files give.
 `pg_dump` writes each row policy, and each `GRANT` and `REVOKE` on an object in the database that a clean server shows, with the exceptions below.
 The baseline repeats from the files what no dump holds, such as the statements that make the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server has none, the one that lets the server's role act as `dispatch_app`, those that revoke rights from the first two, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database whose encoding is not `UTF8` or whose collation folds ASCII letters in another way than `C`.

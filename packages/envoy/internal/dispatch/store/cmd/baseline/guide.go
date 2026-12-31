@@ -24,40 +24,11 @@ const (
 	storeBuildPath = "packages/envoy/internal/dispatch/store/BUILD.bazel"
 	entriesPath    = "packages/envoy/.changes/unreleased"
 	commandDir     = "packages/envoy/internal/dispatch/store/cmd/baseline"
-	choicesPath    = commandDir + "/varying.go"
 	serverDir      = `"${TMPDIR:-/tmp}/next-baseline-server"`
 	rowsDir        = `"${TMPDIR:-/tmp}/next-baseline-rows"`
 	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
-	alsoInTheTest  = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
 	runAgain       = `You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
 Run this command again.`
-	howToDecide = `
-If the line above names a statement of a migration, the command does not know if a baseline carries its work.
-The line gives only the start of each statement. Read the full statement in its file.
-Ask one question for each statement: does pg_dump of a clean server show what the statement does?
-  - If it does, add the kind of the statement to the list carried.
-  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
-  - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
-
-If the line above says that a block can drop or rename an object, an earlier file takes a right on that object with REVOKE. Read the block:
-  - If the object still has the same name after the block, add the REVOKE to the list guards.
-  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
-  - If the block gives the object another name, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
-` + alsoInTheTest + `
-
-If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
-A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
-
-If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
-     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
-  - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
-  - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
-
-The lists are in ` + choicesPath + `.
-The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-` + runAgain
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
 	needsRecords         = "--calibration" + holdsLogin + ". Give the directory that holds the three records. With --calibrate in its place, this command says how to make them."
 	goesOnWithoutTheRest = `
@@ -298,18 +269,14 @@ func (c *nextCut) startAgain(ctx context.Context, main *trunk, over startOver) i
 	return exitNoAnswer
 }
 
-func (c *nextCut) sameCut() string {
-	if c.calibrate || c.calibration != "" {
-		return c.sameCalibration()
+func (c *nextCut) sameRun() string {
+	switch {
+	case c.calibration != "":
+		return calibration.CutCommand + " --calibration " + quoted(c.calibration)[0]
+	case c.calibrate:
+		return calibration.CutCommand + " --calibrate"
 	}
 	return calibration.CutCommand
-}
-
-func (c *nextCut) sameCalibration() string {
-	if c.calibration != "" {
-		return calibration.CutCommand + " --calibration " + quoted(c.calibration)[0]
-	}
-	return calibration.CutCommand + " --calibrate"
 }
 
 func (c *nextCut) printNeeds(about string, needs []string) {
@@ -381,10 +348,25 @@ const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines,
        git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads" -- {{.migrations}}/{{.name}} {{.directory}}{{.also}}
 {{- end}}`
 
+const changedStatements = `   After the source commit, main changed a statement in these files, and the new baseline covers them:
+{{- range .statements}}
+     {{.}}
+{{- end}}
+   The new baseline holds the result of the older text. Read the change of each file:
+     git diff {{.from}} {{.tip}} -- <file>
+   No proof sees this difference. A database that ran the file before the change has the older result, and one that ran it after the change has the newer result. Decide if a new database can have the older one:
+     - It can, if the two texts give the same schema and the same rows, or if a later migration makes the difference good. Then the file needs no work.
+     - If it cannot, undo this cut. Make a new cut after a deploy that holds the changed file.`
+
 var calibrationText = steps(`
 The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time, on the machines that run the tests of the store. The result gives the new bound.
 {{- if .goesOn}}
 Until the checkout holds the calibration, coldmigration_test fails.
+{{- if .statements}}
+
+Do this before the calibration, because it can end this cut:
+` + changedStatements + `
+{{- end}}
 {{end}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
 {{- if and .goesOn (not .onBranch)}}
@@ -446,7 +428,7 @@ func scratchOf(baseline pgmigrate.Migration, commit string) string {
 	return strings.TrimSuffix(baseline.Name, ".up.sql") + "-" + commit + "-cold-migration-calibration"
 }
 
-func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) string {
+func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, covered changesInCovered) string {
 	again := calibration.CutCommand
 	if c.calibrate || !done.goesOn {
 		again += " --calibrate"
@@ -454,6 +436,9 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 	values := commitOf(baseline, done)
 	maps.Copy(values, map[string]any{
 		"goesOn":           done.goesOn,
+		"statements":       covered.statements,
+		"from":             baseline.Baseline.From,
+		"tip":              mainRef,
 		"commandCommitted": done.command,
 		"onBranch":         done.branch,
 		"workflow":         workflowPath,
@@ -536,22 +521,14 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      {{.}}
 {{- end}}
    Read the change of each file:
-     git diff {{.calibrated}}...{{.main}} -- <file>
+     git diff {{.calibrated}} {{.main}} -- <file>
    If the same migrations can take more time after the change, calibrate again after the merge:
      {{.command}} --calibrate
 {{- else}}
    The calibration stays valid after the merge.
 {{- end}}
 {{- if .statements}}
-   After the source commit, main changed a statement in these files, and the new baseline covers them:
-{{- range .statements}}
-     {{.}}
-{{- end}}
-   The new baseline holds the result of the older text. Read the change of each file:
-     git diff {{.from}} {{.main}} -- <file>
-   No proof sees this difference. A database that ran the file before the change has the older result, and one that ran it after the change has the newer result. Decide if a new database can have the older one:
-     - It can, if the two texts give the same schema and the same rows, or if a later migration makes the difference good. Then the file needs no work.
-     - If it cannot, undo this cut. Make a new cut after a deploy that holds the changed file.
+` + changedStatements + `
 {{- else}}
    After the source commit, main has no change to a statement that the new baseline covers.
 {{- end}}
@@ -669,15 +646,16 @@ var testsOfACut = []string{
 	storeTest,
 }
 
-func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, changes changesOfMain, shards int) string {
+func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, covered changesInCovered, since string, machine []string, shards int) string {
 	values := figuresOf(record)
 	maps.Copy(values, map[string]any{
 		"onBranch":     done.branch,
 		"merged":       main.base == main.commit,
 		"main":         main.commit,
+		"tip":          main.commit,
 		"date":         main.date,
-		"calibrated":   changes.calibrated,
-		"calibratedOn": changes.calibratedOn,
+		"calibrated":   since,
+		"calibratedOn": machine,
 		"committed":    done.record && done.baseline && done.command,
 		"directory":    commandDir,
 		"pins":         pinsPath,
@@ -688,8 +666,8 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"files":        len(baseline.Baseline.Covers),
 		"from":         baseline.Baseline.From,
 		"migrations":   migrationsPath,
-		"statements":   changes.statements,
-		"comments":     changes.comments,
+		"statements":   covered.statements,
+		"comments":     covered.comments,
 		"tests":        testsOfACut,
 		"shard":        storeTest + "_shard_",
 		"shards":       shards,

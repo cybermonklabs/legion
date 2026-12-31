@@ -47,6 +47,7 @@ go_library(
         "@com_github_pmezard_go_difflib//difflib",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
@@ -60,6 +61,7 @@ go_test(
     name = "baseline_test",
     srcs = [
         "checkout_test.go",
+        "checkouts_test.go",
         "choose_test.go",
         "compare_test.go",
         "cut_test.go",

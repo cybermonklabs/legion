@@ -68,7 +68,7 @@ func (c *nextCut) run(args []string) int {
 	calibrates := c.calibrate || c.calibration != ""
 	if len(c.logins) > 0 {
 		if calibrates {
-			return c.needsOnly(c.sameCalibration(), c.logins...)
+			return c.needsOnly(c.sameRun(), c.logins...)
 		}
 		return c.cut(ctx, nil, c.logins)
 	}
@@ -86,7 +86,7 @@ func (c *nextCut) run(args []string) int {
 	}
 	if byHand != "" {
 		if calibrates {
-			return c.needsOnly(c.sameCalibration(), needsOrigin(byHand))
+			return c.needsOnly(c.sameRun(), needsOrigin(byHand))
 		}
 		return c.cut(ctx, nil, []string{needsOrigin(byHand) + goesOnWithoutTheRest})
 	}
@@ -101,13 +101,13 @@ func (c *nextCut) run(args []string) int {
 		return c.refuse(fmt.Errorf("the migrations of the checkout: %w", err))
 	}
 	switch {
-	case len(work.own) > 0 && main.unfinished == rebase:
-		return c.needsOnly(c.sameCut(), needsWhole(main))
+	case len(work.baselines) > 0 && main.unfinished == rebase:
+		return c.needsOnly(c.sameRun(), needsWhole(main))
 	case len(work.baselines) > 0:
 		return c.goOnIfWhole(ctx, main, work)
 	case calibrates:
 		return c.calibrateAlone(main, work)
-	case len(work.own) > 0:
+	case len(work.own) > 0 && main.unfinished != rebase:
 		return c.startAgain(ctx, main, startOver{files: work.own})
 	}
 	var needs []string
@@ -146,15 +146,15 @@ func (c *nextCut) goOnIfWhole(ctx context.Context, main *trunk, work checkoutWor
 
 func (c *nextCut) calibrateAlone(main *trunk, work checkoutWork) int {
 	if main.unfinished != "" {
-		return c.needsOnly(c.sameCalibration(), needsWhole(main))
+		return c.needsOnly(c.sameRun(), needsWhole(main))
 	}
 	migrations := c.path(migrationsPath)
 	if slices.Contains(work.ofMain, main.newest.Name) {
-		return c.needsOnly(c.sameCalibration(), needsWholeSet(fmt.Errorf("the branch changed or deleted %s/%s, the newest baseline of main", migrationsPath, main.newest.Name)))
+		return c.needsOnly(c.sameRun(), needsWholeSet(fmt.Errorf("the branch changed or deleted %s/%s, the newest baseline of main", migrationsPath, main.newest.Name)))
 	}
 	head, err := directoryHead(migrations)
 	if err != nil {
-		return c.needsOnly(c.sameCalibration(), needsWholeSet(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
+		return c.needsOnly(c.sameRun(), needsWholeSet(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
 	}
 	if !holds(head.migrations, main.newest.Name) {
 		return c.needsOnly(calibration.CutCommand+" --calibrate", needsNewestBaseline(main))
@@ -163,10 +163,10 @@ func (c *nextCut) calibrateAlone(main *trunk, work checkoutWork) int {
 	newest, _ := pgmigrate.NewestBaseline(head.migrations)
 	alone := progress{base: main.base}
 	if c.calibration == "" {
-		c.printf("%s", c.calibrationSteps(newest, alone))
+		c.printf("%s", c.calibrationSteps(newest, alone, changesInCovered{}))
 		return exitDone
 	}
-	record, code := c.takeCalibration(newest, alone)
+	record, code := c.takeCalibration(newest, alone, changesInCovered{})
 	if code == exitDone {
 		c.printf("%s", calibratedAlone(record))
 	}
@@ -245,8 +245,8 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	c.printf("cut: the source: %s, the newest commit of main that each of them ran in full\n", chosen.commit)
 	c.printf("cut: the release from which the proof upgrades: %s, %s\n", release, tag)
 	c.printf("cut: the new baseline covers %d files, through version %d\n", chosen.files, chosen.cut)
-	covered := len(main.newest.Baseline.Covers)
-	c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-covered, covered)
+	already := len(main.newest.Baseline.Covers)
+	c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-already, already)
 	c.printf("cut: %d files of main stay outside the new baseline, because they came to main after the source commit\n", chosen.filesOfMain-chosen.files)
 	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
 
@@ -299,7 +299,11 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if err != nil {
 		return c.refuse(err)
 	}
-	c.printf("%s", c.calibrationSteps(newest, done))
+	covered, err := c.changesInCovered(ctx, main, newest)
+	if err != nil {
+		return c.refuse(err)
+	}
+	c.printf("%s", c.calibrationSteps(newest, done, covered))
 	return exitDone
 }
 
@@ -546,7 +550,7 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		if err := writePins(); err != nil {
 			return c.refuse(err)
 		}
-		c.printf("%s", mergeSteps(done.conflict, c.sameCut()))
+		c.printf("%s", mergeSteps(done.conflict, c.sameRun()))
 		if c.calibration != "" {
 			return c.refuse(errors.New("a merge is not complete, so it did not take the records of --calibration. Keep them"))
 		}
@@ -560,10 +564,18 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		if !done.baseline || !done.command || !done.record {
 			needs = append(needs, needsCommit(newest, done))
 		}
-		return c.needsOnly(c.sameCut(), append(needs, needsLowerBaseline(newest.Name, main))...)
+		return c.needsOnly(c.sameRun(), append(needs, needsLowerBaseline(newest.Name, main))...)
+	}
+	covered, err := c.changesInCovered(ctx, main, newest)
+	if err != nil {
+		return c.refuse(err)
+	}
+	shards, err := storeShards(c.path(storeBuildPath))
+	if err != nil {
+		return c.refuse(err)
 	}
 	if c.calibration != "" {
-		if _, code := c.takeCalibration(newest, done); code != exitDone {
+		if _, code := c.takeCalibration(newest, done, covered); code != exitDone {
 			return code
 		}
 	}
@@ -585,18 +597,14 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		}
 	}
 	if c.calibrate || record.Baseline != newest.Name {
-		c.printf("%s", c.calibrationSteps(newest, done))
+		c.printf("%s", c.calibrationSteps(newest, done, covered))
 		return exitDone
 	}
-	changes, err := c.changesOfMain(ctx, main, newest, record)
+	since, machine, err := c.machineChanges(ctx, main, record)
 	if err != nil {
 		return c.refuse(err)
 	}
-	shards, err := storeShards(c.path(storeBuildPath))
-	if err != nil {
-		return c.refuse(err)
-	}
-	c.printf("%s", lastSteps(newest, record, done, main, changes, shards))
+	c.printf("%s", lastSteps(newest, record, done, main, covered, since, machine, shards))
 	return exitDone
 }
 
@@ -678,10 +686,10 @@ func storeShards(build string) (int, error) {
 	return strconv.Atoi(string(found[0][1]))
 }
 
-func (c *nextCut) takeCalibration(newest pgmigrate.Migration, done progress) (calibration.Record, int) {
+func (c *nextCut) takeCalibration(newest pgmigrate.Migration, done progress, covered changesInCovered) (calibration.Record, int) {
 	record, err := c.calibrationIn(newest.Name)
 	if err != nil {
-		_, _ = fmt.Fprintf(c.stderr, "cut: no calibration, and no file changed: %v\n%s", err, c.calibrationSteps(newest, done))
+		_, _ = fmt.Fprintf(c.stderr, "cut: no calibration, and no file changed: %v\n%s", err, c.calibrationSteps(newest, done, covered))
 		return record, exitNoAnswer
 	}
 	if err := os.WriteFile(c.path(calibration.Path), record.Text(), 0o644); err != nil {
@@ -772,44 +780,58 @@ func runnerClass(workflow string) (string, error) {
 	return classes[0], nil
 }
 
-type changesOfMain struct {
-	statements   []string
-	comments     int
-	calibrated   string
-	calibratedOn []string
+type changesInCovered struct {
+	statements []string
+	comments   int
 }
 
-func (c *nextCut) changesOfMain(ctx context.Context, main *trunk, baseline pgmigrate.Migration, record calibration.Record) (changes changesOfMain, err error) {
+func (c *nextCut) changesInCovered(ctx context.Context, main *trunk, baseline pgmigrate.Migration) (changes changesInCovered, err error) {
 	covered, err := archivedSet(ctx, c.repo, baseline.Baseline.From, filepath.Join(main.dir, "covered"))
 	if err != nil {
 		return changes, err
 	}
 	for _, file := range baseline.Baseline.Covers {
 		older, err := fs.ReadFile(covered, "migrations/"+file.Identity.Name)
-		newer, missing := fs.ReadFile(main.files, file.Identity.Name)
-		if err := errors.Join(err, missing); err != nil {
+		if err != nil {
 			return changes, fmt.Errorf("a file that the baseline %s covers: %w", baseline.Name, err)
 		}
+		newer := textOf(main.files, file.Identity.Name).text
 		switch {
-		case bytes.Equal(older, newer):
-		case slices.Equal(tokensOf(string(older)), tokensOf(string(newer))):
+		case string(older) == newer:
+		case slices.Equal(tokensOf(string(older)), tokensOf(newer)):
 			changes.comments++
 		default:
 			changes.statements = append(changes.statements, migrationsPath+"/"+file.Identity.Name)
 		}
 	}
+	return changes, nil
+}
+
+func (c *nextCut) machineChanges(ctx context.Context, main *trunk, record calibration.Record) (since string, files []string, err error) {
 	calibrated, err := gitLines(ctx, c.repo, "rev-parse", "HEAD")
 	if err != nil {
-		return changes, err
+		return "", nil, err
 	}
 	recorded, err := c.commitsThatRecord(ctx, main, func(held calibration.Record) bool { return held == record })
 	if err != nil {
-		return changes, err
+		return "", nil, err
 	}
 	calibrated = append(calibrated, recorded...)
-	changes.calibrated = calibrated[len(calibrated)-1]
-	changes.calibratedOn, err = gitLines(ctx, c.repo, append([]string{"diff", "--name-only", changes.calibrated + "..." + main.commit, "--"}, machinePaths...)...)
-	return changes, err
+	since = calibrated[len(calibrated)-1]
+	written, err := gitLines(ctx, c.repo, "log", "-1", "--format=%aI", since)
+	if err != nil {
+		return "", nil, err
+	}
+	then, err := gitLines(ctx, c.repo, "rev-list", "-1", "--first-parent", "--before="+written[0], main.commit)
+	if err != nil {
+		return "", nil, err
+	}
+	bases, err := gitLines(ctx, c.repo, append([]string{"merge-base", "--octopus", since, main.commit}, then...)...)
+	if err != nil {
+		return "", nil, err
+	}
+	files, err = gitLines(ctx, c.repo, append([]string{"diff", "--name-only", bases[0], main.commit, "--"}, machinePaths...)...)
+	return bases[0], files, err
 }
 
 func tokensOf(sql string) []string {

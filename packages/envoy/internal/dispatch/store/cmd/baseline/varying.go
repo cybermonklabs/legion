@@ -312,6 +312,38 @@ var dumpedBlocks = []guard{
 	{file: "20261229080223_retained_document_revisions.up.sql", statements: []string{"do $legacy$"}},
 }
 
+const (
+	choicesPath   = commandDir + "/varying.go"
+	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
+	howToDecide   = `
+If the line above names a statement of a migration, the command does not know if a baseline carries its work.
+The line gives only the start of each statement. Read the full statement in its file.
+Ask one question for each statement: does pg_dump of a clean server show what the statement does?
+  - If it does, add the kind of the statement to the list carried.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
+
+If the line above says that a block can drop or rename an object, an earlier file takes a right on that object with REVOKE. Read the block:
+  - If the object still has the same name after the block, add the REVOKE to the list guards.
+  - If the block drops the object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name, no list can carry the REVOKE. A new migration on main must repeat it with the new name. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+` + alsoInTheTest + `
+
+If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
+A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
+
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
+     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
+  - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
+  - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
+
+The lists are in ` + choicesPath + `.
+The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+` + runAgain
+)
+
 func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
 	for _, g := range declared {
 		switch {

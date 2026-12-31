@@ -30,6 +30,13 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 		{"objects with a later name", []string{"revoke select (c, d) on t from reader;\nrevoke all on function f(int) from reader;\nrevoke all on function f(text) from reader;",
 			"alter table t rename column c to e;\nalter table public.t rename to s;\nalter function f(int) rename to g;\nalter table t2 rename to t3;\nalter table s rename constraint d to d2;"},
 			[]string{"REVOKE select (e, d) ON s FROM reader", "REVOKE ALL ON FUNCTION g(int) FROM reader", "REVOKE ALL ON FUNCTION f(text) FROM reader"}},
+		{"a table and a function with one name", []string{"revoke all on t from reader;\nrevoke all on function u() from reader;", "drop function t;\ndrop table u;\nalter function t rename to s;\nalter table u rename to v;"},
+			[]string{"REVOKE ALL ON t FROM reader", "REVOKE ALL ON FUNCTION u() FROM reader"}},
+		{"columns that a later file drops", []string{"revoke select (c, d), insert (c) on t from reader;\nrevoke select (c) on t from reader;\nrevoke select (c) on u from reader;", "alter table public.t drop column if exists c, add column c text;"},
+			[]string{"REVOKE select (d) ON t FROM reader", "REVOKE select (c) ON u FROM reader"}},
+		{"a column of two tables that changes in one", []string{"revoke select (c) on t, u from reader;\nrevoke select (d) on t, u from reader;", "alter table t rename column c to e;\nalter table t drop column d;"},
+			[]string{"REVOKE select (e) ON t FROM reader", "REVOKE select (c) ON u FROM reader", "REVOKE select (d) ON u FROM reader"}},
+		{"comments before the statements", []string{"-- the reader\n/* and its rights */\nrevoke all on t, u from reader;", "-- the table goes\ndrop table t;"}, []string{"REVOKE ALL ON u FROM reader"}},
 		{"a file after the cut", []string{"select 1;", "select 1;", "revoke all on t from reader;"}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -153,7 +153,9 @@ func (m *trunk) workIn(ctx context.Context, repo, migrations string) (work check
 			return work, err
 		}
 		for _, entry := range entries {
-			names[entry.Name()] = true
+			if strings.HasSuffix(entry.Name(), ".sql") {
+				names[entry.Name()] = true
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {

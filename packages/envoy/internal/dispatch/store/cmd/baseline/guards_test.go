@@ -4,22 +4,22 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 
-	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/testexec"
-	"regexp"
 )
 
 const (
@@ -431,6 +431,12 @@ func TestACheckoutThatCannotBeReadIsRefused(t *testing.T) {
 			c.calibratedCut()
 			c.lose(storeBuildPath)
 		}, nil, []string{storeBuildPath, "no such file"}},
+		{"a cut with its three records, and no build file with the count of shards", func(c *baselinedCheckout) {
+			c.onBranch()
+			c.begin(nextName)
+			c.committed()
+			c.lose(storeBuildPath)
+		}, []string{"--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000))}, []string{storeBuildPath, "no such file"}},
 		{"a calibrated cut that covers a file which its source commit lacks", func(c *baselinedCheckout) {
 			c.onBranch()
 			c.mainGets(crafted{newer: "select 3;\n"})
@@ -709,9 +715,9 @@ func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 		_, prefix, _ := strings.Cut(stdout, `startswith("`)
 		prefix, _, _ = strings.Cut(prefix, `"`)
 		written := strings.Split(strings.TrimSpace(string(comments)), "\n")
-		for i, says := range []string{" failed at ", " failed again at ", " passed at "} {
-			if len(written) != 3 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.Contains(written[i], cold) {
-				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, and one of the pass, and the read finds each by %q", row.name, written, prefix)
+		for i, says := range []string{" failed at ", " failed again at ", " found it wrong at ", " passed at "} {
+			if len(written) != 4 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.Contains(written[i], " in <run>: "+cold) && !strings.Contains(written[i], " in <run>: "+prove) {
+				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, one of a wrong baseline and one of the pass, and the read finds each by %q", row.name, written, prefix)
 				break
 			}
 		}
