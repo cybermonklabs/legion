@@ -125,6 +125,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
         "@com_github_google_uuid//:uuid",
@@ -138,4 +139,6 @@ go_test(
     ],
 )
 
-test_parts()
+test_parts(
+    long_parts = ["access_cases_test"],
+)

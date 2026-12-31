@@ -156,6 +156,12 @@ _PARTS = {
     )
     for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
 } | {
+    "access_cases_test": _part(
+        ["access_cases"],
+        limit = _limit("medium", "long", 900),
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
         check = _SKIPS_CHECK,
@@ -403,11 +409,6 @@ _PARTS = {
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
         check = _SKIPS_CHECK,
-    ),
-    "access_cases_test": _part(
-        ["access_cases"],
-        check = _SKIPS_CHECK,
-        plain = True,
     ),
     "alone_test": _part(
         ["alone"],
