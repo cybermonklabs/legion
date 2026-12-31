@@ -3135,7 +3135,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 	})
 	t.Run("4f(iv) 500 refreshed keys before an expired one under an App-wide limit", func(t *testing.T) {
-		t.Parallel()
+		// Not parallel: the longest case of this test; in its parent's slot it starts with its parent and does not end the shard.
 		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
@@ -3148,43 +3148,74 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
 			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now()
 			from generate_series($1::int, $2::int) as n`, first, first+count-1)
-		claims := make(map[int]cirecord.State, count)
-		for n := first; n < first+count; n++ {
-			sha := fmt.Sprintf("%040x", n)
-			rig.Listener.Webhook("example-org", "refreshed", n, sha, apitest.CheckStatesJob, uint64(n), "completed", "success", apitest.CiRunCompletedAt)
-			key := cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha)
-			st := rig.Listener.State("example-org", "refreshed", n, sha)
-			claimed, ok, err := rig.Listener.Store.ClaimSettlement(key, st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
-			if err != nil || !ok {
-				t.Fatalf("claim the settlement of #%d = %t, %v; want it claimed", n, ok, err)
+		ctx, bucket := testnats.Context(t), rig.Listener.Bucket()
+		read := func(n int, sha string) (jetstream.KeyValueEntry, error) {
+			entry, err := bucket.Get(ctx, cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha))
+			if err != nil {
+				return nil, fmt.Errorf("read the record of example-org/refreshed#%d at %.7s: %w", n, sha, err)
 			}
-			claims[n] = claimed
+			return entry, nil
 		}
+		claims, claimExpiries := make([]cirecord.State, count), make([]time.Time, count)
+		eachRefreshedHead(t, first, count, func(n int, sha string) error {
+			if err := rig.Listener.TryWebhook(ctx, "example-org", "refreshed", n, sha, apitest.CheckStatesJob, uint64(n), "completed", "success", apitest.CiRunCompletedAt); err != nil {
+				return err
+			}
+			entry, err := read(n, sha)
+			if err != nil {
+				return err
+			}
+			var st cirecord.State
+			if err := json.Unmarshal(entry.Value(), &st); err != nil {
+				return fmt.Errorf("decode the record of example-org/refreshed#%d: %w", n, err)
+			}
+			claimed, ok, err := rig.Listener.Store.ClaimSettlement(cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha), st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
+			if err != nil || !ok {
+				return fmt.Errorf("claim the settlement of #%d = %t, %v; want it claimed", n, ok, err)
+			}
+			claims[n-first] = claimed
+			if entry, err = read(n, sha); err != nil {
+				return err
+			}
+			claimExpiries[n-first] = entry.Created().Add(rig.Listener.Ttl).Truncate(time.Microsecond)
+			return nil
+		})
 		const refreshMargin = 5 * time.Second
-		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
-			written := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
+		testwait.Until(t, "the record watch to write the 500 first deadlines, each from its claim", func() (int, bool) {
+			written := rig.CountRows(t, `select count(*) from pull_request_heads h
+				join unnest($1::timestamptz[]) with ordinality as claimed(expires, i) on h.number = $2::int + claimed.i::int - 1
+				where h.repo = 'example-org/refreshed' and h.ci_record_expires_at >= claimed.expires`, claimExpiries, first)
 			return written, written == count
 		})
 		rig.awaitRecordProcessed(t, 70, settledH6)
-		var last time.Time
-		for n := first; n < first+count; n++ {
-			sha := fmt.Sprintf("%040x", n)
+		deadlines := make([]time.Time, count)
+		eachRefreshedHead(t, first, count, func(n int, sha string) error {
+			deadline := &deadlines[n-first]
 			if err := rig.Database.Pool.QueryRow(t.Context(), `update pull_request_heads set ci_record_expires_at = now() + make_interval(secs => $2)
-				where repo = 'example-org/refreshed' and number = $1 returning ci_record_expires_at`, n, refreshMargin.Seconds()).Scan(&last); err != nil {
-				t.Fatalf("set the first deadline of #%d: %v", n, err)
+				where repo = 'example-org/refreshed' and number = $1 returning ci_record_expires_at`, n, refreshMargin.Seconds()).Scan(deadline); err != nil {
+				return fmt.Errorf("set the first deadline of #%d: %w", n, err)
 			}
-			before := rig.Listener.Revision("example-org", "refreshed", n, sha)
-			marked, err := rig.Listener.Store.MarkSettled(cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
+			before, err := read(n, sha)
+			if err != nil {
+				return err
+			}
+			marked, err := rig.Listener.Store.MarkSettled(cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n-first])
 			if err != nil || !marked {
-				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
+				return fmt.Errorf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
 			}
-			if after := rig.Listener.Revision("example-org", "refreshed", n, sha); after <= before {
-				t.Fatalf("the settlement of #%d left its key at revision %d, want past %d", n, after, before)
+			after, err := read(n, sha)
+			if err != nil {
+				return err
 			}
-			if put := rig.Listener.ExpiresAt("example-org", "refreshed", n, sha).Add(-rig.Listener.Ttl); !put.Before(last) {
-				t.Fatalf("the settlement of #%d was put at %s, not before the deadline %s set %s before it", n, put, last, refreshMargin)
+			if after.Revision() <= before.Revision() {
+				return fmt.Errorf("the settlement of #%d left its key at revision %d, want past %d", n, after.Revision(), before.Revision())
 			}
-		}
+			if put := after.Created(); !put.Before(*deadline) {
+				return fmt.Errorf("the settlement of #%d was put at %s, not before the deadline %s set %s before it", n, put, *deadline, refreshMargin)
+			}
+			return nil
+		})
+		last := slices.MaxFunc(deadlines, time.Time.Compare)
 		rig.Exec(t, `update pull_request_heads set ci_record_expires_at = $2 where repo = $1 and number = 70`, apitest.CiJobRepository, last.Add(time.Second))
 		testwait.Until(t, "the record watch to move the 500 deadlines past #70's", func() (int, bool) {
 			moved := rig.CountRows(t, `select count(*) from pull_request_heads h where h.repo = 'example-org/refreshed'
@@ -3440,6 +3471,28 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		events := testserver.SettleOwed(t, rig.CheckStatesRig)
 		apitest.WantEvents(t, "job B's run the pass recovered", apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1), apitest.StateWant{Check: "k4", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	})
+}
+
+func eachRefreshedHead(t *testing.T, first, count int, write func(n int, sha string) error) {
+	t.Helper()
+	const goroutines = 8
+	failures := make([]error, count)
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Go(func() {
+			for n := first + g; n < first+count; n += goroutines {
+				if failures[n-first] = write(n, fmt.Sprintf("%040x", n)); failures[n-first] != nil {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, err := range failures {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles is case 4g(iii) of

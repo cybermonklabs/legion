@@ -589,9 +589,10 @@ func (p *dispatchProcess) createImageLinks(t *testing.T, on bool) {
 
 const linkedImagesCorpus = "linked-images.md"
 
-//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
 func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)

@@ -844,7 +844,7 @@ type outcome struct {
 // subject, the key that road asks by. A destination NATS refused for good is not owed either: one
 // an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
 // refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
+// it. A role route is the exception: it is recorded as the old form of its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -1359,6 +1359,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// At the end a session's copy goes from the list where the session's person may not see the event's
+// project now, and keeps the error that its send then fails with where that could not be read
+// (leaveOutUnseenCopies).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1471,6 +1474,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
+	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
 }
 

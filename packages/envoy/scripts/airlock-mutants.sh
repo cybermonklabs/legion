@@ -39,6 +39,8 @@ NATS_MUTANT_PACKAGES=(
 	infra/barrierread
 	infra/census
 	infra/hubfile
+	infra/accountgate
+	infra/provider
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -78,7 +80,7 @@ natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/n
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup/mailrules, internal/catchup/stores, scripts/testdata/revocation-probe, infra/core,
-infra/gcp, infra/barrierread, infra/census or infra/hubfile.
+infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -590,6 +592,10 @@ run_named_test() {
 		RESULT=failed
 	elif grep -q -e "^[[:space:]]*--- PASS: $test " "$log"; then
 		RESULT=passed
+		if [[ $status -gt 1 ]]; then
+			RESULT="no verdict"
+			REASON=": the test binary ended with exit status $status after the test passed"
+		fi
 	elif grep -q -e "^[[:space:]]*--- SKIP: $test " "$log"; then
 		RESULT=skipped
 	elif grep -Fxq "=== RUN   $test" "$log"; then

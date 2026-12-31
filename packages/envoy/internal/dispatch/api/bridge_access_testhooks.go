@@ -22,6 +22,8 @@ import (
 
 const AnswerEndedQueryForTest = answerEndedQuery
 
+var AnswersDeliveriesForTest = answersDeliveries
+
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries

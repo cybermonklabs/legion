@@ -2474,6 +2474,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        refused: [
+          'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "The shared review's run takes a label and a command. Its callers in proof.sh's observe run git, python3 and cat on the fixture's own files.",
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
