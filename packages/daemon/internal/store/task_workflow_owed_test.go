@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -46,7 +47,7 @@ func TestAnImportOwesItsUnreceiptedContinuationsInTheOrderItCapturedThem(t *test
 			t.Fatalf("the staged import reads run %q with source %s (imported %t, %v), want run %q with the source %q",
 				stage.PendingRun, stage.Legacy, stage.Imported, err, run, source)
 		}
-		if want := cmpOr(run, "none"); recovered() != want {
+		if want := cmp.Or(run, "none"); recovered() != want {
 			t.Fatalf("the recovery view owes run %s, and the staged import reads run %q: the outbox's read of the view and the "+
 				"import disagree on the continuation the import owes", recovered(), run)
 		}
@@ -83,11 +84,4 @@ func TestAnImportOwesItsUnreceiptedContinuationsInTheOrderItCapturedThem(t *test
 	execAll(t, st, `update task_workflow_continuations set receipt = '{}' where issue = 'LEGION-1'`)
 	staged("", "third")
 	owed()
-}
-
-func cmpOr(value, otherwise string) string {
-	if value == "" {
-		return otherwise
-	}
-	return value
 }

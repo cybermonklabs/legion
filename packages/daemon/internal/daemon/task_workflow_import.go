@@ -158,14 +158,8 @@ func (w *workflowRuntime) classifyTaskImport(ctx context.Context, c supervise.Cl
 }
 
 func (w *workflowRuntime) checkTaskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess) error {
-	machine, unpin, found, err := w.taskImportArchitect(ctx, issue, processes)
-	if err != nil || !found {
-		return err
-	}
-	defer unpin()
-	return machine.ImportTaskClaim(func(c supervise.Claim) ([]supervise.ImportedDelivery, error) {
-		_, err := w.classifyTaskImport(ctx, c, processes)
-		return nil, err
+	return w.completeTaskImportArchitect(ctx, issue, processes, func([]store.ImportedTaskProcess) ([]store.CapturedProcessCustody, error) {
+		return nil, nil
 	})
 }
 
@@ -271,14 +265,14 @@ func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {
 }
 
 func pendingArchitectTaskImport(ctx context.Context, st *store.Store, c supervise.Claim) (bool, error) {
-	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	held := store.CapturedClaimOf(c)
+	if !held.TreeArchitect {
 		return false, nil
 	}
 	stages, err := store.PendingTaskImportsForClaim(ctx, st.Pool(), c.Issue, c.Token, c.Session)
 	if err != nil {
 		return false, err
 	}
-	held := store.CapturedClaimOf(c)
 	for _, stage := range stages {
 		processes, err := pendingImportProcesses(ctx, st, c, stage)
 		if err != nil {

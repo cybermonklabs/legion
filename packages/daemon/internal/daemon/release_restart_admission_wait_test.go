@@ -31,8 +31,8 @@ import (
 )
 
 // The bare restart a pause owes a root architect waits for the outbox's retry while the architect's own launch waits
-// out the window after a refused claim write for its admission, as main's outbox made such a start wait
-// (Machine.SpawnAdmissionWait). When the window's launch is refused again and leaves the architect queued with no
+// out the window after a refused claim write for its admission, as any start waits there (Machine.SpawnAdmissionWait).
+// When the window's launch is refused again and leaves the architect queued with no
 // launch pending, the retried restart is the start that brings it back.
 func TestABareRootRestartWaitsWhileItsArchitectsLaunchWaitsForAdmission(t *testing.T) {
 	t.Parallel()

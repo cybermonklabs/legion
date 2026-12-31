@@ -531,7 +531,6 @@ func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, er
 	})
 }
 
-// TaskClaimHeldTx reads task custody in the caller's transaction.
 func TaskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
 	var held bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)

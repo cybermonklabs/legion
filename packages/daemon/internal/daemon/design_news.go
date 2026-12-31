@@ -306,13 +306,6 @@ const (
 	newsTaskOwnedReason = "the task path holds no launch of the claim; its news waits for the claim's next start"
 )
 
-// taskClaimHeldTx reports whether the task path holds a launch of the claim (store.TaskClaimHeld).
-func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
-	return held, err
-}
-
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -387,7 +380,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				continue
 			}
 			if start.Role != claim.RoleArchitect {
-				held, err := taskClaimHeldTx(ctx, tx, start.Token)
+				held, err := store.TaskClaimHeldTx(ctx, tx, start.Token)
 				if err != nil {
 					return err
 				}

@@ -88,7 +88,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	var release *releaseRow
 	if session.release != nil {
 		if err := m.releaseRestartCustody(ctx); err != nil {
-			return m.yieldReleaseRestart(ctx, err, func(_ context.Context, err error) error { return err }, nil, nil)
+			return m.yieldReleaseRestart(ctx, err, func(_ context.Context, err error) error { return err }, nil)
 		}
 		release = &releaseRow{row: session.release.Row, before: m.claim.LastStartRow}
 	}
