@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -118,7 +119,7 @@ func (c *Client) deliveriesCursor(link string) (string, error) {
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
 // keeps a delivery three days), so no later request can succeed.
-var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
+var ErrNoDelivery = githubreads.OfKind(githubreads.NotFound, errors.New("GitHub no longer has the delivery"))
 
 // Redeliver asks GitHub to attempt a recorded delivery again
 // (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
@@ -192,6 +193,9 @@ func (e *RateLimitError) Error() string {
 	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
 }
+
+// FailureKind is what sort of failure of a GitHub read the error is.
+func (e *RateLimitError) FailureKind() githubreads.Kind { return githubreads.RateLimited }
 
 func limitAnswered(status int, wait time.Duration) string {
 	return fmt.Sprintf("rate-limited by GitHub (status %d), next request in %s", status, wait)
@@ -519,6 +523,9 @@ type StatusError struct {
 func (e *StatusError) Error() string {
 	return StatusText(e.Status, e.Body)
 }
+
+// FailureKind is what sort of failure of a GitHub read the error is, by the status.
+func (e *StatusError) FailureKind() githubreads.Kind { return kindOfStatus(e.Status) }
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none (responseMessage).

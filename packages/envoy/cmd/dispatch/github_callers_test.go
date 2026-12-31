@@ -291,7 +291,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			loop(ctx, func(context.Context, githubreads.Read, bool, string) error {
+			loop(ctx, func(context.Context, githubreads.Read, bool, githubreads.Failure) error {
 				once.Do(func() { close(ended) })
 				return nil
 			})

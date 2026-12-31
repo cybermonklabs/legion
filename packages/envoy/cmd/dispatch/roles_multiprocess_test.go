@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -3161,7 +3162,7 @@ func (r *workerAloneRig) checkGitHubReads() {
 		answer := r.p.readHealthz(r.t, r.ctx)
 		read := answer.reads["architecture_import"]
 		return answer.status == http.StatusOK && read.State == "failed" &&
-			read.Cause != nil && *read.Cause == "the worker-alone stored failure"
+			read.Cause != nil && *read.Cause == githubreads.PublicCause("the worker-alone stored failure")
 	})
 }
 
