@@ -5,6 +5,7 @@ package plain_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
@@ -110,8 +112,8 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 		if err := documents.Evict(t.Context(), notes); err != nil {
 			t.Fatal(err)
 		}
-		if count := storedItems(t, database, notes); count != full {
-			t.Errorf("the close with %s left the document %d items, want the %d it held", route.method, count, full)
+		if count := full.countNow(t, database, notes); count != full.count {
+			t.Errorf("the close with %s left the document %d items, want the %d it held", route.method, count, full.count)
 		}
 		if owes := apitest.DocumentOwesSettlement(t, database, notes); owes == settled {
 			t.Errorf("after the close with %s the document owes a settlement: %t, want %t", route.method, owes, !settled)
@@ -207,8 +209,8 @@ func closeBesideAFullVerification(t *testing.T, edited, respelled string, closes
 		}
 		apitest.SetIssueStatus(t, handler, issue, "todo")
 	}
-	if count := storedItems(t, database, read.VerificationArtifactID); count != full {
-		t.Errorf("the closes left the Verification %d items, want the %d it held", count, full)
+	if count := full.countNow(t, database, read.VerificationArtifactID); count != full.count {
+		t.Errorf("the closes left the Verification %d items, want the %d it held", count, full.count)
 	}
 }
 
@@ -268,19 +270,18 @@ func writeStoredBlocks(t *testing.T, database *store.Store, document string, blo
 	}
 }
 
-func storedItems(t *testing.T, database *store.Store, document string) int {
+func loadItemFixtureDocument(t *testing.T, database *store.Store, document string) docs.LoadedDocument {
 	t.Helper()
 	loaded, err := docs.NewPgVersioned(database).LoadDocument(t.Context(), document)
 	if err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-	return loaded.Doc.StructCount()
+	return loaded
 }
 
-func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
+func fillToItemLimit(t *testing.T, database *store.Store, document string) storedItemProof {
 	t.Helper()
 	full := docs.MaxUpdateItems()
-	fill := full - storedItems(t, database, document)
 	persisted := docs.NewPgVersioned(database)
 	loaded, err := persisted.Load(t.Context(), document)
 	if err != nil {
@@ -290,6 +291,7 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if err := crdt.ApplyUpdateV1(writer, loaded.Update, nil); err != nil {
 		t.Fatalf("decode the document before filling it: %v", err)
 	}
+	fill := full - writer.StructCount()
 	filler, err := sharedCloseFiller()
 	if err != nil {
 		t.Fatal(err)
@@ -312,10 +314,57 @@ func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	if folded, err := persisted.Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
-	if count := storedItems(t, database, document); count != full {
+	raw, stamp, generation := singleStoredUpdate(t, database, document)
+	checked := loadItemFixtureDocument(t, database, document)
+	count := checked.Doc.StructCount()
+	if count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
 	}
-	return full
+	if len(raw) == 0 || stamp != checked.Stamp || generation != checked.Generation ||
+		!bytes.Equal(raw, crdt.EncodeStateAsUpdateV1(checked.Doc, nil)) {
+		raw = nil
+	}
+	return storedItemProof{count: count, update: raw}
+}
+
+type storedItemProof struct {
+	count  int
+	update []byte
+}
+
+func (proof storedItemProof) countNow(t *testing.T, database *store.Store, document string) int {
+	t.Helper()
+	if len(proof.update) != 0 {
+		current, _, _ := singleStoredUpdate(t, database, document)
+		if bytes.Equal(current, proof.update) {
+			t.Log("the stored update matches the bytes decoded before the close")
+			return proof.count
+		}
+	}
+	return loadItemFixtureDocument(t, database, document).Doc.StructCount()
+}
+
+func singleStoredUpdate(t *testing.T, database *store.Store, document string) ([]byte, docs.DocumentStamp, int64) {
+	t.Helper()
+	var update []byte
+	var stamp docs.DocumentStamp
+	var generation int64
+	err := database.Pool.QueryRow(t.Context(), `
+		select d.update, d.version, d.xmin::text,
+			coalesce((select generation from doc_room_state where artifact_id = $1), 0)
+		from doc_updates d
+		where d.artifact_id = $1
+			and not exists (select 1 from doc_updates other where other.artifact_id = $1 and other.version <> d.version)
+			and not exists (select 1 from doc_guarded_ranges where artifact_id = $1)
+			and not exists (select 1 from doc_checkpoints where artifact_id = $1)
+	`, document).Scan(&update, &stamp.Version, &stamp.Row, &generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, docs.DocumentStamp{}, 0
+	}
+	if err != nil {
+		t.Fatalf("read the single stored update: %v", err)
+	}
+	return update, stamp, generation
 }
 
 type checkedCloseFiller struct {
