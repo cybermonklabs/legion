@@ -648,7 +648,8 @@ func TestThePointingTurnWaitsForTheInterruptedWork(t *testing.T) {
 		r.wrap = func(program agentrun.Program) agentrun.Program { return looks(works(program)) }
 		r.launch()
 		close(finish)
-		pass(time.Minute)
+		// Now the launcher tries the turn for the message again before it tries the interrupted work again.
+		pass(time.Minute + 500*time.Millisecond)
 		if back == nil {
 			t.Fatal("the journal was there all the time, so this test shows nothing")
 		}
