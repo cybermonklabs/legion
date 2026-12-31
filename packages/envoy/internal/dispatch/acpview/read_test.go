@@ -835,6 +835,29 @@ func TestWhatIsNoRowStaysSmall(t *testing.T) {
 	}
 }
 
+func TestNoResultIsLostWhenTheLauncherDropsTheCallBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, calls := range [][]string{{"z", "a", "b"}, {"a", "b", "z"}} {
+		l := startLauncher(t)
+		l.say(programSession, turnStarted("t1"), asked(calls[0]), asked(calls[1]), asked(calls[2]), person("d1", "Stop."), turnEnded("t1", "cancelled"))
+		source := newSource(t, l, agentstream.NewMemory())
+		source.rows = 1
+		replay := watch(t, source).replay()
+		open := newScreen(t).apply(replay.Frames)
+		l.drop(2)
+		for cursor := *replay.Earlier; cursor != ""; {
+			var frames []json.RawMessage
+			frames, cursor = page(t, source, cursor)
+			open.apply(frames)
+		}
+		for _, call := range append(calls[1:], "z") {
+			if _, shown := open.results[call]; !shown {
+				t.Errorf("with the call %s dropped after the first page, the page lacks the result of %s:\n%s", calls[0], call, open.text())
+			}
+		}
+	}
+}
+
 func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -848,17 +871,17 @@ func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.conn.Close() }()
-	f, _, err := source.read(t.Context(), c, span{session: programSession, to: 300, before: 301, given: 1_000_000}, 1<<19)
+	f, _, err := source.read(t.Context(), c, span{session: programSession, to: 300, before: 301, rest: 1_000_000}, 1<<19)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(f.rows) > 5 {
-		t.Errorf("a place that names 1,000,000 rows as given made the reading keep %d rows", len(f.rows))
+		t.Errorf("a place that says that 1,000,000 rows are left made the reading keep %d rows", len(f.rows))
 	}
 	newest, _ := page(t, source, place{log: l.log, picture: noPicture}.cursor())
-	forged, _ := page(t, source, place{log: l.log, picture: noPicture, offset: 1_000_000}.cursor())
+	forged, _ := page(t, source, place{log: l.log, picture: noPicture, offset: 1}.cursor())
 	if len(newest) != 2 || len(forged) != 2 {
-		t.Errorf("the newest page has %d rows, and %d when its place names 1,000,000 rows as given, want 2 and 2", len(newest), len(forged))
+		t.Errorf("the newest page has %d rows, and %d when its place says that one is left, want 2 and 2", len(newest), len(forged))
 	}
 	reads, _ := l.counted()
 	_, err = source.History(t.Context(), dispatchSession, place{log: l.log, line: 301, to: 1 << 40, picture: noPicture}.cursor())

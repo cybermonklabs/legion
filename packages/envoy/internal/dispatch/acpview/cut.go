@@ -16,7 +16,7 @@ type cut struct {
 	frames []json.RawMessage
 	to     int64
 	before int64
-	given  int
+	rest   int
 	at     int64
 	start  bool
 	full   bool
@@ -49,9 +49,9 @@ func (f *fold) page(rows, size int) cut {
 	read.before = min(oldest, read.to+1)
 	if oldest == next {
 		read.before = oldest + 1
-		for _, r := range all[i:] {
+		for _, r := range all[:i] {
 			if r.place == oldest {
-				read.given++
+				read.rest++
 			}
 		}
 	}
@@ -71,7 +71,7 @@ type place struct {
 const noPicture = -1
 
 func (c cut) earlier(log, session string) string {
-	return place{log: log, line: c.before, to: c.to, at: c.at, picture: noPicture, offset: c.given, session: session}.cursor()
+	return place{log: log, line: c.before, to: c.to, at: c.at, picture: noPicture, offset: c.rest, session: session}.cursor()
 }
 
 func (p place) cursor() string {
