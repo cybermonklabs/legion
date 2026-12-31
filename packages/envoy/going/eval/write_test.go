@@ -447,7 +447,7 @@ func reopen(ctx context.Context, database *store.Store, service *docs.Service, k
 	if err := service.MarkReopenOwedAskDocuments(joined, key, nil); err != nil {
 		return err
 	}
-	versions, err := service.ClosedIssueVersions(joined, key)
+	versions, err := service.ClosedIssueVersions(joined, key, nil)
 	if err != nil {
 		return err
 	}
