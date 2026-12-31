@@ -111,7 +111,6 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
-        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -125,7 +124,6 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
-        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -400,12 +398,9 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "access_cases_test": _part(
-        ["access_cases", "sight_walk"],
-        limit = _limit("medium", "long", 900),
+        ["access_cases"],
         check = _SKIPS_CHECK,
-        parallel = 4,
         plain = True,
-        tags = ["cpu:6", "resources:memory:4000"],
     ),
     "alone_test": _part(
         ["alone"],
@@ -622,6 +617,14 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves
@@ -683,7 +686,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         args = [
             "-test.run",
             pattern,
-        ] + (["-test.parallel", str(part.parallel)] if part.parallel else []),
+        ],
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,

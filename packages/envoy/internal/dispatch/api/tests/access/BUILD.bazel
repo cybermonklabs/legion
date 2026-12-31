@@ -14,7 +14,7 @@ go_test(
     data = glob(
         [
             "testdata/**",
-            "test_membership/sight_walk/*",
+            "test_membership/sight_walk_*/*",
         ],
         allow_empty = True,
     ) + API_DATA,  # keep
@@ -79,6 +79,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
@@ -134,6 +135,4 @@ go_test(
     ],
 )
 
-test_parts(
-    long_parts = ["access_cases_test"],
-)
+test_parts()

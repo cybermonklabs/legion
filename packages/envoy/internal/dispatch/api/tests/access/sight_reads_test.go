@@ -301,7 +301,7 @@ type sightSearches struct {
 
 func sideBySide(requests []func()) {
 	var running sync.WaitGroup
-	places := make(chan struct{}, 3)
+	places := make(chan struct{}, 6)
 	for _, request := range requests {
 		places <- struct{}{}
 		running.Go(func() {

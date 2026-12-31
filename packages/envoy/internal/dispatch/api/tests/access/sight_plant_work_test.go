@@ -43,7 +43,7 @@ func (p sightPlanter) plantNearCopy() {
 	if original.Key == "" {
 		return
 	}
-	testserver.AwaitSettled(p.t, p.tour.Database, original.Document)
+	p.settled(original.Document)
 	refused := p.as("alice", http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.SightHidden, "title": title, "spec": spec})
 	if _, wrote := p.wrote("a refused near copy", refused, http.StatusConflict, words...); !wrote {
 		return
@@ -179,15 +179,17 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 	p.verified("the visible issue", visible.Key)
 	p.verified("the hidden issue", hidden.Key)
 	head, elsewhere := apitest.CiRecordSHA(110), apitest.CiRecordSHA(111)
-	p.t.Run("the CI record of a hidden issue", func(t *testing.T) {
-		rig := apitest.NewCIRecordRig(t)
-		rig.Attach(p.tour.Database.Pool)
-		apitest.WriteHead(t, p.tour.Database, sightHiddenRepo, 4110, head, "open", hidden.Key)
-		apitest.WriteHead(t, p.tour.Database, "acme/widgets", 4111, elsewhere, "open", hidden.Key)
-		run := apitest.CompletedRun(4110, apitest.CiCheckRun, "success")
-		run["html_url"] = "https://github.com/" + sightHiddenRepo + "/runs/4110"
-		apitest.DeliverCIRuns(t, rig, sightHiddenRepo, head, []map[string]any{run})
-		apitest.DeliverCIRuns(t, rig, "acme/widgets", elsewhere, []map[string]any{apitest.CompletedRun(4111, apitest.CiCheckRun, "success")})
+	p.turn.apart(func() {
+		p.t.Run("the CI record of a hidden issue", func(t *testing.T) {
+			rig := apitest.NewCIRecordRig(t)
+			rig.Attach(p.tour.Database.Pool)
+			apitest.WriteHead(t, p.tour.Database, sightHiddenRepo, 4110, head, "open", hidden.Key)
+			apitest.WriteHead(t, p.tour.Database, "acme/widgets", 4111, elsewhere, "open", hidden.Key)
+			run := apitest.CompletedRun(4110, apitest.CiCheckRun, "success")
+			run["html_url"] = "https://github.com/" + sightHiddenRepo + "/runs/4110"
+			apitest.DeliverCIRuns(t, rig, sightHiddenRepo, head, []map[string]any{run})
+			apitest.DeliverCIRuns(t, rig, "acme/widgets", elsewhere, []map[string]any{apitest.CompletedRun(4111, apitest.CiCheckRun, "success")})
+		})
 	})
 	p.f.Plant("planted110repo", "the repository of a hidden issue's pull request, which the CI record names", "pull_request_heads and the CI record of "+hidden.Key)
 	p.f.Plant(head, "the head commit of that pull request", hidden.Key)
@@ -203,6 +205,17 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 		}
 	}
 	return proven
+}
+
+func (p sightPlanter) plantSuperseded() {
+	p.t.Helper()
+	handler, seen := p.f.Rig.Handler, p.f.Seen.Issue
+	apitest.UploadDocument(p.t, handler, "/api/v1/issues/"+seen, "verification.md", apitest.TwoChecks)
+	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
+	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
+	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID
+	p.exec("SEEN's result in place of HIDDEN's", hiddenSupersession, later, earlier)
+	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 
 func (p sightPlanter) plantBoard() {
@@ -230,7 +243,7 @@ func (p sightPlanter) plantPlan() {
 	if issue.Key == "" {
 		return
 	}
-	testserver.AwaitSettled(p.t, p.tour.Database, issue.Document)
+	p.settled(issue.Document)
 	of, task := apitest.TourIssue{Key: issue.Key, Document: issue.Document}, "planted39task"
 	p.f.Plant(task, "a task of the plan of a hidden issue", issue.Key)
 	plan := apitest.TourTwoTaskPlan(issue.Document)

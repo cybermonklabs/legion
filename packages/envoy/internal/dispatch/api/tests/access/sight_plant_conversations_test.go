@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func (p sightPlanter) plantConversation() {
+func (p sightPlanter) plantSession() {
 	p.t.Helper()
 	session := p.f.HiddenSession
 	p.tour.Listener.Mu.Lock()
@@ -30,7 +30,11 @@ func (p sightPlanter) plantConversation() {
 	// The server shows the messages of a session that is tied to nobody to no reader, the member included.
 	p.exec("the tie of the hidden agent to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
 	p.f.Plant("planted05sessiontitle", "the title of the hidden agent's session", "the listener's session list (route_roster)")
+}
 
+func (p sightPlanter) plantConversation() {
+	p.t.Helper()
+	session := p.f.HiddenSession
 	message, sent := p.wrote("alice's message to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
 		"body": "To the agent." + p.f.Plant("planted01message", "a direct message by alice to the hidden agent", "messages, session "+session), "delivery": "btw",
 	}), http.StatusCreated, "planted01message")
@@ -46,7 +50,7 @@ func (p sightPlanter) plantConversation() {
 	}), http.StatusCreated, "planted02broadcast")
 	if sent {
 		p.f.DriveValues["broadcast"] = broadcast.ID
-		testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+		p.delivered()
 		if len(broadcast.Recipients) != 1 {
 			p.t.Errorf("seed a broadcast to the hidden agent: %d recipients, want one", len(broadcast.Recipients))
 		} else {
@@ -188,7 +192,7 @@ func (p sightPlanter) plantVerdicts(login, on string, issue sightSeeded, word fu
 		}
 	}
 	name, text = word(9, "review", "the reason of a review by LOGIN", issue.Key+"/spec")
-	testserver.AwaitSettled(p.t, p.tour.Database, issue.Document)
+	p.settled(issue.Document)
 	p.wrote(login+"'s review", p.as(login, http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/reviews", map[string]any{"state": "changes_requested", "reason": "More of it." + text}), http.StatusCreated, name)
 }
 
@@ -215,7 +219,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 		"content": ":::check{#hub1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\nThe server answers a visible check.\n:::\n"}), http.StatusCreated)
 	child := p.inHidden("planted13child", "the hidden child that holds a result of a visible issue's check", map[string]any{"parent": hub.Key})
 	if uploaded && child.Key != "" {
-		testserver.AwaitSettled(p.t, p.tour.Database, verification.Artifact.ID)
+		p.settled(verification.Artifact.ID)
 		p.wrote("a result of the visible check on the hidden child", p.agent(http.MethodPost, "/api/v1/issues/"+child.Key+"/results",
 			apitest.ResultBody("hub1", "pass", apitest.HeadCommit, map[string]any{
 				"observed": "Seen in the run." + p.f.Plant("planted13observed", "what a result of "+hub.Key+"'s check observed", "a result recorded on "+child.Key),
@@ -231,7 +235,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	}), http.StatusCreated, "planted15block")
 	if uploaded {
 		p.keep("artifact", quoted.Artifact.ID)
-		testserver.AwaitSettled(p.t, p.tour.Database, quoted.Artifact.ID)
+		p.settled(quoted.Artifact.ID)
 		block := p.f.Lookup(`select block_id from document_blocks where artifact_id::text = $1 and excerpt like '%planted15block%' limit 1`, quoted.Artifact.ID)
 		if block == "x" {
 			p.t.Errorf("seed a quoted block: document_blocks holds no block of quoted.md with its word")
@@ -244,7 +248,7 @@ func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 			}), http.StatusCreated)
 			if wrote {
 				visible.Document = quoting.Artifact.ID
-				testserver.AwaitSettled(p.t, p.tour.Database, quoting.Artifact.ID)
+				p.settled(quoting.Artifact.ID)
 				from := "dispatch://" + apitest.SightSeen + "/artifact/" + quoting.Artifact.Slug
 				p.ask("/block-links", url.Values{"from": {from}, "to": {document}})
 				p.ask("/references", url.Values{"from": {from}})
@@ -291,7 +295,7 @@ func (p sightPlanter) plantPublicActs() (acted, undone apitest.ProjectFixture) {
 	if issue.Key == "" {
 		return acted, undone
 	}
-	testserver.AwaitSettled(p.t, p.tour.Database, issue.Document)
+	p.settled(issue.Document)
 	acted.Issue, undone.Issue, acted.Document = issue.Key, issue.Key, issue.Document
 	on, session := "/api/v1/issues/"+issue.Key, p.f.HiddenSession
 	act := func(word, what, method, path string, body map[string]any, status int) sightSeeded {
@@ -351,7 +355,7 @@ func (p sightPlanter) plantPublicActs() (acted, undone apitest.ProjectFixture) {
 	act("planted85edited", "edited the document", http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "A closing passage.", "with": "A closing passage, edited."}}, "summary": "An edit."}, http.StatusOK)
 	act("planted86version", "named a version of the document", http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/versions", map[string]any{"summary": "A version."}, created)
-	testserver.AwaitSettled(p.t, p.tour.Database, issue.Document)
+	p.settled(issue.Document)
 	act("planted87handoff", "recorded a handoff", http.MethodPost, on+"/handoffs/"+apitest.SightHandoffPhase, map[string]any{"body": `{"plan":"A visible plan."}`}, created)
 	act("planted88moved", "moved the issue", http.MethodPatch, on, map[string]any{"status": "in_progress"}, http.StatusOK)
 	act("planted89claimed", "claimed the issue", http.MethodPost, on+"/claim", nil, http.StatusOK)
@@ -399,7 +403,7 @@ func (p sightPlanter) plantReasoned() sightReasoned {
 	}
 	p.f.Plant("planted51requirement", "the block id of a requirement", issue.Key+"/spec")
 	p.f.Plant("planted53question", "the block id of a question block", issue.Key+"/spec")
-	testserver.AwaitSettled(p.t, p.tour.Database, issue.Document)
+	p.settled(issue.Document)
 	reasoned := sightReasoned{issue: issue.Key, spec: "dispatch://" + issue.Key + "/spec", document: issue.Document}
 	requirement, question := refs.BlockRef(reasoned.spec, "planted51requirement"), refs.BlockRef(reasoned.spec, "planted53question")
 	for name, content := range map[string]string{
@@ -412,7 +416,7 @@ func (p sightPlanter) plantReasoned() sightReasoned {
 		if !wrote {
 			continue
 		}
-		testserver.AwaitSettled(p.t, p.tour.Database, written.Artifact.ID)
+		p.settled(written.Artifact.ID)
 		document := "dispatch://" + issue.Key + "/artifact/" + written.Artifact.Slug
 		if name == "verification.md" {
 			reasoned.verification = document
@@ -474,30 +478,36 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 	}
 }
 
-func (p sightPlanter) plantQuestions(reasoned sightReasoned) {
+func (p sightPlanter) asQuestionSource(kind, id string) {
+	const pattern = "/references/questions"
+	if id != "" {
+		p.keep("named", id)
+		p.call("GET /api/v1"+pattern, "/api/v1"+pattern, url.Values{"kind": {kind}, "id": {id}})
+	}
+}
+
+func (p sightPlanter) plantAsking() {
 	p.t.Helper()
 	asking, wrote := p.wrote("a hidden document with a question block", p.as("alice", http.MethodPost, "/api/v1/projects/"+apitest.SightHidden+"/artifacts", map[string]any{
 		"name": "asking.md", "content": "# Asking\n\n:::ask{#planted53docquestion urgency=\"med\" multiple=\"false\"}\nWhich other one?\n:::\n",
 	}), http.StatusCreated)
-	const pattern = "/references/questions"
-	source := func(kind, id string) {
-		if id != "" {
-			p.keep("named", id)
-			p.call("GET /api/v1"+pattern, "/api/v1"+pattern, url.Values{"kind": {kind}, "id": {id}})
-		}
+	if !wrote {
+		return
 	}
-	if wrote {
-		p.f.Plant("planted53docquestion", "the block id of a question block of a project document", "HIDDEN's asking.md")
-		testserver.AwaitSettled(p.t, p.tour.Database, asking.Artifact.ID)
-		on := "/api/v1/artifacts/" + asking.Artifact.ID
-		ask, _ := p.wrote("a question on that document", p.as("alice", http.MethodPost, on+"/asks",
-			map[string]any{"question": "What of #planted53docquestion?"}), http.StatusCreated)
-		comment, _ := p.wrote("a comment on that document", p.as("alice", http.MethodPost, on+"/comments",
-			map[string]any{"body": "See #planted53docquestion."}), http.StatusCreated)
-		source("artifact", asking.Artifact.ID)
-		source("ask", ask.ID)
-		source("comment", comment.ID)
-	}
+	p.f.Plant("planted53docquestion", "the block id of a question block of a project document", "HIDDEN's asking.md")
+	p.settled(asking.Artifact.ID)
+	on := "/api/v1/artifacts/" + asking.Artifact.ID
+	ask, _ := p.wrote("a question on that document", p.as("alice", http.MethodPost, on+"/asks",
+		map[string]any{"question": "What of #planted53docquestion?"}), http.StatusCreated)
+	comment, _ := p.wrote("a comment on that document", p.as("alice", http.MethodPost, on+"/comments",
+		map[string]any{"body": "See #planted53docquestion."}), http.StatusCreated)
+	p.asQuestionSource("artifact", asking.Artifact.ID)
+	p.asQuestionSource("ask", ask.ID)
+	p.asQuestionSource("comment", comment.ID)
+}
+
+func (p sightPlanter) plantQuestions(reasoned sightReasoned) {
+	p.t.Helper()
 	if reasoned.issue == "" {
 		return
 	}
@@ -505,7 +515,7 @@ func (p sightPlanter) plantQuestions(reasoned sightReasoned) {
 		map[string]any{"body": "See #planted53question."}), http.StatusCreated)
 	comment, _ := p.wrote("a comment on the issue with a question block", p.as("alice", http.MethodPost, "/api/v1/issues/"+reasoned.issue+"/comments",
 		map[string]any{"body": "See #planted53question."}), http.StatusCreated)
-	source("artifact", reasoned.document)
-	source("message", message.ID)
-	source("comment", comment.ID)
+	p.asQuestionSource("artifact", reasoned.document)
+	p.asQuestionSource("message", message.ID)
+	p.asQuestionSource("comment", comment.ID)
 }
