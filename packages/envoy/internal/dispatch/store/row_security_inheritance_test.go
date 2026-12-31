@@ -2,10 +2,39 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 )
+
+func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+	}
+	const result, document = "99999999-9999-4999-8999-999999999999", "99999999-9999-4999-8999-99999999999d"
+	plant(t, database, "artifacts", map[string]any{"id": document, "issue_key": "ALPHA-1", "project_key": "ALPHA", "slug": "spec", "name": "spec.md", "kind": "doc", "ref_key": "ALPHA-1/spec"})
+	plant(t, database, "check_results", map[string]any{
+		"id": result, "issue_key": "BETA-1", "check_issue_key": "ALPHA-1", "check_artifact_id": document, "project_key": nil,
+		"commit_sha": "1111111111111111111111111111111111111111", "verdict": "pass",
+		"target_project_keys": nil, "target_owner_required": nil, "target_parties": nil,
+	})
+	changeRow(t, database, `insert into check_result_retractions (result_id, session, reason, actor)
+		values ($1, 'worker', 'pending source', '{"kind":"user","id":"carol"}')`, result)
+	var pending bool
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys is null from check_result_retractions where result_id = $1`, result).Scan(&pending); err != nil || !pending {
+		t.Fatalf("unfilled source became an empty live target: pending=%t (%v)", pending, err)
+	}
+	keyRows(t, database, RowSecurityClasses, "artifacts", "check_results", "check_result_retractions")
+	var target []string
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from check_result_retractions where result_id = $1`, result).Scan(&target); err != nil || fmt.Sprint(target) != "[ALPHA]" {
+		t.Fatalf("filled source targets=%v (%v), want [ALPHA]", target, err)
+	}
+}
 
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
