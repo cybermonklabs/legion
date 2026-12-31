@@ -85,7 +85,6 @@ interface Turn {
   readonly firstRequest: Row[]
   isFirst: boolean
   isAnswered: boolean
-  isUnsent: boolean
 }
 
 interface Step {
@@ -120,6 +119,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let refusals = 0
   let isLosing = false
   let losses = 0
+  let isEntering = false
   let switches = 0
 
   const fault = (text: string): void => void faults.push(text)
@@ -134,7 +134,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const refuses = (message: Message | undefined): boolean => {
     const refused = isRefusing
     isRefusing = false
-    if (refused && message !== undefined && turn !== undefined) message.waitsForTurn = true
+    if (refused && message !== undefined && (turn !== undefined || isEntering)) {
+      message.waitsForTurn = true
+    }
     return refused
   }
 
@@ -348,14 +350,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   const startTurn = (typed?: Row): void => {
     isStopped = false
     const id = `turn-${++made}`
-    turn = {
-      id,
-      typed,
-      firstRequest: [...rows()],
-      isFirst: true,
-      isAnswered: false,
-      isUnsent: false,
-    }
+    turn = { id, typed, firstRequest: [...rows()], isFirst: true, isAnswered: false }
     writer.turnStarted(id)
   }
 
@@ -435,7 +430,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     },
     "a person presses Enter": async () => {
       isStopped = false
+      isEntering = true
       await writer.promptEnters()
+      isEntering = false
       keepRows(({ isCutNext }) => !isCutNext)
       entered = addRow("the words that a person typed")
     },
@@ -465,7 +462,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
         const row = await enterPrompt(prompt)
         if (row !== undefined && turn.isFirst) turn.firstRequest.push(row)
       }
-      turn.isUnsent = false
       step = {
         rows: turn.isFirst ? turn.firstRequest : rows(),
         read: writer.stepBegins(),
@@ -490,8 +486,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       step = undefined
     },
     "the step ends before its request": () => {
-      if (turn === undefined) throw new Error("no turn runs")
-      turn.isUnsent = true
       step = undefined
     },
     "the request fails": async () => {
@@ -547,8 +541,7 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       return events
     }
     if (step === undefined) {
-      events.push("a step begins")
-      if (turn.isUnsent) events.push("the turn fails")
+      events.push("a step begins", "the turn fails")
       if (turn.isAnswered) events.push("the turn ends")
     } else {
       events.push("the model answers")
@@ -588,7 +581,6 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       await happens("the request fails")
       return
     }
-    if (step === undefined && !turn.isUnsent) await happens("a step begins")
     if (step !== undefined) await happens("the step ends before its request")
     await happens("the turn fails")
   }

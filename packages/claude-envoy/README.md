@@ -1224,9 +1224,10 @@ row stands in the transcript already. The mod keeps each row until a request car
 that waited when a step began count once its first piece shows that a request went out (a failed
 request brings one too), or once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`). A step
 that ends before that without a piece, for example by an Escape, sent no request, so its rows go on
-waiting, also where the turn ends with it. Where such a turn fails, as by another plugin's hook, one
-prompt of this plugin quotes them and starts a turn. If that turn fails too, no further one starts:
-the rows stand in the conversation, and the next request reads them.
+waiting, also where the turn ends with it. A turn can also end by itself before its next request, as
+where the conversation is full and the model refuses to compact it. One prompt of this plugin then
+quotes the messages that wait and starts a turn. If that turn fails too, no further one starts: the
+rows stand in the conversation, and the next request reads them.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one that came after the person pressed Enter and

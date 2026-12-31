@@ -1221,22 +1221,24 @@ test.each([
   },
 )
 
-test("a prompt that entered a turn whose last step sent no request is quoted after the turn's answer", async () => {
-  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  const { events, submits, writer } = running
-  writer.turnStarted("turn")
-  writer.stepRequested()
-  await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
-  await settled()
-  writer.stepBegins()
-  await writer.turnEnded("turn", "answer")
-  writer.pointAtTurnEnd("turn")
-  await settled()
-  expect(readRows(events)).toEqual([])
-  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
-    expect.stringContaining("Ship it."),
-  ])
-})
+test.each(["answer", "error"] as const)(
+  "a prompt that entered a turn which ends before its next request is quoted after the %s",
+  async (reason) => {
+    const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { events, submits, writer } = running
+    writer.turnStarted("turn")
+    writer.stepRequested()
+    await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
+    await settled()
+    await writer.turnEnded("turn", reason)
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(readRows(events)).toEqual([])
+    expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
+      expect.stringContaining("Ship it."),
+    ])
+  },
+)
 
 test.each(["person", "card"] as const)(
   "a %s's message starts one more turn where each turn fails before its request, and the next request reads it",
@@ -1252,7 +1254,6 @@ test.each(["person", "card"] as const)(
     writer.pointAtTurnEnd("stopped")
     for (let turn = 1; turn <= 6; turn += 1) {
       writer.turnStarted(`turn-${turn}`)
-      writer.stepBegins()
       await writer.turnEnded(`turn-${turn}`, "error")
       writer.pointAtTurnEnd(`turn-${turn}`)
       submits.at(-1)?.answer({ text: "" })
@@ -1274,7 +1275,7 @@ test.each([
   ["before the model's first answer", "answer"],
   ["before the model's first answer", "error"],
 ] as const)(
-  "a card that came %s is not read by a step that ended before its request: after the %s a prompt quotes it",
+  "a card that came %s is not read by a turn that ends before its request: after the %s a prompt quotes it",
   async (came, reason) => {
     const { card, events, keepRows, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
     writer.turnStarted("turn")
@@ -1284,7 +1285,6 @@ test.each([
     writer.modelAnswered()
     if (came === "while a tool ran") await card("The build is green.")
     keepRows("row-1")
-    writer.stepBegins()
     await writer.turnEnded("turn", reason)
     expect(readRows(events)).toEqual([])
 

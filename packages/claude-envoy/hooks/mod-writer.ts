@@ -1105,9 +1105,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, prompt] of storedPrompts) {
       if (prompt.turnId !== turnId) continue
       delete prompt.turnId
-      const isUnsent =
-        prompt.isCarried !== true && (reason === "error" || prompt.isRequested === true)
-      if (reason !== "aborted" && !isUnsent) continue
+      if (reason !== "aborted" && prompt.isCarried === true) continue
       storedPrompts.delete(uuid)
       watch(uuid, {
         ...rowOf(prompt.message, prompt.content, prompt.name, prompt.arrival),
