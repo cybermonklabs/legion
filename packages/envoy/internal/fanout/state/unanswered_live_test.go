@@ -162,6 +162,55 @@ func TestAStoredWriteWhoseAnswerIsLostIsSettledByItsNextTry(t *testing.T) {
 	}
 }
 
+type heldWrite struct {
+	jetstream.JetStream
+	held *nats.Msg
+}
+
+func (j *heldWrite) PublishMsg(_ context.Context, m *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	j.held = &nats.Msg{Subject: m.Subject, Header: m.Header, Data: m.Data}
+	return nil, nats.ErrTimeout
+}
+
+func TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost(t *testing.T) {
+	for name, lost := range map[string]bool{"its answer came": false, "its answer was lost": true} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := clusterState(t)
+			ctx := t.Context()
+			direct := s.js
+			first, taken, err := s.TakeOwner(ctx, 3, "own", 0)
+			if err != nil || taken.Outcome != Stored {
+				t.Fatalf("take the slice: %+v, %v", taken, err)
+			}
+			s.js = &lostAnswer{JetStream: direct, lost: !lost}
+			if _, answer, err := s.TakeOwner(ctx, 3, "own", first.Revision); lost != (err != nil) {
+				t.Fatalf("the first rewrite: %+v, %v", answer, err)
+			}
+			owner, err := s.ReadOwner(ctx, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late := &heldWrite{JetStream: direct}
+			s.js = late
+			mark := native.FanoutBehind{
+				LogID: "log", LogSeq: 7, List: []byte(`{"session":"held"}`), ListLogSeq: 2, ListLogID: "log",
+				ListWriteID: strings.Repeat("0a", 16), ListCountFrom: 2, Change: 1, Reason: native.FanoutBehindCopiesInLine,
+			}
+			if answer, err := s.WriteBehind(ctx, 3, "held", mark, owner); answer.Outcome != Unknown {
+				t.Fatalf("a mark that is still on its way: %+v, %v", answer, err)
+			}
+			s.js = direct
+			again, answer, err := s.TakeOwner(ctx, 3, "own", owner.Revision)
+			if err != nil || answer.Outcome != Stored || again.Revision <= owner.Revision {
+				t.Fatalf("the second rewrite: %+v at %d after %d, %v; want a new number", answer, again.Revision, owner.Revision, err)
+			}
+			if _, err := direct.PublishMsg(ctx, late.held, jetstream.WithRetryAttempts(0)); err == nil {
+				t.Fatal("the late mark landed after the second rewrite")
+			}
+		})
+	}
+}
+
 func lastOfBucket(t *testing.T, js nats.JetStreamContext) uint64 {
 	t.Helper()
 	info, err := js.StreamInfo("KV_envoy_fanout")
