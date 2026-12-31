@@ -61,24 +61,24 @@ func TestAReportSavedInTheMiddleOfATurnIsSentBeforeItsEnd(t *testing.T) {
 		r.daemon.dispatchAway(true)
 		r.turn("m1", "The long one.").next()
 		pass(time.Minute)
-		if sent := len(r.daemon.reports); sent != 0 {
+		if sent := r.daemon.sent(); sent != 0 {
 			t.Errorf("in the first minute the daemon got the report %d times, want none: the dispatch command may still send it itself", sent)
 		}
 		pass(time.Hour)
-		if sent := len(r.daemon.reports); sent < 2 {
+		if sent := r.daemon.sent(); sent < 2 {
 			t.Errorf("Dispatch is away and the turn goes on, and the daemon got the report %d times in an hour, want it again and again", sent)
 		}
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); unsent != 0 || err != nil || len(r.daemon.got) != 0 {
-			t.Errorf("Dispatch is back and the turn goes on: %d reports have no answer (%v), and %d turns have ended; want none and none", unsent, err, len(r.daemon.got))
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved, nil); unsent != 0 || err != nil || len(r.daemon.ends()) != 0 {
+			t.Errorf("Dispatch is back and the turn goes on: %d reports have no answer (%v), and %d turns have ended; want none and none", unsent, err, len(r.daemon.ends()))
 		}
-		sent := len(r.daemon.reports)
+		sent := r.daemon.sent()
 		pass(time.Hour)
 		close(finish)
 		pass(time.Hour)
-		if again := len(r.daemon.reports) - sent; again != 0 || len(r.daemon.got) != 1 {
-			t.Errorf("the answered report went out %d times more, and %d turns have ended; want none and one", again, len(r.daemon.got))
+		if again := r.daemon.sent() - sent; again != 0 || len(r.daemon.ends()) != 1 {
+			t.Errorf("the answered report went out %d times more, and %d turns have ended; want none and one", again, len(r.daemon.ends()))
 		}
 	})
 }
