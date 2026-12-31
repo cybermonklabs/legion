@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index f3d3ea1672b..6940b678953 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -400,7 +400,7 @@ type settleHolds struct{ confirming, ending int }
+ func (s *launchSettle) hold(worker claim.Token, ending bool) (release func(), held bool) {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	if h := s.held[worker]; ending && h.confirming > 0 || !ending && h.ending > 0 {
++	if h := s.held[worker]; h.confirming < 0 {
+ 		return nil, false
+ 	}
+ 	s.count(worker, ending, 1)
