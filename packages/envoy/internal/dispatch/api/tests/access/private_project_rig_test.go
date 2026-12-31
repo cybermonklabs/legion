@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -266,6 +267,99 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 		}
 		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
 			t.Errorf("public relationships missing: %s", raw)
+		}
+	}
+}
+
+func TestPublicTaskWakeSubscriptionConcealsThePrivateActor(t *testing.T) {
+	t.Parallel()
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	source := rig.Issue(t, apitest.BrokerTestProject, "Public source for a private team", nil)
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const kind = "workflow.task.changed"
+	private := apitest.PrivateTestProject
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: &private, Proven: true,
+		Act: &model.ActorAct{Session: "legion-daemon:" + private, SessionProven: true}}
+	event, err := rig.Deps.Events.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source, Actor: actor, Payload: report.TaskChanged{Task: "default/work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, subject := range []string{contracts.LegacyDispatchIssueSubject(source, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, source, kind)} {
+		at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+		if at < 0 || items[at].Source != "dispatch" {
+			t.Fatalf("the outbox handed no task wake from dispatch on %s: %+v", subject, items)
+		}
+		raw := items[at].Payload
+		var seen struct {
+			ID       int64             `json:"id"`
+			Type     string            `json:"type"`
+			IssueKey string            `json:"issue_key"`
+			Project  string            `json:"project"`
+			Actor    model.Actor       `json:"actor"`
+			Payload  map[string]string `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &seen); err != nil || seen.ID != event.ID || seen.Type != kind || seen.IssueKey != source || seen.Project != apitest.BrokerTestProject || seen.Payload["task"] != "default/work" {
+			t.Fatalf("the copy on %s lost the exact visible source wake: %s, %v", subject, raw, err)
+		}
+		if seen.Actor.Kind != actor.Kind || seen.Actor.ID != actor.ID || !seen.Actor.Proven || seen.Actor.Project == nil || *seen.Actor.Project != private ||
+			seen.Actor.Act == nil || seen.Actor.Act.Session != actor.Act.Session || !seen.Actor.Act.SessionProven {
+			t.Errorf("the copy on %s lost the original actor, which the listener conceals from a limited subscriber: %s", subject, raw)
+		}
+	}
+}
+
+func TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	published := &apitest.RecordingOutboxPublisher{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true})
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
+	rig.MakePrivate(t)
+	head := apitest.EventHead(t, rig.Database)
+	apitest.RequireTaken(t, "close the parent and its child with a reason", rig.AsPerson(t, http.MethodPut, "/api/v2/issues/"+parent+"/state",
+		map[string]any{"state": "done", "reason": reason, "include_children": true}), http.StatusOK)
+	awaitEventsPublished(t, rig.Database, head)
+	published.Mu.Lock()
+	items := slices.Clone(published.Items)
+	published.Mu.Unlock()
+	for _, kind := range []string{"issue.closed", "issue.updated"} {
+		for _, subject := range []string{contracts.LegacyDispatchIssueSubject(child, kind), contracts.DispatchIssueSubject(apitest.BrokerTestProject, child, kind)} {
+			at := slices.IndexFunc(items, func(item contracts.Envelope) bool { return item.Topic == subject })
+			if at < 0 || items[at].Source != "dispatch" {
+				t.Fatalf("the outbox handed no %s of the child from dispatch on %s: %+v", kind, subject, items)
+			}
+			var event struct {
+				Type    string
+				Payload model.IssueEventPayload
+			}
+			if err := json.Unmarshal([]byte(items[at].Payload), &event); err != nil {
+				t.Fatalf("decode the child's event on %s: %v", subject, err)
+			}
+			payload := event.Payload
+			if event.Type != kind || payload.Key != child || payload.Status != "done" {
+				t.Errorf("the copy on %s does not carry the child's own move: %s", subject, items[at].Payload)
+			}
+			if payload.Reason == nil || *payload.Reason != reason || payload.Cause == nil ||
+				*payload.Cause != (model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: parent}) {
+				t.Errorf("the copy on %s lost the reason or its issue, which the listener conceals from a limited subscriber: %s", subject, items[at].Payload)
+			}
 		}
 	}
 }
