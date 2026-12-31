@@ -45,8 +45,9 @@ ALIASED_TEMPLATE_IMPORT = re.compile(
 )
 # The code that applies migrations to a test template: the template's own migration
 # (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
-# testpg are matched above. A helper reached from these files through another file is not. A
-# change that moves a definition out of its file fails the plan job until this list follows it.
+# testpg are matched above. A helper reached from these files through another file is not. The plan
+# job refuses a merge in which a file here does not define its runner (list_faults), so a change that
+# moves a definition out of its file fails until this list follows it.
 MIGRATION_RUNNER = {
     "packages/daemon/internal/store/store.go": ("Store.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
     "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
@@ -93,11 +94,12 @@ def changed_paths(base, merge):
     return [path for path in os.fsdecode(out).split("\0") if path]
 
 
-def blobs(commit, paths):
+def blobs(commit, paths, fetch=False):
     """Return {path: bytes} for each of paths that commit holds under DAEMON; a path it lacks is left out.
 
-    It reads only what the clone holds, so a file that cannot be read raises: it must not read as a
-    file that makes no template."""
+    It reads only what the clone holds unless fetch is set; then a blob:none clone fetches each file it
+    lacks, one request each. A file that cannot be read raises: it must not read as a file that makes
+    no template."""
     if not paths:
         return {}
     wanted, oids = set(paths), {}
@@ -113,7 +115,8 @@ def blobs(commit, paths):
     if not oids:
         return {}
     request = b"".join(oid + b"\n" for oid in oids.values())
-    out, read = git("cat-file", "--batch", env={"GIT_NO_LAZY_FETCH": "1"}, data=request), {}
+    lazy = None if fetch else {"GIT_NO_LAZY_FETCH": "1"}
+    out, read = git("cat-file", "--batch", env=lazy, data=request), {}
     position = 0
     for path in oids:
         end = out.index(b"\n", position)
@@ -137,13 +140,12 @@ def uses_template(source):
     return False
 
 
-def plan(base, merge, moved_runner_fails=True):
+def plan(base, merge):
     """Return (migrations, templates, reasons): which checks the merge needs, and why.
 
-    A file in MIGRATION_RUNNER that no longer defines its runner fails the plan job, which runs the
-    merge's copy of this script. ci's wait runs the base's copy, whose list a pull request cannot
-    change: there (moved_runner_fails=False) such a file needs the template replay, and the plan
-    job's result, from the merge's list, decides."""
+    A file in MIGRATION_RUNNER that the merge changes and that no longer defines its runner needs the
+    template replay. The plan job refuses such a merge (list_faults), from the merge's copy of the list;
+    ci's wait runs the base's copy, whose list a pull request cannot change, and takes that result."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
@@ -158,10 +160,6 @@ def plan(base, merge, moved_runner_fails=True):
     at_merge, at_base = blobs(merge, sources), blobs(base, sources)
     moved = [path for path in templates
              if path in MIGRATION_RUNNER and not re.search(MIGRATION_RUNNER[path][1], at_merge.get(path, b""))]
-    if moved and moved_runner_fails:
-        path = moved[0]
-        sys.exit(f"{path} no longer defines {MIGRATION_RUNNER[path][0]}: name the file that does in "
-                 "MIGRATION_RUNNER in .github/scripts/ci-daemon-rollback.py.")
     for path in sources:
         if uses_template(at_merge.get(path, b"")) or uses_template(at_base.get(path, b"")):
             templates.append(path)
@@ -177,6 +175,39 @@ def plan(base, merge, moved_runner_fails=True):
     return bool(check or migrations), bool(check or templates), reasons
 
 
+def list_faults(merge):
+    """Return why the merge does not hold what MIGRATIONS, TESTPG, CHECK and MIGRATION_RUNNER name, or [].
+
+    plan selects a check by these paths. A path that the merge lacks, or a runner file that does not
+    define its runner, selects nothing for a later change at the place the path or runner moved to.
+    The plan job, which runs the merge's copy of this script, refuses such a merge. ci's wait runs the
+    base's copy, and a merge that changes a path these lists name needs the plan job there."""
+    named = [("MIGRATIONS", MIGRATIONS), ("TESTPG", TESTPG), *(("CHECK", path) for path in CHECK),
+             *(("MIGRATION_RUNNER", path) for path in MIGRATION_RUNNER)]
+    kinds = {}
+    out = git("--literal-pathspecs", "ls-tree", "-z", "--full-tree", merge, "--",
+              *(path.rstrip("/") for _, path in named))
+    for entry in out.split(b"\0"):
+        if entry:
+            meta, name = entry.split(b"\t", 1)
+            kinds[os.fsdecode(name)] = meta.split()[1]
+    faults = []
+    for name, path in named:
+        directory = path.endswith("/")
+        if kinds.get(path.rstrip("/")) != (b"tree" if directory else b"blob"):
+            remedy = (f"name the file that defines {MIGRATION_RUNNER[path][0]}" if name == "MIGRATION_RUNNER"
+                      else "name where it moved")
+            faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no "
+                          f"{'directory' if directory else 'file'} there: {remedy}.")
+    runners = [path for path in MIGRATION_RUNNER if kinds.get(path) == b"blob"]
+    held = blobs(merge, runners, fetch=True)
+    for path in runners:
+        if not re.search(MIGRATION_RUNNER[path][1], held.get(path, b"")):
+            faults.append(f"{path} no longer defines {MIGRATION_RUNNER[path][0]}: name the file that does in "
+                          "MIGRATION_RUNNER in .github/scripts/ci-daemon-rollback.py.")
+    return faults
+
+
 def output(lines):
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
@@ -188,6 +219,9 @@ def output(lines):
 
 def run_plan(base, merge):
     migrations, templates, reasons = plan(base, merge)
+    faults = list_faults(merge)
+    if faults:
+        sys.exit("\n".join(faults))
     for reason in reasons or ["no daemon migration, test-database template setup or rollback check changes"]:
         print(f"{merge} against {base}: {reason}")
     output([f"migrations={str(migrations).lower()}", f"templates={str(templates).lower()}"])
@@ -312,7 +346,7 @@ def judge(run, jobs, needed):
 
 
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], moved_runner_fails=False)
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, "
               "test-database template setup or rollback check.")

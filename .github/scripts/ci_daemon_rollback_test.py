@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import io
 import json
@@ -23,6 +24,14 @@ STORE_MAIN = "packages/daemon/internal/store/main_test.go"
 STORE_TEST = "packages/daemon/internal/store/claims_test.go"
 TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
+COPY = ".github/scripts/ci-daemon-rollback.py"
+STORE_GO = "packages/daemon/internal/store/store.go"
+# A definition of each runner of MIGRATION_RUNNER, at its file.
+RUNNERS = {
+    STORE_GO: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n",
+    "packages/daemon/internal/platform/pg/migrate.go": "package pg\n\nfunc (p *Pool) Migrate(ctx context.Context) error {}\n",
+    "packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open(ctx context.Context, url string) (*Pool, error) {}\n",
+}
 ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "test",
        "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
 # A caller's repository-routing variables would point every git command here, the helper's included,
@@ -193,18 +202,6 @@ func TestMain(m *testing.M) { testpg.Main("record", m.Run) }
                     self.repo.git("reset", "-q", "--hard", self.base)
                     self.assertEqual((False, True), self.plan({path: f"package x\n\n{definition}) {{}}\n"}))
 
-    def test_a_runner_moved_out_of_its_file_fails_the_plan(self):
-        # A method of another type whose name ends in the runner's type is not the runner.
-        for path, source in (("packages/daemon/internal/store/store.go", "package store\n"),
-                             ("packages/daemon/internal/store/store.go", "func (s *Store) MigrateAll() {}\n"),
-                             ("packages/daemon/internal/store/store.go", "func (ShadowStore) Migrate() {}\n"),
-                             ("packages/daemon/internal/store/store.go", "func (s *ShadowStore) Migrate() {}\n"),
-                             ("packages/daemon/internal/platform/pg/migrate.go", "func (SubPool) Migrate() {}\n")):
-            with self.subTest(path=path, source=source):
-                self.repo.git("reset", "-q", "--hard", self.base)
-                with self.assertRaisesRegex(SystemExit, "MIGRATION_RUNNER"):
-                    self.plan({path: source})
-
 
 class PlanPathTest(unittest.TestCase):
     def test_an_unrelated_path_with_non_utf8_bytes_needs_no_check(self):
@@ -303,37 +300,135 @@ class WaitTest(InRepository):
                 self.assertIn(f"head_sha={'h' * 40}", calls[0])
 
 
-class MovedRunnerRemedyTest(InRepository):
-    """The refusal of a moved runner says to name its new file in MIGRATION_RUNNER. The plan job runs the
-    merge's copy of the script and ci's wait the base's, so a pull request that does so must pass both."""
+class PlanJobCase(InRepository):
+    """A base that holds each path the plan job checks the merge for: the real script at its own path."""
 
     env, fake = WaitTest.env, WaitTest.fake
 
-    COPY = ".github/scripts/ci-daemon-rollback.py"
-    OLD, NEW = "packages/daemon/internal/store/store.go", "packages/daemon/internal/store/migrate.go"
-
     def setUp(self):
         super().setUp()
-        self.base = self.repo.commit({self.COPY: SCRIPT.read_text(),
-                                      self.OLD: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"})
-
-    def move(self, list_follows):
-        files = {self.OLD: "package store\n\nfunc (s *Store) Close() {}\n",
-                 self.NEW: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"}
-        if list_follows:
-            files[self.COPY] = SCRIPT.read_text().replace(f'"{self.OLD}": ("Store.Migrate"', f'"{self.NEW}": ("Store.Migrate"')
-            self.assertNotEqual(SCRIPT.read_text(), files[self.COPY], "the remedy did not change the list")
-        return self.repo.commit(files)
+        held = dict(RUNNERS)
+        for path in (rollback.MIGRATIONS, rollback.TESTPG, *rollback.CHECK):
+            held[path + "BUILD.bazel" if path.endswith("/") else path] = "# held\n"
+        held[COPY] = SCRIPT.read_text()
+        self.base = self.repo.commit(held)
 
     def merge_copy(self, merge):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         source = Path(scratch.name, "merge_copy.py")
-        source.write_text(self.repo.git("show", f"{merge}:{self.COPY}") + "\n")
+        source.write_text(self.repo.git("show", f"{merge}:{COPY}") + "\n")
         loaded = importlib.util.spec_from_file_location("merge_copy", source)
         module = importlib.util.module_from_spec(loaded)
         loaded.loader.exec_module(module)
         return module
+
+    def run_plan(self, merge, script=None):
+        """Run the plan job's step, with the merge's copy of the script unless script is given; return its outputs."""
+        script = script or self.merge_copy(merge)
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch, "output")
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()):
+                script.run_plan(self.base, merge)
+            return output.read_text().split()
+
+    def listing(self, old, new):
+        """The script, with the MIGRATION_RUNNER entry of old naming new."""
+        text = SCRIPT.read_text()
+        edited = text.replace(f'    "{old}": ("', f'    "{new}": ("')
+        self.assertNotEqual(text, edited, "the edit did not change the list")
+        return edited
+
+
+class PlanJobListsTest(PlanJobCase):
+    """The plan job refuses a merge that lacks a path its lists name: a later change at the place the
+    path moved to would need no check. It runs the merge's copy of the script."""
+
+    def test_a_merge_that_holds_each_listed_path_passes(self):
+        self.assertCountEqual(RUNNERS, rollback.MIGRATION_RUNNER)
+        merge = self.repo.commit({"README.md": "changed\n"})
+        self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge))
+
+    def test_a_listed_path_the_merge_lacks_fails_the_plan(self):
+        named = [("MIGRATIONS", rollback.MIGRATIONS), ("TESTPG", rollback.TESTPG)]
+        named += [("CHECK", path) for path in rollback.CHECK]
+        named += [("MIGRATION_RUNNER", path) for path in rollback.MIGRATION_RUNNER]
+        for name, path in named:
+            with self.subTest(path=path):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.repo.git("rm", "-r", "-q", path.rstrip("/"))
+                merge = self.repo.commit({})
+                with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "):
+                    self.run_plan(merge, script=rollback)
+
+    def test_a_file_where_a_list_names_a_directory_fails_the_plan(self):
+        self.repo.git("rm", "-r", "-q", rollback.TESTPG.rstrip("/"))
+        merge = self.repo.commit({rollback.TESTPG.rstrip("/"): "not a directory\n"})
+        with self.assertRaisesRegex(SystemExit, f"TESTPG in \\S+ names {re.escape(rollback.TESTPG)}, but the merge "
+                                    "has no directory there: name where it moved"):
+            self.run_plan(merge, script=rollback)
+
+    def test_a_list_entry_that_names_a_missing_file_fails_the_plan(self):
+        # Nothing moves: the edit of the list alone turns off the check of the runner's real file.
+        missing = "packages/daemon/internal/store/stor.go"
+        merge = self.repo.commit({COPY: self.listing(STORE_GO, missing)})
+        with self.assertRaisesRegex(SystemExit, f"MIGRATION_RUNNER in \\S+ names {re.escape(missing)}, but the merge "
+                                    "has no file there: name the file that defines Store.Migrate"):
+            self.run_plan(merge)
+
+    def test_a_list_entry_that_names_an_unchanged_file_without_its_runner_fails_the_plan(self):
+        merge = self.repo.commit({COPY: self.listing(STORE_GO, STORE_TEST)})
+        with self.assertRaisesRegex(SystemExit, f"{re.escape(STORE_TEST)} no longer defines Store.Migrate: "
+                                    "name the file that does in MIGRATION_RUNNER"):
+            self.run_plan(merge)
+
+    def test_a_runner_moved_out_of_its_file_fails_the_plan(self):
+        # A method of another type whose name ends in the runner's type is not the runner.
+        for path, source in ((STORE_GO, "package store\n"),
+                             (STORE_GO, "func (s *Store) MigrateAll() {}\n"),
+                             (STORE_GO, "func (ShadowStore) Migrate() {}\n"),
+                             (STORE_GO, "func (s *ShadowStore) Migrate() {}\n"),
+                             ("packages/daemon/internal/platform/pg/migrate.go", "func (SubPool) Migrate() {}\n")):
+            with self.subTest(path=path, source=source):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                with self.assertRaisesRegex(SystemExit, f"{re.escape(path)} no longer defines \\S+: name the file "
+                                            "that does in MIGRATION_RUNNER"):
+                    self.run_plan(self.repo.commit({path: source}))
+
+    def test_the_plan_job_reads_the_runner_files_a_blob_none_clone_lacks(self):
+        # The plan job reads a blob:none clone, which holds no file the merge does not change.
+        merge = self.repo.commit({"README.md": "changed\n"})
+        self.repo.git("config", "uploadpack.allowFilter", "true")
+        self.repo.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        with tempfile.TemporaryDirectory() as scratch:
+            clone, trace = Path(scratch, "clone"), Path(scratch, "trace.json")
+            subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none", f"file://{self.repo.root}",
+                            str(clone)], check=True, env=os.environ | ENV)
+            os.chdir(clone)
+            try:
+                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                    outputs = self.run_plan(merge, script=rollback)
+            finally:
+                os.chdir(self.repo.root)
+            events = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual(["migrations=false", "templates=false"], outputs)
+        fetches = [event for event in events if event.get("event") == "cmd_name" and event.get("name") == "fetch"]
+        self.assertNotEqual(0, len(fetches), "fetched no file: the plan job did not read the runner files")
+
+
+class MovedRunnerRemedyTest(PlanJobCase):
+    """The refusal of a moved runner says to name its new file in MIGRATION_RUNNER. The plan job runs the
+    merge's copy of the script and ci's wait the base's, so a pull request that does so must pass both."""
+
+    OLD, NEW = STORE_GO, "packages/daemon/internal/store/migrate.go"
+
+    def move(self, listed=None):
+        """Move Store.Migrate from OLD to NEW; with listed, the list names listed in place of OLD."""
+        files = {self.OLD: "package store\n\nfunc (s *Store) Close() {}\n",
+                 self.NEW: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"}
+        if listed:
+            files[COPY] = self.listing(self.OLD, listed)
+        return self.repo.commit(files)
 
     def wait(self, merge, conclusions, slept):
         title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
@@ -346,15 +441,24 @@ class MovedRunnerRemedyTest(InRepository):
         return rollback.run_wait(self.env(merge), call=call, sleep=slept.append)
 
     def test_the_plan_job_passes_the_remedy_and_refuses_the_move_alone(self):
-        remedied = self.move(list_follows=True)
-        self.assertEqual((True, True), self.merge_copy(remedied).plan(self.base, remedied)[:2])
+        # The plan job's half of the remedy, which the plan job did before the wait left it the verdict.
+        # The three test_the_base_waiter_* tests below fail with the wait's old call.
+        remedied = self.move(listed=self.NEW)
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(remedied))
         self.repo.git("reset", "-q", "--hard", self.base)
-        moved = self.move(list_follows=False)
+        moved = self.move()
         with self.assertRaisesRegex(SystemExit, "no longer defines Store.Migrate: name the file that does in MIGRATION_RUNNER"):
-            self.merge_copy(moved).plan(self.base, moved)
+            self.run_plan(moved)
+
+    def test_the_plan_job_refuses_a_remedy_that_names_a_missing_file(self):
+        misspelled = "packages/daemon/internal/store/migrat.go"
+        merge = self.move(listed=misspelled)
+        with self.assertRaisesRegex(SystemExit, f"MIGRATION_RUNNER in \\S+ names {re.escape(misspelled)}, but the "
+                                    "merge has no file there"):
+            self.run_plan(merge)
 
     def test_the_base_waiter_takes_the_run_result_for_the_remedy(self):
-        remedied = self.move(list_follows=True)
+        remedied = self.move(listed=self.NEW)
         all_jobs = {rollback.PLAN_JOB: "success", rollback.STATIC_JOB: "success", rollback.REPLAY_JOB: "success",
                     rollback.TEMPLATE_JOB: "success"}
         for job, conclusion, want in ((None, None, 0), (rollback.TEMPLATE_JOB, "failure", 1),
@@ -367,8 +471,8 @@ class MovedRunnerRemedyTest(InRepository):
 
     def test_the_base_waiter_needs_the_plan_job_for_the_move_alone(self):
         # The merge's copy is the base's, so the plan job refuses the move: the wait fails on its result.
-        moved = self.move(list_follows=False)
-        migrations, templates, reasons = rollback.plan(self.base, moved, moved_runner_fails=False)
+        moved = self.move()
+        migrations, templates, reasons = rollback.plan(self.base, moved)
         self.assertEqual((False, True), (migrations, templates))
         self.assertIn(f"{self.OLD} no longer defines Store.Migrate", "\n".join(reasons))
         slept = []
@@ -376,7 +480,7 @@ class MovedRunnerRemedyTest(InRepository):
         self.assertEqual([], slept)
 
     def test_the_base_waiter_fails_without_a_run_for_the_remedy(self):
-        remedied = self.move(list_follows=True)
+        remedied = self.move(listed=self.NEW)
         replies = iter([{"workflow_runs": []}] * (rollback.START_SECONDS // rollback.POLL_SECONDS + 2))
         now = [0]
 
