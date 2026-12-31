@@ -1022,7 +1022,7 @@ cmd_setup() {
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
-    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
+    go build $(scripts/nats-server-stamp.sh) -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
     go build -o "$BIN/loadgen" ./loadtest &&
     go build -o "$BIN/dispatch-seed-harness" ./cmd/dispatch-seed)
   if [ -z "$commit" ]; then

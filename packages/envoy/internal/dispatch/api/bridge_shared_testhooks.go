@@ -821,6 +821,8 @@ func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Heartbeat
 
 var ServerHeldByTheHiddenTargetCheckForTest = (*server).heldByTheHiddenTargetCheck
 
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
+
 var ServerHorizonForTest = (*server).Horizon
 
 func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
@@ -977,7 +979,9 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
+}
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep

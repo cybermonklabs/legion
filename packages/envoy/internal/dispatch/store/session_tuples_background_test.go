@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testing.T) {
+func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedBesideALimitedMember(t *testing.T) {
 	database, classes := openSessionTuplesStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 	go func() {
 		defer close(ended)
 		database.RunSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
-			t.Error("private worker used the public pace")
+			t.Error("the worker kept the pace beside a limited member")
 			return 0
 		})
 	}()
@@ -37,7 +37,8 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 		armed := len(clock.Armed()) > 0
 		return armed, armed
 	})
-	changeRow(t, database, `update key_fill_control set paused=true; update projects set visibility='private' where key='ALPHA'`)
+	changeRow(t, database, `update key_fill_control set paused=true; update projects set visibility='private' where key='ALPHA';
+		insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	sessionTupleSeed(t, database, "orphaned-request", 201, 0, 0)
 	sessionTupleUse(t, database, "orphaned-request", "ALPHA")
 	if _, err := database.StepSessionTuples(WithSessionStepRowsForTest(t.Context(), 13), "orphaned-request"); err != nil {
