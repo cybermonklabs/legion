@@ -3164,6 +3164,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	if reply == bus.RelayReplyReceived {
+		reply = bus.RelayReplyDone
+	}
 	countedWithheld, reason := relayAnswerOf(msg)
 	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
 	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
