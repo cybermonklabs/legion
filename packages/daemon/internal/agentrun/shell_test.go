@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -96,8 +97,13 @@ func TestACommandRunsOnceInTheAgentsDirectoryAlsoDuringATurn(t *testing.T) {
 		writer.ranShell(writer.asksShell("m-2", "git status"), answer)
 		watcher.wants(`m-2 runs "git status" by `+ana, `m-2 ran "git status" by `+ana+`: exit 0, "On branch main"`)
 		ran := r.host.ran("/bin/bash")
-		if len(ran) != 1 || !slices.Equal(ran[0].Argv, []string{"/bin/bash", "-c", "git status"}) || ran[0].Directory != r.settings.Directory {
+		if len(ran) != 1 || ran[0].Argv[len(ran[0].Argv)-1] != "git status" || ran[0].Directory != r.settings.Directory {
 			t.Fatalf("the launcher ran %+v, want one git status in %s", ran, r.settings.Directory)
+		}
+		both := append(slices.Clone(ran[0].Argv[:len(ran[0].Argv)-1]), "echo out; echo err >&2; exit 3")
+		said, err := exec.Command(both[0], both[1:]...).Output()
+		if exit := new(exec.ExitError); !errors.As(err, &exit) || exit.ExitCode() != 3 || string(said) != "out\nerr\n" {
+			t.Errorf("a command printed %q and ended with %v, want both of its outputs and the code 3", said, err)
 		}
 		for _, variable := range ran[0].Environment {
 			if strings.HasPrefix(variable, "BASH_ENV=") || strings.HasPrefix(variable, "ENV=") {

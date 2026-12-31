@@ -222,15 +222,16 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 }
 
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
-// so it leaves the program's home as it is. Its error carries what the command wrote.
+// so it leaves the program's home as it is. Its error carries what the command wrote
+// beside Output, with the words that role-init itself writes to the error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
 	var output io.Writer = said
 	if cmd.Output != nil {
-		output = io.MultiWriter(said, cmd.Output)
+		output = cmd.Output
 	}
 	err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: output, Stderr: output,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: output, Stderr: said,
 	})
 	if err == nil {
 		return nil

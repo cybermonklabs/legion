@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +37,7 @@ func TestTheRunnerLearnsHowACommandOfAClientEnded(t *testing.T) {
 		code   int
 		end    func(m *manager, cancel context.CancelFunc)
 	}{
-		"well":              {line: "echo out; echo err >&2", output: "out\nerr\n"},
+		"well":              {line: "echo out; echo err >&2", output: "out\n"},
 		"with a code":       {line: "echo out; exit 3", output: "out\n", code: 3},
 		"on a signal":       {line: "echo out; kill -9 $$", output: "out\n", code: 137},
 		"with its context":  {line: "echo out; sleep 600", output: "out\n", end: func(_ *manager, cancel context.CancelFunc) { cancel() }},
@@ -76,5 +77,23 @@ func TestTheRunnerLearnsHowACommandOfAClientEnded(t *testing.T) {
 				t.Errorf("the command returned %v (code %d), want the code %d", err, exit.Code, tc.code)
 			}
 		})
+	}
+}
+
+func TestTheOutputOfACommandHasNoWordsOfRoleInit(t *testing.T) {
+	t.Parallel()
+	r := newRoleCommandRig(t)
+	r.startProgram(t)
+	host := &agentHost{m: r.m, generation: 5, active: r.m.child}
+	ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
+	defer cancel()
+	heard := &heardOutput{}
+	err := host.Run(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "echo out; exit 3"}, Environment: os.Environ(), Directory: "/", Output: heard})
+	exit := &agentrun.ExitError{}
+	if !errors.As(err, &exit) || exit.Code != 3 || !strings.Contains(err.Error(), roleDrainEmptied) {
+		t.Fatalf("the command returned %v (code %d), want the code 3 with the words of role-init", err, exit.Code)
+	}
+	if heard.String() != "out\n" {
+		t.Errorf("the runner heard %q, want what the command wrote", heard)
 	}
 }

@@ -82,7 +82,7 @@ func (r *runner) runShell(run *shellRun) {
 	output := &shellOutput{}
 	program := r.program.Command()
 	err := r.host.Run(ctx, Command{
-		Argv: []string{"/bin/bash", "-c", run.Command},
+		Argv: []string{"/bin/bash", "-c", `exec /bin/bash -c "$1" 2>&1`, "bash", run.Command},
 		Environment: slices.DeleteFunc(slices.Clone(program.Environment), func(variable string) bool {
 			return strings.HasPrefix(variable, "BASH_ENV=") || strings.HasPrefix(variable, "ENV=")
 		}),

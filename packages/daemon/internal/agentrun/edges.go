@@ -68,8 +68,8 @@ type Settings struct {
 	Log            *slog.Logger
 }
 
-// Command is a command with its whole environment. Output gets all that Host.Run's command writes, from
-// several goroutines, and is nil when only the error matters.
+// Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
+// and is nil when only the error matters. The error output can have words of the host too.
 type Command struct {
 	Argv        []string
 	Environment []string
