@@ -664,6 +664,10 @@ type asks struct {
 
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
+func answersAtOnce(program agentrun.Program) agentrun.Program {
+	return asks{program, func() error { return nil }}
+}
+
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
 	const silent, answers = "the program: silent", "the program: answers"
 	for name, tc := range map[string]struct {

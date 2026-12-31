@@ -113,6 +113,9 @@ func (r *rig) program() *claudecode.Claude {
 func (r *rig) launch() {
 	r.t.Helper()
 	var program agentrun.Program = r.program()
+	if r.agent.Hang == nil {
+		program = answersAtOnce(program)
+	}
 	if r.wrap != nil {
 		program = r.wrap(program)
 	}
