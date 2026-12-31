@@ -2656,6 +2656,59 @@ for (const edited of [true, false]) {
   });
 }
 
+for (const edited of [true, false]) {
+  test(`a refused request for changes, sent again with Retry ${edited ? "after the reader changed the reason, keeps the new reason" : "with the reason unchanged, empties the reason"}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-changes-retry-${edited ? "edited" : "same"}` };
+    const sent = "Step 4 needs the staging number.";
+    const typed = "Step 5 needs the rollback owner.";
+    const landed = Promise.withResolvers<Ask>();
+    const answer = answerAskAnswers()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this answer." }))
+      .mockReturnValue(landed.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      await user.click(await scope.findByRole("button", { name: "Request changes" }));
+      const box = (await scope.findByRole("textbox", {
+        name: "Reason (required)",
+      })) as HTMLTextAreaElement;
+      await user.type(box, sent);
+      await user.click(scope.getByRole("button", { name: "Send request for changes" }));
+      const alert = await scope.findByRole("alert");
+      expect(alert).toHaveTextContent("Dispatch refused this answer.");
+      if (edited) {
+        await user.clear(box);
+        await user.type(box, typed);
+      }
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(2));
+      expect(answer.mock.calls[1]?.[1]).toMatchObject({
+        selected: ["Request changes"],
+        text: sent,
+      });
+      await act(async () =>
+        landed.resolve({
+          ...open,
+          answer: {
+            at: "2026-10-08T01:00:00Z",
+            selected: ["Request changes"],
+            text: sent,
+            user: "alice",
+          },
+          state: "answered",
+        })
+      );
+      await waitFor(() => expect(scope.queryByRole("alert")).toBeNull());
+      await afterFrameAndTasks();
+      expect(answer).toHaveBeenCalledTimes(2);
+      expect(answerDraft(open.id)).toBe(edited ? typed : "");
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
 for (const note of ["", "Looks right to me."]) {
   test(`a reply typed in an open approval's own reply box before its foot took replies shows in the foot's box${note === "" ? "" : ", after the note"}`, async () => {
     const open = { ...approvalAsk(), id: `ask-stranded-reply-${note === "" ? "alone" : "note"}` };
