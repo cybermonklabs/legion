@@ -556,7 +556,7 @@ func lostCheckerWhy(step int) string {
 	return fmt.Sprintf("step %d names the role checker, whose model m-b the deployment no longer lists; it lists m-a", step)
 }
 
-func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *testing.T) {
+func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -587,8 +587,8 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
 				t.Fatalf("the start on a listed model recorded errors %q, want none", errors)
 			}
-			if refusals := coreObligationControllerNotices(t, pool, root.Key); len(refusals) != 0 {
-				t.Fatalf("the start on a listed model told the controller %+v, want nothing", refusals)
+			if refusals := startRefusals(t, pool, root.Key); len(refusals) != 0 {
+				t.Fatalf("the start on a listed model told the architect %+v, want nothing", refusals)
 			}
 		})
 	}
@@ -608,9 +608,9 @@ func assertStartRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	if errors := startErrorsOf(t, pool, key); !slices.Equal(errors, []string{why}) {
 		t.Fatalf("the start errors of %s = %q, want the one refusal %q", key, errors, why)
 	}
-	refusals := coreObligationControllerNotices(t, pool, key)
-	if len(refusals) != 1 || refusals[0].Reason != why || refusals[0].Obligation == nil || refusals[0].Obligation.Kind != obligationStepKind {
-		t.Fatalf("the controller notices of %s = %+v, want exactly one, of the refusal, naming the step's obligation", key, refusals)
+	refusals := startRefusals(t, pool, key)
+	if len(refusals) != 1 || refusals[0].Reason != startRefusal(key, why) || refusals[0].Obligation == nil || refusals[0].Obligation.Kind != obligationStepKind {
+		t.Fatalf("the architect's refusal notices of %s = %+v, want exactly one, of the refusal, naming the step's obligation", key, refusals)
 	}
 }
 
@@ -619,18 +619,26 @@ func startErrorsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return outboxStrings(t, pool, `select last_error from core_start_errors where issue = $1 order by owed_effect`, key)
 }
 
-func coreObligationControllerNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
+func startRefusals(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
+	if told := outboxStrings(t, pool, `select payload::text from outbox where kind = 'controller_notice' and issue = $1
+		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key); len(told) != 0 {
+		t.Fatalf("the controller notices of %s = %q, want none: a refused start is told to the issue's architect", key, told)
+	}
 	var notices []record.Notice
-	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'controller_notice' and issue = $1
-		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key) {
+	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'notice' and issue = $1
+		and payload->>'kind' = 'message-refused' and payload->>'role' = 'architect' order by id`, key) {
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
-			t.Fatalf("decode a controller notice of %s: %v", key, err)
+			t.Fatalf("decode an architect notice of %s: %v", key, err)
 		}
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+func startRefusal(key, why string) string {
+	return "The start of task a of " + key + " is refused: " + why + "."
 }
 
 func checkerRefused(step int) string {
@@ -650,7 +658,7 @@ func refusedCheckerOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, hando
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", handoffRecord)
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
 	seedTreeLifecycle(t, pool, root.Key)
-	return root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+	return root, *startRefusals(t, pool, root.Key)[0].Obligation
 }
 
 func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at phase.Phase) record.Issue {
@@ -676,8 +684,8 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
-	if notices := coreObligationControllerNotices(t, pool, key); len(notices) != 1 || notices[0].Reason != checkerRefused(2) {
-		t.Fatalf("the controller notices of %s = %+v, want the refusal alone", key, notices)
+	if notices := startRefusals(t, pool, key); len(notices) != 1 || notices[0].Reason != startRefusal(key, checkerRefused(2)) {
+		t.Fatalf("the architect's refusal notices of %s = %+v, want the refusal alone", key, notices)
 	}
 }
 
@@ -785,7 +793,7 @@ func TestARunningTaskEditKeepsItsRefusedStart(t *testing.T) {
 	key, gen := root.Key, root.Generation
 	before := planStandingOf(t, pool, engine, key, gen)
 	mark := lastOutboxID(t, pool)
-	notices := coreObligationControllerNotices(t, pool, key)
+	notices := startRefusals(t, pool, key)
 	refused := *notices[0].Obligation
 	refusedStart := func() (string, error) {
 		var start string
@@ -820,8 +828,8 @@ func TestARunningTaskEditKeepsItsRefusedStart(t *testing.T) {
 	if got := openStepSubjects(t, pool, key); !slices.Equal(got, []string{refused.Subject}) {
 		t.Fatalf("version 2 left live step obligations %q, want only %q", got, refused.Subject)
 	}
-	if got := coreObligationControllerNotices(t, pool, key); !reflect.DeepEqual(got, notices) {
-		t.Fatalf("version 2 changed the controller notices for %+v: before %+v, after %+v", refused, notices, got)
+	if got := startRefusals(t, pool, key); !reflect.DeepEqual(got, notices) {
+		t.Fatalf("version 2 changed the architect's refusal notices for %+v: before %+v, after %+v", refused, notices, got)
 	}
 	want := before.task(t)
 	want.PlanVersion = 2
@@ -841,7 +849,7 @@ func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := refusedCheckerOnOwnersPlan(t, pool, engine)
-	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+	refused := *startRefusals(t, pool, root.Key)[0].Obligation
 	repaired := checkerPlanVersion(t, root, 3, "m-a", "checker")
 
 	mustTake(t, "version 3 changes the checker's model", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 3), repaired))
@@ -869,8 +877,8 @@ func TestABootThatStillLacksTheModelStopsATaskWhoseStartWasRefused(t *testing.T)
 		if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
 			t.Fatalf("the task-stopped notices after boot %d = %+v, want exactly one, the checker's, with the reason", boot, stopped)
 		}
-		if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != checkerRefused(2) {
-			t.Fatalf("the controller notices after boot %d = %+v, want the refusal alone", boot, notices)
+		if notices := startRefusals(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != startRefusal(root.Key, checkerRefused(2)) {
+			t.Fatalf("the architect's refusal notices after boot %d = %+v, want the refusal alone", boot, notices)
 		}
 	}
 
