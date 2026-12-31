@@ -179,7 +179,13 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 			l.recorder.Store(recorder)
 			return recorder
 		},
-		BeforeBoot: l.beforeBoot,
+		// Each row's implementer reports its task before the row relaunches it (contractProofRow.ready), and a plan with
+		// no unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which
+		// would stop the claim the row relaunches. So its task merges its own work, as Dispatch takes an implementer's
+		// task that no other task needs (envoy dispatch/workflowstore/task_dependency_graph.go:89-102): such a task
+		// stays unfinished from its report until Dispatch shows its merge delivered (task_reconcile.go:2545-2549).
+		MergingRole: claim.RoleImplementer,
+		BeforeBoot:  l.beforeBoot,
 	}, nil,
 		contractProofOlder, contractProofNoRecordOther, contractProofDaemons, contractProofNoRecordHere,
 		contractProofStale, contractProofReplaced, contractProofSpawn)
@@ -822,6 +828,10 @@ type contractProofBefore struct {
 
 func (r *contractProofRow) ready() contractProofBefore {
 	r.t.Helper()
+	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
+	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
+	// waits are the row's own, each bounded by contractProofWithin.
+	r.rig.reportTask(r.t, r.api, r.issue, func(what string, done func() bool) { r.within("reported", what, done) })
 	held := r.settle(r.token)
 	if held.PluginContract != r.contract || held.Session == "" {
 		r.fails("registered-current", "%s records contract %d in session %q, want this daemon's %d in a session of its own, before its relaunch",
