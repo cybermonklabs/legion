@@ -343,8 +343,11 @@ type flowAssignment struct {
 	index int
 	pos   token.Pos
 	why   string
-	// literal marks a field's value a struct literal gives.
-	literal bool
+	// literal marks a field's value a struct literal gives; addressed marks the store that takes
+	// the variable's or field's address; typ is the type whose zero value assignZero gives.
+	literal   bool
+	addressed bool
+	typ       types.Type
 }
 
 // flowStep is one assignment to a builder: a local string variable that an assignment gives a value
@@ -411,6 +414,7 @@ const (
 	nodeResult
 	nodeResults
 	nodeUse
+	nodeWritten
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -459,7 +463,6 @@ type goFlow struct {
 	steps    map[*types.Var][]*flowStep
 	points   map[ast.Node][]ast.Node
 	declPath map[*types.Var][]ast.Node
-	misused  map[*types.Var]bool
 
 	fsVars     map[*types.Var]string
 	fileVars   map[*types.Var]string
@@ -500,6 +503,21 @@ type goFlow struct {
 	decoded map[*types.TypeName]token.Pos
 	decodes []pendingCall
 	stdin   map[*types.Var]token.Pos
+
+	// selves keys, in a flowEnv, each builder's value before the step that reads it. Writes,
+	// escaping, the zero values and the rest are what writes.go records.
+	selves          map[*types.Var]*types.Var
+	writes          []listWrite
+	escaping        []ast.Expr
+	writtenAt       map[ast.Node]token.Pos
+	writtenSize     int
+	empties         map[token.Pos]*ast.CompositeLit
+	zeroTypes       []typedAt
+	zeroFields      map[*types.Var]token.Pos
+	typeArgs        map[*types.TypeParam][]types.Type
+	paramAlias      map[*types.TypeParam]*types.TypeParam
+	pendingReach    []pendingReach
+	convertedFields map[*types.Var]token.Pos
 }
 
 // pendingCall is a call whose meaning the walk can tell only once it has read the whole source.
@@ -555,7 +573,6 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		steps:      map[*types.Var][]*flowStep{},
 		points:     map[ast.Node][]ast.Node{},
 		declPath:   map[*types.Var][]ast.Node{},
-		misused:    map[*types.Var]bool{},
 		fsVars:     map[*types.Var]string{},
 		fileVars:   map[*types.Var]string{},
 		embedFS:    map[string]map[string]bool{},
@@ -573,6 +590,14 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		targets:    map[flowNode]struct{}{},
 		decoded:    map[*types.TypeName]token.Pos{},
 		stdin:      map[*types.Var]token.Pos{},
+
+		selves:          map[*types.Var]*types.Var{},
+		writtenAt:       map[ast.Node]token.Pos{},
+		empties:         map[token.Pos]*ast.CompositeLit{},
+		zeroFields:      map[*types.Var]token.Pos{},
+		typeArgs:        map[*types.TypeParam][]types.Type{},
+		paramAlias:      map[*types.TypeParam]*types.TypeParam{},
+		convertedFields: map[*types.Var]token.Pos{},
 	}
 	flow.walk(flow.index)
 	if len(flow.builders) > 0 {
@@ -585,8 +610,7 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		}
 		flow.passedOutside(pending.info, pending.call, nil, marks)
 	}
-	flow.closeOutside(flow.outside)
-	flow.closeOutside(flow.decoded)
+	flow.settleEffects()
 	flow.settle()
 	return flow, nil
 }
@@ -734,6 +758,7 @@ func isStringTyped(info *types.Info, expr ast.Expr) bool {
 
 // index records what one node of the source tells the flow.
 func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
+	flow.effects(info, node, stack)
 	switch n := node.(type) {
 	case *ast.FuncDecl:
 		if fn, ok := info.Defs[n.Name].(*types.Func); ok {
@@ -790,9 +815,6 @@ func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
 	case *ast.CallExpr:
 		flow.call(info, n, stack)
 	case *ast.Ident:
-		if v, ok := info.Uses[n].(*types.Var); ok && packageLevel(v) && !readOnlyUse(info, n, stack) {
-			flow.misused[v.Origin()] = true
-		}
 		if flow.called[n] {
 			return
 		}
@@ -843,52 +865,6 @@ func reads(info *types.Info, expr ast.Node, v *types.Var) bool {
 		return !found
 	})
 	return found
-}
-
-// readOnlyUse says whether the use of a package-level variable, the last of stack, only reads it:
-// as the list a range reads, directly or through a slice expression; as a list one element of
-// which is read; or as a list a copy is made of, by append after its first argument or by
-// slices.Clone.
-func readOnlyUse(info *types.Info, ident *ast.Ident, stack []ast.Node) bool {
-	var expr ast.Node = ident
-	i := len(stack) - 2
-	if i >= 0 {
-		if selector, ok := stack[i].(*ast.SelectorExpr); ok && selector.Sel == ident {
-			expr = selector
-			i--
-		}
-	}
-	if i < 0 {
-		return false
-	}
-	switch parent := stack[i].(type) {
-	case *ast.RangeStmt:
-		return parent.X == expr
-	case *ast.SliceExpr:
-		if parent.X != expr || i == 0 {
-			return false
-		}
-		holder, ok := stack[i-1].(*ast.RangeStmt)
-		return ok && holder.X == ast.Expr(parent)
-	case *ast.CallExpr:
-		return copies(info, parent, expr)
-	case *ast.IndexExpr:
-		if parent.X != expr || i == 0 {
-			return false
-		}
-		switch holder := stack[i-1].(type) {
-		case *ast.AssignStmt:
-			return !slices.Contains(holder.Lhs, ast.Expr(parent))
-		case *ast.IncDecStmt:
-			return false
-		case *ast.UnaryExpr:
-			return holder.Op != token.AND
-		case *ast.RangeStmt:
-			return holder.Key != ast.Expr(parent) && holder.Value != ast.Expr(parent)
-		}
-		return true
-	}
-	return false
 }
 
 // copies says whether call copies the list expr is: the spread last argument of append, after its
@@ -1134,6 +1110,9 @@ func (flow *goFlow) valueSpec(info *types.Info, n *ast.ValueSpec) {
 				} else if i == 0 {
 					flow.assigns[v] = append(flow.assigns[v], flowAssignment{how: assignValue, expr: n.Values[0], pos: n.Values[0].Pos()})
 				}
+			case len(n.Values) == 0:
+				// A declaration without a value gives the variable its zero value.
+				flow.assigns[v] = append(flow.assigns[v], flowAssignment{how: assignZero, pos: name.Pos(), typ: v.Type()})
 			}
 		}
 	}
@@ -1184,9 +1163,10 @@ func (flow *goFlow) elementStore(info *types.Info, base ast.Expr, pos token.Pos)
 func (flow *goFlow) addressOf(info *types.Info, x ast.Expr, pos token.Pos) {
 	switch e := ast.Unparen(x).(type) {
 	case *ast.Ident, *ast.SelectorExpr:
-		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos})
+		flow.store(info, e, flowAssignment{how: assignUnknown, why: "a variable or field whose address is taken", pos: pos, addressed: true})
 	case *ast.IndexExpr:
 		flow.elementStore(info, e.X, pos)
+		flow.writes = append(flow.writes, listWrite{info: info, base: e.X, pos: pos})
 	}
 }
 
@@ -1320,12 +1300,17 @@ func (flow *goFlow) isDecoder(info *types.Info, expr ast.Expr, depth int) bool {
 		if !ok || len(flow.assigns[v.Origin()]) == 0 {
 			return false
 		}
+		decoder := false
 		for _, a := range flow.assigns[v.Origin()] {
+			if a.how == assignZero {
+				continue // a nil decoder decodes nothing
+			}
 			if a.how != assignValue || !flow.isDecoder(flow.program.infoAt(a.expr.Pos()), a.expr, depth+1) {
 				return false
 			}
+			decoder = true
 		}
-		return true
+		return decoder
 	}
 	return false
 }
@@ -1370,7 +1355,25 @@ func (flow *goFlow) reachOutside(t types.Type, reference bool, pos token.Pos, se
 	}
 	seen[t] = true
 	switch typed := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		flow.pendingReach = append(flow.pendingReach, pendingReach{param: typed, reference: reference, pos: pos, marks: marks})
+	case *types.Signature:
+		// Code that holds a function can call it and keep what it returns.
+		for result := range typed.Results().Variables() {
+			flow.reachOutside(result.Type(), false, pos, seen, marks)
+		}
+	case *types.Interface:
+		for method := range typed.Methods() {
+			flow.reachOutside(method.Type(), false, pos, seen, marks)
+		}
 	case *types.Named:
+		// Code that holds a value can call its exported methods, by an interface or by reflection,
+		// and keep what they return.
+		for method := range typed.Methods() {
+			if method.Exported() {
+				flow.reachOutside(method.Type(), false, pos, seen, marks)
+			}
+		}
 		if fields, ok := typed.Underlying().(*types.Struct); ok {
 			if reference {
 				name := typed.Origin().Obj()
@@ -1761,11 +1764,19 @@ func (flow *goFlow) eval(expr ast.Expr, env flowEnv) originSet {
 		}
 		if v, ok := obj.(*types.Var); ok {
 			v = v.Origin()
-			if set, ok := env[v]; ok && set != nil {
-				return set
+			if self, ok := flow.selves[v]; ok {
+				if set, ok := env[self]; ok && set != nil {
+					return set // a builder read by the step that gives its next value
+				}
 			}
 			if flow.builders[v] && flow.points[e] != nil {
 				return flow.builderAt(v, e, env)
+			}
+			if set, ok := env[v]; ok && set != nil {
+				if _, param := flow.params[v]; param && len(flow.assigns[v]) > 0 {
+					return flow.paramIn(v, set, env)
+				}
+				return set
 			}
 			if flow.boundLocal(env, v) {
 				return flow.localIn(v, env)
@@ -1806,7 +1817,13 @@ func (flow *goFlow) eval(expr ast.Expr, env flowEnv) originSet {
 		if fun := flow.callee(info, e); fun != e {
 			return flow.eval(fun, env)
 		}
-		return flow.element(info, flow.eval(e.X, env), e.Index, e.Pos())
+		values := flow.element(info, flow.eval(e.X, env), e.Index, e.Pos())
+		if typed, ok := info.Types[e.X]; ok && typed.Type != nil {
+			if m, ok := typed.Type.Underlying().(*types.Map); ok {
+				values.add(flow.zeroOf(m.Elem(), e.Pos())) // a key the map does not hold
+			}
+		}
+		return values
 	case *ast.SliceExpr:
 		return flow.slice(info, flow.eval(e.X, env), e)
 	case *ast.UnaryExpr:
@@ -1890,12 +1907,33 @@ func (flow *goFlow) variable(v *types.Var) originSet {
 		return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet { return flow.fold(v, token.NoPos, nil, nil) })
 	}
 	if _, ok := flow.params[v]; ok {
-		return flow.paramValues(v)
+		if len(flow.assigns[v]) == 0 {
+			return flow.paramValues(v)
+		}
+		// A parameter the function assigns, or whose address or elements it writes, also has the
+		// values those give it.
+		return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet {
+			values := union(flow.paramValues(v))
+			for _, a := range flow.assigns[v] {
+				values.add(flow.assignedIn(a, nil))
+			}
+			return values
+		})
 	}
 	return flow.node(flowNode{what: nodeVariable, key: v, pos: v.Pos()}, func() originSet {
 		values := originSet{}
 		for _, a := range flow.assigns[v] {
 			values.add(flow.assignedIn(a, nil))
+		}
+		if pos, ok := flow.zeroFields[v]; ok {
+			values.add(flow.zeroOf(v.Type(), pos)) // a value of its struct the source creates without it
+		}
+		if pos, ok := flow.convertedFields[v]; ok {
+			owner := "a struct"
+			if name := flow.owners[v]; name != nil {
+				owner = name.Name()
+			}
+			values.add(unknownAt(fmt.Sprintf("a field of %s, which a conversion from another struct type sets", owner), pos))
 		}
 		if key, ok := flow.fsVars[v]; ok {
 			values[origin{kind: fsOrigin, text: key, pos: v.Pos()}] = struct{}{}
@@ -1934,6 +1972,9 @@ func (flow *goFlow) assignedIn(a flowAssignment, env flowEnv) originSet {
 	case assignKey:
 		return flow.elements(flow.eval(a.expr, env), a.pos, true)
 	case assignZero:
+		if a.typ != nil {
+			return flow.zeroOf(a.typ, a.pos)
+		}
 		return one(textAt("", a.pos))
 	}
 	return unknownAt(a.why, a.pos)
@@ -2172,9 +2213,38 @@ func (flow *goFlow) stepValue(v *types.Var, step *flowStep, values originSet, en
 		return flow.concat(values, flow.eval(step.a.expr, env), step.node.Pos())
 	}
 	if step.self {
-		env = withVar(env, v, values)
+		env = withVar(env, flow.selfVar(v), values)
 	}
 	return flow.assignedIn(step.a, env)
+}
+
+// selfVar keys, in a flowEnv, the value a builder has before the step that reads it.
+func (flow *goFlow) selfVar(v *types.Var) *types.Var {
+	self, ok := flow.selves[v]
+	if !ok {
+		self = types.NewVar(v.Pos(), v.Pkg(), v.Name(), v.Type())
+		flow.selves[v] = self
+	}
+	return self
+}
+
+// paramIn gives a bound parameter's values: the arguments env binds it to, and each value the
+// function assigns it, read under the same binding until they stop growing.
+func (flow *goFlow) paramIn(v *types.Var, set originSet, env flowEnv) originSet {
+	values := union(set)
+	for range maxBound {
+		inner := withVar(env, flow.selfVar(v), values)
+		next := union(values)
+		for _, a := range flow.assigns[v] {
+			next.add(flow.assignedIn(a, inner))
+		}
+		if len(next) == len(values) {
+			return next
+		}
+		values = next
+	}
+	values.add(unknownAt("a parameter a function builds from its own value", v.Pos()))
+	return values
 }
 
 // buildLoop is the outermost loop that holds the last node of path but not the variable's
@@ -2250,6 +2320,13 @@ func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, value
 		return nil
 	}
 	key, value := rangeVar(rangeStmt.Key), rangeVar(rangeStmt.Value)
+	for _, v := range []*types.Var{key, value} {
+		for _, a := range flow.assigns[v] {
+			if v != nil && a.expr != rangeStmt.X {
+				return refuse("a string a loop builds from its own value over a list whose range variable the loop also assigns")
+			}
+		}
+	}
 	for index, item := range items {
 		iteration := maps.Clone(env)
 		if iteration == nil {
@@ -2304,7 +2381,7 @@ func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
 			return nil, false
 		}
 		w, ok := info.Uses[ident].(*types.Var)
-		if !ok || !packageLevel(w) || flow.misused[w.Origin()] {
+		if !ok || !packageLevel(w) {
 			return nil, false
 		}
 		assigns := flow.assigns[w.Origin()]
@@ -2313,7 +2390,7 @@ func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
 		}
 		lit, _ = ast.Unparen(assigns[0].expr).(*ast.CompositeLit)
 	}
-	if lit == nil {
+	if lit == nil || flow.changed(origin{kind: listOrigin, node: lit, pos: lit.Pos()}, rangeStmt.Pos()) != nil {
 		return nil, false
 	}
 	typed := flow.program.infoAt(lit.Pos()).Types[lit]
@@ -2395,6 +2472,9 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 		return nil, false
 	}
 	field = field.Origin()
+	if _, converted := flow.convertedFields[field]; converted {
+		return nil, false
+	}
 	for _, a := range flow.assigns[field] {
 		if !a.literal {
 			return nil, false
@@ -2411,7 +2491,7 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 	values := originSet{}
 	for o := range bound {
 		lit, ok := o.node.(*ast.CompositeLit)
-		if o.kind != listOrigin || !ok || o.loose || o.offset != 0 {
+		if o.kind != listOrigin || !ok || o.loose || o.offset != 0 || flow.synthetic(lit) || flow.changed(o, e.Pos()) != nil {
 			return nil, false
 		}
 		litInfo := flow.program.infoAt(lit.Pos())
@@ -3146,6 +3226,10 @@ func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
 			values.add(unknownAt("a join of a list the check cannot read in order", pos))
 			continue
 		}
+		if written := flow.changed(o, pos); written != nil {
+			values.add(written)
+			continue
+		}
 		sequences, ok := flow.products(flow.listItems(o, false), values)
 		if !ok {
 			values.add(unknownAt(fmt.Sprintf("a join of more than %d lists of strings", maxStrings), pos))
@@ -3184,6 +3268,10 @@ func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
 			continue
 		case o.kind != listOrigin || !ok || o.loose || o.offset != 0 || keyed(o) || !flow.pgxIdentifier(lit):
 			values.add(unknownAt("a Sanitize of a value that is no pgx.Identifier literal", pos))
+			continue
+		}
+		if written := flow.changed(o, pos); written != nil {
+			values.add(written)
 			continue
 		}
 		sequences, ok := flow.products(lit.Elts, values)
@@ -3354,9 +3442,16 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 	for o := range values {
 		switch o.kind {
 		case listOrigin:
+			if written := flow.changed(o, pos); written != nil {
+				found.add(written)
+				continue
+			}
 			if keys && o.loose {
 				found.add(unknownAt("an index of a list append built", pos))
 				continue
+			}
+			if !keys {
+				found.add(flow.gapZero(o, pos))
 			}
 			if keys && !keyed(o) {
 				for i := range flow.listItems(o, false) {
@@ -3395,6 +3490,11 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 	for o := range values {
 		switch o.kind {
 		case listOrigin:
+			if written := flow.changed(o, pos); written != nil {
+				found.add(written)
+				continue
+			}
+			found.add(flow.gapZero(o, pos))
 			items := flow.listItems(o, false)
 			if at < 0 || keyed(o) || o.loose {
 				for _, item := range items {
@@ -3448,6 +3548,10 @@ func (flow *goFlow) copyTables(table ast.Expr) originSet {
 	for o := range flow.eval(table, nil) {
 		switch {
 		case o.kind == listOrigin && !o.loose && !keyed(o):
+			if written := flow.changed(o, table.Pos()); written != nil {
+				found.add(written)
+				continue
+			}
 			sequences, ok := flow.products(flow.listItems(o, false), found)
 			if !ok {
 				found.add(unknownAt(fmt.Sprintf("a COPY into more than %d tables", maxStrings), o.pos))
@@ -3735,7 +3839,11 @@ func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
 		var next [][]originSet
 		for _, o := range values.sorted() {
 			var elements []originSet
-			if o.kind == listOrigin && !o.loose {
+			if written := flow.changed(o, item.expr.Pos()); written != nil {
+				elements = []originSet{written}
+			} else if o.kind == listOrigin && keyed(o) {
+				elements = []originSet{unknownAt("arguments a keyed list literal gives", item.expr.Pos())}
+			} else if o.kind == listOrigin && !o.loose {
 				for _, element := range flow.listItems(o, false) {
 					elements = append(elements, flow.eval(element, nil))
 				}

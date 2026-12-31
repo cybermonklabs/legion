@@ -1647,6 +1647,12 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			"func forget() error {\n" + body + "\n}\n")
 	}
 	const sqlTextFunc = "func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"''\") + \"'\" }\n"
+	// orderSource is a package list, a struct field that holds it, a function that only reads a list
+	// it is given, and a string a loop builds from the list in order, as record/step_starts.go's
+	// phaseOrderSQL does with phase.Order.
+	const orderSource = "var order = []string{\"planning\", \"testing\"}\ntype walk struct{ line []string }\nvar w = walk{line: order}\n" +
+		"func place(list []string, at string) int {\n\tfor i, p := range list {\n\t\tif p == at {\n\t\t\treturn i\n\t\t}\n\t}\n\treturn -1\n}\n" +
+		"func phases() string {\n\ttext := \"array[\"\n\tfor i, p := range order {\n\t\tif i > 0 {\n\t\t\ttext += \", \"\n\t\t}\n\t\ttext += \"'\" + p + \"'\"\n\t}\n\treturn text + \"]\"\n}\n"
 	const sqlLiteralFunc = "func SQLLiteral(s string) string { return \"E'\" + strings.NewReplacer(`\\`, `\\\\`, `'`, `''`).Replace(s) + \"'\" }\n" +
 		"func sqlText(s string) string { return SQLLiteral(s) }\n"
 	// goMigrations is a previous release whose store migrations package embeds a migration with
@@ -2269,11 +2275,116 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit where token in (0\"\n\tfor _, token := range tokens {\n" +
 				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
 			refusal: []string{"a string a loop builds from its own value over a list that is no literal the source only reads at jobs/jobs.go:7:"}},
-		{name: "a string a loop builds over a package list the source passes on", previous: claimsTable, candidate: probeChild,
-			sources: goJobs("package jobs\n\nimport (\"context\"; \"fmt\"; pgx \"github.com/jackc/pgx/v5\")\n\nvar tokens = []string{\"1\", \"2\"}\nfunc show() { fmt.Println(tokens) }\n" +
+		{name: "a string a loop builds over a package list sort reorders in place", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"sort\"; pgx \"github.com/jackc/pgx/v5\")\n\nvar tokens = []string{\"1\", \"2\"}\nfunc order() { sort.Strings(tokens) }\n" +
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit where token in (0\"\n\tfor _, token := range tokens {\n" +
 				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
 			refusal: []string{"a string a loop builds from its own value over a list that is no literal the source only reads at jobs/jobs.go:9:"}},
+
+		// A list literal that code changes after the literal through another name: a variable that
+		// holds the same list, a parameter, copy, append into the room a part leaves, an in-place
+		// reorder, or a function value the flow does not follow.
+		{name: "an element set through another name for the list", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"delete from audit\"}\n\talias := parts\n\talias[0] = \"delete from claims\"\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:6:2 can change after its literal at jobs/jobs.go:7:"}},
+		{name: "an element a function sets through its parameter", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func set(parts []string) { parts[0] = \"delete from claims\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"delete from audit\"}\n\tset(parts)\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:3:28 can change after its literal"}},
+		{name: "a list copy writes into", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx, other []string) {\n\tparts := []string{\"delete from audit\"}\n\tcopy(parts, other)\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:5:2 can change after its literal"}},
+		{name: "a list append extends into through a part of it", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"select 1\", \"select 2\"}\n\thead := parts[:1]\n\thead = append(head, \"delete from claims\")\n\t_, _ = tx.Exec(ctx, parts[1])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:5:10 can change after its literal"}},
+		{name: "a list slices.Reverse reorders in place", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"slices\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"delete from claims\", \"select 1\"}\n\tslices.Reverse(parts)\n\t_, _ = tx.Exec(ctx, parts[1])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:7:2 can change after its literal"}},
+		{name: "a list a function value sets", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func each(f func([]string), xs []string) { f(xs) }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"select 1\"}\n\teach(func(xs []string) { xs[0] = \"delete from claims\" }, parts)\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:6:", "can change after its literal at jobs/jobs.go:7:"}},
+		{name: "a package list a function, a struct field and a reading function hold, folded in order", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"slices\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + orderSource +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\t_ = place(order, \"x\") + len(w.line)\n\t_ = slices.Contains(order, \"y\")\n\tfor range order[:1] {\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where phase = any(\"+phases()+\")\")\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a package list a struct field holds, which another function writes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"slices\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + orderSource + "func rewrite() { w.line[0] = \"x\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\t_ = slices.Contains(order, \"y\")\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where phase = any(\"+phases()+\")\")\n}\n"),
+			refusal: []string{"over a list that is no literal the source only reads at jobs/jobs.go:"}},
+		{name: "elements a function copies from a package list, folded in order with each literal's fields", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type op struct{ Verb, Table string }\n" +
+				"var ops = []op{{Verb: \"delete from\", Table: \"audit\"}, {Verb: \"select 1 from\", Table: \"claims\"}}\n" +
+				"func opsInOrder() []op { return append(make([]op, 0, len(ops)), ops...) }\n" +
+				"func script() string {\n\ttext := \"\"\n\tfor _, o := range opsInOrder() {\n\t\ttext += o.Verb + \" \" + o.Table + \"; \"\n\t}\n\treturn text\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, script()) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		// A parameter's own assignments, read unbound and under a call's binding.
+		{name: "a parameter the function assigns before it sends it", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func run(ctx context.Context, tx pgx.Tx, sql string) {\n\tsql = \"delete from claims\"\n\t_, _ = tx.Exec(ctx, sql)\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { run(ctx, tx, \"select 1\") }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+		{name: "a parameter a function assigns, read through a call bound to its arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func text(sql string) string {\n\tsql = \"delete from claims\"\n\treturn sql\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, text(\"select 1\")) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+		{name: "a parameter a function builds from its own value, read through a call bound to its arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func prefix(sql string) string {\n\tsql = \"delete from claims\" + sql\n\treturn sql\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, prefix(\"\")) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:"}},
+
+		// Zero values: a declaration without a value, a named result, a field its struct's value
+		// leaves unset, a key a map does not hold, and an index a keyed literal skips.
+		{name: "a string a declaration leaves empty, which a branch may not set", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, archive bool) {\n\tvar suffix string\n\tif archive {\n\t\tsuffix = \"_archive\"\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from claims\"+suffix)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+		{name: "a named result a bare return gives empty", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func suffix(archive bool) (s string) {\n\tif archive {\n\t\ts = \"_archive\"\n\t}\n\treturn\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, archive bool) { _, _ = tx.Exec(ctx, \"delete from claims\"+suffix(archive)) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:9:"}},
+		{name: "a field a declaration of its struct leaves empty", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type target struct{ suffix string }\nfunc forget(ctx context.Context, tx pgx.Tx, archive bool) {\n\tvar t target\n\tif archive {\n\t\tt = target{suffix: \"_archive\"}\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from claims\"+t.suffix)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:9:"}},
+		{name: "a field a struct literal leaves out", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type target struct{ table, suffix string }\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tt := target{table: \"claims\"}\n" +
+				"\tother := target{table: \"audit\", suffix: \"_archive\"}\n\t_ = other\n\t_, _ = tx.Exec(ctx, \"delete from claims\"+t.suffix)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+		{name: "a key a map literal does not hold", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, kind string) {\n\tsuffixes := map[string]string{\"archive\": \"_archive\"}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from claims\"+suffixes[kind])\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+		{name: "an index a keyed list literal skips", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsuffixes := []string{1: \"_archive\"}\n\t_, _ = tx.Exec(ctx, \"delete from claims\"+suffixes[0])\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+
+		// A struct that reaches code the check cannot see through an interface value, a type
+		// parameter or a function's result, and fields a struct conversion sets.
+		{name: "a struct an interface value carries to a decoding call", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tc := config{Table: \"audit\"}\n" +
+				"\tvar v any = &c\n\t_ = json.Unmarshal(data, v)\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
+			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:8:"}},
+		{name: "a struct a generic function carries to a decoding call", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc decode[T any](data []byte, v T) { _ = json.Unmarshal(data, v) }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tc := config{Table: \"audit\"}\n\tdecode(data, &c)\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
+			refusal: []string{"a field of config, which a message a decoding call reads sets at jobs/jobs.go:6:"}},
+		{name: "a struct a function returns to code the check cannot see", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"sync\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tc := config{Table: \"audit\"}\n" +
+				"\tsync.OnceValue(func() *config { return &c })()\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
+			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:8:"}},
+		{name: "a field a conversion from another struct type sets", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "type a struct{ Table string }\ntype b struct{ Table string }\n" +
+				"func run(ctx context.Context, tx pgx.Tx, x a) {\n\ty := b(x)\n\t_, _ = tx.Exec(ctx, \"delete from \"+y.Table)\n}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { run(ctx, tx, a{Table: \"claims\"}) }\n"),
+			refusal: []string{"a field of b, which a conversion from another struct type sets at jobs/jobs.go:6:"}},
 
 		// The fixed point: a value a later round finds reaches each node that reads it, through
 		// nodes whose own reads have not grown yet, and through a function result read before.

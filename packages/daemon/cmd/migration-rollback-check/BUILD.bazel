@@ -14,6 +14,7 @@ go_library(
         "shipped.go",
         "sinks.go",
         "sql.go",
+        "writes.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/migration-rollback-check",
     visibility = ["//visibility:private"],
