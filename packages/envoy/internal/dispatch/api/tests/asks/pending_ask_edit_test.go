@@ -199,7 +199,7 @@ func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
 					pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),
 				}[:row.installs]...)
 			}
-			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 			if checks != nil && int(checks.Load()) != row.installs+1 {
 				t.Errorf("the PATCH compared the schema %d times before its COMMIT, want one more than the %d installs", checks.Load(), row.installs)
 			}
@@ -265,7 +265,7 @@ func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
 				t.Errorf("stored ask after release = %q at %q, want %q at %q", after, afterEdit, row.stored, savedEdit)
 			}
 			if !row.refuse {
-				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 				if repeated.Code != http.StatusOK {
 					t.Fatalf("an edit of the already saved wording: %d %s", repeated.Code, repeated.Body.String())
 				}

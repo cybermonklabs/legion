@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	visitListsSeparateClocks  = "20261230200058_stage_visit_lists.up.sql"
 	visitListsBeforeVisits    = "20261227063300_stage_visits_phase_session_end.up.sql"
 	visitListsBeforeIntervals = "20261227012600_timeline_views_layered.up.sql"
 )
@@ -28,8 +29,9 @@ var visitListsProjects = []string{"TL", "NXT", "EDGE"}
 // events.stage_visit_lists, and turn off ClickHouse's rewrite of AND chains. Each gives the columns,
 // types and rows the view gave before: stage_visits as 20261227063300_stage_visits_phase_session_end
 // writes it, and issue_intervals as 20261227012600_timeline_views_layered writes it, over that
-// stage_visits. Each side is read as a copy of its statements that reads now as one moment, so the
-// columns that run to now compare too. Controls: lists that number each visit among all of its
+// stage_visits. Both comparisons hold the clock fixed, so they include the columns that run to now.
+// The live stage_visits definition must take that time from the lists and join the check at that
+// instant to the open visit. Controls: lists that number each visit among all of its
 // issue's, lists that give a check run of no role another stage, and issue_intervals that reads the
 // check runs, each change the rows.
 func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
@@ -44,9 +46,13 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 			t.Fatalf("fill NXT, HID and EDGE: %v", err)
 		}
 	}
-	timelineIssues(t).send(store)
+	fixture := timelineIssues(t)
+	fixture.state("TL-5", "2026-12-12T20:12:00Z", change("claim", nil, "working", "implementer"))
+	atBoundary := fixture.result("TL-5", "TL-5", "2026-12-12T20:20:00.000Z", "ses_impl5", "implementer", "at-boundary", "aaaaaaaa", "pass")
+	afterBoundary := fixture.result("TL-5", "TL-5", "2026-12-12T20:20:00.001Z", "ses_impl5", "implementer", "after-boundary", "aaaaaaaa", "pass")
+	fixture.send(store)
 
-	at := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(3, 'UTC'))")
+	const at = "2026-12-12 20:20:00.000"
 	start := func(view string) string { return "CREATE OR REPLACE VIEW events." + view + "\n" }
 	lists := func(replacements ...string) {
 		t.Helper()
@@ -58,8 +64,32 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 			append([]string{"FROM events.stage_visit_lists\n", "FROM events.stage_visit_lists_after\n"}, replacements...)...)
 	}
 	lists()
-	pinnedView(t, store, timelineStatement(t, start("stage_visits")), "stage_visits", "_after", at,
-		"FROM events.stage_visit_lists\n", "FROM events.stage_visit_lists_after\n")
+	const liveLists = "FROM events.stage_visit_lists\n"
+	const fixedLists = "FROM events.stage_visit_lists_after\n"
+	copyView(t, store, timelineStatement(t, start("stage_visits")), "stage_visits", "_after", liveLists, fixedLists)
+	pinnedView(t, store, migrationStatement(t, visitListsSeparateClocks, start("stage_visit_lists")), "stage_visit_lists", "_split", at)
+	pinnedView(t, store, migrationStatement(t, visitListsSeparateClocks, start("stage_visits")), "stage_visits", "_split", at,
+		liveLists, "FROM events.stage_visit_lists_split\n")
+	visitRows := func(suffix string) []string {
+		answer := store.Query(t, telemetrytest.Admin, "SELECT * FROM events.stage_visits"+suffix+
+			" WHERE project IN ('"+strings.Join(visitListsProjects, "', '")+"')")
+		if answer == "" {
+			t.Fatalf("events.stage_visits%s gave no rows for %v", suffix, visitListsProjects)
+		}
+		rows := strings.Split(answer, "\n")
+		slices.Sort(rows)
+		return rows
+	}
+	if got, want := visitRows("_after"), visitRows("_split"); !slices.Equal(got, want) {
+		t.Errorf("stage_visits with the lists' fixed clock differs from the former view at the same time (%d versus %d rows)", len(got), len(want))
+	} else {
+		t.Logf("stage_visits returned the same %d rows as the former view at %s", len(got), at)
+	}
+	boundary := "SELECT age_minutes, working_minutes, has(checks.id, '" + atBoundary + "'), has(checks.id, '" + afterBoundary + "')" +
+		" FROM events.stage_visits_after WHERE project = 'TL' AND issue_key = 'TL-5' AND slug = 'tl-5-implementer'"
+	if got, want := store.Query(t, telemetrytest.Admin, boundary), "10\t8\t1\t0"; got != want {
+		t.Errorf("open visit at the lists' as_of, age, working time and checks at and after the boundary: got %q, want %q", got, want)
+	}
 	intervals()
 	pinnedView(t, store, migrationStatement(t, visitListsBeforeVisits, start("stage_visits")), "stage_visits", "_before", at)
 	pinnedView(t, store, migrationStatement(t, visitListsBeforeIntervals, start("issue_intervals")), "issue_intervals", "_before", at,
@@ -140,15 +170,18 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 	}
 }
 
-// pinnedView makes statement, events.<view>'s, again as events.<view><suffix>, as the schema login,
-// with now read as at (as_of) and each pair of replacements applied; each text it replaces must stand
-// in the statement once. The copy is dropped when the test ends.
 func pinnedView(t *testing.T, store *telemetrytest.Store, statement, view, suffix, at string, replacements ...string) {
+	t.Helper()
+	copyView(t, store, statement, view, suffix, append([]string{
+		"now64(3, 'UTC') AS as_of", "toDateTime64('" + at + "', 3, 'UTC') AS as_of",
+	}, replacements...)...)
+}
+
+func copyView(t *testing.T, store *telemetrytest.Store, statement, view, suffix string, replacements ...string) {
 	t.Helper()
 	name := "events." + view + suffix
 	pairs := append([]string{
 		"CREATE OR REPLACE VIEW events." + view + "\n", "CREATE OR REPLACE VIEW " + name + "\n",
-		"now64(3, 'UTC') AS as_of", "toDateTime64('" + at + "', 3, 'UTC') AS as_of",
 	}, replacements...)
 	for i := 0; i+1 < len(pairs); i += 2 {
 		if n := strings.Count(statement, pairs[i]); n != 1 {
