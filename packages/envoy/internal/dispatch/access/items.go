@@ -145,7 +145,11 @@ func DirectPostPartiesSQL(idExpr string) string {
 	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
 }
 
-func attemptPartiesSQL(idExpr string) string {
+// AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
+// to see. That belongs to the agent that the conversation is addressed to, as its answer does, so it has the parties of the
+// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
+// stored is its own conversation.
+func AttemptPartiesSQL(idExpr string) string {
 	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
 			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
 			union all
@@ -163,7 +167,7 @@ func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
 		and case when `+typeExpr+` like 'message.%' and `+typeExpr+` not in ('`+strings.Join([]string{
 		model.MessageCreated.Type(), model.MessageAnswered.Type(), model.MessageEdited.Type(), model.MessageDeleted.Type(),
 	}, `', '`)+`')
-			then `+partiesClause(attemptPartiesSQL(postExpr), viewerParam)+` else true end)`)
+			then `+partiesClause(AttemptPartiesSQL(postExpr), viewerParam)+` else true end)`)
 }
 
 // AttemptClause passes what became of the attempts to deliver the message at alias. That belongs to the agent that the conversation
