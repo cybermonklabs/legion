@@ -315,7 +315,6 @@ func (r *RoleServiceRequester) probeEachConnection(ctx context.Context, conn *na
 }
 
 func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch) (refusal error, settled bool) {
-	var unowned *Client
 	conn, probe := watch.conn, r.inboxPrefix+".probe"
 	probing, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -325,7 +324,7 @@ func (r *RoleServiceRequester) probeReplies(ctx context.Context, watch connWatch
 		if err != nil {
 			return nil, false
 		}
-		err = unowned.flushWithin(probing, conn, flushWait)
+		err = flushWithin(probing, clock.Real(), conn, flushWait)
 		after := conn.LastError()
 		_ = subscription.Unsubscribe()
 		if err != nil {
