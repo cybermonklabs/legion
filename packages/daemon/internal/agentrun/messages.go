@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-const (
-	slowestLate = time.Minute
-)
+const slowestLate = 10 * time.Second
 
 type message struct {
 	actor   string

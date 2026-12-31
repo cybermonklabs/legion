@@ -488,7 +488,7 @@ func TestPromptThatLandsAfterItsTurnIsNotWrittenAgain(t *testing.T) {
 	}{
 		"while a request waits":       {late: 300 * time.Millisecond, want: []string{"Do it."}},
 		"before the new try":          {tries: 3, late: 300 * time.Millisecond, want: []string{"Do it.", "API Error: 529 Overloaded"}},
-		"after the new try has begun": {tries: 3, late: 20 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
+		"after the new try has begun": {tries: 3, late: 15 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

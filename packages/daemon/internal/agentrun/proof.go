@@ -127,11 +127,15 @@ func (r *runner) placeOf(s *sent, others []*sent) (place Place, sure, found bool
 	m := r.messages[s.id]
 	sure = m == nil || !m.unsure
 	for _, other := range others {
-		if !s.named && slices.ContainsFunc(other.places, func(theirs Place) bool { return r.unclaimed(other.id, theirs) && theirs.touches(place) }) {
-			sure = false
-			if m := r.messages[other.id]; m != nil {
-				m.unsure = true
-			}
+		if s.named || !slices.ContainsFunc(other.places, func(theirs Place) bool { return r.unclaimed(other.id, theirs) && theirs.touches(place) }) {
+			continue
+		}
+		if !s.inside && time.Since(s.began) < slowestLook {
+			return Place{}, false, false
+		}
+		sure = false
+		if m := r.messages[other.id]; m != nil {
+			m.unsure = true
 		}
 	}
 	return place, sure, true

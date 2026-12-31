@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -101,32 +102,39 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			a.wantStates("m-82", "dropped")
 		})
 	})
-	t.Run("of an unread one and a later prompt", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			r := steered(t)
-			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-				turn.Show()
-				if turn.Text() == "Do it." {
-					<-turn.Steers()
+	for name, late := range map[string]bool{"of an unread one and a later prompt": false, "of an unread one and a later prompt, which the program names at its end": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				if late {
+					r.wrap = func(program agentrun.Program) agentrun.Program { return namesWithTheResult{program} }
 				}
-				return agentruntest.Outcome{}
-			}
-			a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
-			r.turn("m-1", "Do it.").next()
-			at := time.Now().UnixMilli()
-			a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
-			pass(50 * time.Millisecond)
-			b.ended(b.prompt("m-82", "Continue."), `{"stopReason":"end_turn"}`)
-			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Continue.", "Continue.")
-			wantShown(t, r, "Continue.", 2)
-			a.wantStates("m-81", "saved")
-			a.wantStates("m-82", "saved")
-			r.dies()
-			wantLines(t, slices.DeleteFunc(r.view("watch").messages(), func(line string) bool { return !strings.Contains(line, "Continue.") }),
-				message("m-82", "Continue.", ben, at+50), message("m-81", "Continue.", ana, at))
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						<-turn.Steers()
+						return agentruntest.Outcome{}
+					}
+					time.Sleep(time.Second)
+					return agentruntest.Outcome{}
+				}
+				a, b := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+				r.turn("m-1", "Do it.").next()
+				at := time.Now().UnixMilli()
+				a.steer("m-81", "Continue.", legionacp.OutcomeInjected)
+				pass(50 * time.Millisecond)
+				b.ended(b.prompt("m-82", "Continue."), `{"stopReason":"end_turn"}`)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "Continue.", "Continue.")
+				wantShown(t, r, "Continue.", 2)
+				a.wantStates("m-81", "saved")
+				a.wantStates("m-82", "saved")
+				r.dies()
+				wantLines(t, slices.DeleteFunc(r.view("watch").messages(), func(line string) bool { return !strings.Contains(line, "Continue.") }),
+					message("m-82", "Continue.", ben, at+50), message("m-81", "Continue.", ana, at))
+			})
 		})
-	})
+	}
 	t.Run("whose words another one ends with", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r := steered(t)
@@ -640,4 +648,14 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 			})
 		})
 	}
+}
+
+type namesWithTheResult struct{ agentrun.Program }
+
+func (p namesWithTheResult) Extension(method string, params json.RawMessage) agentrun.Signal {
+	signal := p.Program.Extension(method, params)
+	if !signal.Result {
+		signal.Took = ""
+	}
+	return signal
 }
