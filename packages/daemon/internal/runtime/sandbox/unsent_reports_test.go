@@ -73,6 +73,17 @@ func TestAPodTellsOfTheReportsThatEndWithItsDisk(t *testing.T) {
 	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 2 || len(held.Unknown) != 0 {
 		t.Errorf("a pod whose stored template lost its roles holds %+v, want the 2 reports of the tester, which the pod itself names", held)
 	}
+	stored := newRig(t, nil, withOptions(takesReports))
+	other := stored.spawn(workerSpec(t)).Sandbox
+	stored.reportLauncher(workerToken, shimwire.LauncherState{UnsentReports: 2})
+	stored.update(stored.pod(other.Name), func(pod *corev1.Pod) { pod.Spec.Containers = withoutRoleFlags(pod.Spec.Containers) })
+	stored.eventually("the store to see a pod that names no role", func() bool {
+		seen := stored.r.storedPod(other.Name)
+		return seen != nil && len(builtRoles(seen.Spec)) == 0
+	})
+	if held := stored.r.UnsentReports(testTree, other.PodUID); held.Count != 2 {
+		t.Errorf("a pod that names no role holds %+v, want the 2 reports of the tester, which its stored template names", held)
+	}
 	forgetRoleFlags(t, g, g.r, pod.Name)
 	if held := g.r.UnsentReports(testTree, pod.PodUID); held.Count != 0 || len(held.Unknown) != 1 {
 		t.Errorf("neither the pod nor its stored template names a role, and the pod holds %+v, want one reason why nobody knows", held)
@@ -209,7 +220,8 @@ func TestAWarmPodThatRanNoRoleIsReplacedAtOnce(t *testing.T) {
 
 func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withOptions(takesReports))
+	log := &logBuffer{}
+	g := newRig(t, nil, withOptions(takesReports), withLog(log))
 	pod := g.spawn(workerSpec(t)).Sandbox
 	roles := templateRoles(g.sandbox(pod.Name))
 	tell := func(tester shimwire.LauncherState) {
@@ -234,7 +246,14 @@ func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 	dropLauncher(t, g, workerToken)
 	keeps(time.Hour, away)
 	keeps(unknownReportsBound-time.Second, away)
+	const warning = "a pod may be replaced although it is not known"
+	if strings.Contains(log.String(), warning) {
+		t.Error("the pod stays, and the log says that it may go")
+	}
 	keeps(time.Second, "")
+	if said := log.String(); !strings.Contains(said, warning) || !strings.Contains(said, pod.PodUID) || !strings.Contains(said, away) {
+		t.Errorf("the pod may go, and no line of the log names it and the launcher:\n%s", said)
+	}
 	keeps(time.Hour, away)
 
 	tell(shimwire.LauncherState{})

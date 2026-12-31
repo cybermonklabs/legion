@@ -60,6 +60,25 @@ func TestALauncherWithoutAnAgentSendsTheReportThatTheAgentLeft(t *testing.T) {
 	}
 }
 
+func TestAStoppedLauncherLeavesNoSender(t *testing.T) {
+	t.Parallel()
+	states := t.TempDir()
+	journalDir := leaveReport(t, states, "tester")
+	g := newSessionRigWith(t, Config{StateHome: states}, shimwire.LauncherHelloAck{AgentRuns: true})
+	if sent, ok := g.next().(shimwire.LauncherSavedReport); !ok {
+		t.Fatalf("the launcher sent %+v, want the report", sent)
+	}
+	g.cancel()
+	testwait.Receive(t, "the end of the launcher", g.result)
+	kept, err := journal.Open(journalDir, time.Now)
+	if err != nil {
+		t.Fatalf("the launcher has ended, and its sender still holds the journal: %v", err)
+	}
+	if err := kept.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestALauncherWhoseRoleHadNoAgentSendsNothing(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)

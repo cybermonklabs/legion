@@ -193,3 +193,34 @@ func TestAWaitForAPodRoundBeganAtTheRefusalThatFirstNamedItsPod(t *testing.T) {
 	h.wantCalls("Resume", 3)
 	wantWait(other, began.Add(2*podRoundRetry), "at a retry refused for another pod,")
 }
+
+func TestAWaitForAPodRoundTellsItsReasonAgainWhenItChanges(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	h.store.PutClaim(h.ctx, queuedClaim())
+	h.start(queuedClaim())
+	h.reach(StateIdle)
+	pod, reason := h.locator(), "it is not known if the pod holds unsent reports"
+	h.rt.OnResume = func(context.Context) error { return &runtime.AwaitingPodRound{Pod: pod, Reason: reason} }
+	wants := func(lines int) {
+		t.Helper()
+		logged := h.records.of(podRoundWaitLine)
+		if len(logged) != lines {
+			t.Fatalf("the wait logged %d lines, want %d", len(logged), lines)
+		}
+		if said, _ := logged[lines-1].attr("error"); !strings.Contains(said.String(), reason) {
+			t.Errorf("the last line of the wait says %q, want %q", said, reason)
+		}
+	}
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: pod, Kind: runtime.Gone, At: h.clock.Now()}}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		t.Fatalf("the relaunch answered %v, want the runtime's wait", err)
+	}
+	wants(1)
+	h.advance(podRoundRetry)
+	wants(1)
+	reason = "the pod holds 1 unsent report"
+	h.advance(podRoundRetry)
+	wants(2)
+	h.advance(podRoundRetry)
+	wants(2)
+}

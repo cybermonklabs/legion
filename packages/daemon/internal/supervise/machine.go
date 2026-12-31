@@ -2878,7 +2878,8 @@ const podRoundWaitLine = "supervise: this start waits for its pod's update round
 
 func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charged, exempt, waiting bool) error {
 	err := errors.Join(cause, m.stopPrevious(ctx))
-	if !waiting {
+	var refusal *runtime.AwaitingPodRound
+	if !waiting || errors.As(cause, &refusal) && m.awaitsPod != nil && m.awaitsPod.reason != refusal.Reason {
 		m.log.Warn(podRoundWaitLine, "generation", m.claim.Generation, "retry", podRoundRetry, "error", err)
 	}
 	m.relaunchLater(podRoundRetry, WakeLaunch, func(ctx context.Context) error {
@@ -2898,13 +2899,14 @@ func (m *Machine) recordAwaitedPod(cause error) {
 		if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
 			since = prior.since
 		}
-		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+		m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason}
 	}
 }
 
 type podRoundWait struct {
-	pod   runtime.Locator
-	since time.Time
+	pod    runtime.Locator
+	since  time.Time
+	reason string
 }
 
 const credentialHoldRetry = time.Minute
