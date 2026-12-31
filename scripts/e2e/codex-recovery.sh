@@ -874,11 +874,22 @@ try:
     for _ in range(100):
         data, links = get(path)
         page = json.loads(data)
+        items = page.get("items") if isinstance(page, dict) else None
+        if journal is not None and isinstance(items, list):
+            matches = [item for item in items if isinstance(item, dict) and item.get("title") == title
+                       and isinstance(item.get("key"), str) and item["key"].strip()]
+            if matches:
+                try:
+                    with journal.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(matches) + "\n")
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except OSError:
+                    sys.exit(1)
         if not isinstance(page, dict) or type(page.get("total")) is not int:
             raise ValueError("invalid candidate continuation page")
         if total is None:
             total = page["total"]
-        items = page.get("items")
         if (type(page.get("offset")) is not int or page["offset"] != len(rows)
                 or page.get("limit") != limit or page["total"] != total or not isinstance(items, list)
                 or len(items) != min(limit, total - len(rows))):
@@ -889,16 +900,6 @@ try:
                 raise ValueError("invalid or repeated candidate continuation issue key")
             keys.add(key)
             rows.append(item)
-        if journal is not None:
-            matches = [item for item in items if item.get("title") == title]
-            if matches:
-                try:
-                    with journal.open("a", encoding="utf-8") as stream:
-                        stream.write(json.dumps(matches) + "\n")
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                except OSError:
-                    sys.exit(1)
         if len(rows) == total and not links:
             print(json.dumps({"items": rows}))
             break
@@ -943,11 +944,12 @@ def proxy_read(env, dispatch, operation, timeout, *arguments):
 def create_candidates(read, run_dir, target, dispatch, route, query, limit, title, retain):
     page = read(f"{route}?{query}")
     rows = page.get("items") if isinstance(page, dict) else None
+    if isinstance(rows, list):
+        retain(rows)
     require(isinstance(rows, list) and type(page.get("total")) is int
             and len(rows) == min(limit, page["total"]),
             "create reconciliation could not read one complete candidate page")
     if page["total"] > len(rows):
-        retain(rows)
         journal = run_dir.parent / f"create-list-{uuid4().hex}.jsonl"
         try:
             output = proxy_read(staging_read_environment(run_dir, target), dispatch,
@@ -973,12 +975,13 @@ def create_candidates(read, run_dir, target, dispatch, route, query, limit, titl
         scanned = adapter_json(output, "create candidate continuation")
         require("error" not in scanned, "create reconciliation received invalid candidate continuation")
         rows = scanned.get("items")
+        if isinstance(rows, list):
+            retain(rows)
     require(isinstance(rows, list) and all(isinstance(row, dict) and named(row.get("title"))
                                           and named(row.get("key")) for row in rows),
             "create reconciliation received invalid candidate rows")
     require(len({row["key"] for row in rows}) == len(rows),
             "create reconciliation received repeated candidate keys")
-    retain(rows)
     return rows
 
 
@@ -993,17 +996,18 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
     query = urlencode({"updated_from": request["updated_from"], "limit": limit})
     route = f"/api/v2/projects/{project}/issues"
     issue_key = re.compile(re.escape(project) + r"-[1-9][0-9]*")
-    scope = dict(title=title, project=project, repo=repo)
+    summary_scope = dict(title=title, repo=repo)
+    scope = dict(summary_scope, project=project)
     observations = {}
 
-    def retain_issue(candidate, key):
-        if issue_key.fullmatch(key) and scoped_cleanup_issue(candidate, dict(scope, key=key)):
+    def retain_issue(candidate, key, expected):
+        if issue_key.fullmatch(key) and scoped_cleanup_issue(candidate, dict(expected, key=key)):
             observations.setdefault(key, []).append(candidate)
 
     def retain_rows(rows):
         for row in rows:
-            if isinstance(row, dict) and named(row.get("key")):
-                retain_issue(row, row["key"])
+            if isinstance(row, dict) and named(row.get("key")) and row.get("project", project) == project:
+                retain_issue(row, row["key"], summary_scope)
 
     while True:
         # Start the final read after the full window, so it cannot return a
@@ -1026,7 +1030,7 @@ def reconcile_create(work, run_dir, label, target, dispatch, deadline):
                 path = f"/api/v1/issues/{key}"
                 try:
                     issue = read(path)
-                    retain_issue(issue, key)
+                    retain_issue(issue, key, scope)
                     events = read(f"{path}/events?after=0&limit=1")
                 except Unknown as error:
                     problem = str(error)
@@ -1947,6 +1951,9 @@ elif command == "cleanup":
     state["native_status"] = "backlog"
     state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
                                        type="issue.updated", payload=dict(status="backlog", changed=["status"])))
+    if fault == "stale-stopped-workflow":
+        state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
+                                           type="comment.created", payload={}))
     stopped = issue_read()
     if fault == "newer-stopped-history":
         state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
@@ -2287,7 +2294,8 @@ def self_test(part=None):
                                        "conflicting-stop-authorization", "conflicting-stopped-workflow",
                                        "reopen-during-census", "stopped-history-regressed", "cleanup-history-prefix"):
                 receipt = read_json(work / "staging" / "cleanup.json")
-                expected_receipt = ("EXAMPLE-1", "backlog", 4, [], [])
+                revision = 5 if fault == "stale-stopped-workflow" else 4
+                expected_receipt = ("EXAMPLE-1", "backlog", revision, [], [])
                 check(tuple(receipt[field] for field in ("issue", "status", "last_seq", "pulls", "branches"))
                       == expected_receipt and (work / "stop-request.json").is_file()
                       and not list(work.glob("cleanup-retry-*.log")),
