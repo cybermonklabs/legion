@@ -54,10 +54,27 @@ const orders = [
     order: "the program starts anew → a connection stands → list finds no list",
   },
   {
+    name: "one answered refusal is enough for a message with two numbers, after one that was malformed",
+    start: "a full row",
+    order:
+      "a message gets a second number → the host refuses the oldest → refuse is refused as malformed",
+  },
+  {
+    name: "one answered refusal is enough for a message with two numbers, after one that a break cut off",
+    start: "a read for a gap",
+    order: "a message gets a second number → the host refuses the oldest → the connection breaks",
+  },
+  {
+    name: "a refusal without an answer holds the place at the first number of its message too",
+    start: "just connected",
+    order:
+      "a message gets a second number → another program has handled a copy → the host refuses the oldest",
+  },
+  {
     name: "another answer between two reads without a list sets their pause back",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered → mail is answered by another copy of the service → mail finds no list → list finds no list",
+      "the host has saved → list is answered → mail is answered by another copy of the service → mail finds no list → list finds no list",
   },
   {
     name: "a live copy from before the page of a new reading moves no number of it",

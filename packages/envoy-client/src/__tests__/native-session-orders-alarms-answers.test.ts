@@ -57,13 +57,13 @@ const orders = [
     name: "a read from before a move does not count as one more that has found no list",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered, and its topics have to wait → heartbeat is answered by another copy of the service → mail finds no list",
+      "the host has saved → list is answered, and its topics have to wait → heartbeat is answered by another copy of the service → mail finds no list",
   },
   {
     name: "the heartbeat that lets a refused read go again also ends the pause of the reads without a list",
     start: "a remembered list beside two unsaved ones",
     order:
-      "list is answered, and its first topic is refused → time passes → mail is refused as malformed → mail finds no list",
+      "the host has saved → list is answered, and its first topic is refused → time passes → mail is refused as malformed → time passes → heartbeat is answered → mail finds no list",
   },
   {
     name: "a read that asks which mailbox stands waits for the pause after no_list",
@@ -75,7 +75,7 @@ const orders = [
     name: "a refusal without an answer holds the place while a named wait keeps it back",
     start: "a handled message before the first page of a new connection",
     order:
-      "mail is answered from behind → the log and the records are restored → the host refuses the oldest → receipt is answered by another copy of the service → mail is answered with a wait → refuse is answered late",
+      "mail is answered → the log and the records are restored → the host refuses the oldest → receipt is answered by another copy of the service → mail is answered with a wait → refuse is answered late",
   },
   {
     name: "a refusal that waits holds the place, so no receipt for a higher one is owed",
