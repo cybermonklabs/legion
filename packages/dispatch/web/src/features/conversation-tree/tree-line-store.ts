@@ -10,10 +10,10 @@ import {
   isKeyInFlight,
   isUnauthorized,
 } from "../../api/client";
-import { askSignInAgain } from "../../api/query-client";
+import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
-import { nodeChangedOf } from "./conversation-wire";
+import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
 import { keptLinesEntry, onKeptLinesSignedOut } from "./kept-lines";
 import {
   afterAddress,
@@ -215,7 +215,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const pauses = new Map<string, number>();
   const retries = new Map<
     string,
-    { readonly timer: number; readonly tries: number; readonly readAt: number }
+    { readonly timer: number; readonly tries: number; readonly freshAt?: number }
   >();
   const waits = new Map<string, ReadWait>();
   const storedAt = new Map<string, number>();
@@ -463,6 +463,32 @@ function createStore(login: string, issueKey: string): HeldStore {
     goOn(key, false);
   };
 
+  const endIfStored = (key: string) => {
+    const retry = retries.get(key);
+    const line = lineOf(key);
+    const edit = line?.edit;
+    if (retry?.freshAt === undefined || line?.stored === undefined || edit === undefined) return;
+    retries.set(key, { timer: retry.timer, tries: retry.tries });
+    const row = treeOf().rows.get(storedRowId(line.stored));
+    if (flying.has(key) || row === undefined || readShows(line, edit, row) !== "stored") return;
+    window.clearTimeout(retry.timer);
+    retries.delete(key);
+    storedByRead(key, edit, row);
+  };
+
+  const readAfterLoss = (key: string, sent: string) => {
+    const client = page()?.client;
+    if (client === undefined) return;
+    const treeKey = conversationTreeKey(issueKey);
+    void readAfresh(client, treeKey).then((answered) => {
+      const retry = retries.get(key);
+      if (!answered || ended || retry === undefined || lineOf(key)?.edit?.key !== sent) return;
+      const freshAt = client.getQueryState(treeKey)?.dataUpdatedAt ?? 0;
+      retries.set(key, { ...retry, freshAt });
+      if ((page()?.readAt ?? 0) >= freshAt) endIfStored(key);
+    });
+  };
+
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
     if (row === undefined) return true;
@@ -609,8 +635,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     const tries = (retries.get(key)?.tries ?? 0) + 1;
     const wait = RETRY_MS[Math.min(tries - 1, RETRY_MS.length - 1)] ?? 30_000;
     const timer = window.setTimeout(() => save(key, true), wait);
-    retries.set(key, { readAt: page()?.readAt ?? 0, timer, tries });
-    if (!creating) page()?.readAgain();
+    retries.set(key, { timer, tries });
+    if (!creating) readAfterLoss(key, frozen.key);
   };
 
   const edited = (key: string, edit: FrozenEdit | undefined, answer?: unknown) => {
@@ -712,14 +738,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       }
     }
     for (const [key, retry] of retries) {
-      const line = lineOf(key);
-      const edit = line?.edit;
-      if (retry.readAt === readAt || line?.stored === undefined || edit === undefined) continue;
-      const row = treeOf().rows.get(storedRowId(line.stored));
-      if (flying.has(key) || row === undefined || readShows(line, edit, row) !== "stored") continue;
-      window.clearTimeout(retry.timer);
-      retries.delete(key);
-      storedByRead(key, edit, row);
+      if (retry.freshAt !== undefined && readAt >= retry.freshAt) endIfStored(key);
     }
     for (const [key, wait] of waits) {
       if (wait.readAt === readAt) continue;
