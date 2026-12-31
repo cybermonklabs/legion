@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -639,4 +640,54 @@ func TestABatchWalksPastAPageOfAHeldIssuesMarks(t *testing.T) {
 		t.Fatalf("after a walk once its owner lock was let go %s has %d marks and %d queue rows, want it applied", held, marked(held), queued(held))
 	}
 	requireNoMarkLeft(t, f)
+}
+
+// A write that changes two issues takes a slot for each, one after the other. The batch here has an
+// issue in both slots and could take the second one first. It leaves the issue whose slot the write
+// holds, so the write never waits for a worker that waits for it.
+func TestABatchLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	w, _ := f.worker(t)
+	must(t, w.Activate(ctx))
+	besideSecond := f.create(t, "An issue in the slot the write takes second", "").Key
+	besideFirst := f.create(t, "An issue in the slot the write takes first", "").Key
+	first := f.create(t, "An issue the write changes first", "").Key
+	second := f.create(t, "An issue the write changes second", "").Key
+	exec(t, f.Pool, fmt.Sprintf(`create or replace function public.search_upkeep_slot(p_kind text, p_owner text) returns int
+		language sql immutable strict parallel safe
+		return case when p_owner in ('%s', '%s') then 1 when p_owner in ('%s', '%s') then 2
+			else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
+	drain(t, w, f)
+	for _, key := range []string{besideSecond, besideFirst} {
+		exec(t, f.Pool, `update issues set title = title || ', changed' where key = $1`, key)
+	}
+
+	write := begin(t, f, pgx.ReadCommitted)
+	must(t, store.LockOwners(ctx, write, store.IssueOwner(first), store.IssueOwner(second)))
+	change := func(key string) {
+		t.Helper()
+		exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
+	}
+	change(first)
+	var left atomic.Bool
+	ran := async(func() error {
+		defer left.Store(true)
+		_, err := w.Batch(ctx)
+		return err
+	})
+	testwait.Until(t, "the batch to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
+		waiting, err := storetest.LockWaiters(ctx, write)
+		must(t, err)
+		return waiting, waiting > 0 || left.Load()
+	})
+	change(second)
+	must(t, write.Commit(ctx))
+	must(t, testwait.Receive(t, "the batch to end", ran))
+	drain(t, w, f)
+	for _, key := range []string{besideSecond, besideFirst, first, second} {
+		requireQueue(t, f, key, currentText(t, f, key))
+	}
 }

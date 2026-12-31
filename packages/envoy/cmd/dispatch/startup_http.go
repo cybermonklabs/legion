@@ -177,16 +177,10 @@ func (state *startupState) prepareServer() {
 	}
 	waitFill := func() { waitForJob(fillStopped) }
 	applyCoverageSettings(boot)
-	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
-	})
 	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
-	waitCounts := func() {
-		waitForJob(countsStopped)
-		waitForJob(upkeepRecountStopped)
-	}
+	waitCounts := func() { waitForJob(upkeepRecountStopped) }
 	waitPush := state.startPush()
 	runner.startShares(ctx, shares)
 	var keepWarmStopped <-chan struct{}
