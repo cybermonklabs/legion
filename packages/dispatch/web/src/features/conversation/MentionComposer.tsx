@@ -1808,7 +1808,7 @@ function renderComposerAskOptionRow(
   const { pickerIssue, pickerProject, sending } = controls;
   const { addAskOption, updateAskOption } = askFields;
   return (
-    <div className="flex flex-wrap items-start gap-2" key={option.id}>
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
       <fieldset
         className="min-w-0 grow basis-16 space-y-2 border-0 p-0"
         disabled={refusal !== undefined}
