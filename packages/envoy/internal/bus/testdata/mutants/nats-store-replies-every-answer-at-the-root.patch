@@ -1,0 +1,14 @@
+# nats-store-replies-every-answer-at-the-root: each publish takes its answer under _INBOX., also where the store's word fits.
+# package: ./internal/bus/
+# must fail: TestAPublishTakesItsAnswerUnderTheStoresWordUnlessItsSubjectLeavesNoRoom/on-a-hub-without-accounts
+--- a/packages/envoy/internal/bus/line_fit.go
++++ b/packages/envoy/internal/bus/line_fit.go
+@@ -40,7 +40,7 @@
+ // prefix names an account for what a consumer delivers. An answer to a request crosses from another
+ // account at any address that the client hears.
+ func (c *Client) answeredAtRoot(msg *nats.Msg, reply replyShape) bool {
+-	return c.storeReplies.prefixOf != nil && c.lineFits(msg, reply) != nil
++	return c.storeReplies.prefixOf != nil && (reply != noReply || c.lineFits(msg, reply) != nil)
+ }
+ 
+ func (c *Client) publishFits(msg *nats.Msg, reply replyShape) error {

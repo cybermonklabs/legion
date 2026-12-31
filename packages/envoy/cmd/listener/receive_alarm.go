@@ -55,7 +55,8 @@ func grantRefused(err error) bool {
 
 func (r *durableReceiver) failed(attempt time.Time, err error) bool {
 	now := time.Now()
-	refused := grantRefused(err)
+	var held *durableClaimHeld
+	refused := grantRefused(err) || errors.As(err, &held) && held.unheard
 	r.mu.Lock()
 	if r.failingSince.IsZero() {
 		r.failingSince = attempt

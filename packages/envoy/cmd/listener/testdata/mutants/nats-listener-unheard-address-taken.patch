@@ -1,0 +1,14 @@
+# nats-listener-unheard-address-taken: a listener in an account of its own receives at an address that only the stores' account hears, and calls that receiving.
+# package: ./cmd/listener/
+# must fail: TestAListenerThatCannotHearItsDurablesAddressSaysSoAndMovesItOnceItCan
+--- a/packages/envoy/cmd/listener/receive_rotate.go
++++ b/packages/envoy/cmd/listener/receive_rotate.go
+@@ -173,7 +173,7 @@
+ 	if anotherBuildsDurable(info) || info.Config.DeliverSubject != subject {
+ 		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
+ 	}
+-	if r.client.OwnReply(subject) {
++	if subject != "" {
+ 		return nil
+ 	}
+ 	for read := 0; !info.PushBound; read++ {
