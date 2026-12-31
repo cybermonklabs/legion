@@ -1312,11 +1312,21 @@ with_tools_test(
 )
 
 # keep
+_FULL_MARGIN_MEMORY_HEAVIEST_PARTS = {
+    "dispatch_full_margin_memory_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_empty_footnotes_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions",
+    "dispatch_full_margin_memory_empty_list_items_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems",
+    "dispatch_full_margin_memory_paren_underscores_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores",
+    "dispatch_full_margin_memory_two_column_tables_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables",
+    "dispatch_full_margin_memory_html_spans_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans",
+    "dispatch_full_margin_memory_hard_breaks_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks",
+    "dispatch_full_margin_memory_images_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages",
+}
+
+# keep
 _MEMORY_PARTS = {
-    "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
     "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
     "dispatch_memory_decode_cap_test": ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
-    "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
@@ -1345,10 +1355,6 @@ _MEMORY_SMALL_PARTS = {
         "postgres_dispatch",
         ["TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound"],
     ),
-    "dispatch_memory_write_limits_text_test": (
-        "postgres_dispatch",
-        ["TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold"],
-    ),
     "dispatch_memory_write_limits_asks_test": (
         "postgres_dispatch",
         [
@@ -1359,6 +1365,41 @@ _MEMORY_SMALL_PARTS = {
 }
 
 # keep
+_MEMORY_WRITE_LIMIT_PARTS = {
+    "dispatch_memory_write_limits_headings_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings",
+    "dispatch_memory_write_limits_paren_underscores_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores",
+    "dispatch_memory_write_limits_table_rows_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows",
+    "dispatch_memory_write_limits_prose_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse",
+    "dispatch_memory_write_limits_list_items_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems",
+    "dispatch_memory_write_limits_breaks_code_test": "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode",
+}
+
+# keep
+_MEMORY_STORED_PARTS = {
+    "dispatch_memory_stored_empty_footnotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyFootnoteDefinitions",
+    "dispatch_memory_stored_empty_quotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyQuotes",
+    "dispatch_memory_stored_list_items_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForListItems",
+    "dispatch_memory_stored_headings_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHeadings",
+    "dispatch_memory_stored_empty_list_items_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEmptyListItems",
+    "dispatch_memory_stored_tables_links_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForTablesAndAutolinks",
+    "dispatch_memory_stored_breaks_images_spans_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans",
+    "dispatch_memory_stored_delimiters_footnotes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences",
+    "dispatch_memory_stored_escapes_test": "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBoundForEscapedShapes",
+}
+
+# keep
+_MEMORY_COLD_EDIT_PARTS = {
+    "dispatch_memory_cold_edit_empty_footnotes_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForEmptyFootnoteDefinitions",
+    "dispatch_memory_cold_edit_empty_quotes_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForEmptyQuotes",
+    "dispatch_memory_cold_edit_list_items_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForListItems",
+    "dispatch_memory_cold_edit_headings_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForHeadings",
+    "dispatch_memory_cold_edit_empty_list_items_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForEmptyListItems",
+    "dispatch_memory_cold_edit_tables_links_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForTablesAndAutolinks",
+    "dispatch_memory_cold_edit_breaks_images_spans_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans",
+    "dispatch_memory_cold_edit_delimiters_footnotes_test": "TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences",
+}
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -1366,7 +1407,14 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
+        anchored(
+            [case for cases in _MEMORY_PARTS.values() for case in cases] +
+            [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases] +
+            _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() +
+            _MEMORY_WRITE_LIMIT_PARTS.values() +
+            _MEMORY_STORED_PARTS.values() +
+            _MEMORY_COLD_EDIT_PARTS.values(),
+        ),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1388,10 +1436,8 @@ go_tagged_test(
         args = [
             "-test.run",
             anchored(cases),
-        ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
+        ],
         deadline = 120,
-        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in _MEMORY_PARTS.items()
@@ -1417,6 +1463,34 @@ go_tagged_test(
         ],
     )
     for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
+]
+
+# keep
+_FULL_MARGIN_HEADINGS_TARGET = "dispatch_full_margin_memory_test"
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "medium" if name == _FULL_MARGIN_HEADINGS_TARGET else "small",
+        timeout = "moderate" if name == _FULL_MARGIN_HEADINGS_TARGET else "short",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == _FULL_MARGIN_HEADINGS_TARGET else None,
+        deadline = 120 if name == _FULL_MARGIN_HEADINGS_TARGET else 60,
+        services = [service],
+        shared = True,
+    )
+    for parts, service in [
+        (_FULL_MARGIN_MEMORY_HEAVIEST_PARTS, "postgres_large"),
+        (_MEMORY_WRITE_LIMIT_PARTS, "postgres_dispatch"),
+        (_MEMORY_STORED_PARTS, "postgres_large"),
+        (_MEMORY_COLD_EDIT_PARTS, "postgres_large"),
+    ]
+    for name, case in parts.items()
 ]
 
 # keep

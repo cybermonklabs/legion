@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -453,88 +454,229 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
-const writeGrowthSpec = "Before sentinel.\n"
-
-func growthProse(bytes int) string { return strings.Repeat("word ", bytes/5) }
-
-type writeGrowthShape struct {
-	name, spec, after, chunk string
-	inserts                  int
-	byBytes                  bool
-}
-
-// TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold runs in a Bazel part of at most four leaves, one for each
-// processor of CI's runner. A fifth leaf would wait for a free slot while the others run, and the 60-second case cap
-// counts that wait.
-func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings(t *testing.T) {
 	t.Parallel()
-	requireWritesCannotGrowADocument(t, []writeGrowthShape{
-		{"900 KB of prose", writeGrowthSpec, "end", growthProse(900_000), 32, true},
-		{"900 KB of a code block's text", writeGrowthSpec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
-		{"42 KB of )_", writeGrowthSpec, "end", strings.Repeat(")_", 21_000), 5, false},
-	})
+	requireWriteLimits(t)
 }
 
-// TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold runs in a Bazel part of at most
-// four leaves, for the reason TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold gives.
-func TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores(t *testing.T) {
 	t.Parallel()
-	requireWritesCannotGrowADocument(t, []writeGrowthShape{
-		{"a thousand headings", writeGrowthSpec, "end", strings.Repeat("# a\n", 1_000), 18, false},
-		{"two thousand hard breaks", writeGrowthSpec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
-		{"three thousand list items", writeGrowthSpec, "end", strings.Repeat("- a\n", 3_000), 6, false},
-		{"a thousand table rows", writeGrowthSpec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
-	})
+	requireWriteLimits(t)
 }
 
-func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode(t *testing.T) {
+	t.Parallel()
+	requireWriteLimits(t)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyFootnotes, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginEmptyListItems, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginParenUnderscores, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginTwoColumnTables, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginHTMLSpans, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginHardBreaks, 1)
+}
+
+func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginImages, 2)
+}
+
+type shapePart struct {
+	test   func(*testing.T)
+	shapes []string
+}
+
+func shapesOfThisPart(t *testing.T, shapes []string, parts []shapePart) map[string]bool {
 	t.Helper()
+	holders := make(map[string][]string, len(shapes))
 	for _, shape := range shapes {
+		if _, repeated := holders[shape]; repeated {
+			t.Fatalf("two shapes are named %q", shape)
+		}
+		holders[shape] = []string{}
+	}
+	var mine map[string]bool
+	tests := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		function := runtime.FuncForPC(reflect.ValueOf(part.test).Pointer()).Name()
+		test := function[strings.LastIndexByte(function, '.')+1:]
+		if tests[test] {
+			t.Fatalf("two parts run %s", test)
+		}
+		tests[test] = true
+		for _, shape := range part.shapes {
+			held, known := holders[shape]
+			if !known {
+				t.Fatalf("%s names %q, which is none of the shapes its parts split", test, shape)
+			}
+			holders[shape] = append(held, test)
+		}
+		if test == t.Name() {
+			mine = make(map[string]bool, len(part.shapes))
+			for _, shape := range part.shapes {
+				mine[shape] = true
+			}
+		}
+	}
+	for _, shape := range shapes {
+		if held := holders[shape]; len(held) != 1 {
+			t.Fatalf("the shape %q is in %d parts %q, want exactly one, so that it runs once", shape, len(held), held)
+		}
+	}
+	if len(mine) == 0 {
+		t.Fatalf("%s is no part, or its part names no shape", t.Name())
+	}
+	return mine
+}
+
+func writeLimitParts() []shapePart {
+	return []shapePart{
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings, []string{"a thousand headings"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByParenUnderscores, []string{"42 KB of )_"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByTableRows, []string{"a thousand table rows"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByProse, []string{"900 KB of prose"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByListItems, []string{"three thousand list items"}},
+		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHardBreaksAndCode, []string{"two thousand hard breaks", "900 KB of a code block's text"}},
+	}
+}
+
+func requireWriteLimits(t *testing.T) {
+	const spec = "Before sentinel.\n"
+	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
+	shapes := []struct {
+		name, spec, after, chunk string
+		inserts                  int
+		byBytes                  bool
+	}{
+		{"900 KB of prose", spec, "end", prose(900_000), 32, true},
+		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
+		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, false},
+		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 18, false},
+		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
+		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, false},
+		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
+	}
+	names := make([]string, 0, len(shapes))
+	for _, shape := range shapes {
+		names = append(names, shape.name)
+	}
+	mine := shapesOfThisPart(t, names, writeLimitParts())
+	for _, shape := range shapes {
+		if !mine[shape.name] {
+			continue
+		}
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			server := memory.start(t)
+			server := memory.startIndexWokenWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
-			refused := false
-			for index := range shape.inserts {
-				var answer response
-				peak := server.peakAboveIdle(t, func() { answer = server.edit(t, issue.PrimaryArtifactID, insert) })
-				t.Logf("insert %d: %d, %d MiB above idle with what earlier inserts left: %.200s", index+1, answer.status, peak>>20, answer.body)
-				switch {
-				case answer.status == http.StatusOK && !refused:
-				case refusedWithAdvice(answer):
-					refused = true
-				default:
-					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+			before := server.text(t, issue.PrimaryArtifactID)
+			refused, taken := false, 0
+			var refusal []byte
+			server.unindexed(t, func() {
+				for index := range shape.inserts {
+					answer := server.edit(t, issue.PrimaryArtifactID, insert)
+					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
+					switch {
+					case answer.status == http.StatusOK && !refused:
+						var result struct {
+							Changed bool `json:"changed"`
+						}
+						if err := json.Unmarshal(answer.body, &result); err != nil {
+							t.Errorf("decode insert %d's success response: %v", index+1, err)
+							continue
+						}
+						if !result.Changed {
+							t.Errorf("insert %d answered 200 without changing the document: %.300s", index+1, answer.body)
+							continue
+						}
+						taken++
+					case refusedWithAdvice(answer):
+						if !refused {
+							refusal = answer.body
+						}
+						refused = true
+					default:
+						t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+					}
 				}
-			}
+			})
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
+			if taken == 0 {
+				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(shape.chunk), refusal)
+			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
+			if taken > 0 && len(text) <= len(before) {
+				t.Errorf("after %d inserts reported a change, the stored document has %d bytes, want more than the original %d", taken, len(text), len(before))
+			}
+			t.Logf("%s: %d inserts of %d bytes left a %d-byte document; the first refused insert answered %s", shape.name, taken, len(shape.chunk), len(text), refusal)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
-					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": growthProse(fill)}); answer.status != http.StatusOK {
+					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": prose(fill)}); answer.status != http.StatusOK {
 						t.Errorf("fill the document to the cap: %d %.300s, want 200", answer.status, answer.body)
 					}
 				}
 				text = server.text(t, issue.PrimaryArtifactID)
 			}
 			server.stop(t)
-			for _, write := range []struct {
+			writes := []struct {
 				name string
 				op   map[string]any
 				want func(response) bool
 			}{
 				{"a refused insert", insert, refusedWithAdvice},
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
-			} {
-				cold := memory.start(t)
+			}
+			var cold *memoryServer
+			for index, write := range writes {
+				cold = memory.start(t)
 				var answer response
 				peak := cold.peakAboveIdle(t, func() { answer = cold.edit(t, issue.PrimaryArtifactID, write.op) })
-				cold.stop(t)
+				if index < len(writes)-1 {
+					cold.stop(t)
+				}
 				t.Logf("%s: %s of the %d-byte document answered %d, %d MiB above idle: %.200s", shape.name, write.name, len(text), answer.status, peak>>20, answer.body)
 				if !write.want(answer) {
 					t.Errorf("%s answered %d %.300s", write.name, answer.status, answer.body)
@@ -543,9 +685,11 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 					t.Errorf("%s of the %d-byte document held %d MiB above idle, want at most %d MiB", write.name, len(text), peak>>20, requestMemoryBound>>20)
 				}
 			}
-			reader := memory.start(t)
-			text = reader.text(t, issue.PrimaryArtifactID)
-			upload, err := reader.tryUploadNamed("multipart", issue.Key, "spec.md", text)
+			// The last cold server reads the edited document back and uploads its text once its measured
+			// window has ended. A fresh reader would first index the text that the edit left owed, and no
+			// reading here measures that.
+			text = cold.text(t, issue.PrimaryArtifactID)
+			upload, err := cold.tryUploadNamed("multipart", issue.Key, "spec.md", text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -554,7 +698,7 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
 			memory.waitForSettlement(t, upload)
-			reader.kill(t)
+			cold.kill(t)
 		})
 	}
 }
@@ -833,6 +977,13 @@ type fullMarginPart string
 
 const (
 	fullMarginHeaviest           fullMarginPart = "heaviest"
+	fullMarginEmptyFootnotes     fullMarginPart = "empty footnote definitions"
+	fullMarginEmptyListItems     fullMarginPart = "empty list items"
+	fullMarginParenUnderscores   fullMarginPart = ")_"
+	fullMarginTwoColumnTables    fullMarginPart = "two-column tables"
+	fullMarginHTMLSpans          fullMarginPart = "HTML spans"
+	fullMarginHardBreaks         fullMarginPart = "hard breaks"
+	fullMarginImages             fullMarginPart = "images"
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
@@ -841,31 +992,36 @@ const (
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
-func fullMarginPartOf(name string) fullMarginPart {
-	switch name {
-	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "linked images", "empty list items", "empty footnote definitions":
-		return fullMarginHeaviest
-	case "list items":
-		return fullMarginOther
-	case "a_b*":
-		return fullMarginDelimiters
-	case "a four-column table":
-		return fullMarginFourColumnTable
-	case "autolinks":
-		return fullMarginAutolinks
-	case "hard breaks of a backslash", "footnote references":
-		return fullMarginBreaksAndFootnotes
-	case "empty quotes":
-		return fullMarginLast
-	default:
-		return ""
+var fullMarginDocumentIndexSlot = sync.OnceValue(func() chan struct{} {
+	slot := make(chan struct{}, 2)
+	for range cap(slot) {
+		slot <- struct{}{}
+	}
+	return slot
+})
+
+func fullMarginParts() []shapePart {
+	return []shapePart{
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"headings"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions, []string{"empty footnote definitions"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores, []string{")_"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForTwoColumnTables, []string{"a two-column table"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHTMLSpans, []string{"HTML spans"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForHardBreaks, []string{"hard breaks of two spaces"}},
+		{TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForImages, []string{"images", "linked images"}},
+		{TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"list items"}},
+		{TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound, []string{"empty quotes"}},
+		{TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound, []string{"a_b*"}},
+		{TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound, []string{"a four-column table"}},
+		{TestAutolinksWithAFullMarginStayWithinTheMemoryBound, []string{"autolinks"}},
+		{TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound, []string{"hard breaks of a backslash", "footnote references"}},
 	}
 }
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 9)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 1)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -901,13 +1057,14 @@ func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMem
 func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	t.Helper()
 	builds := heaviestAdmittedBuilds()
+	names := make([]string, 0, len(builds))
+	for _, build := range builds {
+		names = append(names, build.name)
+	}
+	mine := shapesOfThisPart(t, names, fullMarginParts())
 	selected := builds[:0]
 	for _, build := range builds {
-		group := fullMarginPartOf(build.name)
-		if group == "" {
-			t.Fatalf("no full-margin test group for %q", build.name)
-		}
-		if group == part {
+		if mine[build.name] {
 			selected = append(selected, build)
 		}
 	}
@@ -915,11 +1072,10 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
 	}
 	var documentIndexSlot chan struct{}
-	if part == fullMarginHeaviest {
-		documentIndexSlot = make(chan struct{}, 2)
-		for range cap(documentIndexSlot) {
-			documentIndexSlot <- struct{}{}
-		}
+	switch part {
+	case fullMarginHeaviest, fullMarginEmptyFootnotes, fullMarginEmptyListItems, fullMarginParenUnderscores,
+		fullMarginTwoColumnTables, fullMarginHTMLSpans, fullMarginHardBreaks, fullMarginImages:
+		documentIndexSlot = fullMarginDocumentIndexSlot()
 	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
