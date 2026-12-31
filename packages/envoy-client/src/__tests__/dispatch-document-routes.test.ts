@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { slugReadOf, textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -89,23 +90,31 @@ function review(version: number) {
   };
 }
 
+function page(items: readonly unknown[]): Response {
+  return Response.json({ items, limit: 200, offset: 0, total: items.length });
+}
+
 async function dispatchAnswer(request: Request): Promise<Response> {
   const { pathname } = new URL(request.url);
   switch (`${request.method} ${pathname}`) {
-    case "GET /api/v1/projects/DSP/artifacts/runbook-md":
-      return Response.json({ ...RUNBOOK, versions: [VERSION] });
     case "GET /api/v2/projects/DSP/artifacts":
-      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
-    case "GET /api/v1/issues/DSP-1/artifacts":
-    case "GET /api/v1/artifacts/runbook-3/asks":
-    case "GET /api/v1/artifacts/runbook-3/comments":
-      return Response.json([]);
-    case "GET /api/v1/artifacts/runbook-3/versions/2":
+      return page(slugReadOf(request) === "projects/DSP/runbook-md" ? [RUNBOOK] : []);
+    case "GET /api/v2/issues/DSP-1/artifacts":
+    case "GET /api/v2/artifacts/runbook-3/asks":
+    case "GET /api/v2/artifacts/runbook-3/comments":
+      return page([]);
+    case "GET /api/v2/artifacts/runbook-3/versions":
+      return page([VERSION]);
+    case "GET /api/v2/artifacts/runbook-3/versions/2":
       return Response.json({ ...VERSION, markdown: "# Runbook\n" });
-    case "GET /api/v1/artifacts/runbook-3/text":
-      return Response.json({ markdown: "# Runbook\n", version: 2, token: "sha256:live" });
     case "GET /api/v2/artifacts/runbook-3":
-      return Response.json({ ...RUNBOOK, blocks: [{ id: "p-1", type: "paragraph" }] });
+      return Response.json({
+        ...RUNBOOK,
+        blocks: [{ id: "p-1", type: "paragraph" }],
+        ...(textReadOf(request) === undefined
+          ? {}
+          : { markdown: "# Runbook\n", version: 2, token: "sha256:live", delete_count: 1 }),
+      });
     case "GET /api/v2/artifacts/runbook-3/reviews":
       return reviewsPage(request, [review(2)]);
     case "POST /api/v2/markdown-round-trips":
@@ -144,9 +153,9 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v1/artifacts/runbook-3/edits":
+    case "POST /api/v2/artifacts/runbook-3/edits":
       return Response.json(
-        routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+        routeAnswer("POST /api/v2/artifacts/{id}/edits", {
           applied: 1,
           changed: true,
           lost_ops: [],
@@ -322,10 +331,13 @@ describe("a document command sends its call to /api/v2 and prints what it printe
   });
 });
 
-test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
-  expect(await refusalOf(client().lenses(" "))).toBe(
+test("a blank --on of lenses is refused in the words of the one address that the command takes", async () => {
+  const { code, stdout } = await run(["lenses", "--on", " "]);
+
+  expect(stdout).toContain(
     "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
   );
+  expect(code).toBe(1);
   expect(sent).toEqual([]);
 });
 
@@ -339,6 +351,9 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const edit = (dispatch: DispatchClient) => dispatch.docEdit("runbook-3", { ops: [], actor });
+  const requestApproval = (dispatch: DispatchClient) =>
+    dispatch.requestApproval("runbook-3", { summary: "The runbook is ready.", actor });
   const refusals: (readonly [
     string,
     (dispatch: DispatchClient) => Promise<unknown>,
@@ -383,6 +398,22 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       [409, "RUN_REPORT_CONFLICT", "the plan moved"],
       "STATE_STALE: the plan moved",
     ],
+    ...Object.entries({ "an edit": edit, "an approval request": requestApproval }).flatMap(
+      ([name, call]) => [
+        [
+          name,
+          call,
+          [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+          "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+        ] as const,
+        [
+          name,
+          call,
+          [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+          "STATE_STALE: the plan moved",
+        ] as const,
+      ]
+    ),
     [
       "an upload to an issue the caller cannot see, whose words are the same",
       uploads["an issue's upload"],
@@ -413,6 +444,9 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
       "a suggestion": (dispatch: DispatchClient) =>
         dispatch.artifactSuggest("runbook-3", { replace_with: "Looks good.", actor }),
+      "an ask": (dispatch: DispatchClient) =>
+        dispatch.artifactAsk("runbook-3", { question: "Is the runbook ready?", actor }),
+      "an edit": edit,
     }).map(
       ([name, call]) =>
         [

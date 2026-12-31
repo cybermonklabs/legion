@@ -194,6 +194,86 @@ function responseOf(exchange: Exchange): Response {
   );
 }
 
+interface MovedRead {
+  readonly recorded: string;
+  answer(exchange: Exchange): Exchange;
+}
+
+/**
+ * The captures hold the /api/v1 answers of servers whose /api/v2 document routes took no as_of, so
+ * a read of /api/v2 is answered from the /api/v1 answer that held the same documents.
+ */
+function movedRead(url: URL): MovedRead | undefined {
+  const { pathname, searchParams } = url;
+  const at = (path: string, query: Readonly<Record<string, string>> = {}): string => {
+    const cut = searchParams.get("as_of");
+    const asked = new URLSearchParams({ ...query, ...(cut === null ? {} : { as_of: cut }) });
+    return `/api/v1/${path}?${asked}`;
+  };
+  const [, owner, slug] = [
+    ...(/^\/api\/v2\/((?:issues|projects)\/[^/]+\/artifacts)$/.exec(pathname) ?? []),
+    searchParams.get("slug"),
+  ];
+  if (owner !== undefined && slug != null) {
+    return {
+      recorded: at(`${owner}/${slug}`),
+      answer: (exchange) =>
+        pageOf(exchange, (artifact: RecordedArtifact) => [artifact], [/^\//, "/items/0/"]),
+    };
+  }
+  if (owner !== undefined) {
+    return {
+      recorded: at(owner, searchParams.get("issue") === "none" ? { unlinked: "true" } : {}),
+      answer: (exchange) =>
+        pageOf(exchange, (artifacts: RecordedArtifact[]) => artifacts, [/^\//, "/items/"]),
+    };
+  }
+  const [, id, part] =
+    /^\/api\/v2\/artifacts\/([^/]+)(\/versions(?:\/\d+)?)?$/.exec(pathname) ?? [];
+  if (id === undefined) return undefined;
+  if (part === "/versions") {
+    return {
+      recorded: at(`artifacts/${id}`),
+      answer: (exchange) =>
+        pageOf(exchange, ({ versions }: RecordedArtifact) => versions, [
+          /^\/versions\//,
+          "/items/",
+        ]),
+    };
+  }
+  if (part === undefined && searchParams.get("include") !== "text") return undefined;
+  return { recorded: at(`artifacts/${id}${part ?? "/text"}`), answer: (exchange) => exchange };
+}
+
+interface RecordedArtifact {
+  readonly versions: readonly object[];
+}
+
+function pageOf<Body>(
+  exchange: Exchange,
+  itemsOf: (body: Body) => readonly object[],
+  [recorded, moved]: readonly [RegExp, string]
+): Exchange {
+  const items = itemsOf(jsonBody<Body>(exchange)).map((item) => {
+    if (!("versions" in item)) return item;
+    const { versions, ...row } = item as RecordedArtifact;
+    return { ...row, version_count: versions.length };
+  });
+  const absent = absentOf(exchange)
+    .filter((pointer) => recorded.test(pointer))
+    .map((pointer) => pointer.replace(recorded, moved));
+  const page = { items, limit: 200, offset: 0, total: items.length };
+  return {
+    ...exchange,
+    headers: exchange.headers.map((value, index) =>
+      exchange.headers[index - 1]?.toLowerCase() === DISPATCH_AS_OF_ABSENT_HEADER.toLowerCase()
+        ? absent.join(",")
+        : value
+    ),
+    body_base64: Buffer.from(JSON.stringify(page)).toString("base64"),
+  };
+}
+
 export function replay(
   capture: Capture,
   runName?: string
@@ -219,11 +299,12 @@ export function replay(
   }
   const lookup = (method: string, route: string): Exchange => {
     const key = routeKey(method, route);
-    const exchange = recorded.get(key);
+    const moved = method === "GET" ? movedRead(new URL(route, "http://dispatch.test")) : undefined;
+    const exchange = recorded.get(moved === undefined ? key : routeKey(method, moved.recorded));
     if (exchange === undefined) {
       throw regenerationError(`No captured HTTP response for ${key}`);
     }
-    return exchange;
+    return moved === undefined || exchange.status !== 200 ? exchange : moved.answer(exchange);
   };
   const requests: string[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {

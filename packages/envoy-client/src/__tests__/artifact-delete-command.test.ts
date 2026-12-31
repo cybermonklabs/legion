@@ -113,17 +113,19 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       open_asks: [],
     });
   }
-  if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
-    return Response.json(listed(onIssue, includeDeleted));
-  }
-  if (request.method === "GET" && pathname === "/api/v2/projects/DSP/artifacts") {
+  const owner =
+    pathname === "/api/v2/issues/DSP-1/artifacts"
+      ? onIssue
+      : pathname === "/api/v2/projects/DSP/artifacts"
+        ? onProject
+        : undefined;
+  if (request.method === "GET" && owner !== undefined) {
     const reference = url.searchParams.get("reference");
-    const rows = listed(onProject, includeDeleted).filter(
+    const slug = url.searchParams.get("slug");
+    const rows = listed(owner, includeDeleted).filter(
       (document) =>
-        reference === null ||
-        document.id === reference ||
-        document.slug === reference ||
-        document.name === reference
+        (reference === null || [document.id, document.slug, document.name].includes(reference)) &&
+        (slug === null || [document.slug, document.name].includes(slug))
     );
     const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
@@ -141,24 +143,7 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       total: rows.length,
     });
   }
-  const projectRoute = /^\/api\/v1\/projects\/DSP\/artifacts\/([^/]+)$/.exec(pathname);
-  if (request.method === "GET" && projectRoute !== null) {
-    const reference = decodeURIComponent(projectRoute[1] ?? "");
-    const document = documents.find(
-      (candidate) =>
-        onProject(candidate) && (candidate.slug === reference || candidate.name === reference)
-    );
-    if (document === undefined) return notFound();
-    if (document.deleted !== undefined) {
-      return deletedAnswer({ ...document, deleted: document.deleted });
-    }
-    return Response.json(served(document));
-  }
-  const byId = (
-    request.method === "GET"
-      ? /^\/api\/v1\/artifacts\/([^/]+)$/
-      : /^\/api\/v2\/artifacts\/([^/]+)(\/restores)?$/
-  ).exec(pathname);
+  const byId = /^\/api\/v2\/artifacts\/([^/]+)(\/restores)?$/.exec(pathname);
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
   if (byId !== null && document !== undefined) {
