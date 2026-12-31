@@ -37,6 +37,7 @@ type roomRendering struct {
 	notes     commitNotes
 	resident  residentRendering
 	verdict   atomic.Uint64
+	proved    atomic.Pointer[provedVersion]
 
 	paths  *renderPathCounts
 	hooks  *commitHooks

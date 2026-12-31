@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -215,9 +215,9 @@ func TestARefusalThatAnInstallOvertakesIsNamedNowhere(t *testing.T) {
 			}
 			want, code := "", apicode.Code{}
 			if refusesAgain {
-				want, code = "code="+apicode.NotFound.Name(), apicode.NotFound
+				want, code = apicode.NotFound.Name(), apicode.NotFound
 			}
-			if got := regexp.MustCompile(`\bcode=\S+`).FindString(lines[0]); got != want || seen.code != code {
+			if got := accesslogtest.Field(lines[0], "code"); got != want || seen.code != code {
 				t.Errorf("the request's line names %q and its writer kept the code %q, want %q and %q", got, seen.code, want, code)
 			}
 		})

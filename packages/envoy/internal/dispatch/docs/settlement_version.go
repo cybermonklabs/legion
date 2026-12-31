@@ -79,6 +79,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}); err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
+	ledger.proveVersions()
 	st.finishSlots()
 	st.letClose()
 	for _, event := range st.published {

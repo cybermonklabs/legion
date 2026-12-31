@@ -1293,7 +1293,9 @@ var ScanCommentDeliveryForTest = ScanCommentDelivery
 
 var ScanMessageDeliveryForTest = ScanMessageDelivery
 
-var ScanSearchRowsForTest = scanSearchRows
+func ScanSearchRowsForTest(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchRows(context.Background(), rows, SearchParameters{Text: q, Limit: limit, Offset: offset, Trees: trees})
+}
 
 const ScopeDeploymentForTest = ScopeDeploymentForAPI
 

@@ -2603,6 +2603,7 @@ type latestVersionRow struct {
 	rendererVersion  *int
 	schemaVersion    int
 	taskRunStarts    map[string]int
+	proved           *provedVersion
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -2830,10 +2831,14 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, err
 	}
 	if ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{
+		queued := latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
 			schemaVersion: schemaVersion, taskRunStarts: runs.starts,
-		})
+		}
+		if stamp.Token != nil {
+			queued.proved = provedVersionOf(number, stamp.schema, markdown, *stamp.Token)
+		}
+		ledger.queuedVersion(artifactID, queued)
 	}
 	return version, nil
 }
