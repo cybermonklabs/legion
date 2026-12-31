@@ -170,6 +170,26 @@ func TestAReconnectToAnotherSessionRefusesEveryCall(t *testing.T) {
 	}
 }
 
+func TestAReconnectDuringAnInboxReadReturnsNoneOfTheOtherSessionsMessages(t *testing.T) {
+	turn := `,"turn_mode":"assigned"`
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, turn), socketSession(sessionB, turn))
+	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionC + `","text":"for B"}]}`})
+	session := open(t, r)
+	cut, _ := call(t, session, "envoy_inbox", nil)
+	r.Socket.Stop()
+	r.Socket.Start()
+	after, _ := call(t, session, "envoy_inbox", nil)
+	if strings.Contains(cut, "for B") || strings.Contains(after, "for B") {
+		t.Errorf("the read cut off by the reconnect gave %q, the next %q; want none of B's messages", cut, after)
+	}
+	if !strings.HasPrefix(after, "SESSION_CHANGED: ") {
+		t.Errorf("the read after the reconnect: %q; want SESSION_CHANGED", after)
+	}
+	if reads := r.SocketRequests("/inbox"); len(reads) != 1 {
+		t.Errorf("%d inbox reads; want only A's, the one the reconnect cut off", len(reads))
+	}
+}
+
 func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 	subscribe := map[string]any{"topics": []any{"notifications.team.example"}}
 	for _, start := range agentsockettest.FirstBindingStarts() {
@@ -210,8 +230,8 @@ func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 				t.Errorf("a concurrent first write: %q; want success or SESSION_CHANGED", texts[i])
 			}
 		}
-		if writes := len(r.SocketRequests("/subscribe")); writes > 1 || writes != succeeded {
-			t.Errorf("%d writes for %d successes; want at most one, each for a success", writes, succeeded)
+		if writes := len(r.SocketRequests("/subscribe")); succeeded != 1 || writes != 1 {
+			t.Errorf("%d successes and %d writes; want one owner bound, with one write", succeeded, writes)
 		}
 	})
 }
@@ -293,7 +313,7 @@ func TestAGoHarnessTurnWithoutAGrantSendsNothing(t *testing.T) {
 	}
 }
 
-func TestAToolClientOnATerminalsSocketAddsNoRegistration(t *testing.T) {
+func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`))
 	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
 	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
@@ -301,18 +321,45 @@ func TestAToolClientOnATerminalsSocketAddsNoRegistration(t *testing.T) {
 	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
 	scriptListenerWrites(r)
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
+	r.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","topics":["notifications.team.example"]}`})
+	terminalRegisters := func() {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.Listener.URL()+"/v1/interests/subscribe",
+			strings.NewReader(`{"session_id":"`+sessionA+`","topics":["notifications.team.example"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("User-Agent", "terminal")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+	}
+	terminalRegisters()
+	terminalCommand, err := envoyops.New(r.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := terminalCommand.Follow(t.Context(), []string{"notifications.team.example"}); err != nil {
+		t.Fatalf("the terminal's command follows through the socket: %v", err)
+	}
 	session := open(t, r)
-	for _, tool := range envoytools.Tools() {
-		if args, ok := standaloneArguments[tool.Name]; ok && tool.Name != "slack_post" && !strings.HasPrefix(tool.Name, "envoy_config") {
-			call(t, session, tool.Name, args)
+	for _, name := range listed(t, session) {
+		if args, ok := standaloneArguments[name]; ok && name != "slack_post" && !strings.HasPrefix(name, "envoy_config") {
+			call(t, session, name, args)
 		}
 	}
-	for _, route := range []string{"/subscribe", "/unsubscribe", "/role"} {
-		if writes := r.SocketRequests(route); len(writes) != 1 {
-			t.Errorf("%d socket writes to %s, want the one the tool made through the terminal's registration", len(writes), route)
+	for route, want := range map[string]int{"/subscribe": 2, "/unsubscribe": 1, "/role": 1} {
+		if writes := r.SocketRequests(route); len(writes) != want {
+			t.Errorf("%d socket writes to %s, want %d, each through the terminal's registration", len(writes), route, want)
 		}
 	}
-	if got := registrations(r.Listener.Requests()); len(got) != 0 {
-		t.Errorf("the tool client registered at the listener beside the terminal: %v", got)
+	registered := r.Requests("/v1/interests/subscribe")
+	if got := registrations(r.Listener.Requests()); len(got) != 1 || len(registered) != 1 || registered[0].Header.Get("User-Agent") != "terminal" {
+		t.Errorf("registrations %v; want the terminal's one, and none from the command or the tool client", got)
+	}
+	terminalRegisters()
+	if got := registrations(r.Listener.Requests()); len(got) != 2 {
+		t.Errorf("control: a second terminal registration gives %v, which the count does not see", got)
 	}
 }

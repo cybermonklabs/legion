@@ -2,10 +2,10 @@ package envoytools_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,97 +14,77 @@ import (
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
-func todaysToolNames(t *testing.T) []string {
+func everyTool(t *testing.T) []string {
 	t.Helper()
-	path := filepath.Join(testcheckout.RepositoryRoot(t), "packages", "envoy-client", "src", "tool-contract.ts")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read today's tool contract: %v", err)
-	}
-	source := string(data)
-	start := strings.Index(source, "export const envoyToolSpecs = [")
-	end := strings.Index(source, "] as const satisfies readonly ToolSpec[]")
-	if start < 0 || end < start {
-		t.Fatalf("%s holds no envoyToolSpecs list: UNKNOWN", path)
-	}
-	var names []string
-	for _, match := range regexp.MustCompile(`(?m)^    name: "([a-z_]+)",$`).FindAllStringSubmatch(source[start:end], -1) {
-		names = append(names, match[1])
-	}
-	if len(names) == 0 {
-		t.Fatalf("no tool name read from %s: UNKNOWN", path)
-	}
-	return names
+	return append(envoytoolstest.Names(envoytoolstest.Today(t)), envoytoolstest.Added...)
 }
 
-func TestTheCatalogueKeepsTodaysToolNames(t *testing.T) {
-	today := todaysToolNames(t)
-	t.Logf("today's tools: %v", today)
-	var names []string
-	for _, tool := range envoytools.Tools() {
-		names = append(names, tool.Name)
+func inputOf(t *testing.T, tool *mcp.Tool) (map[string]json.RawMessage, []string) {
+	t.Helper()
+	data, err := json.Marshal(tool.InputSchema)
+	var schema struct {
+		Type       string                     `json:"type"`
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
 	}
-	for _, name := range today {
-		if !slices.Contains(names, name) {
-			t.Errorf("today's tool %s is not in the catalogue %v", name, names)
-		}
+	if err != nil || json.Unmarshal(data, &schema) != nil || schema.Type != "object" {
+		t.Errorf("%s: input schema %s, want an object schema", tool.Name, data)
 	}
-	seen := map[string]bool{}
-	for _, name := range names {
-		if seen[name] {
-			t.Errorf("the catalogue names %s twice", name)
-		}
-		seen[name] = true
-	}
+	return schema.Properties, schema.Required
 }
 
-func TestTheServerListsEachToolWithAnObjectSchema(t *testing.T) {
+func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.T) {
+	today := envoytoolstest.Today(t)
 	r := envoyopstest.New(t)
 	listed, err := open(t, r).ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalogue := envoytools.Tools()
-	if len(catalogue) == 0 {
-		t.Fatal("the catalogue is empty: UNKNOWN")
-	}
 	byName := map[string]*mcp.Tool{}
+	var names []string
 	for _, tool := range listed.Tools {
+		if byName[tool.Name] != nil {
+			t.Errorf("the server lists %s twice", tool.Name)
+		}
 		byName[tool.Name] = tool
-	}
-	if len(byName) != len(catalogue) {
-		t.Errorf("the server lists %d tools, the catalogue has %d", len(byName), len(catalogue))
-	}
-	for _, want := range catalogue {
-		got := byName[want.Name]
-		if got == nil {
-			t.Errorf("the server does not list %s", want.Name)
-			continue
+		names = append(names, tool.Name)
+		properties, required := inputOf(t, tool)
+		if tool.Description == "" {
+			t.Errorf("%s has no description", tool.Name)
 		}
-		if got.Description != want.Description || got.Description == "" {
-			t.Errorf("%s: the listed description differs from the catalogue's or is empty", want.Name)
-		}
-		data, _ := json.Marshal(got.InputSchema)
-		var schema struct {
-			Type       string                     `json:"type"`
-			Properties map[string]json.RawMessage `json:"properties"`
-			Required   []string                   `json:"required"`
-		}
-		if err := json.Unmarshal(data, &schema); err != nil || schema.Type != "object" {
-			t.Errorf("%s: input schema %s, want an object schema", want.Name, data)
-		}
-		for _, name := range schema.Required {
-			if _, ok := schema.Properties[name]; !ok {
-				t.Errorf("%s: requires %s, which it does not describe", want.Name, name)
+		for _, name := range required {
+			if _, ok := properties[name]; !ok {
+				t.Errorf("%s: requires %s, which it does not describe", tool.Name, name)
 			}
 		}
-		if len(want.Command) == 0 {
-			t.Errorf("%s names no envoy command", want.Name)
+	}
+	want := everyTool(t)
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("the server lists %v, want today's tools and the added ones %v", names, want)
+	}
+	for _, tool := range today {
+		got := byName[tool.Name]
+		if got == nil {
+			continue
+		}
+		properties, required := inputOf(t, got)
+		var wantRequired []string
+		for name, isRequired := range tool.Arguments {
+			if isRequired {
+				wantRequired = append(wantRequired, name)
+			}
+		}
+		slices.Sort(wantRequired)
+		slices.Sort(required)
+		if gotNames, wantNames := slices.Sorted(maps.Keys(properties)), slices.Sorted(maps.Keys(tool.Arguments)); !slices.Equal(gotNames, wantNames) || !slices.Equal(required, wantRequired) {
+			t.Errorf("%s takes %v and requires %v; today's takes %v and requires %v", tool.Name, gotNames, required, wantNames, wantRequired)
 		}
 	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {
@@ -260,15 +240,28 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`})
 	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"holder":"` + sessionB + `","role":"lead","holder_state":"live","capabilities":[],"claim_revision":1,"dir":"/work","host":"h","last_seen":null,"machine_id":"m","title":"t"}`})
 	session := open(t, r)
-	for _, tool := range envoytools.Tools() {
-		args, ok := standaloneArguments[tool.Name]
+	names := listed(t, session)
+	if want := everyTool(t); len(names) != len(want) {
+		t.Errorf("the standalone server lists %v, want every tool %v", names, want)
+	}
+	for _, name := range names {
+		args, ok := standaloneArguments[name]
 		if !ok {
-			t.Errorf("the test has no arguments for %s: UNKNOWN", tool.Name)
+			t.Errorf("the test has no arguments for %s: UNKNOWN", name)
 			continue
 		}
-		text, failed := call(t, session, tool.Name, args)
-		if tool.Local && (!failed || !strings.HasPrefix(text, "NO_SOCKET: ")) {
-			t.Errorf("%s on the standalone path: %q (error %t); want a NO_SOCKET refusal", tool.Name, text, failed)
+		text, failed := call(t, session, name, args)
+		switch {
+		case slices.Contains(envoytoolstest.Local, name):
+			if !failed || !strings.HasPrefix(text, "NO_SOCKET: ") {
+				t.Errorf("%s on the standalone path: %q (error %t); want a NO_SOCKET refusal", name, text, failed)
+			}
+		case name == "slack_post" || name == "envoy_config_check":
+			if strings.HasPrefix(text, "NO_SOCKET: ") {
+				t.Errorf("%s on the standalone path: %q; it needs no local registration", name, text)
+			}
+		case failed:
+			t.Errorf("%s on the standalone path: %q; want its listener call to work", name, text)
 		}
 	}
 	requests := r.Listener.Requests()

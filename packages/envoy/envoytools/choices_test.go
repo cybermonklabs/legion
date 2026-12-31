@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -277,6 +278,27 @@ var todaysRefusals = []struct {
 ]`},
 }
 
+const todaysAbsentArguments = `[
+  {
+    "expected": "object",
+    "code": "invalid_type",
+    "path": [],
+    "message": "Invalid input: expected object, received undefined"
+  }
+]`
+
+const todaysNullArguments = `[
+  {
+    "expected": "record",
+    "code": "invalid_type",
+    "path": [
+      "params",
+      "arguments"
+    ],
+    "message": "Invalid input: expected record, received null"
+  }
+]`
+
 func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("refused arguments", func(t *testing.T) {
 		for _, tc := range todaysRefusals {
@@ -307,6 +329,52 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 		sdk := protocolError(t, open(t, r), "no_such_tool")
 		if sdk.Message != `unknown tool "no_such_tool"` || sdk.Code != jsonrpc.CodeInvalidParams {
 			t.Errorf("change: %d %q, want the SDK's -32602 unknown tool", sdk.Code, sdk.Message)
+		}
+	})
+
+	t.Run("absent or null arguments", func(t *testing.T) {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
+		today := openWith(t, r, envoytools.Choices{TodaysErrorTexts: true})
+		result, err := today.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_sessions"})
+		if err != nil || !result.IsError || len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != todaysAbsentArguments {
+			t.Errorf("alternative, absent arguments: %v, %v; want today's error result\n%s", result, err, todaysAbsentArguments)
+		}
+		_, err = today.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_sessions", Arguments: json.RawMessage("null")})
+		var wire *jsonrpc.Error
+		if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInternalError || wire.Message != todaysNullArguments {
+			t.Errorf("alternative, null arguments: %v; want today's -32603\n%s", err, todaysNullArguments)
+		}
+		if contacts := r.Listener.Requests(); len(contacts) != 0 {
+			t.Errorf("the alternative's refused calls made listener requests: %v", contacts)
+		}
+		changed := open(t, r)
+		succeed(t, changed, "envoy_sessions", nil)
+		if got, want := fail(t, changed, "envoy_sessions", json.RawMessage("null")), "envoy_sessions was not called: 1 problem\n- arguments must be an object, not null"; got != want {
+			t.Errorf("change, null arguments: %q, want %q", got, want)
+		}
+		if reads := r.Requests("/v1/sessions"); len(reads) != 1 {
+			t.Errorf("change: %d listing reads, want one, for the absent arguments read as {}", len(reads))
+		}
+
+		socket := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+		socket.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+		for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+			session := openWith(t, socket, choices)
+			for _, args := range []any{nil, json.RawMessage("null")} {
+				_, _ = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "envoy_unsubscribe", Arguments: args})
+			}
+			if writes := socket.SocketRequests("/unsubscribe"); len(writes) != 0 {
+				t.Errorf("%+v: envoy_unsubscribe with absent or null arguments wrote %d times, want none", choices, len(writes))
+			}
+		}
+		if got, want := fail(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", nil),
+			"envoy_unsubscribe was not called: 1 problem\n- arguments must be an object; {} removes every topic you can remove"; got != want {
+			t.Errorf("change, envoy_unsubscribe with absent arguments: %q, want %q", got, want)
+		}
+		succeed(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", map[string]any{})
+		if writes := socket.SocketRequests("/unsubscribe"); len(writes) != 1 {
+			t.Errorf("control: envoy_unsubscribe with {} wrote %d times, want one", len(writes))
 		}
 	})
 
@@ -389,12 +457,12 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 }
 
 func TestNewToolsChangeAndAlternative(t *testing.T) {
-	today := todaysToolNames(t)
+	today := envoytoolstest.Names(envoytoolstest.Today(t))
 	for _, tc := range []struct {
 		choices envoytools.Choices
 		extra   []string
 	}{
-		{envoytools.Choices{}, []string{"envoy_broadcast", "envoy_session_get", "envoy_config_get", "envoy_config_check"}},
+		{envoytools.Choices{}, envoytoolstest.Added},
 		{envoytools.Choices{BroadcastOnly: true}, []string{"envoy_broadcast"}},
 	} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
@@ -406,26 +474,24 @@ func TestNewToolsChangeAndAlternative(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%+v lists %v, want %v", tc.choices, got, want)
 		}
-		if tc.choices.BroadcastOnly {
-			protocolError(t, session, "envoy_session_get")
+		for _, name := range envoytoolstest.Added {
+			if slices.Contains(tc.extra, name) {
+				continue
+			}
+			if wire := protocolError(t, session, name); wire.Code != jsonrpc.CodeInvalidParams {
+				t.Errorf("%+v: %s gives %d %q, want the SDK's unknown-tool error", tc.choices, name, wire.Code, wire.Message)
+			}
 		}
 	}
 }
 
 func TestLocalToolsWithoutASocketChangeAndAlternative(t *testing.T) {
-	local := []string{}
-	for _, tool := range envoytools.Tools() {
-		if tool.Local {
-			local = append(local, tool.Name)
-		}
-	}
-	if len(local) != 6 {
-		t.Fatalf("the catalogue marks %v local, want today's six tools that need the session's registration", local)
-	}
+	every := everyTool(t)
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	changed := open(t, r)
-	for _, name := range local {
-		if !slices.Contains(listed(t, changed), name) {
+	listedChanged := listed(t, changed)
+	for _, name := range envoytoolstest.Local {
+		if !slices.Contains(listedChanged, name) {
 			t.Errorf("change: %s is not listed", name)
 		}
 		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") {
@@ -433,15 +499,23 @@ func TestLocalToolsWithoutASocketChangeAndAlternative(t *testing.T) {
 		}
 	}
 	alternative := openWith(t, r, envoytools.Choices{LocalToolsNeedASocket: true})
-	for _, name := range local {
-		if slices.Contains(listed(t, alternative), name) {
-			t.Errorf("alternative: %s is listed without a socket", name)
+	listedAlternative := listed(t, alternative)
+	for _, name := range every {
+		if local, shown := slices.Contains(envoytoolstest.Local, name), slices.Contains(listedAlternative, name); local == shown {
+			t.Errorf("alternative without a socket: %s listed %t; want only the tools that need no local registration", name, shown)
 		}
-		protocolError(t, alternative, name)
+	}
+	for _, name := range envoytoolstest.Local {
+		if wire := protocolError(t, alternative, name); wire.Code != jsonrpc.CodeInvalidParams {
+			t.Errorf("alternative: %s gives %d %q, want the SDK's unknown-tool error", name, wire.Code, wire.Message)
+		}
 	}
 	withSocket := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-	if got := listed(t, openWith(t, withSocket, envoytools.Choices{LocalToolsNeedASocket: true})); len(got) != len(envoytools.Tools()) {
-		t.Errorf("alternative with a socket lists %v, want every tool", got)
+	got := listed(t, openWith(t, withSocket, envoytools.Choices{LocalToolsNeedASocket: true}))
+	slices.Sort(got)
+	slices.Sort(every)
+	if !slices.Equal(got, every) {
+		t.Errorf("alternative with a socket lists %v, want every tool %v", got, every)
 	}
 	if registered := registrations(r.Listener.Requests()); len(registered) != 0 {
 		t.Errorf("registration requests: %v", registered)
