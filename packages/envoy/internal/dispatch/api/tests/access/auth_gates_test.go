@@ -326,7 +326,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			return rig.Serve(answer)
 		}},
 		{What: "a delegated token's reply to a comment", Gate: "conversations.CommentProject", Status: http.StatusCreated, Send: by(delegated, http.MethodPost, issue+"/comments", map[string]any{"body": "Agreed.", "reply_to": own.Comment})},
-		{What: "a controller's write of its project's assignee", Gate: "core.LockProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPut, "/api/v1/projects/"+own.Key+"/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson})},
+		{What: "a controller's write of its project's assignee", Gate: "core.LockProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPatch, "/api/v2/projects/"+own.Key, map[string]any{"default_assignee": apitest.BrokerTestPerson})},
 		{What: "a controller's create of a P0 issue", Gate: "core.projectP0ControllerMatches", Status: http.StatusCreated, Send: by(controller, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.Key, "title": "At once", "priority": 0, "force": true})},
 		{What: "a personal token's sign-in to the page", Gate: "core.(*Server).lookUpPersonalToken", Status: http.StatusOK, Send: inside(byToken, func(context.Context) error { return nil })},
@@ -340,7 +340,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			map[string]any{"command": "dispatch_comment", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"body": "A comment."}})},
 		{What: "a person's change of their token's scopes", Gate: "access.(*Server).requireAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},
 		{What: "a person's revocation of another person's token", Gate: "access.(*Server).requireAgentToken", Status: http.StatusNotFound, Send: asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+another.ID, nil)},
-		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v1/me/agent-tokens/"+readOnly.ID, scopes)},
+		{What: "a person's change of their read-only token's scopes", Gate: "access.(*Server).updateAgentTokenScopesFrom", Status: http.StatusBadRequest, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+readOnly.ID, scopes)},
 		{What: "a person's read of the session for new issues", Gate: "issues.(*Server).withholdNewIssueSession", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			if _, err := rig.Database.Pool.Exec(t.Context(), `insert into new_issue_settings (singleton, label, session, updated_by) values (true, '', 'ses-seen', '{"kind":"user","id":"alice"}')`); err != nil {
 				t.Fatalf("name a session for new issues: %v", err)
@@ -358,7 +358,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			rig.Handler.ServeHTTP(response, asked)
 			return response
 		}},
-		{What: "a person's read of a person's page", Gate: "core.(*Server).ReadPersonNodes", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/people/"+apitest.BrokerTestPerson+"/nodes", nil)},
+		{What: "a person's read of a person's page", Gate: "core.(*Server).ReadPersonNodes", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/nodes?person="+apitest.BrokerTestPerson, nil)},
 		{What: "a daemon's read of a run's report", Gate: "issues.readRunReportAccess", Status: http.StatusNotFound, Send: by("daemon-"+own.Key, http.MethodGet, "/api/v2/issues/"+own.Issue+"/runs/"+uuid.NewString()+"/report", nil)},
 		{What: "a report whose key asks for its issue's project", Gate: "issues.readRunReportAccess", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a report whose key asks for the launch it reports", Gate: "issues.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
