@@ -448,6 +448,7 @@ func (w *workflowRuntime) listedChange(ctx context.Context, recorded record.Issu
 }
 
 func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record.Issue, events []json.RawMessage, upTo int64) error {
+	events = events[:0]
 	for i, raw := range events {
 		var head struct {
 			Seq int64 `json:"seq"`
