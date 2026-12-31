@@ -26,27 +26,115 @@ export AIRLOCK_FIXTURE="$work/airlock"
 
 cat >"$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
-if [[ $# != 4 || $1 != api || $2 != repos/cybermonklabs/legion/releases/tags/* || $3 != --jq ]]; then
-  printf 'unexpected gh call: %s\n' "$*" >&2
+if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == "repos/${RELEASE_REPOSITORY:-cybermonklabs/legion}/releases/tags/"* ]]; then
+  cat >/dev/null
+  tag=${2##*/}
+  printf 'rest %s\n' "$tag" >>"$GH_CALLS"
+  if [[ ${GH_REFUSE:-} == forbidden-rest ]]; then
+    echo '{"message":"Resource not accessible by integration","status":"403"}'
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1
+  fi
+  case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASES") in
+    public | draft-over-public) release='{"draft":false,"prerelease":false}' ;;
+    prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
+    *)
+      echo '{"message":"Not Found","status":"404"}'
+      echo 'gh: Not Found (HTTP 404)' >&2
+      exit 1
+      ;;
+  esac
+  jq -r "$4" <<<"$release"
+  exit
+fi
+if [[ "${1-} ${2-}" != 'api graphql' ]]; then
+  printf 'not a GraphQL request: %s\n' "$*" >&2
   exit 2
 fi
-tag=${2##*/}
-printf '%s\n' "$tag" >>"$GH_CALLS"
-case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASES") in
-  public) draft=false prerelease=false ;;
-  draft) draft=true prerelease=false ;;
-  prerelease) draft=false prerelease=true ;;
-  malformed) draft=null prerelease=null ;;
-  forbidden) echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1 ;;
-  unavailable) echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
-  spoofed-502) echo 'gh: proxy got (HTTP 404) upstream (HTTP 502)' >&2; exit 1 ;;
-  spoofed-bare) echo 'upstream error mentioning (HTTP 404)' >&2; exit 1 ;;
-  spoofed-multiline) printf 'gh: upstream (HTTP 404)\ngh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
-  spoofed-no-parens) echo 'gh: HTTP 404' >&2; exit 1 ;;
-  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+shift 2
+owner='' name='' query='' jq_filter=''
+while (($#)); do
+  case "$1 ${2-}" in
+    '-f owner='*) owner=${2#owner=} ;;
+    '-f name='*) name=${2#name=} ;;
+    '-f query='*) query=${2#query=} ;;
+    '--jq '*) jq_filter=$2 ;;
+    *)
+      printf 'unexpected gh argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+  shift 2
+done
+cat >/dev/null
+repository=${RELEASE_REPOSITORY:-cybermonklabs/legion}
+if [[ $owner/$name != "$repository" ]]; then
+  printf 'not a query of %s: %s/%s\n' "$repository" "$owner" "$name" >&2
+  exit 2
+fi
+query=$(tr -s '[:space:]' ' ' <<<"$query")
+head='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
+if [[ $query != "$head"*'} } ' ]]; then
+  printf 'not a query of releases: %s\n' "$query" >&2
+  exit 2
+fi
+fields=${query#"$head"}
+fields=${fields%'} } '}
+lookup='^ (r[0-9]+): release\(tagName: "([^"]*)"\) \{ isDraft isPrerelease \}(.*)$'
+pairs='' tags=''
+while [[ $fields =~ $lookup ]]; do
+  pairs+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
+  tags+=" ${BASH_REMATCH[2]}"
+  fields=${BASH_REMATCH[3]}
+done
+if [[ $fields != ' ' || -z $tags ]]; then
+  printf 'not release lookups alone: %s\n' "$query" >&2
+  exit 2
+fi
+printf 'graphql%s\n' "$tags" >>"$GH_CALLS"
+refusal=${GH_REFUSE:-}
+case $refusal in
+  '' | forbidden-rest) ;;
+  forbidden)
+    echo '{"message":"Resource not accessible by integration","status":"403"}'
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1
+    ;;
+  no-repository)
+    printf '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '\''%s'\''."}]}\n' "$repository"
+    printf "gh: Could not resolve to a Repository with the name '%s'.\n" "$repository" >&2
+    exit 1
+    ;;
+  *)
+    printf 'unknown GH_REFUSE %s\n' "$GH_REFUSE" >&2
+    exit 2
+    ;;
 esac
-jq -n --arg tag "$tag" --argjson draft "$draft" --argjson prerelease "$prerelease" \
-  '{tag_name: $tag, target_commitish: "main", draft: $draft, prerelease: $prerelease}' | jq -r "$4"
+rows=$(awk -v releases="$RELEASES" '
+  BEGIN { while ((getline line < releases) > 0) { split(line, word, " "); state[word[1]] = word[2] } }
+  NF { print $1 "\t" $2 "\t" ($2 in state ? state[$2] : "none") }' <<<"$pairs")
+answer=$(jq -Rnc '
+  [inputs | select(length > 0) | split("\t") | {alias: .[0], tag: .[1], state: .[2]}] as $rows
+  | ($rows | map(select(.state == "unreadable")
+      | {path: ["repository", .alias], locations: [{line: 1, column: 1}],
+         message: "Something went wrong while executing your query."})) as $errors
+  | {data: {repository: ($rows | map({key: .alias, value: (
+      if .state == "public" then {isDraft: false, isPrerelease: false}
+      elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
+      elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
+      elif .state | IN("none", "unreadable") then null
+      else error("unknown release state \(.state) of \(.tag)") end)}) | from_entries)}}
+  + if $errors == [] then {} else {errors: $errors} end' <<<"$rows") || exit 2
+if jq -e 'has("errors")' <<<"$answer" >/dev/null; then
+  printf '%s\n' "$answer"
+  printf 'gh: %s\n' "$(jq -r '[.errors[].message] | join("\n")' <<<"$answer")" >&2
+  exit 1
+fi
+if [[ -n $jq_filter ]]; then
+  jq -r "$jq_filter" <<<"$answer"
+else
+  printf '%s\n' "$answer"
+fi
 SH
 cat >"$work/bin/go" <<'SH'
 #!/usr/bin/env bash
@@ -252,23 +340,24 @@ refuses 'proxy chain with no public release' envoy_script proxy-chain-check.sh c
 expect 'proxy chain with no public release: builds none' "$(cat "$GO_CALLS")" ''
 refuses 'live stop with no public release' live_stop claude-released-plugin
 
-for state in forbidden unavailable malformed spoofed-502 spoofed-bare spoofed-multiline spoofed-no-parens; do
-  releases <<EOF
+every_reader_refuses() {
+  refuses "previous build, $1" envoy_script build-dispatch-build.sh --previous-release --resolve
+  expect "previous build, $1: names none" "$out" ''
+  refuses "previous scalar client, $1" envoy_script build-released-scalar-client.sh --previous-release --out "$TMPDIR/scalar"
+  refuses "retention pair, $1" retention
+  refuses "proxy chain, $1" envoy_script proxy-chain-check.sh compat
+  refuses "live stop, $1" live_stop claude-released-plugin
+  expect "$1: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
+}
+releases <<'EOF'
 legion-envoy-v66.0.0 public
-legion-envoy-v69.0.0 $state
-legion-envoy-v70.0.0 $state
-legion-envoy-v68.0.0 $state
+legion-envoy-v69.0.0 unreadable
+legion-envoy-v70.0.0 unreadable
+legion-envoy-v68.0.0 unreadable
 claude-envoy-v1.0.0 public
-claude-envoy-v1.3.0 $state
+claude-envoy-v1.3.0 unreadable
 EOF
-  refuses "previous build, $state read" envoy_script build-dispatch-build.sh --previous-release --resolve
-  expect "previous build, $state read: names none" "$out" ''
-  refuses "previous scalar client, $state read" envoy_script build-released-scalar-client.sh --previous-release --out "$TMPDIR/scalar"
-  refuses "retention pair, $state read" retention
-  refuses "proxy chain, $state read" envoy_script proxy-chain-check.sh compat
-  refuses "live stop, $state read" live_stop claude-released-plugin
-  expect "$state read: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
-done
+every_reader_refuses 'unreadable read'
 
 for bad_tag in 'legion-envoy-v75.0.0#x' '../foo' 'legion-envoy-v75.0.0?x=1' 'legion-envoy-v01.0.0' \
   'claude-envoy-v2.0.0-rc.1' 'envoy-infra-aws-v1.0.0-infra8591.0' 'widget-v1.0.0'; do
@@ -282,12 +371,131 @@ EOF
   expect "malformed tag $bad_tag: calls no gh api" "$(cat "$GH_CALLS")" ''
 done
 
+walk() {
+  printf '%s\n' "$@" >"$work/tags"
+  : >"$GH_CALLS"
+  run bash "$repo/packages/envoy/scripts/newest-public-release.sh" <"$work/tags"
+}
+says() { grep -Fxq -- "$1" "$work/stderr" && echo yes; }
+
 releases <<'EOF'
-legion-envoy-v66.0.0 forbidden
-legion-envoy-v69.0.0 forbidden
-legion-envoy-v70.0.0 forbidden
-claude-envoy-v1.3.0 forbidden
+legion-envoy-v70.0.0 public
+legion-envoy-v69.0.0 public
+legion-envoy-v66.0.0 public
 EOF
+walk legion-envoy-v70.0.0 legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'a public newest tag: is the answer' "$status $out" '0 legion-envoy-v70.0.0'
+expect 'a public newest tag: one request' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v70.0.0 legion-envoy-v69.0.0 legion-envoy-v66.0.0'
+
+releases <<'EOF'
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'a bare newest tag: the public tag after it is the answer' "$status $out" '0 legion-envoy-v66.0.0'
+expect 'a bare newest tag: one request for both tags' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v69.0.0 legion-envoy-v66.0.0'
+
+releases <<'EOF'
+legion-envoy-v68.0.0 draft
+legion-envoy-v67.0.0 prerelease
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v68.0.0 legion-envoy-v67.0.0
+expect 'no public release: prints nothing and succeeds' "$status $out" '0 '
+expect 'no public release: says nothing' "$(cat "$work/stderr")" ''
+expect 'no public release: one request, then the draft tag alone by tag' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v69.0.0 legion-envoy-v68.0.0 legion-envoy-v67.0.0'$'\n''rest legion-envoy-v68.0.0'
+
+releases <<'EOF'
+legion-envoy-v69.0.0 draft-over-public
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'a draft beside a published release: the published release is the answer' "$status $out" '0 legion-envoy-v69.0.0'
+expect 'a draft beside a published release: asks for that tag alone by tag' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v69.0.0 legion-envoy-v66.0.0'$'\n''rest legion-envoy-v69.0.0'
+releases <<'EOF'
+legion-envoy-v69.0.0 draft-over-prerelease
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'a draft beside a prerelease: passed over' "$status $out" '0 legion-envoy-v66.0.0'
+releases <<'EOF'
+legion-envoy-v69.0.0 draft
+legion-envoy-v66.0.0 public
+EOF
+GH_REFUSE=forbidden-rest walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'a refused request for a draft tag: fails, printing nothing' "$status $out" '1 '
+expect "a refused request for a draft tag: names the tag and gives gh's words" "$(cat "$work/stderr")" \
+  'newest-public-release: could not read the release of legion-envoy-v69.0.0:'$'\n''gh: Resource not accessible by integration (HTTP 403)'
+
+: >"$GH_CALLS"
+run bash "$repo/packages/envoy/scripts/newest-public-release.sh" </dev/null
+expect 'no tags: prints nothing and succeeds' "$status $out" '0 '
+expect 'no tags: asks nothing' "$(cat "$GH_CALLS")" ''
+
+releases <<'EOF'
+legion-envoy-v66.0.0 public
+EOF
+: >"$GH_CALLS"
+run bash -c 'printf "\n%s\n\n%s" legion-envoy-v69.0.0 legion-envoy-v66.0.0 | bash "$1"' _ \
+  "$repo/packages/envoy/scripts/newest-public-release.sh"
+expect 'blank lines and a last tag without a newline: the last tag is read' "$status $out" '0 legion-envoy-v66.0.0'
+expect 'blank lines and a last tag without a newline: one request' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v69.0.0 legion-envoy-v66.0.0'
+
+GITHUB_REPOSITORY=example/fork RELEASE_REPOSITORY=example/fork walk legion-envoy-v66.0.0
+expect 'GITHUB_REPOSITORY: names the repository asked' "$status $out" '0 legion-envoy-v66.0.0'
+
+long=() first=graphql second=graphql
+for ((minor = 119; minor >= 0; minor--)); do long+=("legion-envoy-v69.$minor.0"); done
+for ((minor = 119; minor >= 20; minor--)); do first+=" legion-envoy-v69.$minor.0"; done
+for ((minor = 19; minor >= 0; minor--)); do second+=" legion-envoy-v69.$minor.0"; done
+second+=' legion-envoy-v66.0.0'
+{
+  for ((minor = 118; minor >= 0; minor -= 3)); do printf 'legion-envoy-v69.%s.0 prerelease\n' "$minor"; done
+  printf 'legion-envoy-v66.0.0 public\n'
+} | releases
+walk "${long[@]}" legion-envoy-v66.0.0
+expect '120 tags without a public release: the public tag after them is the answer' "$status $out" '0 legion-envoy-v66.0.0'
+expect '120 tags without a public release: 100 tags a request' "$(cat "$GH_CALLS")" "$first"$'\n'"$second"
+
+releases <<'EOF'
+legion-envoy-v66.0.0 public
+EOF
+while IFS='|' read -r refusal words; do
+  GH_REFUSE=$refusal walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+  expect "$refusal request: fails, printing nothing" "$status $out" '1 '
+  expect "$refusal request: gives gh's words" "$(says "$words")" yes
+  expect "$refusal request: asks once" "$(cat "$GH_CALLS")" 'graphql legion-envoy-v69.0.0 legion-envoy-v66.0.0'
+done <<'EOF'
+no-repository|gh: Could not resolve to a Repository with the name 'cybermonklabs/legion'.
+EOF
+
+releases <<'EOF'
+legion-envoy-v69.0.0 unreadable
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v66.0.0
+expect 'an error for a reached release: fails, printing nothing' "$status $out" '1 '
+expect "an error for a reached release: gives gh's words" "$(cat "$work/stderr")" \
+  'newest-public-release: could not read the release of legion-envoy-v69.0.0:'$'\n''gh: Something went wrong while executing your query.'
+
+releases <<'EOF'
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v66.0.0 ../foo legion-envoy-v65.6.0
+expect 'malformed tag past the public one: changes nothing' "$status $out" '0 legion-envoy-v66.0.0'
+expect 'malformed tag past the public one: no request names it' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v66.0.0'
+releases <<'EOF'
+legion-envoy-v68.0.0 draft
+legion-envoy-v66.0.0 public
+EOF
+walk legion-envoy-v69.0.0 legion-envoy-v68.0.0 'legion-envoy-v75.0.0#x' legion-envoy-v66.0.0
+expect 'malformed tag the walk reaches: fails, printing nothing' "$status $out" '1 '
+expect 'malformed tag the walk reaches: names it' "$(cat "$work/stderr")" 'newest-public-release: malformed release tag: legion-envoy-v75.0.0#x'
+expect 'malformed tag the walk reaches: no request names it or a tag after it' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v69.0.0 legion-envoy-v68.0.0'$'\n''rest legion-envoy-v68.0.0'
+
+releases </dev/null
+export GH_REFUSE=forbidden
 run envoy_script build-dispatch-build.sh --commit legion-envoy-v69.0.0 --resolve
 expect 'explicit build ref: a bare tag resolves' "$status $out" "0 $reserved"
 run envoy_script build-released-scalar-client.sh --commit legion-envoy-v69.0.0 --resolve

@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -126,7 +127,7 @@ func (world *issueViewWorld) openBoth(t *testing.T) {
 	t.Helper()
 	world.notices.Run(t)
 	world.alice = world.open(t, issueViewAlice)
-	world.hub.SettleConnected(t)
+	world.hub.Settle(t)
 	world.hub.SettlePastQuiet(t)
 	world.bob = world.open(t, issueViewBob)
 }
@@ -263,8 +264,8 @@ func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	requireIssueBlockers(t, "bob's snapshot after VAULT became private", world.bob, "issue", []string{})
 	world.bob.Send(t, testserver.DeliverySubscribe("second", legionIssueSubscription("LIVE-1")))
 	requireIssueBlockers(t, "bob's second view, opened after VAULT became private,", world.bob, "second", []string{})
-	world.bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
-	world.bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
+	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 	world.bob.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -302,7 +303,7 @@ func TestABrowserAndATokenOfOnePersonAreEachReadTheirOwnLegionView(t *testing.T)
 			first := map[string]*testserver.SocketClient{}
 			for _, who := range order {
 				first[who] = open(who, []string{})
-				world.hub.SettleConnected(t)
+				world.hub.Settle(t)
 				world.hub.SettlePastQuiet(t)
 			}
 
@@ -432,7 +433,7 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 		}
 	}
 	hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
-	hub.SettleConnected(t)
+	hub.Settle(t)
 	hub.SettlePastQuiet(t)
 
 	before, mark := visibilityReads(statements), hub.Mark()

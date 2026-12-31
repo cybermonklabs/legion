@@ -247,7 +247,9 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 			t.Fatalf("the %s leg is in the present's plan: %t, and in the cut's: %t; want it in both", leg, nowFound, cutFound)
 		}
 		presentSum += now
-		if leg != phraseLegDocumentAfter {
+		if leg == phraseLegDocumentAfter {
+			cutSum -= cutBlocks
+		} else {
 			cutSum += cutBlocks
 		}
 		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\n", leg, now, cutBlocks)
@@ -349,12 +351,21 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		}
 		legs[name] += tree.Nodes[leg].SharedHitBlocks + tree.Nodes[leg].SharedReadBlocks
 	}
+	matched := slices.IndexFunc(tree.Nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE document_matched" })
+	if matched < 0 {
+		return legs, tree
+	}
+	for _, arm := range tree.Children[matched] {
+		if phraseLegName(tree.Nodes, arm) == phraseLegDocumentAfter {
+			legs[phraseLegDocumentAfter] += tree.Nodes[arm].SharedHitBlocks + tree.Nodes[arm].SharedReadBlocks
+		}
+	}
 	return legs, tree
 }
 
 func phraseLegName(nodes []explaintest.Node, leg int) string {
 	var name string
-	var afterCut, statusComment bool
+	var afterCut, statusComment, standing, issues bool
 	for _, at := range explaintest.Subtree(nodes, leg) {
 		node := nodes[at]
 		if node.FunctionName == "string_to_table" {
@@ -367,8 +378,12 @@ func phraseLegName(nodes []explaintest.Node, leg int) string {
 		switch {
 		case node.FunctionName == "unnest" && alias == "named":
 			return phraseLegIssueNamed
+		case node.CTE == "document_matched":
+			return "document"
 		case node.CTE == "text_standing":
-			return phraseLegBelow
+			standing = true
+		case node.CTE == "text_issues":
+			issues = true
 		case node.CTE == "text_posts":
 			switch alias {
 			case "c":
@@ -391,6 +406,12 @@ func phraseLegName(nodes []explaintest.Node, leg int) string {
 		case name == "" && (node.Relation == "issues" || node.CTE == "issues"):
 			name = "issue"
 		}
+	}
+	if standing && issues {
+		return "issue"
+	}
+	if standing {
+		return phraseLegBelow
 	}
 	if name == "document" && afterCut {
 		return phraseLegDocumentAfter

@@ -6,7 +6,8 @@ import (
 	"fmt"
 )
 
-// OpenWriters reads the virtual transactions that the other clients of this database hold open now.
+// OpenWriters reads the virtual transactions that the other clients of this database hold open now,
+// without those of an index build or a compaction step, which write no row (WritingClientBackend).
 // A transaction whose session the activity view does not show counts as one of them. An empty
 // activity reads pg_stat_activity.
 func OpenWriters(ctx context.Context, q Queryer, activity string) ([]string, error) {
@@ -14,7 +15,7 @@ func OpenWriters(ctx context.Context, q Queryer, activity string) ([]string, err
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
 		from pg_catalog.pg_locks l left join `+cmp.Or(activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where l.pid <> pg_backend_pid()
-		and (a.pid is null or (a.datname = current_database() and `+ClientBackend+`))
+		and (a.pid is null or (a.datname = current_database() and `+WritingClientBackend+`))
 		and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'`).Scan(&writers); err != nil {
 		return nil, fmt.Errorf("read the open transactions: %w", err)
 	}
