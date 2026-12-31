@@ -164,6 +164,7 @@ test("a Legion claim made while the listener is unreachable registers the sessio
     )
     expect(ended).toBe(false)
     expect(written()).toEqual([])
+    for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
 
     down = false
     await turnsUntil("the claim to land", () => ended, step)
@@ -171,7 +172,6 @@ test("a Legion claim made while the listener is unreachable registers the sessio
     expect(run.stops()).toBe(0)
     expect(written()[0]).toBe(`subscribe ${run.session}`)
     expect(written().filter((call) => call.startsWith("setRole "))).toHaveLength(1)
-    for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
   } finally {
     run.booting.abort()
     run.deleting.resolve()

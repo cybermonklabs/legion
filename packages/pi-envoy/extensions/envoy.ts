@@ -472,6 +472,7 @@ import {
   nativeUserTurn,
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -6168,6 +6169,7 @@ function installAgentStreamPublishers(
       pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
+        describeFailure: replyFailure,
         describeTools: ompToolDescriber({
           branch: () => {
             const manager = vars.activeSessionContext?.sessionManager;
@@ -6787,6 +6789,7 @@ function installAgentStream(
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
   const agentStreamChildren = new AgentStreamChildren({
+    describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
