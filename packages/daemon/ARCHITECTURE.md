@@ -734,6 +734,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
   With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
   With the listener, such a message leaves that alert only when it goes out or ends, or when it gets a refusal or the hold of a project release (`settleSendFault` in `internal/daemon/send_fault.go`).
+  It writes one `LEGION FLEET ALERT` for all such rows, once also after a restart.
+  `roles` is how many roles wait, `oldestRole` the one that has waited longest, `waitingSince` since when, and `lastAnswer` what it last got: `no_answer`, `unreadable`, the listener's own word such as `delivery_failed`, or an error such as `error_503`.
+  A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
+  Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
   A wait for the launch of the role leaves it there, since that wait asks nobody and the message is past its hour already.
   With the role service, that wait takes the message out of the alerts too, since the message then waits for the launch and for no answer.
 
@@ -746,6 +750,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
     So the daemon reads an earlier completion from the event that ended the step (`CompletedStepSince` in `internal/corerun/workflowcore/load.go`).
     That event names an entry and no run, so an entry that also has a run from before the hook does not count there.
     A run that reported and was stopped before its step ended leaves no such event: once its step has started again, the daemon sends the prompt.
+    A role that works more than one task of the issue still gets the prompt, since the row does not say which task it is for.
+    A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
 
   - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did (`RunBeganAfter` in `internal/record/run_retro.go`).
     A first step whose start has no date counts as one from before the message.
