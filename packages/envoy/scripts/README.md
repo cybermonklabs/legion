@@ -3235,16 +3235,6 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
   go test -tags testhooks -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
-`TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock`, in `cmd/dispatch`, times the boot's read of the keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a read that runs on, against the client's deadline on the machine's clock.
-It needs no seeded database, only a Postgres server in `DISPATCH_TEST_DATABASE_URL`, and it skips without `DISPATCH_BENCH_TIMING`.
-`TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds` makes the same reads at the same bounds in every CI run, with the client's deadline on a frozen clock.
-`dispatch_test` leaves the timed test out with `-test.skip`, and `dispatch_measurements`, which is no test target, runs it from Bazel in the shell's environment (`go_test_by_hand`).
-
-```bash
-DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
-  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
-```
-
 ### The write routes
 
 `route-timings.sh` times the six write routes against one running server: the median wall time of
@@ -3271,6 +3261,18 @@ identity. The script writes 50 comments, 50 asks, 50 messages, 100 document vers
 edits for every run, which is what A9 measures: run it after the statement timings, and re-seed
 before anything reads a row count again. `--requests`, `--body-bytes`, `--artifact` and
 `--large-artifact` are the knobs; `--help` lists them.
+
+## Timing the boot's read of the keyword fill's cursor table
+
+`TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock`, in `cmd/dispatch`, times the boot's read of the keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a read that runs on, against the client's deadline on the machine's clock.
+Unlike the measurements above, it needs no seeded database, only a Postgres server in `DISPATCH_TEST_DATABASE_URL`, and its gate is `DISPATCH_BENCH_TIMING`: it skips without it.
+`TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds` makes the same reads at the same bounds in each CI run of `dispatch_test`, with the client's deadline on a frozen clock.
+`dispatch_test` leaves the timed test out with `-test.skip`, and `dispatch_measurements`, which is no test target, runs it from Bazel in the shell's environment (`go_test_by_hand`).
+
+```bash
+DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
+  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+```
 
 ## coverage-scale.sh
 
