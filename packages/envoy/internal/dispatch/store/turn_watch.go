@@ -41,9 +41,14 @@ func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
 
+// watchedTx keeps the stack that opened its transaction and names the opener only when a fault asks
+// for it. Naming matches regular expressions against each frame, which every transaction of a test
+// would pay if it were done at the opening.
 type watchedTx struct {
 	pgx.Tx
 	watch   *turnWatch
+	callers []uintptr
+	named   sync.Once
 	opener  string
 	test    bool
 	opening bool
@@ -54,10 +59,14 @@ func watchOpened(tx pgx.Tx) pgx.Tx {
 	if watch == nil {
 		return tx
 	}
-	opened := &watchedTx{Tx: tx, watch: watch}
-	opened.opener, opened.test = turnOpener()
+	opened := &watchedTx{Tx: tx, watch: watch, callers: turnCallers()}
 	watch.openers.Store(tx.Conn().PgConn(), opened)
 	return opened
+}
+
+func (t *watchedTx) name() (opener string, test bool) {
+	t.named.Do(func() { t.opener, t.test = turnOpener(t.callers) })
+	return t.opener, t.test
 }
 
 func unwatched(tx pgx.Tx) pgx.Tx {
@@ -131,7 +140,7 @@ func watchInTurn(p *Pool) {
 	if watch == nil {
 		return
 	}
-	if opener, test := turnOpener(); !test {
+	if opener, test := turnOpener(turnCallers()); !test {
 		watch.report(TurnSighting{Database: p.pool.Config().ConnConfig.Database, Opener: opener, InTurn: true})
 	}
 }
@@ -179,8 +188,8 @@ func (w *turnWatch) fault(q any, what string) {
 	if !ok {
 		return
 	}
-	if opened := known.(*watchedTx); !opened.test {
-		w.report(TurnSighting{Database: on.Conn().Config().Database, Opener: opened.opener, What: what})
+	if opener, test := known.(*watchedTx).name(); !test {
+		w.report(TurnSighting{Database: on.Conn().Config().Database, Opener: opener, What: what})
 	}
 }
 
@@ -197,9 +206,14 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
-func turnOpener() (opener string, test bool) {
+// turnCallers is the stack of the function that calls it, from that function outwards.
+func turnCallers() []uintptr {
 	callers := make([]uintptr, 64)
-	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	return callers[:runtime.Callers(2, callers)]
+}
+
+func turnOpener(callers []uintptr) (opener string, test bool) {
+	frames := runtime.CallersFrames(callers)
 	for {
 		frame, more := frames.Next()
 		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
