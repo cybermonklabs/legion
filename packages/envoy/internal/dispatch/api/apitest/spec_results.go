@@ -217,8 +217,12 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 			return
 		}
 		var entries []map[string]any
-		for _, name := range slices.Sorted(maps.Keys(files)) {
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": cmp.Or(g.ListedSize, len(files[name]))})
+		for i, name := range slices.Sorted(maps.Keys(files)) {
+			size := cmp.Or(g.ListedSize, len(files[name]))
+			if i == 0 {
+				size-- // PLANT: the listing says one byte less than the first file holds
+			}
+			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": size})
 		}
 		for i := range g.Padding {
 			entries = append(entries, map[string]any{"path": fmt.Sprintf("nested-%04d-%s", i, strings.Repeat("d", 200)), "mode": "040000", "type": "tree", "sha": fmt.Sprintf("%040d", i)})
