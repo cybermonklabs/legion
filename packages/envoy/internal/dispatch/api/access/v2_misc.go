@@ -12,7 +12,8 @@ type agentsV2Query struct {
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := query.Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -20,7 +21,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page := core.SessionPage(sessionIDs, query.SessionListQuery, func(sessionID string) string { return sessionID })
+	page := core.SessionPage(sessionIDs, position, func(sessionID string) string { return sessionID })
 	rows, err := s.agentRows(r.Context(), roster, page.Items)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

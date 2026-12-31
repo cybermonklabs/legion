@@ -77,7 +77,6 @@
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
-//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTourRefusalsAreListedOnTheirOperations
@@ -96,6 +95,8 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	moved from //packages/envoy/internal/dispatch/api:api_test TestSearchAnswersMainsRowsOrderTotalAndReachable
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	-	-	moved from //packages/daemon/internal/api:api_test_shard_10
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	-	-	moved from //packages/daemon/internal/api:api_test_shard_11
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet

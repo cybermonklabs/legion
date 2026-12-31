@@ -71,11 +71,19 @@ type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
 }
 
-type commentReadV2 struct {
+type commentThreadV2 struct {
 	displaymodel.ShapedComment
-	Replies            []displaymodel.ShapedComment `json:"replies"`
-	Blocks             *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
-	SuggestionDecision *suggestionDecisionRead      `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
+	Replies []displaymodel.ShapedComment `json:"replies"`
+}
+
+func commentThreadOf(read core.CommentRead) commentThreadV2 {
+	return commentThreadV2{ShapedComment: read.Comment, Replies: read.Replies}
+}
+
+type commentReadV2 struct {
+	commentThreadV2
+	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	SuggestionDecision *suggestionDecisionRead  `json:"suggestion_decision,omitempty" description:"Actor and time of the recorded suggestion acceptance or rejection, independent of the current thread resolution."`
 }
 
 type suggestionDecisionRead struct {
@@ -221,7 +229,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		decision = nil
 	}
 	core.WriteJSON(w, http.StatusOK, commentReadV2{
-		ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks, SuggestionDecision: decision,
+		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
 	})
 }
 
@@ -256,6 +264,14 @@ func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment mode
 		decision.At = apiform.Timestamp(at)
 		return nil
 	})
+}
+
+func readSuggestionDecision(ctx context.Context, q core.Queryer, comment model.Comment) (suggestionDecisionRead, error) {
+	var decision suggestionDecisionRead
+	batch := new(pgx.Batch)
+	queueSuggestionDecision(batch, ctx, comment, &decision)
+	err := q.SendBatch(ctx, batch).Close()
+	return decision, err
 }
 
 func (s *Server) editCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -423,7 +439,14 @@ func (s *Server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.GoingMutation(r.Context()) == nil && CommentStateUnchanged(comment, sent, actor) {
+	unchanged := false
+	if core.GoingMutation(r.Context()) == nil {
+		if unchanged, err = CommentStateUnchanged(r.Context(), s.Deps.Store.Pool, comment, sent, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if unchanged {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
@@ -456,13 +479,25 @@ func suggestionDecided(comment model.Comment) bool {
 	return current == "accepted" || current == "rejected"
 }
 
-func CommentStateUnchanged(comment model.Comment, sent CommentStateInput, actor model.Actor) bool {
-	present := sent
-	present.State = commentStateOf(comment)
-	if sent.State == "resolved" && suggestionDecided(comment) {
-		present.State = "resolved"
+func CommentStateUnchanged(ctx context.Context, q core.Queryer, comment model.Comment, sent CommentStateInput, actor model.Actor) (bool, error) {
+	if sent.State == "open" && ReopenRefusal(comment) != nil {
+		return false, nil
 	}
-	return apiform.ChangesNothing(sent, present, commentStateSetter(comment), apiform.IdentityOf(actor))
+	present, setter := sent, commentStateSetter(comment)
+	present.State = commentStateOf(comment)
+	if suggestionDecided(comment) {
+		switch sent.State {
+		case "resolved":
+			present.State = "resolved"
+		case present.State:
+			decision, err := readSuggestionDecision(ctx, q, comment)
+			if err != nil {
+				return false, err
+			}
+			setter = apiform.SetBy(apiform.IdentityOf(decision.Actor))
+		}
+	}
+	return apiform.ChangesNothing(sent, present, setter, apiform.IdentityOf(actor)), nil
 }
 
 func CommentStateRefusal(comment model.Comment, state string) error {
@@ -472,10 +507,10 @@ func CommentStateRefusal(comment model.Comment, state string) error {
 	return nil
 }
 
-func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *Server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, page string, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n%s\n",
+		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, page)
 	core.WriteReader(hash, who)
 	if basis.Sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
@@ -502,28 +537,17 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.PageQuery, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := core.ListAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query.PageQuery))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
+	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+		if err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query.PageQuery), nil
+	})
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
