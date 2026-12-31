@@ -94,18 +94,21 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // take and no statement over keys goes out as it is, except that while the batch holds a statement
 // over keys, the context of each part's send carries them all, so a part whose context ends counts
 // as cancelled each of them that has not answered, those of a later part included (TraceBatchEnd).
-// Send's rule for its sender: the sender sends the part on one transaction, under the context that
-// Send hands it, as one pgx batch or as several, which together hold the part's queued queries, in
-// their order, and nothing else, and it sends no pgx batch of the part after one failed, that is,
-// after pgx's Close of one answered an error, so that the results it returns answer that failure
-// on Close. To a sender that keeps the rule the registry answers exactly: a take whose statement a
+// Batch.Send's rule for its sender: the sender sends a part on one transaction, under the context
+// that Batch.Send hands it, as one pgx batch or as several, which together hold the part's queued
+// queries, in their order, and nothing else; it runs nothing else on the transaction between the
+// pgx batches of the part; and it sends no pgx batch of the part after one failed, that is, after
+// pgx's Close of one answered an error, so that the results it returns answer that failure on
+// Close. To a sender that keeps the rule the registry answers exactly: a take whose statement a
 // later pgx batch runs is timed and recorded there as in one pgx batch, against the part's T0,
-// which the first pgx batch carried; a take whose statement has not run when the returned results
-// close, or when its connection ends before that, is not (TraceBatchEnd); and a statement over keys
-// answers by its own pgx batch (Batch.QueueKeys). Any other sender, such as one that sends a pgx
-// batch of the part after one failed, adds or reorders statements, sends under another context, or
-// sends across the end of the transaction, gets no exact answer, and rolls the transaction back on
-// any failure.
+// which the first pgx batch carried, except that one that is the first statement of its pgx batch
+// and that a fatal failure of the server's ends while it waits observes no wait (TraceBatchQuery);
+// a take whose statement has not run when the returned results close, or when its connection ends
+// before that, is not (TraceBatchEnd); and a statement over keys answers by its own pgx batch
+// (Batch.QueueKeys). Any other sender, such as one that sends a pgx batch of a part after one
+// failed, adds or reorders statements, runs other statements on the transaction between the pgx
+// batches of a part, sends under another context, or sends across the end of the transaction, gets
+// no exact answer from the registry, and rolls the transaction back on any failure.
 // Close the returned results as usual. Close alone reads the results of a part that holds a
 // statement over keys: their Exec, Query and QueryRow, and the readers of a QueuedTake given them,
 // read nothing and answer an error.
@@ -394,11 +397,19 @@ func (p *sentPart) unsent(a *attempt, conn *pgx.Conn, state *connection, err err
 		return false
 	}
 	var server *pgconn.PgError
-	if errors.As(err, &server) && !conn.IsClosed() {
+	if errors.As(err, &server) && !connectionFatal(server) && !conn.IsClosed() {
 		return false
 	}
 	p.unrun(a, state, err)
 	return true
+}
+
+func connectionFatal(err *pgconn.PgError) bool {
+	severity := err.SeverityUnlocalized
+	if severity == "" {
+		severity = err.Severity
+	}
+	return severity == "FATAL" || severity == "PANIC"
 }
 
 type partResults struct {

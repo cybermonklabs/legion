@@ -390,8 +390,9 @@ func (a *KeyAnswer) Granted() []int { return a.granted }
 
 // Err returns the statement's own error as pgx answered it, unchanged, such as SQLSTATE 57014 at the
 // statement_timeout in force or 40P01; Listed and Granted then hold the rows Postgres sent before
-// it. A key that a try found busy is no error. A statement that did not run answers ErrNotRun, and
-// one that may have run but could not be read ErrNotRead; either lists and was granted nothing.
+// it. A key that a try found busy is no error. A statement that did not run, or whose connection
+// ended before it answered, answers ErrNotRun in the cases ErrNotRun names, and one that may have
+// run but could not be read ErrNotRead; either lists and was granted nothing.
 func (a *KeyAnswer) Err() error {
 	switch {
 	case a.ran:
@@ -420,25 +421,27 @@ func (a *KeyAnswer) grants(member string) bool {
 // one that fails on the client after it read its result, such as one that answers pgx.ErrNoRows,
 // does not keep s from being read: the answer holds what Postgres took, and the results answer the
 // first failure. In pgx's default mode one whose read itself failed, such as a Scan that cannot
-// decode, does keep s from being read where s is in its pgx batch (ErrNotRead); pgx answers that
-// pgx batch the failure, so a sender that keeps Send's rule and cut the part after it sends no more,
-// and s answers ErrNotRun. Send closes the rows that such a callback opened
-// through Query and left open; a callback queued before s that reads its result through QueryRow
-// scans it, since in QueryExecModeExec a row left unscanned keeps its result open and the reads
-// after it, the probe's and s's among them, would read the results before their own. The context
-// of each part of b that Send sends carries s, so the part whose context ends before s answers
-// counts s as cancelled, in envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later
-// part that never goes out.
+// decode, does keep s from being read where s is in that callback's pgx batch (ErrNotRead). Where s
+// is in a later pgx batch, pgx answers the callback's failure from the Close of the callback's pgx
+// batch only where it reads a later statement of that pgx batch: then a sender that keeps Send's
+// rule sends no more, and s answers ErrNotRun; where the callback's statement ends its pgx batch,
+// that Close answers no error, the sender goes on, and s answers its own result. Send closes the
+// rows that such a callback opened through Query and left open; a callback queued before s that
+// reads its result through QueryRow scans it, since in QueryExecModeExec a row left unscanned keeps
+// its result open and the reads after it, the probe's and s's among them, would read the results
+// before their own. The context of each part of b that Send sends carries s, so the part whose
+// context ends before s answers counts s as cancelled, in
+// envoy_dispatch_advisory_lock_cancelled_total, also where s is in a later part that never goes out.
 //
 // Send places one probe of the registry's own right before s, which in one pgx batch costs no round
 // trip, because only what pgx answers to a statement in front of s in its pgx batch tells whether
 // Postgres ran s: pgx hands an earlier failure on to the reads after it, so s's own read cannot
 // tell a skipped statement from its own failure. The probe is the part's clock statement in a part
 // with takes, and a select of 1 elsewhere, and runs under the statement_timeout in force. Where the
-// probe answers a failure of the server's that leaves the connection open, its own or an earlier
-// one, Postgres skipped s, and where it answers that the connection broke or ended, as a fatal
-// failure of the server's ends it, or that the part's context ended, s holds nothing: the answer is
-// ErrNotRun, and a statement_timeout that ends during the probe leaves its SQLSTATE 57014 to the
+// probe answers a failure of the server's that is not fatal and leaves the connection open, its own
+// or an earlier one, Postgres skipped s, and where it answers a fatal failure of the server's, or
+// that the connection broke or ended, or that the part's context ended, s holds nothing: the answer
+// is ErrNotRun, and a statement_timeout that ends during the probe leaves its SQLSTATE 57014 to the
 // results alone. Where it answers another failure, one that pgx hands on after a callback failed
 // on the client, Postgres may have run s but pgx cannot read it: the answer is ErrNotRead. Where the
 // probe answers with no failure, s ran and its error is its own; if pgx then does not read s, the
@@ -449,10 +452,10 @@ func (a *KeyAnswer) grants(member string) bool {
 // that sends the part as several pgx batches under Send's rule can put the probe in an earlier one
 // than s; the probe then says nothing of s, which is the first statement of its own pgx batch, so
 // pgx hands it no earlier failure, and its own result is its answer, except where pgx answers it no
-// result but a failure that is not the server's, or one that closed the connection: pgx did not
-// send that pgx batch, or the connection broke or ended, or the part's context ended, before s
-// answered, so s holds nothing and answers ErrNotRun. A failure of the server's that leaves the
-// connection open is s's own.
+// result but a failure that is not the server's, a fatal one of the server's, or one that closed
+// the connection: pgx did not send that pgx batch, or the connection broke or ended, or the part's
+// context ended, before s answered, so s holds nothing and answers ErrNotRun. A failure of the
+// server's that is not fatal and leaves the connection open is s's own.
 // The registry adds no lift and no save or restore of the statement_timeout around s.
 //
 // The registry times, holds and records the keys as one take of its own sent in a batch: its start

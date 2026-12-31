@@ -463,18 +463,19 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 }
 
 // A take that is the first statement of its own pgx batch, behind a first pgx batch that read its
-// start, holds nothing and observes no wait where pgx does not send that pgx batch or the
-// connection ends before it, though pgx reads it there, in QueryExecModeExec always and in pgx's
-// default mode where the connection ends after the send, and answers it that failure. In pgx's
-// default mode and in QueryExecModeExec, a sender cuts a part right before a try of project-copies
-// prepared on its connection: where the part's context ended before the second pgx batch, the
-// try's row observes no wait and no hold, counts one cancellation, and the recorder takes nothing;
+// start, holds nothing and observes no wait where that pgx batch never answers it: pgx does not send
+// the pgx batch, or the connection ends before the take answers, though pgx reads it there, in
+// QueryExecModeExec always and in pgx's default mode where the connection ends after the send, and
+// answers it that failure. In pgx's default mode and in QueryExecModeExec, a sender cuts a part
+// right before a try of project-copies prepared on its connection: where the part's context ended
+// before the second pgx batch, the try's row observes no wait and no hold, counts one cancellation,
+// and the recorder takes nothing;
 // where the connection closed before the second pgx batch, and where another session ended the
 // backend between the two, whose fatal failure (SQLSTATE 57P01) the batch answers, the row
 // observes no wait and no hold, nothing counts as cancelled, and the recorder takes nothing.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
-func TestATakeFirstInAPgxBatchNeverSentObservesNoWait(t *testing.T) {
+func TestATakeFirstInAPgxBatchThatNeverAnsweredItObservesNoWait(t *testing.T) {
 	for _, mode := range execModes(t) {
 		for _, end := range pgxBatchEnds {
 			t.Run(mode.name+"/"+end.String(), func(t *testing.T) {

@@ -591,12 +591,12 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 
 // TraceBatchQuery times and records each take of a part that Batch.Send sent as pgx reads it
 // (attempt.finish). A take that is the first statement of its pgx batch, which pgx answers no
-// complete result but a failure that is not the server's, or one that closed the connection, holds
-// nothing: pgx did not send that pgx batch, or the connection broke or ended, or the part's
-// context ended, before the take answered. It observes no wait and starts no hold, and counts as
-// cancelled where the part's context ended (attempt.cancel), as a statement over keys first in its
-// pgx batch does (Batch.QueueKeys). A take that fails on the server with its connection left open
-// keeps its own failure and its wait.
+// complete result but a failure that is not the server's, a fatal one of the server's, or one that
+// closed the connection, holds nothing: pgx did not send that pgx batch, or the connection broke or
+// ended, or the part's context ended, before the take answered. It observes no wait and starts no
+// hold, and counts as cancelled where the part's context ended (attempt.cancel), as a statement
+// over keys first in its pgx batch does (Batch.QueueKeys). A take that fails on the server, not
+// fatally, with its connection left open keeps its own failure and its wait.
 func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	s := tracked(conn)
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
