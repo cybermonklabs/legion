@@ -449,10 +449,13 @@ const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
   typeof each === "object" && "allows" in each ? [each] : []
 );
 
-async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
+async function mintAsAlice(
+  fields: CreateAgentTokenInput,
+  headers?: Record<string, string>
+): Promise<CreatedAgentToken> {
   const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
-    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    headers: { ...(headers ?? (await userHeaders("alice"))), "Content-Type": "application/json" },
     method: "POST",
   });
   const body = (await response.clone().text()).trimEnd();
@@ -697,14 +700,28 @@ async function scopeBoxDrawn(box: Locator) {
   };
 }
 
-async function mintExpiryNoticeTokens() {
+async function mintExpiryNoticeTokens(page: Page, notice: "live" | "expired") {
+  const headers = await userHeaders("alice");
   const now = Date.now();
-  const shortLived = await mintAsAlice({
-    expires_at: new Date(now + 15_000).toISOString(),
-    name: "Short-lived token",
-  });
+  const requestedExpiry = now + 20_000;
+  const shortLived = await mintAsAlice(
+    { expires_at: new Date(requestedExpiry).toISOString(), name: "Short-lived token" },
+    headers
+  );
+  const shortExpiry = Date.parse(shortLived.expires_at);
+  expect(shortExpiry, "the short-lived mint saved the requested expiry").toBe(requestedExpiry);
+  expect(
+    Date.parse(shortLived.created_at),
+    "the short-lived token was minted before its expiry"
+  ).toBeLessThan(shortExpiry);
+  const noticeTime = shortExpiry + (notice === "live" ? -1_000 : 1_000);
+  const sixDayExpiry = await page.evaluate((at) => {
+    const date = new Date(at);
+    date.setDate(date.getDate() + 6);
+    return date.toISOString();
+  }, noticeTime);
   const sixDays = await mintAsAlice({
-    expires_at: new Date(now + 6 * DAY_MS).toISOString(),
+    expires_at: sixDayExpiry,
     name: "Six days left",
   });
   const eightDays = await mintAsAlice({
@@ -718,10 +735,10 @@ async function mintExpiryNoticeTokens() {
   expect(hundred).toHaveLength(100);
   const longName = await mintAsAlice({ name: hundred });
   const everyScope = await mintAsAlice({ name: "Every scope", scopes: [...WRITABLE_SCOPES] });
-  return { everyScope, eightDays, hundred, longName, revoked, shortLived, sixDays };
+  return { everyScope, eightDays, hundred, longName, noticeTime, revoked, shortLived, sixDays };
 }
 
-async function expiryPassed(minted: AgentToken): Promise<void> {
+async function expiryPassed(minted: CreatedAgentToken): Promise<void> {
   const expiry = Date.parse(minted.expires_at);
   expect(
     Number.isFinite(expiry),
@@ -731,9 +748,12 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .poll(() => Date.now() > expiry + 1_000, {
       intervals: [100],
       message: "the short-lived token's expiry passed",
-      timeout: Math.max(5_000, expiry + 10_000 - Date.now()),
+      timeout: Math.max(5_000, expiry + 5_000 - Date.now()),
     })
     .toBe(true);
+  const read = await whoamiWithToken(minted.token);
+  expect(read.status, "a read with the expired Short-lived token").toBe(401);
+  expect(await read.json()).toMatchObject({ code: "TOKEN_EXPIRED" });
 }
 
 // SLOW(>=2s): the short-lived token must expire before the ended rows are read.
@@ -741,7 +761,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens();
+  const tokens = await mintExpiryNoticeTokens(page, "live");
   const home = testInfo.outputPath("dispatch-home");
   mkdirSync(home, { recursive: true });
   const reads: {
@@ -804,7 +824,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
         : []
     );
   }
-  await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) - 1_000);
+  await page.clock.setFixedTime(tokens.noticeTime);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   await setSettingsColumn(page, 896);
@@ -892,7 +912,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   expect(changed?.scopes, "the scopes Dispatch lists for Eight days left").toEqual(["person"]);
   expect(changed?.expires_at).toBe(tokens.eightDays.expires_at);
 
-  // New token derives its expiry from the browser clock, while the server timestamps the mint.
   await page.clock.setSystemTime(Date.now());
   const newToken = await openNewToken(page);
   await newToken.getByText("30 days", { exact: true }).click();
@@ -977,7 +996,11 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   expect(new Set(names.slice(toggleAt + 1)), "the ended rows, below it").toEqual(
     new Set(["Short-lived token", "Revoked before the read"])
   );
-  await expect(tokenRow(page, "Short-lived token").locator("time").last()).toHaveText("Expired");
+  const expiredRow = tokenRow(page, "Short-lived token");
+  await expect(
+    expiredRow.getByText(`dsp_${tokens.shortLived.prefix}`, { exact: true })
+  ).toBeVisible();
+  await expect(expiredRow.locator("time").last()).toHaveText("Expired");
   await expect(
     tokenRow(page, "Revoked before the read").getByText("Revoked", { exact: true })
   ).toBeVisible();
@@ -989,9 +1012,9 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const tokens = await mintExpiryNoticeTokens();
+  const tokens = await mintExpiryNoticeTokens(page, "expired");
   await expiryPassed(tokens.shortLived);
-  await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
+  await page.clock.setFixedTime(tokens.noticeTime);
   await page.goto("/settings");
   const cards = page.getByRole("list", { name: "Agent tokens" });
   await expect(cards).toBeVisible();
@@ -1066,6 +1089,11 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     await expect(card).toHaveCount(1);
     expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
+  const expiredCard = tokenCard(page, "Short-lived token");
+  await expect(
+    expiredCard.getByText(`dsp_${tokens.shortLived.prefix}`, { exact: true })
+  ).toBeVisible();
+  await expect(expiredCard.getByText("Expired", { exact: true })).toBeVisible();
   await assertPageFits(page);
   await page
     .getByRole("region", { name: "Agent tokens" })
