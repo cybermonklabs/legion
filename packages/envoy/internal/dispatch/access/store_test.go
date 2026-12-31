@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package access
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,24 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// inTx runs write in one transaction of database, committed when it answers no error.
-func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return nil
-}
 
 // TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
 // appends one project.access_changed on that project, carrying the project, the change and the
@@ -85,6 +70,13 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", model.ProjectPrivate, func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
+		{"PUB is made private again, which takes it from nobody", func(tx pgx.Tx) ([]model.Event, error) {
+			access, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			if err == nil && (event.ID != 0 || access.Visibility != model.ProjectPrivate) {
+				err = fmt.Errorf("the write answered %+v and appended event %d, want the project as it is and no event", access, event.ID)
+			}
+			return nil, err
+		}, func(*testing.T, []model.Event) {}},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
 			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
