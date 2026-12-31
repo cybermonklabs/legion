@@ -146,7 +146,6 @@ type Bot struct {
 	// is nil the rules are never current, so the bot starts and lands nothing.
 	Rules mergewindow.BranchRulesReader
 
-	rulesRead    map[string]*stepRules
 	rulesNoticed map[string]string
 
 	stagingLogs stagingLogState
