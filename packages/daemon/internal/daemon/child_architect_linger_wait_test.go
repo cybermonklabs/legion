@@ -322,14 +322,20 @@ func rootSpecGate(rig *childArchitectRig) *record.DesignGate {
 }
 
 // waitForTheHeldStartsNextTry drains until the start of the child's architect held from before the
-// root's stop is tried again, so that a launch check after it covers a try of that start.
+// root's stop is tried again, so that a launch check after it covers a try of that start. The start's
+// retry falls due by the clock: an earlier drain can have made that try, which ends a start of the
+// child's earlier run and leaves no row.
 func waitForTheHeldStartsNextTry(rig *childArchitectRig) {
 	rig.t.Helper()
 	var id int64
 	var attempts int
-	if err := rig.pool.QueryRow(rig.ctx, `select id, attempts from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&id, &attempts); err != nil {
-		rig.t.Fatalf("read the held start of %s's architect, want one start waiting: %v", doorChild, err)
+	err := rig.pool.QueryRow(rig.ctx, `select id, attempts from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&id, &attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		rig.t.Fatalf("read the held start of %s's architect: %v", doorChild, err)
 	}
 	testwait.Eventually(rig.t, "another try of the held start of the child's architect while the child waits for a slot", func() bool {
 		rig.drain()

@@ -17,6 +17,7 @@ import {
   replyToMessageDelivery,
   requestApproval,
 } from "./api";
+import { insertItems } from "./hand-written-rows";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -182,7 +183,7 @@ export async function seedBulkReplyThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
+  await insertItems(`
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
