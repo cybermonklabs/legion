@@ -14,20 +14,28 @@ const SELECTED: Readonly<Record<ChipTone, string>> = {
   neutral: "border-border-strong bg-surface-muted-strong text-text-muted",
 };
 
-const FACE: Readonly<Record<BarSize | "page", string>> = {
-  ...BAR_FACE,
-  page: `${CONTROL_FACE} px-3`,
-};
-
 const PAGE_RESTING = "border-border-strong bg-surface text-text-muted";
 const PAGE_SELECTED = "border-primary bg-primary text-on-primary";
+const PAGE_STATED = "border-transparent bg-surface-muted-strong text-text-muted";
 
-function lookOf(size: BarSize | "page", tone: ChipTone, selected = false): string {
+const ONE_LINE = "shrink-0 whitespace-nowrap";
+const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
+
+interface Look {
+  readonly selected: boolean | undefined;
+  readonly size: BarSize | "page";
+  readonly tone: ChipTone;
+  readonly wrap: boolean;
+}
+
+function lookOf({ selected, size, tone, wrap }: Look): string {
   const edge = selected ? CHOSEN_EDGE : "";
-  if (size === "page") {
-    return `text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
+  if (size !== "page") {
+    return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
   }
-  return `text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
+  const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
+  if (selected === undefined) return `${face} px-2 text-xs font-medium ${PAGE_STATED}`;
+  return `${face} px-3 text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
 }
 
 export type ChipProps = Omit<
@@ -50,12 +58,14 @@ export type ChipProps = Omit<
         readonly size?: BarSize;
         readonly tone?: ChipTone;
         readonly value?: never;
+        readonly wrap?: never;
       }
     | {
-        readonly selected: boolean;
+        readonly selected?: boolean;
         readonly size: "page";
         readonly tone?: never;
         readonly value?: ReactNode;
+        readonly wrap?: boolean;
       }
   );
 
@@ -70,31 +80,43 @@ export function Chip({
   title,
   tone = "neutral",
   value,
+  wrap = false,
   ...props
 }: ChipProps) {
   const palette = usePaletteMark();
-  const tooltips = useTooltipsOn();
+  const hover = useTooltipsOn() ? title : undefined;
+  const stated =
+    value === undefined ? null : (
+      <>
+        {" "}
+        <span className="min-w-0 text-xs font-medium tabular-nums">{value}</span>
+      </>
+    );
   return (
     <button
       {...props}
       {...palette}
       aria-disabled={held}
       aria-pressed={selected}
-      className={`${CONTROL_TARGET} any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border whitespace-nowrap not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${FACE[size]} ${lookOf(size, tone, selected)}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
-      <span className="relative truncate" title={tooltips ? title : undefined}>
-        {label}
-        {value === undefined ? null : (
-          <>
-            {" "}
-            <span className="text-xs font-medium tabular-nums">{value}</span>
-          </>
-        )}
-      </span>
+      {wrap ? (
+        <>
+          <span className={value === undefined ? "min-w-0" : "shrink-0 font-normal"} title={hover}>
+            {label}
+          </span>
+          {stated}
+        </>
+      ) : (
+        <span className="relative truncate" title={hover}>
+          {label}
+          {stated}
+        </span>
+      )}
       {removable ? <span aria-hidden="true">×</span> : null}
     </button>
   );
