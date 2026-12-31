@@ -102,6 +102,16 @@ func TestNobodyJoinsAsLegion(t *testing.T) {
 	})
 }
 
+func TestARequestWithoutACommandRunsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		refusal := r.joinAs(ana, "write").refused(legionacp.MethodShell, written("m-81", ""))
+		if refusal.Code != -32602 || len(r.agent.commands) != 0 {
+			t.Fatalf("a request without a command got the error %v and ran %+v, want -32602 and nothing", refusal, r.agent.commands)
+		}
+	})
+}
+
 func joiningAs(person string) map[string]any {
 	return map[string]any{"_meta": map[string]any{legionacp.KeyActingFor: person, legionacp.KeyAccess: "write"}}
 }

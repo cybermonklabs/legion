@@ -230,11 +230,12 @@ func TestTheLaunchersQuestionWaitsForAChange(t *testing.T) {
 		asked.Unlock()
 		changing.Store(true)
 		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")
-		sent := len(r.got(acp.AgentMethodSessionSetConfigOption))
 		time.Sleep(time.Until(last.Add(last.Sub(before))))
 		for !waitsIn(t, "ask.func1", "sync.Mutex.Lock") {
-			if len(r.got(acp.AgentMethodSessionSetConfigOption)) > sent {
-				t.Fatal("the launcher asked the program in the middle of a change")
+			for _, stack := range stacksOf(t, "ask.func1") {
+				if strings.Contains(stack, "acpclient.(*Session)") {
+					t.Fatal("the launcher asks the program in the middle of a change")
+				}
 			}
 			runtime.Gosched()
 		}
