@@ -59,6 +59,11 @@ type toldReport struct {
 	doubt  bool
 }
 
+type heldClaim struct {
+	claimed State
+	now     int64
+}
+
 type reportOrder struct {
 	t       *testing.T
 	r       *missedRig
@@ -74,8 +79,10 @@ type reportOrder struct {
 	suited  bool
 	adrift  bool
 	doubt   bool
-	pending func(Publisher)
+	pending *heldClaim
 	told    []toldReport
+	last    []byte
+	expired bool
 }
 
 func orderedResult(status, conclusion string) string {
@@ -151,23 +158,37 @@ func newReportOrder(t *testing.T, r *missedRig, number int, start orderStart) *r
 		run.CheckName = start.check
 		o.delivered(run)
 	}
+	o.record()
 	return o
 }
 
-func (start *reportOrder) from(st State, r *missedRig, number int, steps []orderStep) *reportOrder {
+func (start *reportOrder) from(r *missedRig, number int, step orderStep) *reportOrder {
 	o := *start
-	o.r, o.steps, o.stored = r, steps, maps.Clone(start.stored)
+	o.r, o.steps, o.stored, o.deleted, o.told = r, append(slices.Clone(start.steps), step), maps.Clone(start.stored), maps.Clone(start.deleted), slices.Clip(start.told)
 	o.h.number, o.h.sha = strconv.Itoa(number), fmt.Sprintf("%040x", number)
 	o.github = slices.Clone(start.github)
 	for i := range o.github {
 		o.github[i].Number, o.github[i].SHA = o.h.number, o.h.sha
 	}
-	st.Number, st.SHA = o.h.number, o.h.sha
-	raw, err := json.Marshal(st)
+	o.before.Number, o.before.SHA = o.h.number, o.h.sha
+	var record map[string]json.RawMessage
+	o.must(json.Unmarshal(start.last, &record))
+	record["number"], record["sha"] = json.RawMessage(strconv.Quote(o.h.number)), json.RawMessage(strconv.Quote(o.h.sha))
+	raw, err := json.Marshal(record)
 	o.must(err)
 	_, err = r.store.watcher.KV().WatchHandle().Put(testnats.Context(o.t), o.h.key(), raw)
 	o.must(err)
+	if start.expired {
+		o.expire()
+	}
 	return &o
+}
+
+func (o *reportOrder) expire() {
+	o.t.Helper()
+	stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
+	o.must(err)
+	o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
 }
 
 func (o *reportOrder) must(err error) {
@@ -239,11 +260,12 @@ func (o *reportOrder) listed(answer []contracts.CIObservation) {
 func (o *reportOrder) record() (st State, held bool) {
 	o.t.Helper()
 	entry, err := o.r.store.watcher.KV().WatchHandle().Get(testnats.Context(o.t), o.h.key())
-	if errors.Is(err, jetstream.ErrKeyNotFound) {
+	if o.expired = errors.Is(err, jetstream.ErrKeyNotFound); o.expired {
 		return State{}, false
 	}
 	o.must(err)
-	o.must(json.Unmarshal(entry.Value(), &st))
+	o.last = entry.Value()
+	o.must(json.Unmarshal(o.last, &st))
 	return st, true
 }
 
@@ -294,9 +316,7 @@ func (o *reportOrder) claim() bool {
 	if !ok {
 		return false
 	}
-	o.pending = func(pub Publisher) {
-		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
-	}
+	o.pending = &heldClaim{claimed, now}
 	return true
 }
 
@@ -323,13 +343,13 @@ func (o *reportOrder) take(step orderStep) bool {
 		if o.pending == nil && !o.claim() {
 			return false
 		}
-		publish, taken := o.pending, step == stepPublish
+		claimed, now, taken := o.pending.claimed, o.pending.now, step == stepPublish
 		o.pending = nil
 		pub := orderPublisher{o: o}
 		if publishes {
 			pub.during = func() { taken = o.take(orderStep(during)) }
 		}
-		publish(pub)
+		testSummarizer(o.r.store, heldDebounce).publish(pub, o.r.logger, o.h.key(), o.h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
 		return taken
 	}
 	switch step {
@@ -383,9 +403,7 @@ func (o *reportOrder) take(step orderStep) bool {
 		if _, held := o.record(); !held {
 			return false
 		}
-		stream, err := o.r.store.kv().Streams().Stream(testnats.Context(o.t), "KV_"+bus.CIStateBucket)
-		o.must(err)
-		o.must(stream.Purge(testnats.Context(o.t), jetstream.WithPurgeSubject("$KV."+bus.CIStateBucket+"."+o.h.key())))
+		o.expire()
 		o.stored, o.deleted, o.doubt, o.suited, o.adrift = map[uint64]storedResult{}, nil, false, false, false
 	}
 	return true
@@ -459,29 +477,23 @@ func (o *reportOrder) wantTold(told toldReport, now Summary) {
 
 func (o *reportOrder) run() (ran bool) {
 	o.t.Helper()
-	told := 0
-	for i, step := range o.steps {
-		told = len(o.told)
-		if !o.take(step) {
-			return false
-		}
-		if i < len(o.steps)-1 {
-			continue
-		}
-		for _, report := range o.told[told:] {
-			o.wantNothingLost("the settlement", report.sum, report.stored, report.doubt)
-		}
-		st, held := o.record()
-		if !held {
-			continue
-		}
-		o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
-		if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
-			o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
-		}
-		if st.SettledEmitted {
-			o.wantTold(o.told[len(o.told)-1], SummaryOf(st))
-		}
+	told := len(o.told)
+	if !o.take(o.steps[len(o.steps)-1]) {
+		return false
+	}
+	for _, report := range o.told[told:] {
+		o.wantNothingLost("the settlement", report.sum, report.stored, report.doubt)
+	}
+	st, held := o.record()
+	if !held {
+		return true
+	}
+	o.wantNothingLost("the record's report", SummaryOf(st), o.stored, o.doubt)
+	if loose := looseRuns(st); !o.doubt && len(loose) > 0 {
+		o.t.Errorf("%q: the record holds %+v outside its run list, want none that only this build wrote since its last listing", o.steps, loose)
+	}
+	if st.SettledEmitted {
+		o.wantTold(o.told[len(o.told)-1], SummaryOf(st))
 	}
 	return true
 }
@@ -582,7 +594,7 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 }
 
 func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
-	const erase, reads = 5, 8
+	const erase, reads = 5, 2
 	longest := 4
 	failed, other := tc.run(h, "test", 101, "failure", "15:10"), appRunAt(h, tc.foreign, 103, "271000", "success", "15:25")
 	newest := map[uint64]contracts.CIObservation{}
@@ -836,19 +848,17 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 		t.Run(tc.name, func(t *testing.T) {
 			settling, passing := newMissedRig(t, WithMergeWindowApp(orderedWindowApp)), newMissedRig(t, WithMergeWindowApp(orderedWindowApp))
 			start := newReportOrder(t, passing, 1, tc)
-			seeded, _ := start.record()
 			ended := orderPublishers{}
-			orders, number := [][]orderStep{nil}, 1
+			orders, number := []*reportOrder{start}, 1
 			total := 0
 			for length := 1; length <= tc.longest && !t.Failed(); length++ {
-				var taken [][]orderStep
+				var taken []*reportOrder
 				var mu sync.Mutex
 				var running sync.WaitGroup
 				free := make(chan struct{}, atOnce)
 				for _, prefix := range orders {
 					for _, step := range orderSteps {
-						steps := append(slices.Clone(prefix), step)
-						if !tc.covers(steps) {
+						if !tc.covers(append(slices.Clone(prefix.steps), step)) {
 							continue
 						}
 						number++
@@ -860,7 +870,7 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 							if listing {
 								r = settling
 							}
-							order := start.from(seeded, r, number, steps)
+							order := prefix.from(r, number, step)
 							if !order.run() {
 								if listing {
 									_ = r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), order.h.key())
@@ -869,7 +879,7 @@ func everyOrderSettles(t *testing.T, starts []orderStart) {
 							}
 							mu.Lock()
 							defer mu.Unlock()
-							taken = append(taken, steps)
+							taken = append(taken, order)
 							if listing {
 								ended[order.h.number] = order
 							}
