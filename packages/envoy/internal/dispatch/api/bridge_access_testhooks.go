@@ -14,9 +14,6 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const AnswerEndedQueryForTest = answerEndedQuery
 
 const AuthSecondsMetricForTest = authSecondsMetric
@@ -25,11 +22,7 @@ var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-var MountedPolicyForTest = mountedPolicy
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
