@@ -532,9 +532,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				return nil, fmt.Errorf("decode Dispatch issue payload resolved_repo: %w", err)
 			}
 		}
-		parentKnown := issue.Parent != nil
 		var parentKey *string
-		if parentKnown {
+		if issue.Parent != nil {
 			if err := json.Unmarshal(issue.Parent, &parentKey); err != nil {
 				return nil, fmt.Errorf("decode Dispatch issue payload parent: %w", err)
 			}
@@ -546,6 +545,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			}
 			parent = *parentKey
 		}
+		parentKnown := parent != "" || issue.Parent != nil && slices.Contains(issue.Changed, "parent")
 		actorSession := ""
 		daemonActor := event.daemonActor()
 		if event.Actor.Kind == "session" && !daemonActor {

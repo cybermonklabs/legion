@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
@@ -142,6 +145,44 @@ func TestARootMovedBackUnderAParentItWasToldOfIsToldAgain(t *testing.T) {
 				t.Fatalf("the messages on LEGION-500 = %q, want one per move under LEGION-208", got)
 			}
 		})
+	}
+}
+
+func TestAParentReadThatFailsIsNoEvidenceThatAMemberLeftItsTree(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedLiveRoot(t, pool, "LEGION-208", 0)
+	seedLiveRoot(t, pool, "LEGION-300", 1)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	member := record.Issue{Key: "LEGION-209", Tree: "LEGION-208", Project: "LEGION"}
+	ctx := pg.InClass(t.Context(), pg.ClassFacts)
+	tx, err := testpg.ForProject(pool).BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the parent reads of %s: %v", member.Key, err)
+	}
+	defer tx.Rollback(t.Context())
+	for _, row := range []struct {
+		name    string
+		member  record.Issue
+		parent  string
+		outside bool
+	}{
+		{name: "control: a parent recorded in another tree", member: member, parent: "LEGION-300", outside: true},
+		{name: "no parent", member: member, parent: "", outside: true},
+		{name: "a parent in its own tree", member: member, parent: "LEGION-208", outside: false},
+		{name: "a parent the daemon does not record", member: member, parent: "LEGION-777", outside: false},
+		{name: "a root", member: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION"}, parent: "LEGION-300", outside: false},
+	} {
+		outside, err := engine.ParentOutsideTree(ctx, tx, row.member, row.parent)
+		if err != nil || outside != row.outside {
+			t.Fatalf("%s under %s (%s) = outside %v, %v; want outside %v", row.member.Key, row.parent, row.name, outside, err, row.outside)
+		}
+	}
+	failing, cancel := context.WithCancel(ctx)
+	cancel()
+	outside, err := engine.ParentOutsideTree(failing, tx, member, "LEGION-300")
+	if err == nil || outside {
+		t.Fatalf("%s under LEGION-300 on a read that fails = outside %v, %v; want an error and no move out of %s", member.Key, outside, err, member.Tree)
 	}
 }
 

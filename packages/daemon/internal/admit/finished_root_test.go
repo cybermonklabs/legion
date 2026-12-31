@@ -969,19 +969,37 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 		known  bool
 		leaves bool
 	}{
-		{name: "no parent", parent: "", known: true, leaves: true},
+		{name: "no parent, on the event that moved it", parent: "", known: true, leaves: true},
 		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, leaves: true},
-		{name: "a payload that leaves the parent out", parent: "", known: false, leaves: false},
+		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, leaves: false},
 		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, leaves: false},
 		{name: "a parent in the same tree", parent: ltSibling, known: true, leaves: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool, admission, engine, worker := seedLeavingTree(t, 3)
+			seedMirrorChild(t, pool, ltMember, "in_progress", ltRoot)
+			seedMirrorChild(t, pool, ltSibling, "in_progress", ltRoot)
 
 			applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "in_progress", Title: ltMember, Parent: row.parent, ParentKnown: row.known, Rank: "B", HandedOver: true}, engine)
 			spPass(t, pool, admission)
+			applyMirrored(t, pool, admission, "sibling-edited", intake.DispatchIssue{Key: ltSibling, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "in_progress", Title: ltSibling, Parent: ltRoot, ParentKnown: true, Rank: "C", HandedOver: true}, engine)
+
+			beneath, open := oldRootCloseHolds(t, pool, admission)
+			if sibling := issue(t, pool, ltSibling); sibling.Tree != ltRoot || sibling.Generation != 1 {
+				t.Fatalf("the sibling %s under %s = tree %s, generation %d; want it kept in %s", ltSibling, ltRoot, sibling.Tree, sibling.Generation, ltRoot)
+			}
+			if !slices.Contains(beneath, ltSibling) || !slices.Contains(open, ltSibling) {
+				t.Fatalf("the close of %s waits on the work beneath %v and the open children %v; want the open sibling %s in both", ltRoot, beneath, open, ltSibling)
+			}
+			if slices.Contains(beneath, ltMember) == row.leaves {
+				t.Fatalf("the close of %s under %s waits on the work beneath %v; want %s in it %v", ltRoot, row.name, beneath, ltMember, !row.leaves)
+			}
+			if row.leaves && slices.Contains(open, ltMember) {
+				t.Fatalf("the close of %s waits on the open children %v; want no %s, which left", ltRoot, open, ltMember)
+			}
 
 			moved := issue(t, pool, ltMember)
 			if root := issue(t, pool, ltRoot); root.Tree != ltRoot || root.Lingers() || root.Status != "in_progress" {
@@ -1024,15 +1042,6 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 				handed, err := records.HandedOverRoot(context.Background(), tx, ltMember)
 				if err != nil || handed == nil || handed.Generation != 2 || !handed.GateCarried {
 					t.Fatalf("the handed-over root %s = %#v, %v; want generation 2 with its gate carried", ltMember, handed, err)
-				}
-				members, err := records.TreeIssues(context.Background(), tx, ltRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, member := range members {
-					if member.Key == ltMember {
-						t.Fatalf("the tree of %s still lists %s", ltRoot, ltMember)
-					}
 				}
 			})
 			if notices := leftTreeNotices(t, pool); len(notices) != 1 || !strings.Contains(notices[0], ltMember+" left the tree of "+ltRoot) ||
@@ -1183,6 +1192,30 @@ func leftTreeStops(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
 		}
 	}
 	return stops
+}
+
+func oldRootCloseHolds(t *testing.T, pool *pgxpool.Pool, admission *Admission) (beneath, open []string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		root, err := records.Issue(ctx, tx, ltRoot)
+		if err != nil || root == nil {
+			t.Fatalf("read %s: %+v, %v", ltRoot, root, err)
+		}
+		members, err := records.TreeIssues(ctx, tx, ltRoot)
+		if err != nil {
+			t.Fatalf("read the tree of %s: %v", ltRoot, err)
+		}
+		beneath = record.WorkBeneath(*root, members)
+		children, err := admission.engine.ChildrenOpen(ctx, tx, *root)
+		if err != nil {
+			t.Fatalf("read the open children of %s: %v", ltRoot, err)
+		}
+		for _, child := range children {
+			open = append(open, child.Key)
+		}
+	})
+	return beneath, open
 }
 
 func leftTreeNotices(t *testing.T, pool *pgxpool.Pool) []string {

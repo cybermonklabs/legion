@@ -432,7 +432,7 @@ func TestADispatchIssueEventResolvesHandedOverFromItsLabels(t *testing.T) {
 	}
 }
 
-func TestADispatchIssueEventSaysWhetherItCarriedItsParent(t *testing.T) {
+func TestADispatchIssueEventReadsANullParentAsNoneOnlyWhereTheEventMovedIt(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))
 	for _, tc := range []struct {
@@ -441,12 +441,14 @@ func TestADispatchIssueEventSaysWhetherItCarriedItsParent(t *testing.T) {
 		parent string
 		known  bool
 	}{
-		{name: "a null parent", data: original, parent: "", known: true},
+		{name: "a null parent on an event that did not move it", data: original, parent: "", known: false},
+		{name: "a null parent on the event that moved it", data: strings.Replace(original, `\"parent\":null`, `\"changed\":[\"parent\"],\"parent\":null`, 1), parent: "", known: true},
+		{name: "a null parent on an event that moved something else", data: strings.Replace(original, `\"parent\":null`, `\"changed\":[\"title\"],\"parent\":null`, 1), parent: "", known: false},
 		{name: "a parent key", data: strings.Replace(original, `\"parent\":null`, `\"parent\":\"CAPTURE-1\"`, 1), parent: "CAPTURE-1", known: true},
-		{name: "no parent field", data: strings.Replace(original, `\"parent\":null,`, "", 1), parent: "", known: false},
+		{name: "no parent field on an event that moved it", data: strings.Replace(original, `\"parent\":null,`, `\"changed\":[\"parent\"],`, 1), parent: "", known: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name != "a null parent" && tc.data == original {
+			if tc.name != "a null parent on an event that did not move it" && tc.data == original {
 				t.Fatal("the captured issue.updated fixture carries no null parent to change")
 			}
 			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", []byte(tc.data), nil)
@@ -472,7 +474,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 	if err != nil {
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
-	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", ParentKnown: true, Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
+	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
 		CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)

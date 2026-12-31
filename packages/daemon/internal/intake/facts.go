@@ -48,8 +48,9 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	// ParentKnown says the fact read the parent: the event payload carried the parent key, so an empty Parent
-	// is Dispatch's own answer that the issue has no parent, not a payload that left the parent out.
+	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
+	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
+	// any other event, or a payload without the parent key, says nothing about where the issue is.
 	ParentKnown bool
 	Rank        string
 	HandedOver  bool
