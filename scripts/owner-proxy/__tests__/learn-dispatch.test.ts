@@ -716,6 +716,8 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     `${ownerText}\n\n${note}\n\n${receiptFooter}`,
     `${ownerText}\r\n\r\n${note}\r\n\r\n${receiptFooter}`,
     `${ownerText}\n\n${note}\n\n${actFooter}`,
+    `${ownerText}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
+    `${ownerText}\n\n${actFooter}\n\nWritten by the owner's proxy, an agent that acts for the owner.`,
   ];
   for (const recorded of textVariants) {
     for (const submitted of textVariants) {
@@ -738,6 +740,20 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
       ).toBeUndefined();
     }
   }
+  const changedText =
+    `${ownerText}\n\nCheck replica readiness first.\n` +
+    "Written by the owner's proxy, an agent that acts for the owner.";
+  expect(
+    dispatchLesson(
+      {
+        ...event,
+        ownerAnswer: { ...event.ownerAnswer, selected: previousAnswer.selected, text: changedText },
+      },
+      "questions",
+      owner,
+      journal
+    )
+  ).toMatchObject({ answer: changedText, trigger: "correction", corrects: checkpoint.id });
   const correction = dispatchLesson(event, "questions", owner, journal);
   expect(correction).toMatchObject({
     answer: sourceText,

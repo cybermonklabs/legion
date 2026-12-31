@@ -5,7 +5,12 @@ import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { dailyCitedContext } from "./learning-daily-context.ts";
 import { type DailyEdit, type ProjectSpec, projectSpec } from "./learning-daily-documents.ts";
 import { type DailySpecDocument, findAndCheckDailyEdits } from "./learning-daily-find-check.ts";
-import { getDailyFact, readDailyFact, readDailySpecText } from "./learning-daily-history-read.ts";
+import {
+  type DailyReadFailure,
+  getDailyFact,
+  readDailyFact,
+  readDailySpecText,
+} from "./learning-daily-history-read.ts";
 import type { OwnerWords } from "./learning-daily-sources.ts";
 import { collectDirectSpecEdits, type SpecReaders } from "./learning-run-input-owner-edits.ts";
 
@@ -22,11 +27,13 @@ export async function proposeEdits(
   unavailable: (project: string, ref: string, error: unknown) => void,
   unreadProjects: ReadonlySet<string>,
   unreadArtifacts: ReadonlySet<string>,
-  readSnapshot: SpecReaders["readSnapshot"]
+  readSnapshot: SpecReaders["readSnapshot"],
+  sourceUnavailable: (ref: string, error: DailyReadFailure) => void
 ) {
   const start = input.bounds.from.toISOString();
   const owner = config.owner.email.toLowerCase();
   const docs: (DailySpecDocument & ProjectSpec)[] = [];
+  const unlistedProjects = new Set<string>();
   const projects = new Set([
     ...Object.keys(config.projects),
     ...sources.map(({ project }) => project),
@@ -73,6 +80,7 @@ export async function proposeEdits(
         }
       }
     } catch (error) {
+      unlistedProjects.add(project);
       unavailable(project, `dispatch://${project}`, error);
     }
   }
@@ -89,17 +97,22 @@ export async function proposeEdits(
     ({ project, artifact }) => !unreadProjects.has(project) && !unreadArtifacts.has(artifact)
   );
   const readySources = [...sources, ...newDirect]
-    .filter(({ project }) => !unreadProjects.has(project))
+    .filter(({ project }) => !unreadProjects.has(project) && !unlistedProjects.has(project))
     .sort((left, right) => Date.parse(left.at ?? start) - Date.parse(right.at ?? start));
+  const retrySources: OwnerWords[] = [];
   const proposed = await findAndCheckDailyEdits(
     config.model,
     readySources,
     readyDocs,
-    dailyCitedContext(owner, start, excludedAsks),
+    dailyCitedContext(config, start, excludedAsks),
     (error) => {
       throw error;
     },
-    protectedBlocks
+    protectedBlocks,
+    (source, error) => {
+      sourceUnavailable(source.link, error);
+      if (!error.terminal) retrySources.push(source);
+    }
   );
   const proposals: DailyEdit[] = proposed.flatMap(({ artifact, block, source, text }) => {
     const doc = readyDocs.find((doc) => doc.artifact === artifact);
@@ -125,5 +138,5 @@ export async function proposeEdits(
       },
     ];
   });
-  return { proposals, direct: newDirect, protectedBlocks };
+  return { proposals, direct: newDirect, protectedBlocks, retrySources };
 }

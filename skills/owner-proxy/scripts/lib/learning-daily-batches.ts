@@ -30,6 +30,7 @@ export type Batch = {
   options: { label: string; description: string }[];
   edits: DailyEdit[];
   proposals?: (ProxyEntry | undefined)[];
+  layout?: number[][];
 } & ({ issue: string; artifact?: never } | { issue?: never; artifact: string });
 
 function askQuestion(day: string, key: string) {
@@ -69,15 +70,23 @@ export function dailyBatches(plan: DailyPlan, owner: string, records: readonly P
   const { day, edits, issue } = plan;
   if (!issue) return legacyBatches(day, edits, owner);
   const ref = `dispatch://${issue}`;
-  const descriptions: string[] = [];
-  const proposals: (ProxyEntry | undefined)[] = [];
-  for (const [index, edit] of edits.entries()) {
-    const oversized = needsProposalDocument(day, owner, edit);
-    const fixed = oversized
+  const keys = new Set(edits.map((_, index) => dailyAskKey(owner, day, index)));
+  const previous = records.filter(
+    (row) =>
+      row.type === "learning_batch" &&
+      row.learning_issue === issue &&
+      keys.has(String(row.batch_key))
+  );
+  const savedLayout = previous.find(({ batch_layout }) => batch_layout !== undefined)?.batch_layout;
+  const proposals = edits.map((edit, index) =>
+    needsProposalDocument(day, owner, edit)
       ? fixedProposal(records, proposalKey(owner, day, issue, index))
-      : undefined;
-    if (oversized && !fixed) return;
-    proposals.push(fixed);
+      : undefined
+  );
+  const available: number[] = [];
+  const descriptions = edits.map((edit, index) => {
+    const fixed = proposals[index];
+    if (!fixed && needsProposalDocument(day, owner, edit)) return undefined;
     const pin = fixed?.proposal_ref;
     if (
       pin !== undefined &&
@@ -88,25 +97,65 @@ export function dailyBatches(plan: DailyPlan, owner: string, records: readonly P
     const proposal = fixed
       ? (pin ?? `${ref}/artifact/${fixed.proposal_slug}@v${fixedProposalVersion}`)
       : undefined;
-    descriptions.push(inlineDescription(edit, proposal));
-  }
+    available.push(index);
+    return inlineDescription(edit, proposal);
+  });
   const capacity = MAX_ASK_WORDING - askQuestion(day, dailyAskKey(owner, day, 0)).length;
-  const units = descriptions.map((description) => "Edit 1".length + description.length);
+  const units = available.map((index) => "Edit 1".length + (descriptions[index]?.length ?? 0));
   if (units.some((size) => size > capacity))
     throw new Error("A learning option exceeds the ask limit");
-  return packLearningChoices(units, capacity).map((indexes, index): Batch => {
+  const incomplete = available.length !== edits.length;
+  if (incomplete && previous.length && savedLayout === undefined) return;
+  let layout: number[][] | undefined;
+  if (savedLayout !== undefined) {
+    if (
+      !Array.isArray(savedLayout) ||
+      savedLayout.some(
+        (group) =>
+          !Array.isArray(group) ||
+          group.length === 0 ||
+          group.length > MAX_ASK_OPTIONS ||
+          group.some((index) => !Number.isSafeInteger(index) || index < 0 || index >= edits.length)
+      ) ||
+      savedLayout.flat().length !== edits.length ||
+      new Set(savedLayout.flat()).size !== edits.length
+    )
+      throw new Error("The learning ask layout does not identify each saved option once");
+    layout = savedLayout;
+  }
+  const packed =
+    layout ??
+    packLearningChoices(units, capacity).map((group) => group.map((index) => available[index]));
+  if (incomplete && !layout) {
+    const included = new Set(available);
+    for (const index of edits.keys()) {
+      if (!included.has(index)) packed.push([index]);
+    }
+    layout = packed;
+  }
+  return packed.flatMap((indexes, index): Batch[] => {
+    const options = indexes.flatMap((position, choice) => {
+      const description = descriptions[position];
+      return description === undefined ? [] : [{ label: `Edit ${choice + 1}`, description }];
+    });
+    if (options.length !== indexes.length) return [];
+    if (
+      options.reduce((size, option) => size + option.label.length + option.description.length, 0) >
+      capacity
+    )
+      throw new Error("A saved learning ask layout exceeds the ask limit");
     const key = dailyAskKey(owner, day, index);
-    return {
-      write: { key, ref, operation: "learning_daily_ask" },
-      issue,
-      question: askQuestion(day, key),
-      options: indexes.map((position, choice) => ({
-        label: `Edit ${choice + 1}`,
-        description: descriptions[position],
-      })),
-      edits: indexes.map((position) => edits[position]),
-      proposals: indexes.map((position) => proposals[position]),
-    };
+    return [
+      {
+        write: { key, ref, operation: "learning_daily_ask" },
+        issue,
+        question: askQuestion(day, key),
+        options,
+        edits: indexes.map((position) => edits[position]),
+        proposals: indexes.map((position) => proposals[position]),
+        layout,
+      },
+    ];
   });
 }
 

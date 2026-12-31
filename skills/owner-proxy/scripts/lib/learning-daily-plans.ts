@@ -20,7 +20,7 @@ import {
 import { proposeEdits } from "./learning-daily-propose.ts";
 import { planDeselectedLearningReverts } from "./learning-daily-reverts.ts";
 import { dayPlans, pendingDailyAsks, unfinishedBatch } from "./learning-daily-schedule.ts";
-import { ownerWords } from "./learning-daily-sources.ts";
+import { dailySourceRead, ownerWords } from "./learning-daily-sources.ts";
 import { readLandedDraftEdit } from "./learning-draft-history-resolution.ts";
 import { learningReviewAskId } from "./learning-review-ref.ts";
 import { dailyRunInput } from "./learning-run-input.ts";
@@ -32,14 +32,14 @@ export async function planDailyEdits(
   startedAt: Date,
   failed: (ref: string, error: unknown) => void,
   blocked: Set<string>,
-  settlePrevious: () => Promise<void>
+  settlePrevious: () => Promise<void>,
+  askReadFailures: Map<string, DailyReadFailure>
 ) {
   const owner = config.owner.email.toLowerCase();
   const plans = dayPlans(records, owner);
   const bounds = dailyRunInput(records, owner, startedAt);
   const cursor = bounds.after;
   const seen = new Set(plans.flatMap((plan) => plan.sourceIds));
-  const head = await learningEventHead();
   const unreadProjects = new Set<string>();
   const unreadArtifacts = new Set(blocked);
   let pendingRead = false;
@@ -49,6 +49,18 @@ export async function planDailyEdits(
     failed(ref, error);
     return terminal;
   };
+  const sourceWindowOpen = +bounds.from < +bounds.to;
+  let head: number | undefined;
+  let headFailure: DailyReadFailure | undefined;
+  if (sourceWindowOpen) {
+    try {
+      head = await learningEventHead(dailySourceRead(config, cursor, bounds.from), cursor);
+    } catch (error) {
+      if (!(error instanceof DailyReadFailure)) throw error;
+      headFailure = error;
+      noteReadFailure(error.item, error);
+    }
+  }
   const unavailable = (project: string, ref: string, error: unknown) => {
     if (!noteReadFailure(ref, error)) unreadProjects.add(project);
   };
@@ -60,47 +72,59 @@ export async function planDailyEdits(
   };
   const pendingAsks = new Set<string>();
   const unreadableRoots: string[] = [];
-  for await (const pending of pendingDailyAsks(records, owner)) {
+  for await (const pending of pendingDailyAsks(records, owner, undefined, config)) {
     if ("error" in pending) {
       const [root] = pending.roots;
-      unavailable(pending.project, root, pending.error);
-      unreadableRoots.push(...pending.roots.map((ref) => ref.toLowerCase()));
+      if (pending.knownId) pendingAsks.add(pending.knownId);
+      if (pending.error instanceof DailyReadFailure)
+        askReadFailures.set(pending.key, pending.error);
+      if (!noteReadFailure(root, pending.error)) {
+        unreadProjects.add(pending.project);
+        unreadableRoots.push(...pending.roots.map((ref) => ref.toLowerCase()));
+      }
     } else {
       pendingAsks.add(pending.id);
     }
   }
-  const sources =
-    +bounds.from < +bounds.to
-      ? await ownerWords(
-          config,
-          records,
-          bounds.sourceStart,
-          cursor,
-          head,
-          seen,
-          unavailable,
-          {
-            ids: pendingAsks,
-            unreadableRoots,
-          },
-          { storeFrom: bounds.from, storeTo: bounds.to }
-        )
-      : { words: [], consumed: new Map<string, string>(), through: cursor, events: [] };
+  const sources = sourceWindowOpen
+    ? await ownerWords(
+        config,
+        records,
+        bounds.sourceStart,
+        cursor,
+        head,
+        seen,
+        (_project, ref, error) => noteReadFailure(ref, error),
+        {
+          ids: pendingAsks,
+          unreadableRoots,
+        },
+        { storeFrom: bounds.from, storeTo: bounds.to }
+      )
+    : {
+        words: [],
+        consumed: new Map<string, string>(),
+        through: cursor,
+        events: [],
+        complete: false,
+        enumerationFailure: undefined,
+      };
   const knownAsks = new Set(pendingAsks);
   for (const row of records) {
     const id = learningReviewAskId(row);
     if (id) knownAsks.add(id);
   }
-  const { proposals, direct, protectedBlocks } = await proposeEdits(
+  const { proposals, direct, protectedBlocks, retrySources } = await proposeEdits(
     config,
     sources.words,
-    { events: sources.events, bounds: { ...bounds, head }, seen },
+    { events: sources.events, bounds: { ...bounds, head: head ?? cursor ?? 0 }, seen },
     knownAsks,
     historyUnavailable,
     unavailable,
     unreadProjects,
     unreadArtifacts,
-    (artifact, version, immutable, project) => readHistory(artifact, project, version, immutable)
+    (artifact, version, immutable, project) => readHistory(artifact, project, version, immutable),
+    noteReadFailure
   );
   const beforeSettlement = records.length;
   await settlePrevious();
@@ -147,18 +171,25 @@ export async function planDailyEdits(
     targets.add(location);
     return true;
   });
-  const { edits, drafts } = await partitionSpecEdits(choices, owner, unavailable);
+  const { edits, drafts } = await partitionSpecEdits(choices, owner, unavailable, config);
   for (const word of direct) sources.consumed.set(`event:${word.eventId}`, word.project);
+  for (const source of retrySources) {
+    sources.consumed.delete(source.link);
+    if (source.eventId !== undefined) sources.consumed.delete(`event:${source.eventId}`);
+  }
   const sourceIds = [...sources.consumed]
     .filter(
       ([, project]) =>
         !unreadProjects.has("") && !unreadProjects.has(project) && !deferredProjects.has(project)
     )
     .map(([id]) => id);
+  const enumerationFailure = headFailure ?? sources.enumerationFailure;
+  if (enumerationFailure && !edits.length && !drafts.length && !sourceIds.length)
+    throw enumerationFailure;
   const { checkpoint } = dailyRunInput(records, owner, startedAt, {
-    head,
+    head: head ?? 0,
     through: sources.through,
-    complete: +bounds.from < +bounds.to && !pendingRead && blocked.size === 0,
+    complete: sources.complete && !pendingRead && blocked.size === 0,
   });
   return { edits, drafts, sourceCursor: checkpoint?.id, sourceCursorAt: checkpoint?.at, sourceIds };
 }
@@ -188,14 +219,17 @@ function priorChoices(
   );
   for (const plan of plans) {
     const batches = dailyBatches(plan, owner, records);
-    if (!batches) {
-      for (const edit of plan.edits) excluded.add(choiceKey(edit));
-      for (const edit of plan.edits) if (edit.keep) pendingKeeps.add(edit.keep.key);
-      continue;
+    const batchedEdits = new Set(batches?.flatMap(({ edits }) => edits));
+    for (const edit of plan.edits) {
+      if (batchedEdits.has(edit)) continue;
+      excluded.add(choiceKey(edit));
+      if (edit.keep) pendingKeeps.add(edit.keep.key);
     }
-    for (const batch of batches) {
-      const answer = asObject(
-        batchRows(records, batch).findLast(({ state }) => state === "answer")?.answer
+    for (const batch of batches ?? []) {
+      const rows = batchRows(records, batch);
+      const answer = asObject(rows.findLast(({ state }) => state === "answer")?.answer);
+      const uncertain = rows.some(
+        (row) => row.state === "refused" && row.required_read_failed && row.write_unconfirmed
       );
       const selected =
         typeof answer?.answer_event_id === "number" && isStrings(answer.selected)
@@ -204,13 +238,14 @@ function priorChoices(
       const pending = unfinishedBatch(records, batch.write.key);
       for (const [index, edit] of batch.edits.entries()) {
         if (edit.keep) {
-          if (pending) pendingKeeps.add(edit.keep.key);
+          if (pending || uncertain) pendingKeeps.add(edit.keep.key);
           continue;
         }
         const key = dailyEditKey(batch.write.key, index);
         const state = editStates.get(key);
         if (
           appliedDuringSettlement.has(key) ||
+          uncertain ||
           (selected && !selected.has(batch.options[index].label))
         ) {
           excluded.add(choiceKey(edit));

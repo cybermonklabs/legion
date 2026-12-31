@@ -56,6 +56,25 @@ function eventRoot({ project, issue_key, artifact_id }: NativeEvent): string | u
   }
 }
 
+export function nativeOwnerPost(
+  envelope: unknown,
+  kind: "comment" | "message",
+  id: string,
+  owner: string
+): (Record<string, unknown> & { body: string }) | undefined {
+  const post = asObject(asObject(envelope)?.[kind]);
+  if (
+    !post ||
+    post.id !== id ||
+    post.deleted_at ||
+    !verifiedOwnerActor(post.author, owner) ||
+    typeof post.body !== "string" ||
+    !post.body.trim()
+  )
+    return;
+  return { ...post, body: post.body };
+}
+
 async function ownerPostText(
   config: DailyReadConfig,
   scope: { item: string; project: string; revision: number },
@@ -65,22 +84,30 @@ async function ownerPostText(
   owner: string
 ) {
   const { body, created_at } = post;
-  if (typeof body !== "string") throw new Error("Dispatch did not return the owner's post text");
-  if (post.body_truncated !== true) return body;
-  if (typeof created_at !== "string" || !Number.isFinite(Date.parse(created_at)))
-    throw new Error("Dispatch did not date the owner's post");
+  const binding = { kind: "proxy" as const, ...scope, arrived: null };
+  if (
+    typeof body !== "string" ||
+    (post.body_truncated === true &&
+      (typeof created_at !== "string" || !Number.isFinite(Date.parse(created_at))))
+  ) {
+    return readDailyFact(
+      config,
+      binding,
+      `Dispatch event ${scope.revision} owner's post`,
+      async () => {
+        throw new UnreadableDispatchFact("Dispatch did not return the owner's post text and date");
+      }
+    );
+  }
+  if (post.body_truncated !== true || typeof created_at !== "string") return body;
   const cut = `${path}?as_of=${encodeURIComponent(created_at)}`;
-  return readDailyFact(config, { kind: "proxy", ...scope, arrived: null }, cut, async () => {
-    const historical = asObject(await getDailyFact(cut));
-    const held = asObject(historical?.[kind]);
+  return readDailyFact(config, binding, cut, async () => {
+    const held = nativeOwnerPost(await getDailyFact(cut), kind, String(post.id), owner);
     if (
       !held ||
-      held.id !== post.id ||
       held.created_at !== created_at ||
       (held.issue_key ?? null) !== (post.issue_key ?? null) ||
       (held.artifact_id ?? null) !== (post.artifact_id ?? null) ||
-      !verifiedOwnerActor(held.author, owner) ||
-      typeof held.body !== "string" ||
       held.body.length <= body.length ||
       !held.body.startsWith(body)
     )

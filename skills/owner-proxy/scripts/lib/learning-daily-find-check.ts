@@ -2,6 +2,7 @@ import { captureCommand } from "./commands.ts";
 import { asObject, isStrings, parseModelReply } from "./json.ts";
 import { documentPacket, plainLine } from "./learning-daily-find-check-input.ts";
 import { checkPrompt, findPrompt } from "./learning-daily-find-check-prompts.ts";
+import { DailyReadFailure } from "./learning-daily-history-read.ts";
 import type { OwnerWords } from "./learning-daily-sources.ts";
 import { checkWakeDeadline, remainingWakeMs } from "./wake-deadline.ts";
 
@@ -22,6 +23,7 @@ export interface DailyCitedContext {
   record: string;
   earlier: readonly OwnerWords[];
   later: readonly OwnerWords[];
+  relatedReads?: { path: string; outcome: string }[];
 }
 
 export interface DailyEditProposal {
@@ -141,7 +143,8 @@ export async function findAndCheckDailyEdits(
   documents: readonly DailySpecDocument[],
   loadCitedContext: (source: OwnerWords, decision: string) => Promise<DailyCitedContext>,
   rejected?: (error: string) => void,
-  protectedBlocks: ReadonlyMap<string, ReadonlySet<string>> = new Map()
+  protectedBlocks: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  failedRead?: (source: OwnerWords, error: DailyReadFailure) => void
 ): Promise<DailyEditProposal[]> {
   if (!sources.length || !documents.length) return [];
   const byArtifact = new Map(documents.map((doc) => [doc.artifact, doc]));
@@ -167,20 +170,35 @@ export async function findAndCheckDailyEdits(
   }
   if (!decisionsByLink.size) return [];
   const citedSources: OwnerWords[] = [];
-  const citedContext = [];
+  const citedContext: (DailyCitedContext & { link: string; decision: string })[] = [];
+  const failedLinks = new Set<string>();
   for (const source of byLink.values()) {
     const decisions = decisionsByLink.get(source.link);
     if (!decisions) continue;
-    citedSources.push(source);
-    for (const decision of decisions) {
-      checkWakeDeadline();
-      const { record, earlier, later } = await loadCitedContext(source, decision);
-      if (!record.trim()) throw new Error(`The cited record is empty for ${source.link}`);
-      citedContext.push({ link: source.link, decision, record, earlier, later });
+    const contexts: typeof citedContext = [];
+    try {
+      for (const decision of decisions) {
+        checkWakeDeadline();
+        const context = await loadCitedContext(source, decision);
+        if (!context.record.trim()) throw new Error(`The cited record is empty for ${source.link}`);
+        contexts.push({ link: source.link, decision, ...context });
+      }
+    } catch (error) {
+      if (!failedRead || !(error instanceof DailyReadFailure)) throw error;
+      failedRead(source, error);
+      failedLinks.add(source.link);
+      continue;
     }
+    citedSources.push(source);
+    citedContext.push(...contexts);
   }
+  if (!citedSources.length) return [];
+  const surviving = report.decisions.flatMap((entry) => {
+    const links = entry.links.filter((link) => !failedLinks.has(link));
+    return links.length ? [{ ...entry, links, timesSaid: links.length }] : [];
+  });
   const checked = await runPhase(model, "check", {
-    report,
+    report: { ...report, decisions: surviving },
     sources: citedSources,
     documents: docs,
     citedContext,
@@ -199,6 +217,7 @@ export async function findAndCheckDailyEdits(
       typeof artifact !== "string" ||
       typeof source !== "string" ||
       !decisionsByLink.has(source) ||
+      failedLinks.has(source) ||
       !plainLine(text)
     ) {
       rejected?.("The daily learning check returned an invalid proposal or source");

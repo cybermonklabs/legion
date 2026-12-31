@@ -1,13 +1,20 @@
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { isStrings } from "./json.ts";
+import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 import { holdDailyApprovals } from "./learning-daily-approval-holds.ts";
-import { recoverDailyAsk } from "./learning-daily-asks.ts";
+import { recoverDailyAsk, savedDailyAskId } from "./learning-daily-asks.ts";
 import { batchRows, type DailyPlan, dailyBatches } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
+import {
+  type DailyFactRead,
+  type DailyReadConfig,
+  DailyReadFailure,
+  dailyReadKey,
+} from "./learning-daily-history-read.ts";
 import { dailyPublications } from "./learning-daily-publication.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
-import type { Ledger } from "./ledger.ts";
+import { type Ledger, stopIsCurrent } from "./ledger.ts";
 import type { WakeState } from "./wake-state.ts";
 
 const dayId = /^\d{4}-\d\d-\d\d$/;
@@ -42,6 +49,12 @@ export function dayPlans(records: readonly ProxyEntry[], owner: string): DailyPl
 }
 
 export function unfinishedBatch(records: readonly ProxyEntry[], key: string) {
+  if (
+    records.some(
+      (row) => row.type === "verdict" && row.verdict === "cannot_judge" && row.revision === key
+    )
+  )
+    return false;
   const state = records.findLast(
     (row) =>
       row.type === "learning_batch" &&
@@ -54,9 +67,12 @@ export function unfinishedBatch(records: readonly ProxyEntry[], key: string) {
 export async function* pendingDailyAsks(
   records: readonly ProxyEntry[],
   owner: string,
-  item?: string
+  item?: string,
+  readConfig?: DailyReadConfig,
+  readOverride?: DailyFactRead
 ): AsyncGenerator<
-  { id: string } | { roots: string[]; project: string; key: string; error: unknown }
+  | { id: string }
+  | { roots: string[]; project: string; key: string; knownId?: string; error: unknown }
 > {
   const candidate = item?.toLowerCase();
   for (const plan of dayPlans(records, owner)) {
@@ -68,21 +84,33 @@ export async function* pendingDailyAsks(
       if (candidate && !roots.some((root) => candidate.startsWith(`${root.toLowerCase()}/ask/`)))
         continue;
       const rows = batchRows(records, batch);
-      if (
-        !rows.some(({ state }) => state === "asking" || state === "receipt") ||
-        rows.some(
-          (row) => learningReviewAskId(row) || row.state === "closed" || row.state === "refused"
-        )
-      )
+      const knownId = savedDailyAskId(rows);
+      if (candidate && knownId && reviewAskId(candidate) !== knownId) continue;
+      if (!rows.some(({ state }) => state === "asking" || state === "receipt")) continue;
+      if (rows.some((row) => learningReviewAskId(row) || row.state === "closed")) continue;
+      const terminal = records.findLast(
+        (row) =>
+          row.type === "verdict" &&
+          row.verdict === "cannot_judge" &&
+          row.revision === batch.write.key &&
+          roots.some((root) => row.item === root || row.item?.startsWith(`${root}/ask/`))
+      );
+      const refused = rows.findLast(({ state }) => state === "refused");
+      if (terminal || refused) {
+        const id = knownId ?? reviewAskId(terminal?.item);
+        if (id && (terminal || refused?.required_read_failed)) yield { id };
         continue;
+      }
       try {
-        const ask = await recoverDailyAsk(batch, owner, rows);
+        const ask = await recoverDailyAsk(batch, owner, rows, readConfig, readOverride);
         if (ask) yield { id: ask.id.toLowerCase() };
       } catch (error) {
         yield {
           roots,
           project: batch.issue?.split("-")[0] ?? project,
           key: batch.write.key,
+          knownId:
+            knownId ?? (error instanceof DailyReadFailure ? reviewAskId(error.item) : undefined),
           error,
         };
       }
@@ -98,8 +126,19 @@ export async function isOwnLearningAsk(
   const id = reviewAskId(item);
   if (!id) return false;
   if (records.some((row) => learningReviewAskId(row) === id)) return true;
-  for await (const pending of pendingDailyAsks(records, config.owner.email.toLowerCase(), item)) {
-    if ("error" in pending) throw pending.error;
+  for await (const pending of pendingDailyAsks(
+    records,
+    config.owner.email.toLowerCase(),
+    item,
+    config
+  )) {
+    if ("error" in pending) {
+      if (pending.error instanceof DailyReadFailure && pending.error.terminal) {
+        if (pending.knownId === id) return true;
+        continue;
+      }
+      throw pending.error;
+    }
     if (pending.id === id) return true;
   }
   return false;
@@ -113,8 +152,10 @@ export async function holdUnreceiptedLearningAsks(
 ) {
   await holdPendingDailyAsks(
     config.owner.email.toLowerCase(),
+    ledger,
     await ledger.readDays(),
     state,
+    config,
     item
   );
 }
@@ -126,7 +167,7 @@ export async function holdDailyLearningCards(
 ) {
   const records = await ledger.readDays();
   const owner = config.owner.email.toLowerCase();
-  await holdPendingDailyAsks(owner, records, state);
+  await holdPendingDailyAsks(owner, ledger, records, state, config);
   await holdDailyApprovals(
     records,
     () => dailyPublications(records, owner, dayPlans(records, owner)),
@@ -136,25 +177,78 @@ export async function holdDailyLearningCards(
 
 async function holdPendingDailyAsks(
   owner: string,
+  ledger: Ledger,
   records: readonly ProxyEntry[],
   state: WakeState,
+  readConfig: DailyReadConfig,
   item?: string
 ) {
-  for await (const pending of pendingDailyAsks(records, owner, item)) {
-    if ("error" in pending) {
+  for await (const pending of pendingDailyAsks(records, owner, item, readConfig)) {
+    if (!("error" in pending)) {
+      state.ownerHolds.push((kind, ref) => kind === "questions" && reviewAskId(ref) === pending.id);
+      continue;
+    }
+    const { error, knownId } = pending;
+    if (knownId)
+      state.ownerHolds.push((kind, ref) => kind === "questions" && reviewAskId(ref) === knownId);
+    if (error instanceof DailyReadFailure && error.terminal) {
+      const key = dailyReadKey(owner, error.item, error.revision, error.read);
+      const latest = await ledger.readDays();
+      const { cause } = error;
+      if (!latest.some((row) => row.type === "verdict" && row.failure_key === key)) {
+        await state.append({
+          type: "verdict",
+          kind: "proxy",
+          state: "verdict",
+          mode: "shadow",
+          item: error.item,
+          ...(error.project && { project: error.project }),
+          revision: error.revision,
+          verdict: "cannot_judge",
+          cannot_judge_reason: error.message,
+          required_read: error.read,
+          failure_key: key,
+          ...(cause instanceof PersistentJudgeReadFailure && {
+            first_failure_at: cause.firstFailureAt,
+            last_failure_at: cause.lastFailureAt,
+          }),
+        });
+      }
+      const current = await ledger.readDays();
+      if (current.some((row) => row.type === "report" && row.failure_key === key)) continue;
+      if (stopIsCurrent(current)) {
+        await state.append({
+          type: "report",
+          kind: "proxy",
+          failure_type: "cannot_judge",
+          failure_key: key,
+          message: error.message,
+        });
+      } else {
+        await state.report({
+          type: "cannot_judge",
+          kind: "proxy",
+          key,
+          item: error.item,
+          message: error.message,
+        });
+      }
+      continue;
+    }
+    if (!knownId) {
       state.ownerHolds.push(
         (kind, ref) =>
           kind === "questions" &&
           pending.roots.some((root) => ref.toLowerCase().startsWith(`${root.toLowerCase()}/ask/`))
       );
+    }
+    if (!(error instanceof DailyReadFailure)) {
       await state.report({
         type: "source_unreadable",
         key: `learning-ask:${pending.key}`,
         item: pending.roots[0],
         message: `Could not verify the daily learning ask: ${String(pending.error)}`,
       });
-    } else {
-      state.ownerHolds.push((kind, ref) => kind === "questions" && reviewAskId(ref) === pending.id);
     }
   }
 }

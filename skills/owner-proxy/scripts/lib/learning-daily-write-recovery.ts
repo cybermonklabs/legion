@@ -1,8 +1,14 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
-import { getLearning, scopedLearningEvents } from "./learning-daily-events.ts";
+import {
+  readLearning,
+  type ScopedLearningEvent,
+  scopedLearningEvents,
+} from "./learning-daily-events.ts";
+import { DailyReadFailure } from "./learning-daily-history-read.ts";
 import {
   type LearningDispatchCreate,
   LearningUnattributedError,
@@ -59,41 +65,42 @@ export async function recoverDailyWrite<T>(
         write_operation: write.operation,
         message,
       });
-      await appendRunReportOnce({ ...notice, type: unknownFailure, failure_key: write.key });
+      if (!(error instanceof DailyReadFailure && error.terminal))
+        await appendRunReportOnce({ ...notice, type: unknownFailure, failure_key: write.key });
     }
+    if (error instanceof DailyReadFailure) throw error;
     throw new LearningUnattributedError(message, { cause: error });
   }
 }
 
-export async function dailyWriteEventHead(root: string) {
-  const page = await getLearning(`${root}/events?order=desc&limit=1`);
-  if (!Array.isArray(page) || page.length > 1)
-    throw new Error(`Dispatch did not return the event head for ${root}`);
-  if (page.length === 0) return 0;
-  const { id, seq } = asObject(page[0]) ?? {};
-  if (
-    typeof id !== "number" ||
-    !Number.isSafeInteger(id) ||
-    id < 1 ||
-    typeof seq !== "number" ||
-    !Number.isSafeInteger(seq) ||
-    seq < 1
-  )
-    throw new Error(`Dispatch did not identify the event head for ${root}`);
-  return seq;
+export function dailyWriteEventHead(root: string, read = readLearning, after = 0) {
+  return read(`${root}/events?order=desc&limit=1`, (page) => {
+    if (!Array.isArray(page) || page.length > 1)
+      throw new UnreadableDispatchFact(`Dispatch did not return the event head for ${root}`);
+    if (page.length === 0 && after === 0) return 0;
+    const { id, seq } = asObject(page[0]) ?? {};
+    if (
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id < 1 ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 1
+    )
+      throw new UnreadableDispatchFact(`Dispatch did not identify the event head for ${root}`);
+    if (seq < after)
+      throw new Error(`Dispatch's event head precedes the saved position for ${root}`);
+    return seq;
+  });
 }
 
-export async function* dailyWriteEvents(root: string, after = 0) {
-  const head = await dailyWriteEventHead(root);
-  if (head < after)
-    throw new Error(`Dispatch's event head precedes the saved position for ${root}`);
+export async function* dailyWriteEvents(
+  root: string,
+  after = 0,
+  read = readLearning,
+  verify?: (event: ScopedLearningEvent) => void
+) {
+  const head = await dailyWriteEventHead(root, read, after);
   if (head === after) return;
-  for await (const event of scopedLearningEvents(root, after)) {
-    if (event.seq > head) break;
-    if (typeof event.type !== "string")
-      throw new Error(`Dispatch omitted the event type at position ${event.seq} for ${root}`);
-    yield event;
-    if (event.seq === head) return;
-  }
-  throw new Error(`Dispatch did not return events through position ${head} for ${root}`);
+  yield* scopedLearningEvents(root, after, read, head, verify);
 }

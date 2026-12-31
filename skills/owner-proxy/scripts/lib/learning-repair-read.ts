@@ -2,11 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { askItem } from "../kinds/dispatch/shape.ts";
 import { readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
-import { dispatchAskTarget, readAsk } from "./dispatch-ask.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { isCompletedRepairAlias, sourceConfirmedDispatchRepair } from "./learning-confirmation.ts";
+import { DailyReadFailure, readDailyFact } from "./learning-daily-history-read.ts";
+import { uuid } from "./learning-daily-store-identity.ts";
 import { savedLearningCommit } from "./learning-dispatch-create.ts";
 import type { Ledger } from "./ledger.ts";
 import { appendRunReportOnce, withDailyReportDelivery } from "./run-report-file.ts";
@@ -48,11 +51,17 @@ function hasBoundCheckpoint(
   );
 }
 
+interface NativeRepairBinding {
+  session: string;
+  token: string;
+}
+
 async function readNativeRepair(
   config: ProxyConfig,
   original: ProxyEntry,
-  receipt: Record<string, unknown>
-) {
+  receipt: Record<string, unknown>,
+  revision: string
+): Promise<NativeRepairBinding | undefined> {
   const id = receipt.source_event_id;
   if (
     typeof id !== "number" ||
@@ -62,14 +71,57 @@ async function readNativeRepair(
   )
     return;
   const target = dispatchAskTarget(String(original.item));
-  const read = (path: string) => readAsDispatchOwner(config, path);
-  const artifact = target.issue ? undefined : (await readAsk(target, read)).document?.id;
-  if (!target.issue && typeof artifact !== "string") return;
-  const path = target.issue ? `/api/v1/issues/${target.issue}` : `/api/v1/artifacts/${artifact}`;
-  const rows = await read(`${path}/events?ids=${id}`);
-  if (!Array.isArray(rows) || rows.length !== 1) return;
-  const row = asObject(rows[0]);
-  const payload = asObject(row?.payload);
+  const scope = {
+    kind: original.kind,
+    item: String(original.item),
+    project: target.project,
+    revision,
+    arrived: original.arrived ?? null,
+  };
+  const read = <T>(path: string, decode: (body: unknown) => T) =>
+    readDailyFact(config, scope, path, async () => decode(await readAsDispatchOwner(config, path)));
+  let artifact: string | undefined;
+  if (!target.issue) {
+    artifact = await read(`/api/v1/asks/${target.id}`, (body) => {
+      const ask = asObject(asObject(body)?.ask);
+      if (
+        ask?.id !== target.id ||
+        ask.issue_key !== null ||
+        typeof ask.artifact_id !== "string" ||
+        !uuid.test(ask.artifact_id)
+      )
+        throw new UnreadableDispatchFact(`Dispatch did not return the repaired ask ${target.id}`);
+      return ask.artifact_id;
+    });
+    await read(`/api/v1/artifacts/${artifact}`, (body) => {
+      const doc = asObject(body);
+      if (
+        !doc ||
+        doc.id !== artifact ||
+        doc.project !== target.project ||
+        doc.issue_key !== null ||
+        (target.artifact !== artifact && target.artifact !== doc.slug)
+      )
+        throw new UnreadableDispatchFact(
+          `Dispatch did not identify the repaired ask's document ${artifact}`
+        );
+    });
+  }
+  const root = target.issue ? `/api/v1/issues/${target.issue}` : `/api/v1/artifacts/${artifact}`;
+  const { row, payload } = await read(`${root}/events?ids=${id}`, (body) => {
+    const event = Array.isArray(body) && body.length === 1 ? asObject(body[0]) : null;
+    const payload = asObject(event?.payload);
+    if (
+      event?.id !== id ||
+      event.type !== "ask.answered" ||
+      event.project !== original.project ||
+      event.issue_key !== (target.issue ?? null) ||
+      (artifact !== undefined && event.artifact_id !== artifact) ||
+      payload?.id !== target.id
+    )
+      throw new UnreadableDispatchFact(`Dispatch did not return the repaired answer event ${id}`);
+    return { row: event, payload };
+  });
   const actor = asObject(row?.actor);
   const answer = asObject(payload?.answer);
   const act = asObject(answer?.act);
@@ -77,12 +129,6 @@ async function readNativeRepair(
   const kind = original.kind === "questions" ? "question" : "approval";
   const owner = config.owner.email.toLowerCase();
   if (
-    row?.id !== id ||
-    row.type !== "ask.answered" ||
-    row.project !== original.project ||
-    row.issue_key !== (target.issue ?? null) ||
-    (artifact !== undefined && row.artifact_id !== artifact) ||
-    payload?.id !== target.id ||
     payload.kind !== kind ||
     payload.state !== "answered" ||
     payload.restored === true ||
@@ -115,7 +161,8 @@ async function readNativeRepair(
 export async function recoverCompletedDispatchRepairs(
   config: ProxyConfig,
   ledger: Ledger,
-  records: ProxyEntry[]
+  records: ProxyEntry[],
+  onReadError: (entry: ProxyEntry, error: unknown) => void
 ) {
   const candidates = records.flatMap((completion) => {
     if (completion.type !== "review_repaired") return [];
@@ -136,10 +183,25 @@ export async function recoverCompletedDispatchRepairs(
     const latest = await ledger.readDays();
     for (const { completion, original, ref } of candidates) {
       if (hasBoundCheckpoint(completion, original, latest)) continue;
+      const terminal = latest.find(
+        (row) =>
+          row.verdict === "cannot_judge" && row.item === ref && row.revision === completion.id
+      );
+      if (
+        terminal?.failure_key &&
+        latest.some((row) => row.type === "report" && row.failure_key === terminal.failure_key)
+      )
+        continue;
       const attempts = repairAttempts(completion, original, latest);
       const receipt = asObject(completion.repair);
-      const binding =
-        receipt && (await readNativeRepair(config, original, receipt).catch(() => undefined));
+      let binding: NativeRepairBinding | undefined;
+      try {
+        if (receipt) binding = await readNativeRepair(config, original, receipt, completion.id);
+      } catch (error) {
+        if (!(error instanceof DailyReadFailure)) throw error;
+        onReadError(original, error);
+        continue;
+      }
       const bound = binding
         ? attempts.filter((attempt) =>
             latest.some(

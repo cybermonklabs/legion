@@ -1,7 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { projectSpec } from "./learning-daily-documents.ts";
-import { getLearning } from "./learning-daily-events.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import {
@@ -99,24 +99,27 @@ export function specApproval(
           .trimEnd()}…`;
   return {
     write: { key, ref, operation: "learning_daily_approval" },
+    project: edit.project,
     approvalVersion: edit.version,
     root,
     route: `${root}/approval-requests`,
     message: `${summary}\n\n${marker}`,
     payload: (summary) => ({ summary }),
-    async beforePost() {
-      const metadata = asObject(await getLearning(root));
-      const doc = projectSpec(metadata, edit.project);
-      if (
-        doc?.artifact !== edit.artifact ||
-        doc.slug !== edit.slug ||
-        !Array.isArray(metadata?.versions)
-      )
-        throw new Error(`Dispatch did not identify ${ref} and its versions`);
-      const versions = metadata.versions.map((value) => asObject(value)?.number);
-      if (!versions.length || !versions.every(positiveFollowupNumber))
-        throw new Error(`Dispatch did not return settled versions for ${ref}`);
-      const latest = versions.reduce((head, version) => Math.max(head, version), 0);
+    async beforePost(read) {
+      const latest = await read(root, (value) => {
+        const metadata = asObject(value);
+        const doc = projectSpec(metadata, edit.project);
+        if (
+          doc?.artifact !== edit.artifact ||
+          doc.slug !== edit.slug ||
+          !Array.isArray(metadata?.versions)
+        )
+          throw new UnreadableDispatchFact(`Dispatch did not identify ${ref} and its versions`);
+        const versions = metadata.versions.map((version) => asObject(version)?.number);
+        if (!versions.length || !versions.every(positiveFollowupNumber))
+          throw new UnreadableDispatchFact(`Dispatch did not return settled versions for ${ref}`);
+        return versions.reduce((head, version) => Math.max(head, version), 0);
+      });
       if (latest !== edit.version)
         throw new FollowupVersionChanged(
           `${ref} is at version ${latest}. The verified edit wrote version ${edit.version}.`

@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { type Batch, batchRows } from "./learning-daily-batches.ts";
-import { getLearning, scopedLearningEvent, scopedLearningEvents } from "./learning-daily-events.ts";
+import { scopedLearningEvents } from "./learning-daily-events.ts";
+import { dailyFactReader, getDailyFact, readDailyFact } from "./learning-daily-history-read.ts";
 import { uuid } from "./learning-daily-sources.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
 import { learningAnswerHistory, nativeTime } from "./learning-public-receipt-ask.ts";
@@ -21,7 +23,11 @@ function verifyChoices(value: unknown, batch: Batch) {
 
 type DailySelection =
   | { selected: string[]; answer_event_id: null }
-  | { selected: string[]; answer_event_id: number; stillCurrent: () => Promise<boolean> };
+  | {
+      selected: string[];
+      answer_event_id: number;
+      stillCurrent: (editKey: string) => Promise<boolean>;
+    };
 
 export async function dailySelection(
   journal: LearningJournal,
@@ -41,49 +47,82 @@ export async function dailySelection(
     eventId < 1
   )
     throw new Error("The saved learning ask does not name its recorded issue and opening");
-  const body = asObject(await getLearning(`/api/v1/asks/${id}`));
-  const ask = asObject(body?.ask);
-  if (
-    ask?.id !== id ||
-    ask.opened_event_id !== eventId ||
-    ask.issue_key !== issue ||
-    ask.artifact_id !== null ||
-    ask.kind !== "question" ||
-    ask.question !== batch.question ||
-    ask.asked_of !== journal.owner ||
-    ask.multiple !== true ||
-    !verifyChoices(ask.options, batch)
-  )
-    throw new Error(`The learning ask's approved choices cannot be established (${saved.ask_ref})`);
+  const scope = {
+    kind: "proxy",
+    item: saved.ask_ref,
+    project: issue.split("-")[0],
+    revision: eventId,
+    arrived: null,
+  };
+  const read = dailyFactReader(journal.readConfig, scope);
+  const askPath = `/api/v1/asks/${id}`;
+  function decodeAsk(body: unknown) {
+    const ask = asObject(asObject(body)?.ask);
+    if (
+      !ask ||
+      ask.id !== id ||
+      ask.opened_event_id !== eventId ||
+      ask.issue_key !== issue ||
+      ask.artifact_id !== null ||
+      ask.kind !== "question" ||
+      ask.question !== batch.question ||
+      ask.asked_of !== journal.owner ||
+      ask.multiple !== true ||
+      !verifyChoices(ask.options, batch) ||
+      (ask.state !== "open" && ask.state !== "answered" && ask.state !== "resolved")
+    )
+      throw new UnreadableDispatchFact(`The approved choices cannot be established at ${askPath}`);
+    const answer = asObject(ask.answer);
+    if (
+      ask.state === "answered" &&
+      (!answer ||
+        typeof answer.user !== "string" ||
+        !nativeTime(answer.at) ||
+        !isStrings(answer.selected) ||
+        !answer.selected.every((value) => choices.has(value)))
+    )
+      throw new UnreadableDispatchFact(`The recorded answer cannot be read at ${askPath}`);
+    return { ask, answer };
+  }
+  const choices = new Set(batch.options.map(({ label }) => label));
+  const { ask, answer } = await read(askPath, decodeAsk);
   if (ask.state === "open") return;
   const root = `/api/v1/issues/${issue}`;
-  const opening = await scopedLearningEvent(root, eventId);
-  const openedAt = nativeTime(opening?.created_at);
+  const openingPath = `${root}/events?ids=${eventId}`;
   const sessions = batchRows(journal.records, batch)
     .filter((row) => row.state === "asking" && row.learning_issue === issue)
     .map(({ session }) => session);
-  const opened = asObject(opening?.payload);
-  if (
-    opening?.type !== "ask.opened" ||
-    !openedAt ||
-    opening.issue_key !== issue ||
-    opening.artifact_id !== null ||
-    opened?.id !== id ||
-    opened.issue_key !== issue ||
-    opened.artifact_id !== null ||
-    opened.kind !== "question" ||
-    opened.asked_of !== journal.owner ||
-    opened.restored === true ||
-    opened.question !== batch.question ||
-    !sessions.some(
-      (session) => learningWriter(opening.actor, session) && learningWriter(opened.author, session)
-    ) ||
-    !verifyChoices(opened.options, batch) ||
-    opened.multiple !== true
-  ) {
-    throw new Error(`The original choices cannot be established (${saved.ask_ref})`);
-  }
-  const answer = asObject(ask.answer);
+  const opening = await read(openingPath, (body) => {
+    const event = Array.isArray(body) && body.length === 1 ? asObject(body[0]) : null;
+    const openedAt = nativeTime(event?.created_at);
+    const opened = asObject(event?.payload);
+    if (
+      event?.id !== eventId ||
+      typeof event.seq !== "number" ||
+      !Number.isSafeInteger(event.seq) ||
+      event.seq < 1 ||
+      event.type !== "ask.opened" ||
+      !openedAt ||
+      event.issue_key !== issue ||
+      event.artifact_id !== null ||
+      opened?.id !== id ||
+      opened.issue_key !== issue ||
+      opened.artifact_id !== null ||
+      opened.kind !== "question" ||
+      opened.asked_of !== journal.owner ||
+      opened.restored === true ||
+      opened.question !== batch.question ||
+      !sessions.some(
+        (session) => learningWriter(event.actor, session) && learningWriter(opened.author, session)
+      ) ||
+      !verifyChoices(opened.options, batch) ||
+      opened.multiple !== true
+    )
+      throw new UnreadableDispatchFact(
+        `The original choices cannot be established at ${openingPath}`
+      );
+    return { id: eventId, seq: event.seq, openedAt };
+  });
   if (ask.state === "resolved" && !answer) return { selected: [], answer_event_id: null };
   if (
     ask.state !== "answered" ||
@@ -95,11 +134,8 @@ export async function dailySelection(
     !isStrings(answer.selected)
   )
     return;
-  const choices = new Set(batch.options.map(({ label }) => label));
-  if (!answer.selected.every((value) => choices.has(value)))
-    throw new Error(`Dispatch returned an unknown choice for ${saved.ask_ref}`);
   const history = await learningAnswerHistory(
-    scopedLearningEvents(root, opening.seq),
+    scopedLearningEvents(root, opening.seq, read),
     id,
     issue,
     journal.owner,
@@ -119,15 +155,32 @@ export async function dailySelection(
   );
   const first = history?.[0];
   const latest = history?.at(-1);
-  if (!first || !latest || first.answer.orderAt < openedAt)
-    throw new Error(`Cannot attribute the owner's selection in ${saved.ask_ref}`);
+  if (!first || !latest || first.answer.orderAt < opening.openedAt) {
+    await readDailyFact(
+      journal.readConfig,
+      scope,
+      `${root}/events?after=${opening.seq}&order=asc&limit=100 answer proof`,
+      async () => {
+        throw new UnreadableDispatchFact(
+          `Cannot attribute the owner's selection in ${saved.ask_ref}`
+        );
+      }
+    );
+    return;
+  }
   return {
     selected: [...latest.answer.selected].sort(),
     answer_event_id: latest.id,
-    async stillCurrent() {
-      const response = asObject(await getLearning(`/api/v1/asks/${id}`));
-      const current = asObject(response?.ask);
-      return current?.state === ask.state && isDeepStrictEqual(current?.answer, answer);
+    async stillCurrent(editKey) {
+      return readDailyFact(
+        journal.readConfig,
+        { ...scope, revision: editKey },
+        `${askPath} before writing`,
+        async () => {
+          const current = decodeAsk(await getDailyFact(askPath));
+          return current.ask.state === ask.state && isDeepStrictEqual(current.answer, answer);
+        }
+      );
     },
   };
 }

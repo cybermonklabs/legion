@@ -407,9 +407,22 @@ test.each(["wrong key", "wrong session", "delegated writer", "wrong receipt", "c
         failure_key: posts[0],
       });
       expect(rows.filter(({ failure_key }) => failure_key === posts[0])).toEqual([report]);
-      expect(
-        (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
-      ).toEqual([report]);
+      if (fault === "wrong receipt") {
+        const verdicts = rows.filter(({ verdict }) => verdict === "cannot_judge");
+        expect(verdicts).toEqual([
+          expect.objectContaining({ required_read: "/api/v1/issues/CASE-88/events?ids=999" }),
+        ]);
+        expect(rows.filter(({ failure_type }) => failure_type === "cannot_judge")).toEqual([
+          expect.objectContaining({ failure_key: verdicts[0]?.failure_key }),
+        ]);
+        expect(
+          (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
+        ).toEqual([]);
+      } else {
+        expect(
+          (await fixture.reports()).filter(({ failure_key }) => failure_key === posts[0])
+        ).toEqual([report]);
+      }
     });
   }
 );

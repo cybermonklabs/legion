@@ -29,6 +29,10 @@ _SEPARATE_TESTS = {
     "lifecycle-config": [],
     "lifecycle-start-boundary": [],
     "lifecycle-write-grants": [],
+    "t7-daily-required-reads": [],
+    "t7-required-authority": [],
+    "t7-required-discovery": [],
+    "t7-required-followups": [],
     "wake-report-limit": [],
 }
 

@@ -1,7 +1,7 @@
 import { dispatchCreateKey } from "./commands.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { UnreadableDispatchFact } from "./judge-read-failures.ts";
-import { getLearning } from "./learning-daily-events.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import {
   followupID,
@@ -13,8 +13,9 @@ import { specRef } from "./learning-daily-followups-native.ts";
 import type { FollowupWrite } from "./learning-daily-followups-send.ts";
 import {
   type DailyReadConfig,
-  getDailyFact,
-  readDailyFact,
+  DailyReadFailure,
+  dailyFactReader,
+  dailyReadKey,
 } from "./learning-daily-history-read.ts";
 import { learningWriter } from "./learning-dispatch-create.ts";
 
@@ -25,34 +26,51 @@ function paragraphRef(edit: NoticeBlock, version?: number) {
   return version === undefined ? block : `${block}@v${version}`;
 }
 
+function noticeIndex(edit: NoticeBlock, pin?: number) {
+  const item = paragraphRef(edit, pin);
+  return { item, path: `/api/v1/references?to=${encodeURIComponent(item)}` };
+}
+
+export function noticeIndexUnavailable(records: readonly ProxyEntry[], edit: AppliedSpecEdit) {
+  const version = edit.text === "" ? edit.version - 1 : edit.version;
+  const { item, path } = noticeIndex(edit, edit.text === "" ? version : undefined);
+  return records.some(
+    (row) =>
+      row.type === "verdict" &&
+      row.kind === "proxy" &&
+      row.verdict === "cannot_judge" &&
+      row.item === item &&
+      row.revision === version &&
+      row.required_read === path
+  );
+}
+
+type NoticeRevision = { config: DailyReadConfig; version: number };
+
 export function noticeFollowupKey({ editKey }: AppliedSpecEdit, { issue, owner }: NoticeTarget) {
   return dispatchCreateKey("learning-spec-notice", editKey, issue, owner);
 }
 
 export async function specNoticeTargets(
   edit: NoticeBlock,
-  {
-    known = [],
-    failed,
-    pinned,
-  }: {
+  options: {
     known?: readonly NoticeTarget[];
-    failed?: (ref: string, error: unknown) => void;
-    pinned?: { config: DailyReadConfig; version: number };
-  }
+    failed?: (ref: string, error: unknown) => void | Promise<void>;
+    records?: readonly ProxyEntry[];
+  } & ({ pinned: NoticeRevision; current?: never } | { pinned?: never; current: NoticeRevision })
 ) {
-  const ref = paragraphRef(edit, pinned?.version);
-  function readFact<T>(path: string, validate: (value: unknown) => T) {
-    if (!pinned) return getLearning(path).then(validate);
-    return readDailyFact(
-      pinned.config,
-      { kind: "proxy", item: ref, project: edit.project, revision: pinned.version, arrived: null },
-      path,
-      async () => validate(await getDailyFact(path))
-    );
-  }
+  const { known = [], failed, records = [], pinned } = options;
+  const { config, version } = options.pinned !== undefined ? options.pinned : options.current;
+  const { item: ref, path } = noticeIndex(edit, pinned?.version);
+  const readIndex = dailyFactReader(config, {
+    kind: "proxy",
+    item: ref,
+    project: edit.project,
+    revision: version,
+    arrived: null,
+  });
 
-  const edges = await readFact(`/api/v1/references?to=${encodeURIComponent(ref)}`, (value) => {
+  const edges = await readIndex(path, (value) => {
     const graph = asObject(value);
     const node = asObject(graph?.node);
     const parent = asObject(node?.parent);
@@ -104,11 +122,36 @@ export async function specNoticeTargets(
   let complete = true;
   for (const [issue, candidates] of sources) {
     if (known.some((target) => target.issue === issue)) continue;
+    const item = `dispatch://${issue}`;
+    const project = issue.split("-")[0];
+    const revision = paragraphRef(edit, version);
+    const path = `/api/v1/issues/${issue}`;
+    const key = dailyReadKey(config.owner.email.toLowerCase(), item, revision, path);
+    if (
+      records.some(
+        (row) => row.type === "verdict" && row.verdict === "cannot_judge" && row.failure_key === key
+      )
+    )
+      continue;
+    const readIssue = dailyFactReader(config, {
+      kind: "proxy",
+      item,
+      project,
+      revision,
+      arrived: null,
+    });
     try {
-      const fact = await readFact(`/api/v1/issues/${issue}`, (value) => {
+      const fact = await readIssue(path, (value) => {
         const result = asObject(value);
-        if (result?.key !== issue)
-          throw new UnreadableDispatchFact(`Dispatch did not identify issue ${issue}`);
+        if (
+          result?.key !== issue ||
+          result.project !== project ||
+          (result.primary_artifact_id !== null && typeof result.primary_artifact_id !== "string") ||
+          (result.assignee !== null && typeof result.assignee !== "string")
+        )
+          throw new UnreadableDispatchFact(
+            `Dispatch did not identify issue ${issue} and its owner`
+          );
         return result;
       });
       const spec = fact.primary_artifact_id;
@@ -117,8 +160,8 @@ export async function specNoticeTargets(
         targets.push({ issue, owner: fact.assignee });
     } catch (error) {
       if (!failed) throw error;
-      complete = false;
-      failed(`dispatch://${issue}`, error);
+      if (!(error instanceof DailyReadFailure && error.terminal)) complete = false;
+      await failed(item, error);
     }
   }
   return { targets, complete };
@@ -138,6 +181,7 @@ export function specNotice(edit: AppliedSpecEdit, target: NoticeTarget): Followu
   const recipient = `[@${owner}](dispatch://person/${owner})`;
   return {
     write: { key, ref, operation: "learning_daily_notice" },
+    project: issue.split("-")[0],
     root,
     route: `${root}/comments`,
     message: `${recipient}, a paragraph that your Spec cites ${action}.\n\n${marker}\n\n${change}\n\n[${label}](${block}) · [Source decision](${edit.source})`,

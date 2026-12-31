@@ -3,9 +3,10 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
 import { getLearning, learningEvents } from "./learning-daily-events.ts";
 import { followupID } from "./learning-daily-followups-entries.ts";
+import { DailyReadFailure, dailyFactReader } from "./learning-daily-history-read.ts";
 import { pendingSourceApprovals } from "./learning-daily-source-approvals.ts";
 import { verifyDailySourceCoverage } from "./learning-daily-source-coverage.ts";
-import { dailySourceThrough } from "./learning-daily-store.ts";
+import { dailySourceThrough, type NativeSourceEvent } from "./learning-daily-store.ts";
 import { proxyAnswerEvents } from "./learning-daily-store-identity.ts";
 import { nativeDailyWords, type OwnerWords, sourceTime } from "./learning-daily-store-native.ts";
 import { learningAnswer } from "./learning-records.ts";
@@ -24,12 +25,22 @@ export { getLearning };
 
 const githubSourceLink = /^https:\/\/github\.com\/[\w@./#?=&%-]+$/;
 
+export function dailySourceRead(config: ProxyConfig, cursor: number | undefined, from: Date) {
+  return dailyFactReader(config, {
+    kind: "proxy",
+    item: "dispatch://owner-proxy/daily-learning",
+    project: "",
+    revision: cursor ?? from.toISOString(),
+    arrived: null,
+  });
+}
+
 export async function ownerWords(
   config: ProxyConfig,
   records: readonly ProxyEntry[],
   from: Date,
   cursor: number | undefined,
-  head: number,
+  head: number | undefined,
   seen: ReadonlySet<string>,
   unavailable: (project: string, ref: string, error: unknown) => void,
   pending: { ids: ReadonlySet<string>; unreadableRoots: readonly string[] },
@@ -42,16 +53,32 @@ export async function ownerWords(
   const storeFrom = window.storeFrom ?? new Date(`${from.toISOString().slice(0, 10)}T00:00:00Z`);
   const storeTo = window.storeTo ?? new Date(+storeFrom + 24 * 60 * 60_000);
   const lower = new Date(Math.min(+from, +storeFrom));
-  const events = [];
-  for await (const event of learningEvents(head, cursor, lower)) events.push(event);
-  const through = dailySourceThrough(events, storeTo, head, cursor);
-  const { unread, skipped } = await verifyDailySourceCoverage(
-    config,
-    events,
-    { from: storeFrom, to: storeTo, owner, after, head },
-    unavailable
-  );
-  const verifiedEvents = events.filter(({ id }) => !skipped.has(id));
+  const events: NativeSourceEvent[] = [];
+  let enumerationFailure: DailyReadFailure | undefined;
+  let through = cursor;
+  let verifiedEvents: typeof events = [];
+  let complete = false;
+  if (head !== undefined) {
+    try {
+      const read = dailySourceRead(config, cursor, storeFrom);
+      for await (const event of learningEvents(head, cursor, lower, read)) events.push(event);
+    } catch (error) {
+      if (!(error instanceof DailyReadFailure)) throw error;
+      enumerationFailure = error;
+      unavailable(error.project, error.item, error);
+    }
+    if (!enumerationFailure) {
+      const coverage = await verifyDailySourceCoverage(
+        config,
+        events,
+        { from: storeFrom, to: storeTo, owner, after, head },
+        unavailable
+      );
+      verifiedEvents = events.filter(({ id }) => !coverage.skipped.has(id));
+      complete = coverage.complete;
+      if (complete) through = dailySourceThrough(events, storeTo, head, cursor);
+    }
+  }
   const proxyAnswers = proxyAnswerEvents(records);
   const sourceReceipts = records.filter(
     ({ type }) => type !== "owner_answer" && type !== "review_comment_done"
@@ -163,21 +190,22 @@ export async function ownerWords(
       words.set(receipt, word);
       consumed.set(receipt, project);
     } catch (error) {
+      if (error instanceof DailyReadFailure && error.terminal) consumed.set(key, project);
       const scope = typeof issue_key === "string" ? issue_key : project;
       unavailable(project, `dispatch://${scope}`, error);
     }
   }
   return {
-    words: [...words.values()]
-      .filter(({ project }) => !unread.has("") && !unread.has(project))
-      .sort(
-        (a, b) =>
-          Date.parse(a.at ?? "") - Date.parse(b.at ?? "") ||
-          (a.eventId ?? 0) - (b.eventId ?? 0) ||
-          a.link.localeCompare(b.link)
-      ),
+    words: [...words.values()].sort(
+      (a, b) =>
+        Date.parse(a.at ?? "") - Date.parse(b.at ?? "") ||
+        (a.eventId ?? 0) - (b.eventId ?? 0) ||
+        a.link.localeCompare(b.link)
+    ),
     consumed,
-    through: unread.size === 0 ? through : cursor,
+    through,
     events: verifiedEvents,
+    complete,
+    enumerationFailure,
   };
 }

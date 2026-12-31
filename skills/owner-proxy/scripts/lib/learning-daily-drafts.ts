@@ -1,8 +1,14 @@
 import type { ProxyEntry } from "./entry.ts";
-import { applyDailyEdit } from "./learning-daily-apply.ts";
+import {
+  applyDailyEdit,
+  stopDailyEditOnReadFailure,
+  terminalDailyEditRead,
+} from "./learning-daily-apply.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import { type DailyPlan, dailyDraftBatchKey, dailyEditKey } from "./learning-daily-batches.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
+import { readDailySpecApproval } from "./learning-daily-edit-revision.ts";
+import type { DailyReadConfig } from "./learning-daily-history-read.ts";
 import { hasOwnerSpecApproval } from "./learning-draft-history.ts";
 import { readLandedDraftEdit } from "./learning-draft-history-resolution.ts";
 
@@ -11,7 +17,8 @@ const refOf = (edit: DailyEdit) => `dispatch://${edit.project}/artifact/${edit.a
 export async function partitionSpecEdits(
   choices: DailyEdit[],
   owner: string,
-  unavailable: (project: string, ref: string, error: unknown) => void
+  unavailable: (project: string, ref: string, error: unknown) => void,
+  config?: DailyReadConfig
 ) {
   const edits: DailyEdit[] = [];
   const drafts: DailyEdit[] = [];
@@ -22,7 +29,11 @@ export async function partitionSpecEdits(
         edits.push(edit);
         continue;
       }
-      const approved = history.get(edit.artifact) ?? hasOwnerSpecApproval(edit.artifact, owner);
+      const approved =
+        history.get(edit.artifact) ??
+        (config
+          ? readDailySpecApproval(config, edit, owner, edit.baseVersion ?? "current")
+          : hasOwnerSpecApproval(edit.artifact, owner));
       history.set(edit.artifact, approved);
       ((await approved) ? edits : drafts).push(edit);
     } catch (error) {
@@ -38,11 +49,11 @@ export function editResult(records: readonly ProxyEntry[], key: string) {
 
 export function pendingDraftEdits(records: readonly ProxyEntry[], plan: DailyPlan, owner: string) {
   return plan.drafts.some((_, index) => {
-    const state = editResult(
-      records,
-      dailyEditKey(dailyDraftBatchKey(owner, plan.day), index)
-    )?.state;
-    return !state || state === "sending" || state === "receipt";
+    const key = dailyEditKey(dailyDraftBatchKey(owner, plan.day), index);
+    const state = editResult(records, key)?.state;
+    return (
+      !terminalDailyEditRead(records, key) && (!state || state === "sending" || state === "receipt")
+    );
   });
 }
 
@@ -55,7 +66,9 @@ export async function settleDraftEdits(
   let pending = 0;
   const key = dailyDraftBatchKey(journal.owner, plan.day);
   for (const [index, edit] of plan.drafts.entries()) {
-    const state = editResult(journal.records, dailyEditKey(key, index))?.state;
+    const editKey = dailyEditKey(key, index);
+    const state = editResult(journal.records, editKey)?.state;
+    if (terminalDailyEditRead(journal.records, editKey)) continue;
     if (state && state !== "sending" && state !== "receipt") continue;
     if (blocked.has(edit.artifact)) {
       pending++;
@@ -66,8 +79,10 @@ export async function settleDraftEdits(
       if (result === undefined) pending++;
       if (result === false) failed(refOf(edit), "Dispatch could not apply the draft Spec edit");
     } catch (error) {
-      pending++;
-      failed(refOf(edit), error);
+      if (!(await stopDailyEditOnReadFailure(journal, key, index, error, failed))) {
+        pending++;
+        failed(refOf(edit), error);
+      }
     }
   }
   return pending;
@@ -79,7 +94,8 @@ export async function settleRacedDraft(
   edit: DailyEdit & { keep: NonNullable<DailyEdit["keep"]> },
   index: number,
   selected: boolean,
-  stillCurrent: () => Promise<boolean>
+  stillCurrent: (editKey: string) => Promise<boolean>,
+  ask: string
 ) {
   const { records, append } = journal;
   const { key, version, block } = edit.keep;
@@ -108,11 +124,11 @@ export async function settleRacedDraft(
         text: edit.old ?? "",
       },
       index,
-      { revert: race, stillCurrent }
+      { revert: race, ask, stillCurrent }
     );
     if (outcome === undefined) return;
     state = outcome ? "reverted" : "changed";
-  } else if (!(await stillCurrent())) {
+  } else if (!(await stillCurrent(dailyEditKey(batchKey, index)))) {
     return;
   }
   await append({

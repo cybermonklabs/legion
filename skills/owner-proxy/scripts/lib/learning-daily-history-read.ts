@@ -1,3 +1,4 @@
+import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import {
   PersistentJudgeReadFailure,
@@ -11,12 +12,18 @@ import {
   readSpecText,
   type SpecSnapshot,
 } from "./learning-daily-documents.ts";
-import { learningDispatchGet } from "./learning-dispatch-create.ts";
+import { learningDispatchGet } from "./learning-dispatch-read.ts";
 import { VersionTextMismatch } from "./learning-version-text.ts";
 import type { RequestBinding } from "./request-binding.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export type DailyReadConfig = Pick<ProxyConfig, "path" | "owner">;
+type DailyReadScope = RequestBinding & { revision: string | number };
+
+export type DailyFactRead = <T>(
+  path: string,
+  decode: (body: unknown) => T | Promise<T>
+) => Promise<T>;
 
 export class DailyReadFailure extends Error {
   readonly terminal: boolean;
@@ -40,7 +47,7 @@ export async function getDailyFact(path: string) {
 
 export async function readDailyFact<T>(
   config: DailyReadConfig,
-  scope: RequestBinding & { revision: string | number },
+  scope: DailyReadScope,
   read: string,
   operation: () => Promise<T>
 ) {
@@ -65,6 +72,15 @@ export async function readDailyFact<T>(
     if (error instanceof WakeDeadlineExceeded) throw error;
     throw new DailyReadFailure(scope.item, scope.project, scope.revision, read, error);
   }
+}
+
+export function dailyFactReader(config: DailyReadConfig, scope: DailyReadScope): DailyFactRead {
+  return (path, decode) =>
+    readDailyFact(config, scope, path, async () => decode(await getDailyFact(path)));
+}
+
+export function dailyReadKey(owner: string, item: string, revision: string | number, read: string) {
+  return dispatchCreateKey("learning-spec-read", owner, `${item}@${revision}:${read}`, read);
 }
 
 export function readDailySpecText(

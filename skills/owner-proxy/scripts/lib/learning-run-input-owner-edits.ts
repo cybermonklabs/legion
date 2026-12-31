@@ -142,14 +142,21 @@ async function unreadableOwnerEdit(
 async function exactBlocks(
   spec: SpecIdentity,
   immutable: ImmutableSpecVersion,
-  readSnapshot: SpecReaders["readSnapshot"]
+  readSnapshot: SpecReaders["readSnapshot"],
+  config: DailyReadConfig | undefined
 ) {
   const snapshot = await readSnapshot(spec.artifact, immutable.number, immutable, spec.project);
   if (
     snapshot.version !== immutable.number ||
     snapshot.markdown.trimEnd() !== immutable.markdown.trimEnd()
   ) {
-    throw new Error(`Dispatch did not return the exact blocks of Spec version ${immutable.number}`);
+    await unreadableOwnerEdit(
+      config,
+      spec,
+      immutable.number,
+      `/api/v1/artifacts/${spec.artifact}/versions/${immutable.number} historical blocks`,
+      `Dispatch did not return the exact blocks of Spec version ${immutable.number}`
+    );
   }
   return snapshot.blocks ?? snapshot.paragraphs;
 }
@@ -218,8 +225,8 @@ export async function collectDirectSpecEdits(
       const before = await immutableSpecVersion(spec, number - 1, readVersion, config);
       if (before.markdown.trimEnd() === after.markdown.trimEnd()) continue;
       const [prior, edited] = await Promise.all([
-        exactBlocks(spec, before, readSnapshot),
-        exactBlocks(spec, after, readSnapshot),
+        exactBlocks(spec, before, readSnapshot, config),
+        exactBlocks(spec, after, readSnapshot, config),
       ]);
       if (prior.size === 0 && edited.size === 0) {
         await unreadableOwnerEdit(

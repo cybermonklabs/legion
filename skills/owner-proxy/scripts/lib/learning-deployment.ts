@@ -3,10 +3,12 @@ import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import { hasProxyAttribution } from "./judge-verdict.ts";
 import type { GitHubOwnerDecision } from "./learning-github-answer.ts";
-import { hasProxyDisclosure } from "./learning-github-origin.ts";
 import { coverCutoff, decisionInterval } from "./learning-times.ts";
 import type { Ledger } from "./ledger.ts";
+
+const deploymentReversal = /\r?\n\r?\nThe owner's proxy rejects this superseded deployment\.\s*$/;
 
 export function deploymentAnswerLink(item: string, revision: unknown): string | undefined {
   const match =
@@ -83,7 +85,8 @@ export async function observeDeploymentLearning(
       interval,
       sourceEntry: entry.id,
       auditReceipt: typeof audit_receipt === "string" ? audit_receipt : undefined,
-      proxyAct: source.proxy_act === true || hasProxyDisclosure(body, "deployments"),
+      proxyAct:
+        source.proxy_act === true || hasProxyAttribution(body.replace(deploymentReversal, "")),
     };
     if (decision.proxyAct) continue;
     const cutoff = coverCutoff(records, decision);

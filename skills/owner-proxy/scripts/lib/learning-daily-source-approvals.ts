@@ -1,10 +1,11 @@
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupEvent, approvalFollowupKey } from "./learning-daily-followups-native.ts";
 import { followupSettled } from "./learning-daily-followups-send.ts";
-import { readDailyFact } from "./learning-daily-history-read.ts";
+import { dailyFactReader } from "./learning-daily-history-read.ts";
 import { verifiedOwnerActor } from "./learning-daily-store-identity.ts";
 import { dailyWriteEvents } from "./learning-daily-write-recovery.ts";
 
@@ -43,29 +44,36 @@ export function pendingSourceApprovals(
 
   const scans = new Map<string, Promise<ReadonlyMap<string, number>>>();
   async function readApprovals(project: string, artifact: string, batch: ApprovalAttempt[]) {
-    const path = `/api/v1/artifacts/${artifact}/events`;
+    const root = `/api/v1/artifacts/${artifact}`;
     const item = `dispatch://${project}/artifact/${artifact}`;
     const after = Math.min(...batch.map((attempt) => attempt.after));
-    return readDailyFact(
-      config,
-      { kind: "proxy", item, project, revision: after, arrived: null },
-      path,
-      async () => {
-        const opened = new Map<string, number>();
-        for await (const event of dailyWriteEvents(`/api/v1/artifacts/${artifact}`, after)) {
-          for (const attempt of batch) {
-            if (event.seq <= attempt.after) continue;
-            const receipt = approvalFollowupEvent(
-              event,
-              { artifact, project, version: attempt.version },
-              attempt.session
-            )?.toLowerCase();
-            if (receipt && !opened.has(receipt)) opened.set(receipt, event.id);
-          }
-        }
-        return opened;
+    const read = dailyFactReader(config, {
+      kind: "proxy",
+      item,
+      project,
+      revision: after,
+      arrived: null,
+    });
+    const opened = new Map<string, number>();
+    const events = dailyWriteEvents(root, after, read, (event) => {
+      if (
+        (event.artifact_id != null && event.artifact_id !== artifact) ||
+        (event.project != null && event.project !== project)
+      )
+        throw new UnreadableDispatchFact(`Dispatch returned events outside ${item}`);
+    });
+    for await (const event of events) {
+      for (const attempt of batch) {
+        if (event.seq <= attempt.after) continue;
+        const receipt = approvalFollowupEvent(
+          event,
+          { artifact, project, version: attempt.version },
+          attempt.session
+        )?.toLowerCase();
+        if (receipt && !opened.has(receipt)) opened.set(receipt, event.id);
       }
-    );
+    }
+    return opened;
   }
 
   return async (event: Record<string, unknown> & { id: number }, project: string) => {

@@ -1,0 +1,547 @@
+import { expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { holdDailyApprovals } from "../../../skills/owner-proxy/scripts/lib/learning-daily-approval-holds.ts";
+import {
+  dailyBatches,
+  dailyDraftBatchKey,
+  dailyEditKey,
+} from "../../../skills/owner-proxy/scripts/lib/learning-daily-batches.ts";
+import type { DailyEdit } from "../../../skills/owner-proxy/scripts/lib/learning-daily-documents.ts";
+import type { AppliedSpecEdit } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups.ts";
+import { approvalFollowupKey } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups-native.ts";
+import { specNotice } from "../../../skills/owner-proxy/scripts/lib/learning-daily-followups-notices.ts";
+import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
+import { withDailyLearningFixture } from "./fixtures/t7-daily-learning-native.ts";
+
+type Fixture = Parameters<Parameters<typeof withDailyLearningFixture>[0]>[0];
+const owner = "owner@example.test";
+const day = "2026-12-30";
+const at = `${day}T00:10:00.000Z`;
+const artifact = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
+const otherArtifact = "891ed017-ac56-4ae6-9b40-65f4da98dd6c";
+const block = "d4176b19-2a0a-46d8-94cc-000000000000";
+const otherBlock = "d4176b19-2a0a-46d8-94cc-000000000001";
+const spec = "dispatch://CASE/artifact/spec-service-md";
+const paragraph = `${spec}#b-${block}`;
+const root = `/api/v1/artifacts/${artifact}`;
+const issueRoot = "/api/v1/issues/CASE-99";
+const addedText = "Restore from backup before switching traffic.";
+const oldText = "Restore from backup after switching traffic.";
+const survivorText = "Keep a healthy replica until the traffic switch is complete.";
+const first: DailyEdit = {
+  artifact,
+  project: "CASE",
+  document: "spec-service.md",
+  slug: "spec-service-md",
+  block,
+  old: oldText,
+  text: addedText,
+  source: "dispatch://CASE-24/comment/331ed017-ac56-4ae6-9b40-65f4da98dd6b",
+  words: `owner-proxy:${"b".repeat(64)}`,
+};
+const survivor: DailyEdit = {
+  ...first,
+  artifact: otherArtifact,
+  project: "OTHER",
+  block: otherBlock,
+  old: "Keep the last healthy replica.",
+  text: survivorText,
+};
+const eventHead = (ref: string) => `${ref}/events?order=desc&limit=1`;
+const eventPage = (ref: string, after: number) =>
+  `${ref}/events?after=${after}&order=asc&limit=100`;
+const references = (ref: string) => `/api/v1/references?to=${encodeURIComponent(ref)}`;
+
+async function publications(fixture: Fixture, edit: DailyEdit = first) {
+  const removal = edit.text === "";
+  const edits = removal ? [edit] : [];
+  const draftEdits = removal ? [survivor] : [edit, survivor];
+  const batchKey = dailyDraftBatchKey(owner, day);
+  await fixture.record({
+    type: "learning_day",
+    state: "final",
+    item: "dispatch://owner-proxy/daily-learning",
+    mode: "shadow",
+    arrived: at,
+    revision: day,
+    day,
+    learning_owner: owner,
+    learning_issue: "CASE-88",
+    edits,
+    draft_edits: draftEdits,
+  });
+  async function applied(batch: string, index: number, change: DailyEdit) {
+    if (!change.block) throw new Error("The seeded publication needs its block");
+    const editKey = dailyEditKey(batch, index);
+    await fixture.record({
+      type: "learning_edit",
+      state: "applied",
+      batch_key: batch,
+      edit_key: editKey,
+      version: 2,
+      block: change.block,
+    });
+    return { ...change, version: 2, block: change.block, editKey };
+  }
+  let result: AppliedSpecEdit;
+  if (removal) {
+    const [batch] =
+      dailyBatches(
+        { day, issue: "CASE-88", edits, drafts: draftEdits, sourceIds: [] },
+        owner,
+        []
+      ) ?? [];
+    if (!batch) throw new Error("The removal needs a batch");
+    await fixture.record({ type: "learning_batch", state: "closed", batch_key: batch.write.key });
+    result = await applied(batch.write.key, 0, edit);
+  } else {
+    result = await applied(batchKey, 0, edit);
+  }
+  await applied(batchKey, removal ? 0 : 1, survivor);
+  await fixture.update({
+    paragraphs: [addedText, survivorText],
+    versions: [
+      {
+        number: 1,
+        markdown: `${oldText}\n\nKeep the last healthy replica.\n`,
+        paragraphIds: [block, otherBlock],
+        created_at: "2026-12-29T21:00:00.000001Z",
+      },
+      {
+        number: 2,
+        markdown: `${addedText}\n\n${survivorText}\n`,
+        paragraphIds: [block, otherBlock],
+        created_at: `${day}T00:01:00.000000Z`,
+      },
+    ],
+  });
+  return result;
+}
+
+async function run(fixture: Fixture, session = "followup-reader") {
+  const result = await fixture.run(day, session, at);
+  expect(result.exitCode, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+async function requests(fixture: Fixture, path: string, method = "GET") {
+  return (
+    (await fixture.read()).requests?.filter(({ argv }) => {
+      if (argv[0] !== "dispatch" || argv[argv.indexOf("--path") + 1] !== path) return false;
+      const suppliedMethod = argv.indexOf("--method");
+      return (suppliedMethod < 0 ? "GET" : argv[suppliedMethod + 1]) === method;
+    }) ?? []
+  );
+}
+
+async function terminal(fixture: Fixture, path: string, item: string) {
+  expect(await requests(fixture, path)).toHaveLength(1);
+  expect((await fixture.read()).missingRead).toBeUndefined();
+  expect((await fixture.rows()).filter(({ verdict }) => verdict === "cannot_judge")).toEqual([
+    expect.objectContaining({ required_read: path, item }),
+  ]);
+  expect(await fixture.reports()).toEqual([
+    expect.objectContaining({
+      type: "report",
+      failure: expect.objectContaining({ type: "cannot_judge", item }),
+    }),
+  ]);
+}
+
+async function survivorApproval(fixture: Fixture) {
+  expect(
+    await requests(fixture, `/api/v1/artifacts/${otherArtifact}/approval-requests`, "POST")
+  ).toHaveLength(1);
+  expect((await fixture.read()).approvalRequests).toContainEqual(
+    expect.objectContaining({ ask: expect.objectContaining({ artifact_id: otherArtifact }) })
+  );
+}
+
+const removed: DailyEdit = {
+  ...first,
+  text: "",
+  baseVersion: 1,
+  revert: `owner-proxy:${"a".repeat(64)}`,
+};
+
+test.each([
+  ["current", first, paragraph, false],
+  ["historical", removed, `${paragraph}@v1`, false],
+  [
+    "mismatched historical text",
+    { ...removed, old: "Different saved wording." },
+    `${paragraph}@v1`,
+    true,
+  ],
+] as const)(
+  "an unavailable %s backlink index leaves another Spec's approval and notice eligible",
+  async (_name, edit, ref, mismatch) => {
+    await withDailyLearningFixture(async (fixture) => {
+      const path = references(ref);
+      const applied = await publications(fixture, edit);
+      await fixture.update({
+        noticeIssue: "CASE-99",
+        ...(mismatch ? {} : { missingRead: { path, once: true } }),
+      });
+      const result = await run(fixture);
+      await terminal(fixture, path, ref);
+      expect(result).toMatchObject({ pending: 0 });
+      await survivorApproval(fixture);
+      expect((await fixture.read()).notices).toEqual([
+        expect.objectContaining({ body: expect.stringContaining(survivorText) }),
+      ]);
+      expect(
+        (await fixture.rows()).filter(
+          ({ type, edit_key }) =>
+            type === "learning_spec_notice_plan" && edit_key === applied.editKey
+        )
+      ).toEqual([]);
+      expect(await run(fixture, "followup-restart")).toMatchObject({ pending: 0 });
+      await terminal(fixture, path, ref);
+    });
+  }
+);
+
+test("a complete empty backlink index settles with no failure", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const applied = await publications(fixture);
+    expect(await run(fixture)).toMatchObject({ pending: 0, failures: 0 });
+    expect(await requests(fixture, references(paragraph))).toHaveLength(1);
+    expect(
+      (await fixture.rows()).filter(
+        ({ type, edit_key }) => type === "learning_spec_notice_plan" && edit_key === applied.editKey
+      )
+    ).toEqual([expect.objectContaining({ complete: true, targets: [] })]);
+    expect(await fixture.reports()).toEqual([]);
+  });
+});
+
+test.each([
+  ["current", first],
+  ["historical", removed],
+] as const)(
+  "an unavailable issue owner on a %s backlink leaves the other citing issue eligible",
+  async (_name, edit) => {
+    await withDailyLearningFixture(async (fixture) => {
+      await publications(fixture, edit);
+      const path = "/api/v1/issues/CASE-97";
+      await fixture.update({
+        noticeBlock: block,
+        noticeIssues: ["CASE-97", "CASE-99"],
+        missingRead: { path, once: true },
+      });
+      const result = await run(fixture);
+      await terminal(fixture, path, "dispatch://CASE-97");
+      expect(result).toMatchObject({ pending: 0 });
+      expect(await requests(fixture, `${path}/comments`, "POST")).toEqual([]);
+      expect(await requests(fixture, `${issueRoot}/comments`, "POST")).toHaveLength(1);
+      await survivorApproval(fixture);
+      expect(await run(fixture, "followup-restart")).toMatchObject({ pending: 0 });
+      await terminal(fixture, path, "dispatch://CASE-97");
+    });
+  }
+);
+
+test.each(["citing issue", "backlink index"] as const)(
+  "a missing pre-removal %s settles without blocking the independent Spec",
+  async (fault) => {
+    await withDailyLearningFixture(async (fixture) => {
+      const day = "2027-01-01";
+      const startedAt = `${day}T00:11:00.000Z`;
+      const issue = "CASE-88";
+      const removes = fault === "citing issue";
+      const plan = { day, issue, edits: [removed], drafts: [survivor], sourceIds: [] };
+      const [batch] = dailyBatches(plan, owner, []) ?? [];
+      if (!batch) throw new Error("The removal needs a batch");
+      await fixture.record({
+        type: "learning_day",
+        state: "final",
+        item: "dispatch://owner-proxy/daily-learning",
+        mode: "shadow",
+        arrived: startedAt,
+        revision: day,
+        day,
+        learning_owner: owner,
+        learning_issue: issue,
+        edits: plan.edits,
+        draft_edits: plan.drafts,
+      });
+      const draftKey = dailyDraftBatchKey(owner, day);
+      await fixture.record({
+        type: "learning_edit",
+        state: "applied",
+        batch_key: draftKey,
+        edit_key: dailyEditKey(draftKey, 0),
+        version: removes ? 2 : 1,
+        block: otherBlock,
+      });
+      const opened = await fixture.request(`/api/v1/issues/${issue}/asks`, {
+        key: batch.write.key,
+        body: { question: batch.question, options: batch.options, asked_of: owner, multiple: true },
+      });
+      expect(opened.status).toBe(201);
+      const ask = (await fixture.read()).asks[0];
+      if (!ask) throw new Error("The removal needs an opened ask");
+      const savedAsk = {
+        type: "learning_batch",
+        batch_key: batch.write.key,
+        learning_issue: issue,
+      };
+      await fixture.record({ ...savedAsk, state: "asking", session: "fixture-contract" });
+      await fixture.record({
+        ...savedAsk,
+        state: "open",
+        ask_id: ask.id,
+        ask_ref: `dispatch://${issue}/ask/${ask.id}`,
+        opened_event_id: 341,
+      });
+      await fixture.answer(["Edit 1"], "Remove the paragraph.");
+      const pinned = references(`${paragraph}@v1`);
+      const path = removes ? "/api/v1/issues/CASE-97" : pinned;
+      await fixture.update({
+        paragraphs: [oldText, survivorText],
+        noticeIssues: ["CASE-97", "CASE-99"],
+        noticeBlock: removes ? block : otherBlock,
+        missingRead: { path, once: true },
+      });
+      const result = await fixture.run(day, "remove-paragraph", startedAt);
+      expect(result.exitCode, result.stderr).toBe(0);
+      await terminal(fixture, path, removes ? "dispatch://CASE-97" : `${paragraph}@v1`);
+      expect(await requests(fixture, pinned)).toHaveLength(1);
+      expect(await requests(fixture, `${root}/edits`, "POST")).toHaveLength(removes ? 1 : 0);
+      const state = await fixture.read();
+      expect(state.edits).toEqual(removes ? [{ op: "delete", block }] : []);
+      expect(state.paragraphs).toEqual(removes ? [survivorText] : [oldText, survivorText]);
+      expect(await requests(fixture, `${issueRoot}/comments`, "POST")).toHaveLength(1);
+      await survivorApproval(fixture);
+      expect(JSON.parse(result.stdout)).toMatchObject({ pending: 0 });
+    });
+  }
+);
+
+test.each([
+  ["approval metadata", root, spec, `${root}/approval-requests`],
+  ["approval write position", eventHead(root), spec, `${root}/approval-requests`],
+  ["notice write position", eventHead(issueRoot), "dispatch://CASE-99", `${issueRoot}/comments`],
+] as const)(
+  "an unavailable %s prevents its POST and leaves the other approval eligible",
+  async (_name, path, item, post) => {
+    await withDailyLearningFixture(async (fixture) => {
+      await publications(fixture);
+      await fixture.update({
+        noticeIssue: "CASE-99",
+        noticeBlock: block,
+        missingRead: { path, once: true },
+      });
+      const result = await run(fixture);
+      await terminal(fixture, path, item);
+      expect(result).toMatchObject({ pending: 0 });
+      await survivorApproval(fixture);
+      expect(await run(fixture, "followup-restart")).toMatchObject({ pending: 0 });
+      expect(await requests(fixture, post, "POST")).toEqual([]);
+      await terminal(fixture, path, item);
+    });
+  }
+);
+
+const laterNoticePage = eventPage(issueRoot, 10099);
+
+test.each([
+  ["approval recovery head", true, false, eventHead(root)],
+  ["approval recovery page", true, false, eventPage(root, 2)],
+  ["notice recovery head", false, false, eventHead(issueRoot)],
+  ["notice recovery page", false, false, eventPage(issueRoot, 0)],
+  ["notice recovery later page", false, false, laterNoticePage],
+  ["approval receipt head", true, true, eventHead(root)],
+  ["approval receipt page", true, true, eventPage(root, 2)],
+  ["notice receipt head", false, true, eventHead(issueRoot)],
+  ["notice receipt page", false, true, eventPage(issueRoot, 0)],
+] as const)(
+  "an unavailable %s preserves the write and leaves the independent approval eligible",
+  async (_name, approval, receipt, path) => {
+    await withDailyLearningFixture(async (fixture) => {
+      const edit = await publications(fixture);
+      const notice = specNotice(edit, { issue: "CASE-99", owner });
+      const target = approval ? spec : "dispatch://CASE-99";
+      const route = approval ? `${root}/approval-requests` : `${issueRoot}/comments`;
+      const key = approval ? approvalFollowupKey(edit) : notice.write.key;
+      const message = approval
+        ? `Restore before the traffic switch.\n\nOwner proxy request key: ${key}`
+        : notice.message;
+      const operation = approval ? "learning_daily_approval" : "learning_daily_notice";
+      const fields = {
+        type: "learning_spec_followup",
+        followup_key: key,
+        write_operation: operation,
+        ...(approval && { artifact_id: artifact, approval_version: 2 }),
+      };
+      await fixture.update({ noticeIssue: "CASE-99", noticeBlock: block });
+      await fixture.record({
+        ...fields,
+        session: "fixture-contract",
+        state: "sending",
+        message,
+        after_seq: approval ? 2 : 0,
+      });
+      const seeded = await fixture.request(route, {
+        key,
+        body: approval ? { summary: message } : notice.payload(message),
+      });
+      expect(seeded.status).toBe(201);
+      if (receipt)
+        await fixture.record({
+          ...fields,
+          state: "receipt",
+          receipt_id: null,
+          opened_event_id: null,
+        });
+      if (path === laterNoticePage) {
+        await fixture.update({
+          events: Array.from({ length: 101 }, (_, index) => ({
+            id: 10001 + index,
+            at: `${day}T00:08:00.000000Z`,
+            issue: "CASE-99",
+            text: "Check the traffic switch.",
+          })),
+        });
+      }
+      await fixture.update({ missingRead: { path, once: true } });
+      const result = await run(fixture);
+      await terminal(fixture, path, target);
+      if (path === laterNoticePage)
+        expect(await requests(fixture, eventPage(issueRoot, 0))).toHaveLength(1);
+      expect(result).toMatchObject({ pending: 0 });
+      await survivorApproval(fixture);
+      expect((await fixture.rows()).filter(({ failure_key }) => failure_key === key)).toEqual([
+        expect.objectContaining({
+          state: receipt ? "committed_unattributed" : "unknown",
+          write_operation: operation,
+        }),
+      ]);
+      expect(await run(fixture, "followup-restart")).toMatchObject({ pending: 0 });
+      await terminal(fixture, path, target);
+      expect(await requests(fixture, route, "POST")).toHaveLength(1);
+      expect((await fixture.rows()).filter(({ followup_key }) => followup_key === key)).toEqual([
+        expect.objectContaining({ state: "sending", after_seq: approval ? 2 : 0 }),
+        ...(receipt ? [expect.objectContaining({ state: "receipt" })] : []),
+      ]);
+    });
+  }
+);
+
+test.each([eventHead(root), eventPage(root, 2)])(
+  "an approval remains held when %s returns 404",
+  async (path) => {
+    const dir = await mkdtemp(join(tmpdir(), "t7-approval-proof-fault-"));
+    const configPath = join(dir, "proxy.yaml");
+    await Bun.write(
+      configPath,
+      JSON.stringify({
+        owner: { email: owner, github: "fixture-owner" },
+        model: "example/model",
+        ledger: "records.md",
+        report_to: `file:${join(dir, "reports.jsonl")}`,
+        kinds: {
+          approvals: "shadow",
+          questions: "off",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    const config = loadConfig(configPath);
+    const oldStateHome = process.env.XDG_STATE_HOME;
+    const spawn = Bun.spawn;
+    const asked: string[] = [];
+    const writer = "approval-writer";
+    const possible = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000001`;
+    const human = `dispatch://OTHER/artifact/${otherArtifact}/ask/20000000-0000-4000-8000-000000000002`;
+    const edit = { ...first, block, version: 2, editKey: `owner-proxy:${"c".repeat(64)}` };
+    const reports: string[] = [];
+    const record = (fields: Record<string, unknown>) =>
+      newEntry({ session: writer, actor: `agent:${writer}`, ...fields });
+    const found = (item: string, project: string, id: string) =>
+      record({
+        type: "found",
+        kind: "approvals",
+        item,
+        project,
+        mode: "shadow",
+        revision: { documents: [{ artifact_id: id, version: 2 }] },
+      });
+    const state = new WakeState({
+      now: new Date(at),
+      config,
+      records: [found(possible, "CASE", artifact), found(human, "OTHER", otherArtifact)],
+      sources: [
+        {
+          kind: "approvals",
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 0, items: [] }),
+          full: async () => ({ ok: true, count: 0, items: [] }),
+        },
+      ],
+      async append(fields) {
+        return record(fields);
+      },
+      async report(failure) {
+        reports.push(`${failure.type}:${failure.item}`);
+        return { ownerDelivered: true, pending: [], errors: [] };
+      },
+      alwaysAsk: [],
+    });
+    const sending = record({
+      type: "learning_spec_followup",
+      kind: "proxy",
+      state: "sending",
+      followup_key: approvalFollowupKey(edit),
+      write_operation: "learning_daily_approval",
+      artifact_id: artifact,
+      approval_version: 2,
+      after_seq: 2,
+      message: addedText,
+    });
+    try {
+      process.env.XDG_STATE_HOME = dir;
+      Bun.spawn = ((options: string[] | { cmd: string[] }, flags?: unknown) => {
+        if (Array.isArray(options)) {
+          expect(options[0]).toBe("flock");
+          return Reflect.apply(spawn, Bun, [options, flags]);
+        }
+        const read = options.cmd[3];
+        expect(options.cmd).toEqual(["dispatch", "api", "--path", read]);
+        asked.push(read);
+        const missing = read === path;
+        if (!missing) expect(read).toBe(eventHead(root));
+        return {
+          stdout: new Response(missing ? '{"code":"NOT_FOUND"}' : '[{"id":900,"seq":90}]').body,
+          stderr: new Response(missing ? "dispatch: status: 404" : "").body,
+          exited: Promise.resolve(missing ? 1 : 0),
+          kill() {},
+        };
+      }) as typeof Bun.spawn;
+      await holdDailyApprovals([sending], () => [edit], state);
+      expect(asked).toEqual(path === eventHead(root) ? [path] : [eventHead(root), path]);
+      expect(state.ownerHolds.some((holds) => holds("approvals", possible))).toBe(true);
+      expect(state.ownerHolds.some((holds) => holds("approvals", human))).toBe(false);
+      expect(state.records.filter(({ type }) => type === "verdict")).toEqual([
+        expect.objectContaining({ verdict: "cannot_judge", item: spec, required_read: path }),
+      ]);
+      expect(reports).toEqual([`cannot_judge:${spec}`]);
+      state.ownerHolds.length = 0;
+      await holdDailyApprovals([sending], () => [edit], state);
+      expect(asked).toEqual(path === eventHead(root) ? [path] : [eventHead(root), path]);
+      expect(state.ownerHolds.some((holds) => holds("approvals", possible))).toBe(true);
+      expect(state.ownerHolds.some((holds) => holds("approvals", human))).toBe(false);
+      expect(reports).toEqual([`cannot_judge:${spec}`]);
+    } finally {
+      Bun.spawn = spawn;
+      if (oldStateHome === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = oldStateHome;
+    }
+  }
+);

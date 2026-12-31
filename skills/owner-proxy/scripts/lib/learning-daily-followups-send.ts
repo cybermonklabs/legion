@@ -1,8 +1,9 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
-import { scopedLearningEvents } from "./learning-daily-events.ts";
 import { positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
+import { type DailyFactRead, dailyFactReader } from "./learning-daily-history-read.ts";
 import {
   dailyWriteEventHead,
   dailyWriteEvents,
@@ -27,6 +28,7 @@ export type FollowupEvent = Record<string, unknown> & { id: number; seq: number 
 
 export interface FollowupWrite {
   write: LearningDispatchCreate;
+  project: string;
   root: string;
   route: string;
   approvalVersion?: number;
@@ -34,7 +36,7 @@ export interface FollowupWrite {
   payload: (message: string) => Record<string, unknown>;
   receipt: (value: unknown, message: string) => Receipt | "already_approved" | undefined;
   event: (event: FollowupEvent, message: string, session: string) => string | undefined;
-  beforePost?: () => Promise<void>;
+  beforePost?: (read: DailyFactRead) => Promise<void>;
 }
 
 export class FollowupVersionChanged extends Error {}
@@ -48,10 +50,31 @@ export function followupSettled(records: readonly ProxyEntry[], key: string) {
   );
 }
 
+export function followupComplete(records: readonly ProxyEntry[], key: string) {
+  return (
+    followupSettled(records, key) ||
+    records.some(
+      (row) =>
+        row.type === "verdict" &&
+        row.kind === "proxy" &&
+        row.verdict === "cannot_judge" &&
+        row.revision === key &&
+        typeof row.required_read === "string"
+    )
+  );
+}
+
 export async function deliverSpecFollowup(journal: LearningJournal, followup: FollowupWrite) {
   const { records, beforeWrite, verifyWriter, append, session } = journal;
   const { write, root } = followup;
-  if (followupSettled(records, write.key)) return;
+  if (followupComplete(records, write.key)) return;
+  const read = dailyFactReader(journal.readConfig, {
+    kind: "proxy",
+    item: write.ref,
+    project: followup.project,
+    revision: write.key,
+    arrived: null,
+  });
   const rows = records.filter(
     (row) => row.type === "learning_spec_followup" && row.followup_key === write.key
   );
@@ -62,6 +85,7 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
   const message = typeof checkpoint?.message === "string" ? checkpoint.message : followup.message;
   const sessions = sends.map((row) => row.session);
   const artifact = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(root)?.[1];
+  const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(root)?.[1];
   const save = (state: string, fields: Record<string, unknown> = {}) =>
     append({
       ...fields,
@@ -86,15 +110,16 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
   if (!committed && !returned) {
     try {
       await beforeWrite();
-      const position = after ?? (await dailyWriteEventHead(root));
+      const position = after ?? (await dailyWriteEventHead(root, read));
       after = position;
+      await verifyWriter();
+      await followup.beforePost?.(read);
+      await beforeWrite();
       const requestKey = await recordDailyWriteAttempt(write, sends, session, (fields) =>
         save("sending", { ...fields, message, after_seq: position })
       );
-      if (!sessions.includes(session)) sessions.push(session);
-      await verifyWriter();
-      await followup.beforePost?.();
       await beforeWrite();
+      if (!sessions.includes(session)) sessions.push(session);
       const result = await postLearningCreate(
         followup.route,
         write,
@@ -136,33 +161,54 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
   const found = await attributeCommittedLearningCreate(write, committed, findDelivery, append);
   await save("delivered", found);
 
-  async function findDelivery(complete = false) {
+  async function findDelivery(recovering = false) {
     if (after === undefined || !sessions.length)
       throw new Error(`The delivery checkpoint is incomplete for ${write.ref}`);
     let match: { receipt_id: string; event_id: number } | undefined;
-    const events = complete ? dailyWriteEvents(root, after) : scopedLearningEvents(root, after);
-    for await (const event of events) {
+    let head: number | undefined;
+    const readDelivery: DailyFactRead = (path, decode) =>
+      read(path, async (body) => {
+        const result = await decode(body);
+        if (typeof result === "number") head = result;
+        const complete =
+          typeof result === "number"
+            ? result === after
+            : Array.isArray(result) && result.some((row) => asObject(row)?.seq === head);
+        if (complete && !recovering && !match)
+          throw new UnreadableDispatchFact(`Dispatch did not prove the delivery to ${write.ref}`);
+        return result;
+      });
+    for await (const _event of dailyWriteEvents(root, after, readDelivery, verifyEvent)) {
+      void _event;
+    }
+    return match;
+
+    function verifyEvent(event: FollowupEvent) {
+      if ((artifact && event.artifact_id !== artifact) || (issue && event.issue_key !== issue))
+        throw new UnreadableDispatchFact(`Dispatch returned an event outside ${write.ref}`);
       const approval = write.operation === "learning_daily_approval";
       if (
         approval
           ? event.type !== "ask.opened" && event.type !== "ask.handed_back"
           : event.type !== "comment.created"
       )
-        continue;
+        return;
       const payload = asObject(event.payload);
       const actor = asObject(event.actor);
-      if (complete && (!payload || typeof actor?.id !== "string"))
-        throw new Error(`Dispatch returned an incomplete delivery event for ${write.ref}`);
+      if (!payload || typeof actor?.id !== "string")
+        throw new UnreadableDispatchFact(
+          `Dispatch returned an incomplete delivery event for ${write.ref}`
+        );
       if (
         event.type === "ask.opened" &&
         returned?.opened_event_id != null &&
         returned.opened_event_id !== event.id
       )
-        continue;
+        return;
       const writer = sessions.find((candidate) => learningWriter(event.actor, candidate));
       const id = writer && followup.event(event, message, writer);
       if (!id) {
-        if (complete && approval) {
+        if (recovering && approval) {
           const actorId = actor?.id;
           const authorId = asObject(payload?.author)?.id;
           if (
@@ -170,7 +216,7 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
             payload?.restored === true ||
             (typeof payload?.kind === "string" && payload.kind !== "approval")
           )
-            continue;
+            return;
           const documents = asObject(payload?.approval)?.documents;
           const doc =
             Array.isArray(documents) && documents.length === 1 ? asObject(documents[0]) : null;
@@ -182,10 +228,10 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
             doc.version !== followup.approvalVersion &&
             doc.requested_version !== followup.approvalVersion
           )
-            continue;
+            return;
           throw new Error(`Dispatch returned an unproven approval event for ${write.ref}`);
         }
-        if (complete && !approval) {
+        if (recovering && !approval) {
           const body = payload?.body;
           if (
             typeof body === "string"
@@ -195,12 +241,12 @@ export async function deliverSpecFollowup(journal: LearningJournal, followup: Fo
           )
             throw new Error(`Dispatch returned an unproven notice event for ${write.ref}`);
         }
-        continue;
+        return;
       }
-      if (returned?.receipt_id != null && id !== returned.receipt_id) continue;
-      if (match) throw new Error(`More than one Dispatch event matches ${write.ref}`);
+      if (returned?.receipt_id != null && id !== returned.receipt_id) return;
+      if (match)
+        throw new UnreadableDispatchFact(`More than one Dispatch event matches ${write.ref}`);
       match = { receipt_id: id, event_id: event.id };
     }
-    return match;
   }
 }

@@ -1,9 +1,11 @@
 import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
 import type { LearningJournal } from "./learning-daily-asks.ts";
 import type { DailyEdit } from "./learning-daily-documents.ts";
-import { getLearning, scopedLearningEvents } from "./learning-daily-events.ts";
+import { readLearning, scopedLearningEvents } from "./learning-daily-events.ts";
+import { dailyFactReader } from "./learning-daily-history-read.ts";
 import { uuid } from "./learning-daily-sources.ts";
 import {
   dailyWriteEvents,
@@ -61,7 +63,8 @@ export function fixedProposal(records: readonly ProxyEntry[], key: string) {
 export async function verifyFixedProposal(
   issue: string,
   row: Record<string, unknown>,
-  edit: DailyEdit
+  edit: DailyEdit,
+  read = readLearning
 ) {
   const { proposal_id: id, proposal_slug: slug, proposal_ref: ref } = row;
   if (typeof id !== "string" || !uuid.test(id)) return false;
@@ -73,25 +76,36 @@ export async function verifyFixedProposal(
   } else if (ref !== publicLearningProposalRef(id, fixedProposalVersion)) {
     return false;
   }
-  const resolved = asObject(await getLearning(metadataPath));
-  if (
-    resolved?.id !== id ||
-    resolved.issue_key !== issue ||
-    (ref === undefined && resolved.slug !== slug) ||
-    resolved.kind !== "doc"
-  )
-    return false;
-  const point = asObject(await getLearning(`${root}/versions/${fixedProposalVersion}`));
-  return (
-    point?.number === fixedProposalVersion &&
-    point.summary === row.proposal_key &&
-    Array.isArray(point.authors) &&
-    point.authors.length === 1 &&
-    typeof row.proposal_writer === "string" &&
-    learningWriter(point.authors[0], row.proposal_writer) &&
-    typeof point.markdown === "string" &&
-    point.markdown.trimEnd() === proposalText(edit).trimEnd()
-  );
+  await read(metadataPath, (body) => {
+    const resolved = asObject(body);
+    if (
+      resolved?.id !== id ||
+      resolved.issue_key !== issue ||
+      (ref === undefined && resolved.slug !== slug) ||
+      resolved.kind !== "doc"
+    )
+      throw new UnreadableDispatchFact(
+        `Dispatch did not identify the fixed proposal at ${metadataPath}`
+      );
+  });
+  const versionPath = `${root}/versions/${fixedProposalVersion}`;
+  return read(versionPath, (body) => {
+    const point = asObject(body);
+    if (
+      point?.number !== fixedProposalVersion ||
+      point.summary !== row.proposal_key ||
+      !Array.isArray(point.authors) ||
+      point.authors.length !== 1 ||
+      typeof row.proposal_writer !== "string" ||
+      !learningWriter(point.authors[0], row.proposal_writer) ||
+      typeof point.markdown !== "string" ||
+      point.markdown.trimEnd() !== proposalText(edit).trimEnd()
+    )
+      throw new UnreadableDispatchFact(
+        `Dispatch did not prove the fixed proposal at ${versionPath}`
+      );
+    return true;
+  });
 }
 
 export async function ensureFixedProposal(
@@ -109,12 +123,20 @@ export async function ensureFixedProposal(
     ref: `dispatch://${issue}`,
     operation: "learning_daily_proposal",
   };
+  const read = dailyFactReader(journal.readConfig, {
+    kind: "proxy",
+    item: write.ref,
+    project: issue.split("-")[0],
+    revision: write.key,
+    arrived: null,
+  });
   const rows = records.filter(
     (row) => row.type === "learning_proposal" && row.proposal_key === key
   );
   const previous = fixedProposal(rows, key);
   if (previous) return previous;
   const refused = rows.findLast(({ state }) => state === "refused");
+  if (refused?.required_read_failed) return;
   if (refused) throw new LearningWriteRefused(String(refused.code), write.ref);
   const committed = savedLearningCommit(records, write);
   const attempts = rows.filter(({ state }) => state === "sending");
@@ -166,7 +188,7 @@ export async function ensureFixedProposal(
   async function findProposal(complete = false) {
     const invalid = `Dispatch did not prove the fixed proposal ${name} on ${write.ref}`;
     const matches = [];
-    const events = complete ? dailyWriteEvents(root) : scopedLearningEvents(root);
+    const events = complete ? dailyWriteEvents(root, 0, read) : scopedLearningEvents(root, 0, read);
     for await (const event of events) {
       if (event.type !== "artifact.created") continue;
       const artifact = asObject(asObject(event.payload)?.artifact);
@@ -214,7 +236,7 @@ export async function ensureFixedProposal(
     if (!match) return;
     if (
       matches.length !== 1 ||
-      !(await verifyFixedProposal(issue, { ...match, proposal_key: key }, edit))
+      !(await verifyFixedProposal(issue, { ...match, proposal_key: key }, edit, read))
     )
       throw new Error(invalid);
     return match;

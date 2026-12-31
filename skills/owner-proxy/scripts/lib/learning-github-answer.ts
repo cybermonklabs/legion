@@ -3,10 +3,12 @@ import type { JsonValue } from "../kinds/registry.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import { hasProxyAttribution } from "./judge-verdict.ts";
 import { stopIsCurrent } from "./judge-work.ts";
+import { dailyReadKey, readDailyFact } from "./learning-daily-history-read.ts";
 import { deploymentAnswerLink, observeDeploymentLearning } from "./learning-deployment.ts";
 import { github } from "./learning-github-api.ts";
-import { hasProxyDisclosure } from "./learning-github-origin.ts";
 import { isSelectedSample, type LearningSamples, readLearningSamples } from "./learning-samples.ts";
 import { coverHadStopped, type DecisionInterval } from "./learning-times.ts";
 import type { Ledger } from "./ledger.ts";
@@ -188,26 +190,47 @@ export async function observeGitHubLearning(
         receipt
       );
     if (!match || receipt.split("#")[0] !== entry.item) continue;
-    let review: Record<string, unknown> | null;
+    const path = `repos/${match[1]}/pulls/${match[2]}/reviews/${match[3]}`;
+    const read = `GitHub GET ${path}`;
+    const failureKey = dailyReadKey(config.owner.email.toLowerCase(), entry.item, head, read);
+    if (
+      records.some((row) => row.verdict === "cannot_judge" && row.failure_key === failureKey) &&
+      records.some((row) => row.type === "report" && row.failure_key === failureKey)
+    )
+      continue;
+    let review: { login: string; action: "APPROVED" | "CHANGES_REQUESTED"; body: string };
     try {
-      review = asObject(await github(`repos/${match[1]}/pulls/${match[2]}/reviews/${match[3]}`));
+      review = await readDailyFact(
+        config,
+        {
+          kind: entry.kind,
+          item: entry.item,
+          project: entry.project,
+          revision: head,
+          arrived: entry.arrived ?? null,
+        },
+        read,
+        async () => {
+          const result = asObject(await github(path));
+          const login = asObject(result?.user)?.login;
+          const action = result?.state;
+          if (
+            result?.html_url !== receipt ||
+            result.commit_id !== head ||
+            typeof result.submitted_at !== "string" ||
+            Date.parse(result.submitted_at) !== Date.parse(at) ||
+            typeof login !== "string" ||
+            (action !== "APPROVED" && action !== "CHANGES_REQUESTED")
+          )
+            throw new UnreadableDispatchFact(`${read} did not return the requested review`);
+          return { login, action, body: typeof result.body === "string" ? result.body : "" };
+        }
+      );
     } catch (error) {
       if (!onReviewError) throw error;
       await onReviewError(entry, error);
       continue;
     }
-    const login = asObject(review?.user)?.login;
-    const action = review?.state;
-    const body = typeof review?.body === "string" ? review.body : "";
-    if (
-      review?.html_url !== receipt ||
-      review.commit_id !== head ||
-      typeof review.submitted_at !== "string" ||
-      Date.parse(review.submitted_at) !== Date.parse(at) ||
-      typeof login !== "string" ||
-      (action !== "APPROVED" && action !== "CHANGES_REQUESTED")
-    )
-      continue;
     const answer = await recordGitHubLearning(
       config,
       ledger,
@@ -216,12 +239,12 @@ export async function observeGitHubLearning(
         item: entry.item,
         project: entry.project,
         revision: head,
-        login,
-        action,
+        login: review.login,
+        action: review.action,
         link: receipt,
         at,
-        body,
-        proxyAct: hasProxyDisclosure(body, "code_owner_reviews"),
+        body: review.body,
+        proxyAct: hasProxyAttribution(review.body),
       },
       sampling
     );

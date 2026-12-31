@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { SourceEvent } from "../kinds/registry.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { ATTRIBUTION } from "./judge-model.ts";
+import { hasProxyAttribution, LEGACY_ACT_FOOTER, LEGACY_ATTRIBUTION } from "./judge-verdict.ts";
 import {
   dispatchActTime,
   isCompletedRepairAlias,
@@ -27,14 +27,20 @@ function labels(value: unknown): string[] | undefined {
   return [...new Set<string>(value)].sort();
 }
 
-const proxyAnswerFooter =
-  /^(?:<!-- owner-proxy-repair:[\w-]+ -->|Owner proxy act [0-7][0-9A-HJKMNP-TV-Z]{25} \(judge [^\n]+\)\.)$/;
+const proxyRepairFooter = /^<!-- owner-proxy-repair:[\w-]+ -->$/;
 
 export function dispatchAnswerText(value: unknown): string | undefined {
   const parts = answerText(value)?.replace(/\r\n?/g, "\n").split("\n\n");
   if (!parts) return;
   for (let last = parts.at(-1)?.trim(); last; last = parts.at(-1)?.trim()) {
-    if (last !== ATTRIBUTION && !proxyAnswerFooter.test(last)) break;
+    if (last.includes("\n")) break;
+    if (
+      !hasProxyAttribution(last) &&
+      last !== LEGACY_ATTRIBUTION &&
+      !LEGACY_ACT_FOOTER.test(last) &&
+      !proxyRepairFooter.test(last)
+    )
+      break;
     parts.pop();
   }
   return answerText(parts.join("\n\n"));

@@ -4,10 +4,15 @@ import { savedSpecNoticePlan } from "./learning-daily-followups-entries.ts";
 import { approvalFollowupKey, specApproval, specRef } from "./learning-daily-followups-native.ts";
 import {
   noticeFollowupKey,
+  noticeIndexUnavailable,
   specNotice,
   specNoticeTargets,
 } from "./learning-daily-followups-notices.ts";
-import { deliverSpecFollowup, followupSettled } from "./learning-daily-followups-send.ts";
+import {
+  deliverSpecFollowup,
+  followupComplete,
+  followupSettled,
+} from "./learning-daily-followups-send.ts";
 
 export interface AppliedSpecEdit {
   artifact: string;
@@ -37,16 +42,16 @@ function editsByDocument(edits: readonly AppliedSpecEdit[]) {
 function pendingCount(records: readonly ProxyEntry[], edits: readonly AppliedSpecEdit[]) {
   let pending = 0;
   for (const [latest] of editsByDocument(edits)) {
-    if (latest && !followupSettled(records, approvalFollowupKey(latest))) pending++;
+    if (latest && !followupComplete(records, approvalFollowupKey(latest))) pending++;
   }
   const existing = new Map(
     edits.filter(({ old }) => old !== null).map((edit) => [edit.editKey, edit])
   );
   for (const edit of existing.values()) {
     const plan = savedSpecNoticePlan(records, edit.editKey);
-    if (!plan?.complete) pending++;
+    if (!plan?.complete && !noticeIndexUnavailable(records, edit)) pending++;
     for (const target of plan?.targets ?? []) {
-      if (!followupSettled(records, noticeFollowupKey(edit, target))) pending++;
+      if (!followupComplete(records, noticeFollowupKey(edit, target))) pending++;
     }
   }
   return pending;
@@ -65,9 +70,10 @@ export async function followUpDailySpecEdits(
   failed: (ref: string, error: unknown) => void
 ): Promise<number> {
   const { records, append, beforeWrite } = journal;
+  const reportFailure = journal.failed ?? failed;
   for (const changes of editsByDocument(edits)) {
     const latest = changes[0];
-    if (!latest || followupSettled(records, approvalFollowupKey(latest))) continue;
+    if (!latest || followupComplete(records, approvalFollowupKey(latest))) continue;
     const previous = changes.find((edit) => followupSettled(records, approvalFollowupKey(edit)));
     const newChanges = previous
       ? changes.filter(({ version }) => version > previous.version)
@@ -75,22 +81,22 @@ export async function followUpDailySpecEdits(
     try {
       await deliverSpecFollowup(journal, specApproval(latest, newChanges));
     } catch (error) {
-      failed(specRef(latest), error);
+      await reportFailure(specRef(latest), error);
     }
   }
 
   for (const edit of edits) {
     if (edit.old === null) continue;
     let plan = savedSpecNoticePlan(records, edit.editKey);
-    if (!plan?.complete) {
+    if (!plan?.complete && !noticeIndexUnavailable(records, edit)) {
       try {
         const resolved = await specNoticeTargets(edit, {
           known: plan?.targets,
-          failed,
-          pinned:
-            edit.text === ""
-              ? { config: journal.readConfig, version: edit.version - 1 }
-              : undefined,
+          failed: reportFailure,
+          records,
+          ...(edit.text === ""
+            ? { pinned: { config: journal.readConfig, version: edit.version - 1 } }
+            : { current: { config: journal.readConfig, version: edit.version } }),
         });
         if (!plan || resolved.complete || plan.targets.length !== resolved.targets.length) {
           await beforeWrite();
@@ -98,14 +104,14 @@ export async function followUpDailySpecEdits(
           plan = resolved;
         }
       } catch (error) {
-        failed(specRef(edit), error);
+        await reportFailure(specRef(edit), error);
       }
     }
     for (const target of plan?.targets ?? []) {
       try {
         await deliverSpecFollowup(journal, specNotice(edit, target));
       } catch (error) {
-        failed(`dispatch://${target.issue}`, error);
+        await reportFailure(`dispatch://${target.issue}`, error);
       }
     }
   }

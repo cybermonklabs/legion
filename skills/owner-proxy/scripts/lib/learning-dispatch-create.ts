@@ -1,20 +1,11 @@
-import {
-  captureCommand,
-  captureNonReportDispatchCreate,
-  type DispatchGet,
-  dispatchApiAnswer,
-} from "./commands.ts";
+import { captureNonReportDispatchCreate } from "./commands.ts";
 import { DispatchDestinationRefused } from "./dispatch-visible-write.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { DailyReadFailure } from "./learning-daily-history-read.ts";
 import { appendRunReportOnce } from "./run-report-file.ts";
 
 const failureType = "dispatch_committed_unattributed";
-
-export const learningDispatchGet: DispatchGet = async (path) => {
-  const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs: 30_000 });
-  return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-};
 
 export function learningWriter(value: unknown, session: string): boolean {
   const actor = asObject(value);
@@ -158,8 +149,10 @@ export async function attributeCommittedLearningCreate<T>(
       });
     }
   }
-  await reportCommittedLearningCreate(write, record);
+  if (!(readError instanceof DailyReadFailure && readError.terminal))
+    await reportCommittedLearningCreate(write, record);
   if (receipt === undefined) {
+    if (readError instanceof DailyReadFailure) throw readError;
     const detail = readError instanceof Error ? ` ${readError.message}` : "";
     throw new LearningUnattributedError(`${unattributed}${detail}`, { cause: readError });
   }

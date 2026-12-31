@@ -185,12 +185,16 @@ test("journal-selected deployment samples hold approvals and rejections", () => 
 
 test("deployment learning separates owner prose from the proxy's published act", () => {
   const ownerBody = "I disagree with the owner's proxy. Check both replicas before deployment.";
-  const { owner, proxy, reversal, structured } = observeDeployments(`
+  const nearMiss = "Proceed.\n\nWritten by the owner's proxy, an agent that acts for the owner!";
+  const { owner, current, legacy, reversal, structured, unmarked } = observeDeployments(`
     const at = ${JSON.stringify(after)};
     const body = "Proceed.\\n\\nThe owner's proxy wrote this.\\n\\nOwner proxy act 01KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).";
+    const current = "Proceed.\\n\\nWritten by the owner's proxy, an agent that acts for the owner.";
     return {
       owner: await observed(at, { ...exact, body: ${JSON.stringify(ownerBody)} }),
-      proxy: await observed(at, { ...bounded, body }),
+      current: await observed(at, { ...bounded, body: current }),
+      legacy: await observed(at, { ...bounded, body }),
+      unmarked: await observed(at, { ...exact, body: ${JSON.stringify(nearMiss)} }),
       reversal: await observed(at, {
         ...exact, outcome: 'rejected', body: body + "\\n\\nThe owner's proxy rejects this superseded deployment.",
       }),
@@ -200,7 +204,9 @@ test("deployment learning separates owner prose from the proxy's published act",
   expect(owner).toMatchObject([
     { type: "owner_answer", trigger: "direct", answer: ownerBody, link },
   ]);
-  expect(proxy).toEqual([]);
+  expect(unmarked).toMatchObject([{ type: "owner_answer", answer: nearMiss, link }]);
+  expect(legacy).toEqual([]);
+  expect(current).toEqual([]);
   expect(reversal).toEqual([]);
   expect(structured).toEqual([]);
 });

@@ -57,7 +57,12 @@ type SourceEvent = {
   at: string;
   text: string;
   project?: string;
-  type?: "comment.answered" | "message.answered" | "artifact.version";
+  type?:
+    | "comment.answered"
+    | "message.answered"
+    | "artifact.version"
+    | "artifact.changes_requested"
+    | "ask.answered";
   issue?: string | null;
   artifact?: string;
   ask?: string;
@@ -65,6 +70,7 @@ type SourceEvent = {
   privateProject?: boolean;
   excerpt?: string;
   version?: number;
+  payload?: Record<string, unknown>;
 };
 type NativeAnswer = { user: string; text: string; selected: string[]; at: string; act?: unknown };
 type FixtureVersion = {
@@ -84,6 +90,7 @@ type State = {
   requests?: { argv: string[]; stdin?: string }[];
   edits: unknown[];
   days?: string[];
+  otherSpecInCase?: boolean;
   modelFault?: string;
   modelPhases?: string[];
   keysExpired?: boolean;
@@ -91,6 +98,7 @@ type State = {
   approvalFaults?: string[];
   noticeFaults?: string[];
   noticeIssue?: string;
+  noticeIssues?: string[];
   noticeBlock?: string;
   notices?: { id: string; body: string }[];
   missingProposalCreator?: boolean;
@@ -106,6 +114,7 @@ type State = {
   searchResults?: { kind: string; id: string; author?: unknown; ask?: unknown }[];
   answers?: Record<string, { answer: NativeAnswer; fault?: string }>;
   changeAskMetadataOnRead?: boolean;
+  missingRead?: { path: string; after?: number; once?: boolean };
   previousAnswers?: Record<string, NativeAnswer[]>;
   withdrawAfterFirstEdit?: string[];
   insertParagraph?: string;
@@ -298,17 +307,19 @@ const parts = route.split('/');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const artifact = parts[3] === 'artifacts' ? parts[4] : undefined;
 const specArtifact = artifact === spec || artifact === otherSpec;
-const artifactProject = artifact === otherSpec ? 'OTHER' : 'CASE';
+const artifactProject = artifact === otherSpec && !state.otherSpecInCase ? 'OTHER' : 'CASE';
 const root = artifact && '/api/v1/artifacts/' + artifact;
 const issue = parts[3] === 'issues' ? parts[4] : undefined;
 const issueRoot = issue && '/api/v1/issues/' + issue;
-const knownIssue = issue && ['CASE-24', 'CASE-88', 'CASE-89', 'CASE-99', 'OTHER-24', state.noticeIssue]
+const noticeIssues = state.noticeIssues ?? (state.noticeIssue ? [state.noticeIssue] : []);
+const knownIssue = issue && ['CASE-24', 'CASE-88', 'CASE-89', 'CASE-99', 'OTHER-24', ...noticeIssues]
   .includes(issue) || allSources().some((event) => issue && postOf(event).issue_key === issue);
 const fitsScope = (ask) => issue ? ask.issue_key === issue : ask.artifact_id === artifact;
-const document = (project, id) => ({ id, kind: 'doc', name: 'spec-service.md',
-  slug: 'spec-service-md', project, issue_key: null, created_at: documentAt,
-  session_id: null, primary: false, ref_key: project + '/spec-service-md', created_by: user(),
-});
+const document = (project, id) => {
+  const name = id === otherSpec && state.otherSpecInCase ? 'spec-support' : 'spec-service';
+  return { id, kind: 'doc', name: name + '.md', slug: name + '-md', project, issue_key: null,
+    created_at: documentAt, session_id: null, primary: false, ref_key: project + '/' + name + '-md', created_by: user() };
+};
 const query = url.searchParams;
 const params = (names = '') => {
   const allowed = names.split(' ');
@@ -336,6 +347,14 @@ if (state.keysExpired) {
 state.calls.push(method + ' ' + route);
 (state.requests ??= []).push({ argv: [command, ...args], stdin });
 try {
+if (method === 'GET' && state.missingRead?.path === arg('--path')) {
+  state.missingRead.after ??= 0;
+  if (state.missingRead.after === 0) {
+    if (state.missingRead.once) delete state.missingRead;
+    return refuse(404, 'NOT_FOUND');
+  }
+  state.missingRead.after--;
+}
 if (issue && !knownIssue) return refuse(404, 'ISSUE_NOT_FOUND');
 if (artifact && !uuid.test(artifact) && !route.endsWith('/edits'))
   return refuse(404, route.endsWith('/text') ? 'ARTIFACT_TEXT_NOT_FOUND' : 'ARTIFACT_NOT_FOUND');
@@ -647,7 +666,7 @@ if (method === 'POST') {
       issue_key: post.issue_key, artifact_id: post.artifact_id, project: post.project,
       created_at: eventTime(event.at), actor: user(), notify: false,
       payload: point ? { artifact_id: post.artifact_id, version: versionPoint(point) } :
-        { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) },
+        event.payload ?? { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) },
     };
   });
   respond({ items, total: null, limit, offset });
@@ -713,11 +732,13 @@ if (method === 'POST') {
     ...(live < 0 && { removed_version: versions().find(({ number, paragraphIds }) =>
       number > point.number && paragraphIds && !paragraphIds.includes(block))?.number }),
   };
-  const edges = to && live >= 0 && !query.has('view') && state.noticeIssue &&
-    (!state.noticeBlock || state.noticeBlock === block) ? [{ direction: 'in', kind: 'mentions', node: {
-    kind: 'block', issue_key: state.noticeIssue, document: 'dispatch://' + state.noticeIssue + '/spec',
-    parent: { kind: 'artifact', id: otherSpec },
-  } }] : [];
+  const edges = to && live >= 0 && !query.has('view') &&
+    (!state.noticeBlock || state.noticeBlock === block) ? noticeIssues.map((citingIssue) => ({
+    direction: 'in', kind: 'mentions', node: {
+      kind: 'block', issue_key: citingIssue, document: 'dispatch://' + citingIssue + '/spec',
+      parent: { kind: 'artifact', id: otherSpec },
+    }
+  })) : [];
   respond({ node: { kind: 'block', project, block_id: block, document,
     state: live < 0 ? 'gone' : 'live', visibility: 'project',
     parent: { kind: 'artifact', id: project === 'OTHER' ? otherSpec : spec }, ...(pin && { pin }) },
@@ -728,9 +749,12 @@ if (method === 'POST') {
   if (!['CASE', 'OTHER'].includes(project)) return refuse(404, 'PROJECT_NOT_FOUND');
   if (state.unreadableProject === project) return finish(75);
   bad(!query.has('include_deleted') || ['true', 'false'].includes(query.get('include_deleted')));
-  respond(cut && timestamp(cut) < timestamp(documentAt) ? [] :
-    [{ ...document(project, project === 'OTHER' ? otherSpec : spec),
-      versions: versions().filter((point) => !cut || timestamp(point.created_at) <= timestamp(cut)).map(versionPoint) }]);
+  const ids = project === 'OTHER' ? (state.otherSpecInCase ? [] : [otherSpec]) :
+    state.otherSpecInCase ? [spec, otherSpec] : [spec];
+  respond(cut && timestamp(cut) < timestamp(documentAt) ? [] : ids.map((id) => ({
+    ...document(project, id),
+    versions: versions().filter((point) => !cut || timestamp(point.created_at) <= timestamp(cut)).map(versionPoint),
+  })));
 } else if (specArtifact && route === root + '/text') {
   const cut = params('blocks as_of');
   if (cut && timestamp(cut) < timestamp(documentAt)) return refuse(404, 'NOT_FOUND');
@@ -859,7 +883,8 @@ if (method === 'POST') {
       const post = postOf(event);
       return { id: event.id, seq: event.id, type: event.type ?? 'comment.created', issue_key: post.issue_key,
         artifact_id: post.artifact_id, actor: post.author, created_at: eventTime(event.at),
-        payload: { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) } };
+        project: post.project,
+        payload: event.payload ?? { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) } };
     });
   const events = [...opened, ...docs, ...intervening, ...answers, ...history, ...approvals, ...notices, ...sourceRecords]
     .filter(({ type, created_at, id, seq }) => !excluded.has(type) &&
@@ -902,9 +927,15 @@ if (method === 'POST') {
   bad(uuid.test(id) || /^[a-f0-9-]{8,35}$/i.test(id), 'ASK_ID_INPUT');
   const matches = [...state.asks, ...(state.approvalRequests ?? []).map(({ ask }) => ask)]
     .filter((ask) => ask.id.startsWith(id) && (!cut || !ask.created_at || timestamp(ask.created_at) <= timestamp(cut)));
-  if (matches.length !== 1) return refuse(404, 'NOT_FOUND');
-  const [opened] = matches;
-  const answers = [...(state.previousAnswers?.[opened.id] ?? []), state.answers?.[opened.id]?.answer]
+  const seeded = allSources().filter((event) =>
+    event.type === 'ask.answered' && typeof event.payload?.id === 'string' &&
+    event.payload.id.startsWith(id) &&
+    (!cut || timestamp(eventTime(event.at)) <= timestamp(cut)));
+  const fallback = matches.length === 0 && seeded.length === 1 ? seeded[0].payload : undefined;
+  if (matches.length !== 1 && !fallback) return refuse(404, 'NOT_FOUND');
+  const opened = fallback ?? matches[0];
+  const answers = [...(state.previousAnswers?.[opened.id] ?? []),
+    fallback?.answer ?? state.answers?.[opened.id]?.answer]
     .filter((answer) => answer && (!cut || timestamp(answer.at) <= timestamp(cut)));
   const answer = answers.at(-1) ?? null;
   respond({ ask: { ...opened, state: answer ? 'answered' : 'open', answer,
@@ -914,7 +945,7 @@ if (method === 'POST') {
 } else if (issue && route === issueRoot) {
   params('as_of');
   respond({ key: issue, title: 'Fixture issue ' + issue, project: issue.split('-')[0],
-    primary_artifact_id: issue === state.noticeIssue ? otherSpec : null, assignee: owner,
+    primary_artifact_id: noticeIssues.includes(issue) ? otherSpec : null, assignee: owner,
     asks: [], artifacts: [], children: [], progress: { tasks: null, children: null }, blocks: [] });
 } else if (route === '/api/v1/inbox') {
   params('assignee project kind as_of');
@@ -1003,10 +1034,17 @@ interface Fixture {
   setLearningTo(destination: string): Promise<void>;
   useLegacyPendingAsk(): Promise<void>;
   update(changes: Partial<State>): Promise<void>;
+  record(fields: Record<string, unknown>): Promise<void>;
   rows(): Promise<Record<string, unknown>[]>;
   reports(): Promise<Record<string, unknown>[]>;
   checkLegacy(): Promise<{ instructions: unknown; file: string; config: string }>;
   replaySameTimeAskStart(askId: string): Promise<void>;
+  qualify(item: string): Promise<{
+    error?: string;
+    unreadable?: string;
+    generated?: string[];
+    disagreements?: Record<string, unknown>;
+  }>;
   holds(
     refs: string[],
     includeGenerated?: boolean
@@ -1118,6 +1156,9 @@ export async function withDailyLearningFixture(
     }
     await run({
       read,
+      async record(fields) {
+        await records.append(newEntry({ ...actor, ...fields }));
+      },
       async run(
         day = "2026-12-30",
         session = "first-session",
@@ -1323,6 +1364,29 @@ export async function withDailyLearningFixture(
           at: opened.at,
           id: `${opened.id.slice(0, 10)}${"Z".repeat(16)}`,
         });
+      },
+      async qualify(item) {
+        const code = `
+          import { decisionQualification } from ${JSON.stringify(evidence)};
+          import { loadConfig } from ${JSON.stringify(configuration)};
+          import { openLedger } from ${JSON.stringify(ledgers)};
+          const config = loadConfig(${JSON.stringify(config)});
+          const ledger = openLedger(config.ledger);
+          try {
+            const result = await decisionQualification(config, await ledger.readDays(), {
+              kind: "questions", item: ${JSON.stringify(item)}, project: "CASE",
+              revision: null, arrived: "2026-12-30T00:00:00Z"
+            });
+            console.log(JSON.stringify(result));
+          } catch (error) {
+            console.log(JSON.stringify({ error: error.message }));
+          }
+        `;
+        const child = Bun.spawnSync([process.execPath, "-e", code], {
+          env: { ...env, OMP_SESSION_ID: "qualification-reader" },
+        });
+        if (child.exitCode !== 0) throw new Error(child.stderr.toString());
+        return JSON.parse(child.stdout.toString());
       },
       async holds(refs, includeGenerated = false) {
         const code = `

@@ -12,7 +12,20 @@ export function savedFirstVerdict(first?: ProxyEntry): FixedVerdict | undefined 
   };
 }
 
-export const ATTRIBUTION = "The owner's proxy wrote this.";
+const V151_ATTRIBUTION = "Written by the owner's proxy, an agent that acts for the owner.";
+export const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
+export const ATTRIBUTION = LEGACY_ATTRIBUTION;
+export const LEGACY_ACT_FOOTER =
+  /^Owner proxy act [0-7][0-9A-HJKMNP-TV-Z]{25} \(judge [^\r\n]+\)\.$/;
+
+export function hasProxyAttribution(body: string): boolean {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const last = lines.at(-1) ?? "";
+  return (
+    last === V151_ATTRIBUTION ||
+    (lines.at(-3) === LEGACY_ATTRIBUTION && lines.at(-2) === "" && LEGACY_ACT_FOOTER.test(last))
+  );
+}
 
 const HOLD_CATEGORIES = new Set([
   "destructive-act",

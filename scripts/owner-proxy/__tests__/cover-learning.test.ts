@@ -188,6 +188,36 @@ test("review learning separates owner prose from proxy disclosure and native act
   });
 });
 
+test("review learning recognizes the exact final proxy attribution and the legacy footer", () => {
+  const current = "Proceed.\n\nWritten by the owner's proxy, an agent that acts for the owner.";
+  const legacy =
+    "Proceed.\n\nThe owner's proxy wrote this.\n\nOwner proxy act 01KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).";
+  const nearMiss = "Proceed.\n\nWritten by the owner's proxy, an agent that acts for the owner!";
+  const nonfinal = `${current}\n\nKeep the restore check.`;
+  const { reads, writes } = observeReviews(`
+    const writes = await observe([
+      observation(17, ${JSON.stringify(current)}),
+      observation(18, ${JSON.stringify(legacy)}),
+      observation(19, ${JSON.stringify(nearMiss)}),
+      observation(20, ${JSON.stringify(nonfinal)}),
+    ]);
+    return { reads, writes };
+  `);
+  expect(reads).toEqual([17, 18, 19, 20].map((id) => `repos/${repo}/pulls/7/reviews/${id}`));
+  expect(writes).toEqual([
+    expect.objectContaining({
+      type: "owner_answer",
+      answer: nearMiss,
+      link: `${pull}#pullrequestreview-19`,
+    }),
+    expect.objectContaining({
+      type: "owner_answer",
+      answer: nonfinal,
+      link: `${pull}#pullrequestreview-20`,
+    }),
+  ]);
+});
+
 test("an unreadable review is reported and the next project's review is still learned", () => {
   const { errors, writes } = observeReviews(`
     const errors = [];

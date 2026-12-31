@@ -1,5 +1,6 @@
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import { PersistentJudgeReadFailure, UnreadableDispatchFact } from "./judge-read-failures.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { followupID, positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import {
@@ -7,6 +8,7 @@ import {
   approvalFollowupKey,
   specRef,
 } from "./learning-daily-followups-native.ts";
+import { DailyReadFailure, dailyFactReader, dailyReadKey } from "./learning-daily-history-read.ts";
 import { dailyWriteEvents } from "./learning-daily-write-recovery.ts";
 import { reviewAskId } from "./learning-review-ref.ts";
 import type { WakeState } from "./wake-state.ts";
@@ -17,6 +19,7 @@ export async function holdDailyApprovals(
   state: WakeState
 ) {
   const approvalScope = state.runtime.sources.find(({ kind }) => kind === "approvals");
+  const config = state.runtime.config;
   if (!approvalScope) return;
   const followups = records.filter((row) => row.type === "learning_spec_followup");
   if (!followups.length) return;
@@ -105,12 +108,61 @@ export async function holdDailyApprovals(
         ref ??= root;
       }
     }
-    if (!candidates.size) continue;
+    const project = candidates.values().next().value;
+    if (!ref || !project) continue;
+    const item = ref;
+
+    const root = `/api/v1/artifacts/${artifact}`;
+    const owner = config?.owner.email.toLowerCase();
+    const terminal = state.records.find(
+      (row) =>
+        owner &&
+        row.type === "verdict" &&
+        row.kind === "proxy" &&
+        row.verdict === "cannot_judge" &&
+        row.item === item &&
+        row.revision === key &&
+        typeof row.required_read === "string" &&
+        row.required_read.startsWith(`${root}/events?`) &&
+        row.failure_key === dailyReadKey(owner, item, key, row.required_read)
+    );
+    if (terminal) {
+      for (const id of candidates.keys()) held.add(id);
+      await state.report({
+        type: "cannot_judge",
+        kind: "approvals",
+        key: String(terminal.failure_key),
+        item,
+        message: String(terminal.cannot_judge_reason),
+      });
+      continue;
+    }
 
     const after = Math.min(...attempts.map((attempt) => attempt.after));
     const openedEvent = rows.findLast((row) => row.state === "receipt")?.opened_event_id;
     try {
-      for await (const event of dailyWriteEvents(`/api/v1/artifacts/${artifact}`, after)) {
+      if (!config) throw new Error("The wake has no configuration for approval attribution");
+      const read = dailyFactReader(config, {
+        kind: "proxy",
+        item,
+        project,
+        revision: key,
+        arrived: null,
+      });
+      const events = dailyWriteEvents(root, after, read, (event) => {
+        if (event.artifact_id !== artifact)
+          throw new UnreadableDispatchFact(`Dispatch returned an approval event outside ${item}`);
+        if (
+          (event.type === "ask.opened" || event.type === "ask.handed_back") &&
+          (typeof event.project !== "string" ||
+            !asObject(event.payload) ||
+            typeof asObject(event.actor)?.id !== "string")
+        )
+          throw new UnreadableDispatchFact(
+            `Dispatch returned an incomplete approval event for ${item}`
+          );
+      });
+      for await (const event of events) {
         if (
           typeof event.project !== "string" ||
           (event.type === "ask.opened" &&
@@ -134,11 +186,40 @@ export async function holdDailyApprovals(
       }
     } catch (error) {
       for (const id of candidates.keys()) held.add(id);
+      if (owner && error instanceof DailyReadFailure && error.terminal) {
+        const failureKey = dailyReadKey(owner, item, key, error.read);
+        const { cause } = error;
+        await state.append({
+          type: "verdict",
+          kind: "proxy",
+          state: "verdict",
+          mode: "shadow",
+          item,
+          project,
+          revision: key,
+          verdict: "cannot_judge",
+          cannot_judge_reason: error.message,
+          failure_key: failureKey,
+          required_read: error.read,
+          ...(cause instanceof PersistentJudgeReadFailure && {
+            first_failure_at: cause.firstFailureAt,
+            last_failure_at: cause.lastFailureAt,
+          }),
+        });
+        await state.report({
+          type: "cannot_judge",
+          kind: "approvals",
+          key: failureKey,
+          item,
+          message: error.message,
+        });
+        continue;
+      }
       await state.report({
         type: "source_unreadable",
         kind: "approvals",
         key: `learning-approval:${key}`,
-        item: ref,
+        item,
         message: `Could not verify the daily learning approval: ${String(error)}`,
       });
     }

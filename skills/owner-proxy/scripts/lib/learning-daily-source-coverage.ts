@@ -18,8 +18,8 @@ export async function verifyDailySourceCoverage(
   const item = "dispatch://owner-proxy/daily-learning";
   const read = "events.dispatch_events_public";
   const missing = new Map<string, number[]>();
-  const unread = new Set<string>();
   const skipped = new Set<number>();
+  let complete = true;
   try {
     await readDailyFact(
       config,
@@ -46,8 +46,7 @@ export async function verifyDailySourceCoverage(
   } catch (error) {
     if (!(error instanceof DailyReadFailure)) throw error;
     unavailable("", item, error);
-    if (!error.terminal) unread.add("");
-    return { unread, skipped: new Set(events.map(({ id }) => id)) };
+    return { complete: false, skipped: new Set(events.map(({ id }) => id)) };
   }
   for (const [project, ids] of missing) {
     const [id] = ids;
@@ -71,9 +70,9 @@ export async function verifyDailySourceCoverage(
     } catch (error) {
       if (!(error instanceof DailyReadFailure)) throw error;
       unavailable(project, ref, error);
-      if (!error.terminal) unread.add(project);
+      if (!error.terminal) complete = false;
       for (const id of ids) skipped.add(id);
     }
   }
-  return { unread, skipped };
+  return { complete, skipped };
 }
