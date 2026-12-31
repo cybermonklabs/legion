@@ -1,0 +1,22 @@
+codegraph-bases-lifecycle.json holds the lifecycle rules of the CodeGraph base buckets, as
+plan task s3 of INFRA-6812 declares them in theorem-labs/agent-infra:
+
+  commit fbe5fd78f866ed871a5a6dddef28c0c7afb300e7 (head of pull request #24893,
+  branch infra-6812/s3-buckets-grants)
+  bootstrap/internal/build/codegraphbases.go:226-231  the one Delete rule of each bucket
+  bootstrap/internal/build/codegraphbases.go:330-337  age 90 days, or 30 days for a test bucket,
+                                                       prefix codeGraphRunsPrefix
+  bootstrap/internal/build/codegraphbases.go:29       codeGraphRunsPrefix = "runs/"
+  shared/codegraphbases/buckets.json                  which buckets are test buckets
+
+"production" is the rule set of theorem-codegraph-bases and
+theorem-codegraph-bases-us-central1. "test" is the rule set of theorem-codegraph-bases-test and
+theorem-codegraph-bases-test-us-central1.
+
+Each set is in the shape that this command prints for a bucket of that set:
+
+  gcloud storage buckets describe gs://BUCKET --format='json(lifecycle_config)'
+
+The fake bucket in publish_storage_test.go loads its rules only from this file, and refuses a
+rule with an action or condition that it cannot apply. When the declaration in agent-infra or a
+live bucket's lifecycle changes, change the file to match and update this note.
