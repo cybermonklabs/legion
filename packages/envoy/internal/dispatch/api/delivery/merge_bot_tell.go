@@ -61,30 +61,43 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 			return t.tellUnderSchema(ctx, left)
 		})
 	}
-	if err != nil {
-		err = errors.Join(err, t.recordTellFailure(ctx, left, err))
+	switch {
+	case err == nil:
+		return told, nil
+	case gitHubRefusedTell(err):
+		return false, t.recordTellRefusal(ctx, left, err)
+	default:
+		return told, errors.Join(err, t.recordTellFailure(ctx, left, err))
 	}
-	return told, err
+}
+
+func (t *MergeBotTeller) recordTellRefusal(ctx context.Context, left mergebot.StagingLeft, refusal error) error {
+	tx, err := t.s.Begin(ctx)
+	if err != nil {
+		return errors.Join(refusal, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := mergebotstore.InsertTellTx(ctx, tx, left, ""); err != nil {
+		return errors.Join(refusal, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return errors.Join(refusal, err)
+	}
+	t.s.Log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the departure comment for good; the bot records the departure as told with no comment",
+		"repo", left.Repo, "number", left.Number, "head", left.Head, "staging", left.Staging, "error", refusal)
+	return nil
 }
 
 func (t *MergeBotTeller) recordTellFailure(ctx context.Context, left mergebot.StagingLeft, failure error) error {
-	refused := gitHubRefusedTell(failure)
 	tx, err := t.s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := mergebotstore.RecordTellFailureTx(ctx, tx, left, t.s.Clock().Now(), failure.Error(), refused); err != nil {
+	if err := mergebotstore.RecordTellFailureTx(ctx, tx, left, t.s.Clock().Now(), failure.Error()); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	if refused {
-		t.s.Log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the departure comment for good; the bot writes it no more",
-			"repo", left.Repo, "number", left.Number, "head", left.Head, "staging", left.Staging, "error", failure)
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func gitHubRefusedTell(err error) bool {
@@ -96,7 +109,7 @@ func gitHubRefusedTell(err error) bool {
 		return false
 	}
 	switch status.Status {
-	case http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity:
+	case http.StatusForbidden, http.StatusNotFound, http.StatusGone:
 		return true
 	}
 	return false
