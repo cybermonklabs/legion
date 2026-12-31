@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
+
 	"github.com/sjawhar/legion/daemon/internal/launchreport"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -58,7 +62,8 @@ type probeFD struct {
 }
 
 // reportProbe is what a probe was handed: its arguments, the reserved names of its environment, the
-// descriptors past stdio, and, as a worker shim with a report endpoint, the slot it sent.
+// descriptors past stdio, and, as a worker shim with a report endpoint, the slot it sent. As a worker
+// shim it also records what the real worker-shim flags and launch binding made of its command line.
 type reportProbe struct {
 	Args     []string
 	PID      int
@@ -67,6 +72,8 @@ type reportProbe struct {
 	FDs      []probeFD
 	Slot     int
 	SendErr  string
+	Bound    probeBound
+	ShimErr  string
 
 	Group, Session int
 	UserNS         uint64
@@ -74,6 +81,63 @@ type reportProbe struct {
 	DescendantErr  string
 	Subject        int
 	SubjectErr     string
+}
+
+// probeBound is what the worker shim's own parser and launch binding took from a probe's command
+// line: whether it binds a report endpoint, the launch inputs it bound and the wrapped command.
+type probeBound struct {
+	Parsed, Reporting              bool
+	Entry, Exec, Selector, Session string
+	Generation                     uint64
+	Vector                         []string
+}
+
+// boundLaunches keeps each launch a probe bound reachable, so that no finalizer closes its descriptor
+// number after the probe closed the duplicate itself.
+var boundLaunches []*shim.Launch
+
+// parseShimLine runs a worker-shim command line through shim.RegisterFlags and BindLaunch, as the
+// legion CLI does. The binding takes a close-on-exec duplicate of the report descriptor, which a
+// later --launch-report-fd names, so that the probe keeps its own descriptor for the slot it sends.
+// The duplicate is closed again before the probe sends anything.
+func parseShimLine(args []string) (probeBound, string) {
+	flags := pflag.NewFlagSet(shimArgument, pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	given := shim.RegisterFlags(flags)
+	line, dup := slices.Clone(args), -1
+	if fdText, ok := (reportProbe{Args: args}).flag(shimwire.LaunchReportFlag); ok {
+		fd, err := strconv.Atoi(fdText)
+		if err != nil {
+			return probeBound{}, fmt.Sprintf("--%s %q is no descriptor", shimwire.LaunchReportFlag, fdText)
+		}
+		if dup, err = unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 3); err != nil {
+			return probeBound{}, fmt.Sprintf("duplicate the report descriptor %d: %v", fd, err)
+		}
+		at := slices.Index(line, "--")
+		if at < 0 {
+			at = len(line)
+		}
+		line = slices.Insert(line, at, launchReportFlag(dup))
+	}
+	if err := flags.Parse(line); err != nil {
+		if dup >= 0 {
+			_ = unix.Close(dup)
+		}
+		return probeBound{}, "parse: " + err.Error()
+	}
+	bound := probeBound{Parsed: true, Vector: flags.Args()}
+	launch, err := given.BindLaunch(shim.Visited(flags))
+	if err != nil {
+		return bound, "bind: " + err.Error()
+	}
+	if launch != nil {
+		boundLaunches = append(boundLaunches, launch)
+		_ = unix.Close(dup)
+		bound.Reporting = true
+		bound.Entry, bound.Exec, bound.Selector, bound.Session = launch.Entry, launch.Exec, launch.Selector, launch.Session
+		bound.Generation = launch.Generation
+	}
+	return bound, ""
 }
 
 func (p reportProbe) flag(name string) (string, bool) {
@@ -131,6 +195,9 @@ func describeFDs() []probeFD {
 
 func reportProbeMain() {
 	probe := reportProbe{Args: os.Args[1:], PID: os.Getpid(), FDs: describeFDs(), Sentinel: os.Getenv(probeSentinelEnv)}
+	if len(probe.Args) > 0 && probe.Args[0] == shimArgument {
+		probe.Bound, probe.ShimErr = parseShimLine(probe.Args[1:])
+	}
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if slices.Contains(shimwire.ReservedLaunchNames, name) {

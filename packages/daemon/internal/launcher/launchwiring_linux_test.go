@@ -188,6 +188,7 @@ func (r *wiringRig) requireReporting(generation uint64, probe reportProbe, vecto
 	if got := probe.vector(); !slices.Equal(got, vector) {
 		r.t.Errorf("the shim's wrapped command = %q, want %q", got, vector)
 	}
+	r.requireBound(generation, probe, vector)
 	_, sender, ok := r.inodes(generation)
 	if !ok {
 		r.t.Fatal("the launcher made no report socket for the generation")
@@ -203,6 +204,20 @@ func (r *wiringRig) requireReporting(generation uint64, probe reportProbe, vecto
 	}
 	if len(probe.Reserved) != 0 {
 		r.t.Errorf("the shim's environment holds the reserved names %q", probe.Reserved)
+	}
+}
+
+// requireBound checks what the worker shim's own flags and launch binding made of the reporting
+// shim's command line: the launcher's flags parse, bind one endpoint, name the verified entry, wrapper
+// and generation, carry no recorded verdict, and leave the wrapped command whole.
+func (r *wiringRig) requireBound(generation uint64, probe reportProbe, vector []string) {
+	r.t.Helper()
+	bound := probe.Bound
+	want := probeBound{Parsed: true, Reporting: true, Entry: r.entry, Exec: r.outer, Generation: generation, Vector: vector}
+	if probe.ShimErr != "" || bound.Parsed != want.Parsed || bound.Reporting != want.Reporting || bound.Entry != want.Entry ||
+		bound.Exec != want.Exec || bound.Selector != "" || bound.Session != "" || bound.Generation != want.Generation ||
+		!slices.Equal(bound.Vector, want.Vector) {
+		r.t.Errorf("the worker shim's own parser bound %+v (%q) from %q, want %+v", bound, probe.ShimErr, probe.Args, want)
 	}
 }
 
@@ -297,6 +312,9 @@ func TestLaunchReportWiring(t *testing.T) {
 			if value, ok := probe.flag(name); ok {
 				t.Errorf("an old start handed the shim --%s=%s", name, value)
 			}
+		}
+		if bound := probe.Bound; probe.ShimErr != "" || !bound.Parsed || bound.Reporting || !slices.Equal(bound.Vector, agent(r)) {
+			t.Errorf("the worker shim's own parser bound %+v (%q) from an old start's %q, want no endpoint and the whole command", bound, probe.ShimErr, probe.Args)
 		}
 		envelope := slices.DeleteFunc(slices.Clone(probe.Reserved), func(name string) bool { return !strings.HasPrefix(name, "LEGION_LAUNCH") })
 		if len(probe.sockets()) != 0 || len(envelope) != 0 || probe.Slot != 0 {

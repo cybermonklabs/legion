@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/launchreport"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -338,6 +339,19 @@ func TestRecordedStartLookup(t *testing.T) {
 				}
 				if slices.ContainsFunc(shim, func(arg string) bool { return strings.HasPrefix(arg, "--"+shimwire.LaunchReportFlag) }) {
 					t.Errorf("the launcher named the shim's report descriptor, which role-init names: %q", shim)
+				}
+				receiver, sender, err := launchreport.Socketpair()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer receiver.Close()
+				defer sender.Close()
+				line := withShimFlags(shim, launchReportFlag(int(sender.Fd())))
+				bound, refused := parseShimLine(line[min(len(line), 2):])
+				wantVector := shim[slices.Index(shim, "--")+1:]
+				if refused != "" || !bound.Reporting || bound.Entry != entry || bound.Exec != outer || bound.Generation != 1 ||
+					bound.Selector != shimwire.SelectorSessionID || bound.Session != recordedTestID || !slices.Equal(bound.Vector, wantVector) {
+					t.Errorf("the worker shim's own parser bound %+v (%q) from %q as role-init starts it", bound, refused, line)
 				}
 				if len(probe.Reserved) != 0 {
 					t.Errorf("role-init's environment holds %q", probe.Reserved)
