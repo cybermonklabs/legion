@@ -340,11 +340,16 @@ func (h *harness) databaseTime(ago time.Duration) time.Time {
 
 func (h *harness) seedHead(repository string, number int64, sha, state string, eventAt time.Time) {
 	h.t.Helper()
+	h.writeHead(repository, number, sha, state, eventAt, false)
+}
+
+func (h *harness) writeHead(repository string, number int64, sha, state string, eventAt time.Time, fromEvent bool) {
+	h.t.Helper()
 	read := h.databaseTime(0)
 	if err := delivery.UpsertPullRequestHead(h.ctx, h.pool, nil, delivery.PullRequestHead{
 		Repo: repository, Number: int(number), HeadSHA: sha, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main",
 		State: state, AttributionSource: "none", AttributionComplete: true, Title: "the work",
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repository, number), EventAt: &eventAt, CheckedAt: &read,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repository, number), EventAt: &eventAt, CheckedAt: &read, FromEvent: fromEvent,
 	}); err != nil {
 		h.t.Fatalf("store the head row of %s#%d: %v", repository, number, err)
 	}
