@@ -68,6 +68,15 @@ func (s *laneScene) assertStoredOnEachMember(t *testing.T, cluster *testnats.Clu
 
 // The server picks the member that a consumer reads. So each member's own copy is read with message
 // gets, which only the stream's leader answers, once that member leads.
+//
+// When the outbox's connection stops with the leader, the batch may have covered from none to all
+// of the messages that the stream holds. The server gives a fast batch the whole acknowledgement
+// window that the client asks for only when no other fast batch is open on the leader. After the
+// second row's leader stops, the member that does not take over keeps that row's batch open until
+// it times out. When that member leads the third row while the batch is open, the server
+// acknowledges the third row's batch at its 1st, 3rd and 7th message. Each add of the client
+// returns the last acknowledgement that the client read, and the batch covers the highest that an
+// add returned.
 func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLeader(t *testing.T) {
 	t.Parallel()
 	const events, sends, copied = 10, 20, 9
@@ -78,15 +87,16 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 	}
 	var written []model.Event
 	for _, row := range []struct {
-		name    string
-		leader  int
-		stops   bool
-		covered int
-		want    error
+		name   string
+		leader int
+		stops  bool
+		least  int
+		most   int
+		want   error
 	}{
-		{"the leader steps down", 1, false, sends, nil},
-		{"the leader stops after a message was lost", 2, true, copied, envoybustest.ErrBatchStopped},
-		{"the leader stops with the outbox's connection", 0, true, 0, envoybustest.ErrUnavailable},
+		{"the leader steps down", 1, false, sends, sends, nil},
+		{"the leader stops after a message was lost", 2, true, copied, copied, envoybustest.ErrBatchStopped},
+		{"the leader stops with the outbox's connection", 0, true, 0, copied, envoybustest.ErrUnavailable},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
 			cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, row.leader)
@@ -129,8 +139,8 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 			}
 			scene.sendTheRest(t)
 			scene.assertStored(t, written, "")
-			if call.outcome.Sent != sends || call.outcome.Stored != row.covered || !errors.Is(call.outcome.Err, row.want) {
-				t.Fatalf("the batch ended %+v, want %d sent, %d covered and %v", call.outcome, sends, row.covered, row.want)
+			if call.outcome.Sent != sends || call.outcome.Stored < row.least || call.outcome.Stored > row.most || !errors.Is(call.outcome.Err, row.want) {
+				t.Fatalf("the batch ended %+v, want %d sent, %d to %d covered and %v", call.outcome, sends, row.least, row.most, row.want)
 			}
 		}) {
 			return
