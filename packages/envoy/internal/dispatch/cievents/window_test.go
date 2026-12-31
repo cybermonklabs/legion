@@ -160,8 +160,8 @@ func TestWindowViewJudgesANameByTheNewestRunOfEachApp(t *testing.T) {
 }
 
 // The record's commit statuses reach the view through WindowView: each context's newest status, in
-// any state, with its time, merged with the runs of its name. Mutant: WindowView reading no status
-// (ci/legacy in no set; fails).
+// any state, with its GitHub id and its time, merged with the runs of its name. Mutants: WindowView
+// reading no status (ci/legacy in no set; fails); WindowView dropping the id (fails).
 func TestTheWindowViewHoldsEachContextsNewestStatus(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
@@ -172,7 +172,7 @@ func TestTheWindowViewHoldsEachContextsNewestStatus(t *testing.T) {
 	if want := map[string]string{"ci/legacy": "pending"}; !reflect.DeepEqual(view.Running, want) || len(view.Passed) != 0 {
 		t.Errorf("Running = %v and Passed = %v, want ci/legacy running and nothing passed", view.Running, view.Passed)
 	}
-	if want := []WindowStatus{{Context: "ci/legacy", State: "pending", CreatedAt: at}}; !reflect.DeepEqual(view.Statuses, want) {
+	if want := []WindowStatus{{ID: 1, Context: "ci/legacy", State: "pending", CreatedAt: at}}; !reflect.DeepEqual(view.Statuses, want) {
 		t.Errorf("Statuses = %+v, want %+v", view.Statuses, want)
 	}
 }

@@ -110,7 +110,7 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 	if len(sum.FailingChecks) != 1 || sum.FailingChecks[0].Name != "tester" {
 		t.Fatalf("failing_checks = %+v, want the check run tester alone", sum.FailingChecks)
 	}
-	want := []StatusRef{{"architect", "failure", "2026-11-17T05:00:00Z"}, {"ci", "failure", "2026-11-17T05:00:00Z"}, {"tester", "success", "2026-11-17T05:00:00Z"}}
+	want := []StatusRef{{Context: "architect", State: "failure", CreatedAt: "2026-11-17T05:00:00Z"}, {Context: "ci", State: "failure", CreatedAt: "2026-11-17T05:00:00Z"}, {Context: "tester", State: "success", CreatedAt: "2026-11-17T05:00:00Z"}}
 	if !slices.Equal(sum.Statuses, want) {
 		t.Fatalf("statuses = %+v, want %+v", sum.Statuses, want)
 	}
@@ -239,14 +239,14 @@ func TestAChangedStatusSettlesAHeadAgain(t *testing.T) {
 		return sum, line
 	}
 	second, line := settleAgain(t, "a new context", h.status("ci/preview", "success", "2026-11-17T05:01:00Z"), first)
-	if want := []StatusRef{{"ci/preview", "success", "2026-11-17T05:01:00Z"}}; !slices.Equal(second.Statuses, want) {
+	if want := []StatusRef{{Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T05:01:00Z"}}; !slices.Equal(second.Statuses, want) {
 		t.Fatalf("a new context's settlement names statuses %+v, want %+v", second.Statuses, want)
 	}
 	if !strings.HasSuffix(line, ": 1 passed, 0 failed, 0 cancelled, 0 skipped; statuses: 1 passed, 0 failed (re-settled)") {
 		t.Fatalf("a new context's settlement reads %q", line)
 	}
 	third, line := settleAgain(t, "a newer status in another state", h.status("ci/preview", "failure", "2026-11-17T05:02:00Z"), second)
-	if want := []StatusRef{{"ci/preview", "failure", "2026-11-17T05:02:00Z"}}; !slices.Equal(third.Statuses, want) {
+	if want := []StatusRef{{Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:02:00Z"}}; !slices.Equal(third.Statuses, want) {
 		t.Fatalf("a changed state's settlement names statuses %+v, want %+v", third.Statuses, want)
 	}
 	if !strings.HasSuffix(line, ": 1 passed, 0 failed, 0 cancelled, 0 skipped; statuses: 0 passed, 1 failed; failing statuses: ci/preview (re-settled)") {
@@ -326,7 +326,7 @@ func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 	settle(t, "the head's check run and first status", check, status("success", t1))
 	settle(t, "a newer status that failed", status("failure", t2))
 	before := settle(t, "a newer status that succeeded", status("success", t3))
-	if want := []StatusRef{{"ci", "success", t3}}; !slices.Equal(before.Statuses, want) {
+	if want := []StatusRef{{Context: "ci", State: "success", CreatedAt: t3}}; !slices.Equal(before.Statuses, want) {
 		t.Fatalf("before the recreation the head settled naming statuses %+v, want %+v", before.Statuses, want)
 	}
 
@@ -341,7 +341,7 @@ func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 	}
 
 	changed := settle(t, "a newer status that failed after the recreation", status("failure", t4))
-	if want := []StatusRef{{"ci", "failure", t4}}; !slices.Equal(changed.Statuses, want) {
+	if want := []StatusRef{{Context: "ci", State: "failure", CreatedAt: t4}}; !slices.Equal(changed.Statuses, want) {
 		t.Fatalf("the status change after the recreation settled naming statuses %+v, want %+v, with its later created_at", changed.Statuses, want)
 	}
 	if changed.Generation > before.Generation {
@@ -400,7 +400,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		today := SummaryOf(todaysHead())
 		withStatuses := todaysHead()
 		withStatuses.Statuses = map[string]Status{
-			"test":       {Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/test", ObservedAt: 1},
+			"test":       {ID: "4001", Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/test", ObservedAt: 1},
 			"ci/preview": {Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/preview", ObservedAt: 1},
 			"ci/license": {Context: "ci/license", State: "error", CreatedAt: "2026-11-17T06:01:00Z", ObservedAt: 1},
 		}
@@ -412,7 +412,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
 			t.Fatalf("decode the settlement: %v", err)
 		}
-		want := []StatusRef{{"ci/license", "error", "2026-11-17T06:01:00Z"}, {"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"test", "failure", "2026-11-17T06:01:00Z"}}
+		want := []StatusRef{{Context: "ci/license", State: "error", CreatedAt: "2026-11-17T06:01:00Z"}, {Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T06:01:00Z"}, {ID: "4001", Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z"}}
 		if !slices.Equal(sum.Statuses, want) {
 			t.Fatalf("statuses = %+v, want %+v", sum.Statuses, want)
 		}
@@ -432,7 +432,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 			t.Fatalf("decode today's settlement: %v", err)
 		}
 		if got := string(payload["statuses"]); got != `[{"context":"ci/license","state":"error","created_at":"2026-11-17T06:01:00Z"},`+
-			`{"context":"ci/preview","state":"success","created_at":"2026-11-17T06:01:00Z"},{"context":"test","state":"failure","created_at":"2026-11-17T06:01:00Z"}]` {
+			`{"context":"ci/preview","state":"success","created_at":"2026-11-17T06:01:00Z"},{"id":"4001","context":"test","state":"failure","created_at":"2026-11-17T06:01:00Z"}]` {
 			t.Fatalf("the settlement's statuses field is %s", got)
 		}
 		delete(payload, "statuses")
@@ -447,7 +447,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		}
 		short := Summary{
 			Repo: "a/w", Number: "7", SHA: "0123456789abcdef", Passed: group([]string{"build"}), Failed: group([]string{"lint"}),
-			SupersededSettlement: "true", Statuses: []StatusRef{{"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"x", "error", "2026-11-17T06:01:00Z"}},
+			SupersededSettlement: "true", Statuses: []StatusRef{{Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T06:01:00Z"}, {Context: "x", State: "error", CreatedAt: "2026-11-17T06:01:00Z"}},
 		}
 		if got, want := settledPayloadSummary(short), "checks settled on a/w#7 @ 0123456: 1 passed, 1 failed, 0 cancelled, 0 skipped; failing: lint; statuses: 1 passed, 1 failed; failing statuses: x (re-settled)"; got != want {
 			t.Fatalf("a settlement of a passed and a failed status reads %q, want %q", got, want)
@@ -502,7 +502,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		if strings.Contains(payloads[plain.number], `"statuses"`) {
 			t.Fatalf("the settlement of a head with no status names statuses: %s", payloads[plain.number])
 		}
-		if want := []StatusRef{{"ci/license", "error", "2026-11-17T06:01:00Z"}, {"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"test", "failure", "2026-11-17T06:01:00Z"}}; !slices.Equal(withStatuses.Statuses, want) {
+		if want := []StatusRef{{Context: "ci/license", State: "error", CreatedAt: "2026-11-17T06:01:00Z"}, {Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T06:01:00Z"}, {Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z"}}; !slices.Equal(withStatuses.Statuses, want) {
 			t.Fatalf("the settlement names statuses %+v, want %+v", withStatuses.Statuses, want)
 		}
 		if !slices.Equal(withStatuses.CheckRuns, withNone.CheckRuns) || !reflect.DeepEqual(withStatuses.Failed, withNone.Failed) || !reflect.DeepEqual(withStatuses.Cancelled, withNone.Cancelled) {
