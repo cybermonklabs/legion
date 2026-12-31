@@ -380,17 +380,6 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 	}
 }
 
-func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
-	return func(t *testing.T, handler http.Handler, _, askID string) {
-		t.Helper()
-		if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-			"kind": kind, "reason": "Settled elsewhere.", "actor": apitest.SessionActor(),
-		}); response.Code != http.StatusOK {
-			t.Fatalf("resolve the ask as %s: status=%d body=%s", kind, response.Code, response.Body.String())
-		}
-	}
-}
-
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -411,8 +400,8 @@ func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 			},
 			state: "answered",
 		},
-		{name: "resolved", close: resolveAskAs("resolved"), state: "resolved", kind: "resolved"},
-		{name: "retracted", close: resolveAskAs("retracted"), state: "resolved", kind: "retracted"},
+		{name: "resolved", close: apitest.ResolveAskAs("resolved"), state: "resolved", kind: "resolved"},
+		{name: "retracted", close: apitest.ResolveAskAs("retracted"), state: "resolved", kind: "retracted"},
 		{
 			name: "declined",
 			close: func(t *testing.T, handler http.Handler, _, askID string) {
