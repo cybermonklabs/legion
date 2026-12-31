@@ -224,6 +224,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/issues/{key}/asks": {
+		{Name: "an artifact that is no id", Change: refusalQueryReplaced("artifact", "spec"), Code: apicode.InvalidQuery},
+		{Name: "the issue's open asks beside no artifact", Change: refusalQueryReplaced("include_issue_open", "true"), Code: apicode.InvalidQuery},
+	},
 	"GET /api/v2/issues/{key}/comment-threads": {
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
