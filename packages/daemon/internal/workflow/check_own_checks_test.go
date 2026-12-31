@@ -199,7 +199,8 @@ func applyEarlierReleaseRows(rig checkRig, id string, check record.ProductionChe
 // put the tree's close off to a check's bound, with the reason in the row's last error, and the boot
 // makes it due whether the child verifies or runs again, and whether the check was still open at the
 // boot or had closed before it. A close that waits for another reason keeps its time: an ordinary
-// retry, and the close a retro put off to the hour after it ended.
+// retry, and the close a retro put off to the hour after it ended. The boot queues no second close of
+// a generation that has one saved, since the two share an event; it queues one where none is saved.
 func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -210,6 +211,7 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 		ordinaryRetry            bool
 		wakeBeforeTheBoot        bool
 		noBound                  bool
+		noSavedClose             bool
 		wantLingerCloseRow       bool
 	}{
 		{name: "a check of a verifying child of a running root"},
@@ -219,6 +221,9 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			checkClosedBeforeTheBoot: true, wantLingerCloseRow: true},
 		{name: "an ordinary retry of the close of a tree past its linger whose check closed before the boot", rootPastItsLinger: true,
 			checkClosedBeforeTheBoot: true, ordinaryRetry: true},
+		{name: "an ordinary retry of the close of a tree past its linger whose check is open at the boot", rootPastItsLinger: true, ordinaryRetry: true},
+		{name: "a check of a verifying child of a root past its linger whose tree has no saved close", rootPastItsLinger: true, noSavedClose: true,
+			wantLingerCloseRow: true},
 		{name: "a check whose wake comes due before the boot", wakeBeforeTheBoot: true},
 		{name: "a check with no bound", noBound: true},
 	} {
@@ -264,8 +269,10 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 					waited = fmt.Sprintf("apply linger expiration for %s: read the open retros of tree %s: conn closed", root.Key, root.Key)
 				}
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, closeAt); err != nil {
-						return err
+					if !tc.noSavedClose {
+						if err := rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, closeAt); err != nil {
+							return err
+						}
 					}
 					return rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, retroDue)
 				})
@@ -274,6 +281,9 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 					t.Fatalf("store the last error of %s's put-off close: %v", root.Key, err)
 				}
 				lingerClosesBefore = 2
+				if tc.noSavedClose {
+					lingerClosesBefore = 1
+				}
 			}
 			if got := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose)); len(got) != lingerClosesBefore {
 				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: where the root is past its linger, the one an earlier release put off to the check's bound (or an ordinary retry) and a retro's",
@@ -307,6 +317,19 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			if due != tc.wantLingerCloseRow {
 				t.Fatalf("linger_close rows of %s after the boot = %+v, want one due at the boot %s = %t: a tree past its linger closes again once no check is open",
 					root.Key, lingerCloses, bootAt, tc.wantLingerCloseRow)
+			}
+			plain, wantPlain := 0, 0
+			for _, row := range lingerCloses {
+				if !strings.Contains(string(row.payload), "retrosEnded") {
+					plain++
+				}
+			}
+			if tc.rootPastItsLinger {
+				wantPlain = 1
+			}
+			if plain != wantPlain {
+				t.Fatalf("linger_close rows of %s after the boot = %+v, want %d close of the tree at its generation: the boot queues no second close beside a saved one, since the two share an event",
+					root.Key, lingerCloses, wantPlain)
 			}
 			if tc.ordinaryRetry && !slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
 				return !strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Equal(closeAt)

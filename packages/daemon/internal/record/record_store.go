@@ -737,6 +737,7 @@ type Store interface {
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
 	ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error)
+	ExpediteLingerCloseOf(ctx context.Context, tx pgx.Tx, root string, now time.Time) (moved, saved bool, err error)
 
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
