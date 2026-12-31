@@ -3651,7 +3651,11 @@ fn is_made_up(path: &Path) -> bool {
 /// For whom and where the kernel's answer about a right holds: the user with its groups and capabilities, and each mount
 /// with its options, as one digest. `None` where nobody can say.
 fn whose_rights() -> Option<String> {
-    let read = |name: &str| fs::read_to_string(Path::new("/proc/thread-self").join(name)).ok();
+    // The name of the program and the paths of the mounts are bytes, and need not be text.
+    let read = |name: &str| {
+        let said = fs::read(Path::new("/proc/thread-self").join(name)).ok()?;
+        Some(String::from_utf8_lossy(&said).into_owned())
+    };
     let status = read("status")?;
     let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
     let user: Vec<&str> = status.lines().filter(is_of_user).collect();

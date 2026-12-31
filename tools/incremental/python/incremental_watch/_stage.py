@@ -1139,14 +1139,22 @@ def _that_go_on() -> list[str]:
     return sorted({path for path, _ in _unheard.values()})
 
 
+def _said_of(process: int | str, what: str) -> str:
+    """What the kernel says of a process, each byte as one letter. It need not be text: the names of
+    programs and files are anybody's bytes, and that of a process ends after 15, also in a letter."""
+    with open(f"/proc/{process}/{what}", "rb") as file:
+        return file.read().decode("latin-1")
+
+
 def _state(process: int | str) -> tuple[str, ...]:
     """Its state, its parent and when it began. Nothing for one that is over."""
     try:
-        with _hooks.quiet(), open(f"/proc/{process}/stat") as file:
-            said = file.read().rpartition(")")[2].split()
+        with _hooks.quiet():
+            # Its name is in brackets, and can hold one, a space or the end of a line
+            said = _said_of(process, "stat").rpartition(")")[2].split()
     except OSError:
         return ()
-    return () if said[0] in {"Z", "X"} else (said[0], said[1], said[19])
+    return () if not said or said[0] in {"Z", "X"} else (said[0], said[1], said[19])
 
 
 def _has_children() -> bool:
@@ -1164,8 +1172,7 @@ def _is_child(process: str) -> bool:
     if _state(process)[1:2] != (str(os.getpid()),) or _is_heard(process):
         return False
     try:
-        with open(f"/proc/{process}/cmdline") as file:
-            return _hooks.KEEPS_COUNT not in file.read()
+        return _hooks.KEEPS_COUNT not in _said_of(process, "cmdline")
     except OSError:
         return False
 
@@ -1175,8 +1182,7 @@ def _is_heard(process: str) -> bool:
     if not _left:
         return False
     try:
-        with open(f"/proc/{process}/maps") as file:
-            mapped = file.read()
+        mapped = _said_of(process, "maps")
     except OSError:
         return False
     return any("/" + os.path.basename(notes.path) in mapped for notes in _left)
@@ -1199,8 +1205,7 @@ def _find_writers() -> None:
         had = set[str]()
         for process in filter(str.isdigit, posix.listdir("/proc")):
             try:
-                with open(f"/proc/{process}/maps") as file:
-                    mapped = file.read()
+                mapped = _said_of(process, "maps")
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except OSError:
@@ -1224,10 +1229,10 @@ def _can_be_of_a_stage(process: str) -> bool:
     if not its or int(its[2]) < int(own[2]):
         return False
     try:
-        with open(f"/proc/{process}/status") as file:
-            users = [line.split()[1] for line in file if line.startswith("Uid:")]
+        lines = _said_of(process, "status").split("\n")
     except OSError:
         return True
+    users = [line.split()[1] for line in lines if line.startswith("Uid:")]
     return os.getuid() == 0 or users == [str(os.getuid())]
 
 
