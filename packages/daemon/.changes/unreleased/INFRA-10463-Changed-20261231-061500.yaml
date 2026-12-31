@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `legion tree-waits` reads each issue and the result comment from Dispatch's `/api/v2`.
+  The role prompts tell an agent to read a project and an issue's `last_seq` from `/api/v2` as well.
+  Both need a `dispatch` command whose `dispatch api` takes `/api/v2`.
+time: 2026-12-31T06:15:00Z
+custom:
+  Issue: INFRA-10463

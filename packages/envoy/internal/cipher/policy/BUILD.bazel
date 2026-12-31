@@ -45,6 +45,7 @@ go_test(
     srcs = [
         "checkvalue_test.go",
         "configuration_test.go",
+        "confirmed_version_test.go",
         "containers_test.go",
         "current_test.go",
         "duplicate_name_test.go",
@@ -53,6 +54,7 @@ go_test(
         "github_installations_test.go",
         "github_login_test.go",
         "githubaccess_test.go",
+        "googlesession_test.go",
         "groups_test.go",
         "headidentity_test.go",
         "judge_digest_rollout_test.go",

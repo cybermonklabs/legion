@@ -457,9 +457,7 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if row.withheld {
 				standIn.noneBefore(t, marker)
-				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
-				}
+				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event")
 				return
 			}
 			if first := receiveFrames(t, standIn, 1)[0]; first.item.EventID != priv.EventID {
@@ -874,11 +872,9 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	requireCounts(t, rig.met, refused)
+	awaitCounts(t, rig.met, refused)
 	for reason, count := range withheld {
-		if got := rig.withheld(t, reason); got != count {
-			t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want %d", reason, got, count)
-		}
+		rig.awaitWithheld(t, reason, count, "the frames that no reader can place")
 	}
 }
 

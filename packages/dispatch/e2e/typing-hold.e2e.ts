@@ -9,15 +9,20 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import {
   answerAsk,
+  createArtifactComment,
+  createAsk,
   createComment,
   createIssue,
   createNamedVersion,
   createPriority,
   createProject,
+  createProjectDocument,
   editArtifact,
   getArtifact,
   getArtifactText,
+  getAsk,
   getIssue,
+  listArtifactComments,
   listPriorities,
   patchIssue,
   requestApproval,
@@ -39,6 +44,7 @@ import {
   type DocumentTransport,
   documentEditor,
   documentTransport,
+  holdFirstRequest,
   indexedBlockAsk,
   installEditorHandles,
   openSpec,
@@ -49,14 +55,18 @@ import {
 import { listTrigger } from "./filters";
 import { serveNextBuild } from "./foot-floats";
 import { nextFrames } from "./frames";
-import { inboxPane, selectedRow } from "./inbox-pane";
+import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
+import { openView, viewRow } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -134,6 +144,21 @@ async function typeInTheText(page: Page, artifactId: string, line: string): Prom
 async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Promise<Opened> {
   await createProject({ key: "CORE", name: "Core" });
   return openIssueWithCaret(page, await createIssue({ project: "CORE", spec, title: TITLE }), line);
+}
+
+async function clickBesideTheDocument(page: Page): Promise<void> {
+  const row = viewRow(page);
+  const [rowBox, viewsBox] = await Promise.all([
+    row.boundingBox(),
+    page.getByRole("group", { exact: true, name: "View" }).boundingBox(),
+  ]);
+  if (rowBox === null || viewsBox === null) throw new Error("the page draws no row of views");
+  await row.click({
+    position: {
+      x: viewsBox.x + viewsBox.width + 4 - rowBox.x,
+      y: viewsBox.y + viewsBox.height / 2 - rowBox.y,
+    },
+  });
 }
 
 async function openIssueWithCaret(
@@ -259,7 +284,7 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await page.keyboard.type("A post.");
   await page.keyboard.press("Escape");
   await expect.poll(() => postsOf(page, issue.key)).toEqual(["live"]);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   await typeInTheText(page, issue.primary_artifact_id, "Last line.");
 
@@ -566,24 +591,348 @@ test("a sentence typed on after somebody else deleted the cursor's paragraph is 
   await typesOnInTheText(page, artifactId, "First line.");
 });
 
-async function typeInTheAnswerBox(page: Page) {
+async function openTheDecision(page: Page, settle?: (key: string) => Promise<void>) {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({
     project: "CORE",
     spec: 'Intro.\n\n:::ask{#checks urgency="med" multiple="true"}\nWhich checks run?\n\n- Docs\n- Tests\n:::\n',
     title: TITLE,
   });
+  await settle?.(key);
   const transport = await documentTransport(page);
   await openSpec(page, key, "Which checks run?");
-  const card = await expectHosted(
-    documentEditor(page).locator('[data-dispatch-ask-block="checks"]')
-  );
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="checks"]');
+  return { block, key, transport };
+}
+
+async function typeInTheAnswerBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page);
+  const card = await expectHosted(block);
   await card.getByRole("checkbox", { exact: true, name: "Other" }).check();
   const box = card.locator("[data-ask-answer]");
   await box.click();
   await page.keyboard.type("Both of them");
   return { box, key, transport };
 }
+
+async function typeInTheReplyBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page, async (issue) => {
+    const { id } = await indexedBlockAsk(issue, "checks");
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
+  });
+  await block.getByRole("button", { name: "Write a reply" }).click();
+  const box = block.getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("Both of them");
+  return { key, transport };
+}
+
+const REFUSED_WRITE = {
+  json: { code: "INVALID_ARGUMENT", error: "The write was refused." },
+  status: 400,
+};
+
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after the document of an answer that its form refused is gone changes nothing", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Enter");
+  await expect(box).toBeFocused();
+  await loseTheEditor(page, transport);
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+});
+
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after an answer went as the connection closed and was refused changes nothing, and the cursor comes back to its box", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  const sent = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/u, { method: "POST" });
+  await page.keyboard.press("Control+Enter");
+  const route = await sent.held;
+  await loseTheEditor(page, transport);
+  const refused = page.waitForResponse((response) => response.request() === route.request());
+  await route.fulfill(REFUSED_WRITE);
+  await refused;
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue("Both of them");
+});
+
+// SLOW(>=2s): an answered decision is drawn in the document, and the document's connection closes.
+test("the first key after the person sent a reply and its document has gone acts on the page", async ({
+  page,
+}) => {
+  const { key, transport } = await typeInTheReplyBox(page);
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/v1\/issues\/[^/]+\/comments$/u.test(new URL(response.url()).pathname)
+  );
+  await page.keyboard.press("Control+Enter");
+  expect((await sent).ok()).toBe(true);
+  await loseTheEditor(page, transport);
+  await page.keyboard.press("2");
+  await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
+  await expect(heldLine(page)).toHaveCount(0);
+});
+
+const LEDGER = "The mirror replays the ledger.";
+const DISMISSES_AND_DECLINES = "2 days, enjoy";
+
+async function sendAReplyThatActsAsKeys(page: Page): Promise<void> {
+  await page.keyboard.type(DISMISSES_AND_DECLINES);
+  await page.keyboard.press("Control+Enter");
+}
+
+async function expectUntouched(asks: readonly string[], root?: string): Promise<void> {
+  for (const id of asks) expect((await getAsk(id)).ask.state).toBe("open");
+  if (root === undefined) return;
+  const dismissed = await sql(
+    `select count(*) from user_threads where thread_id = ${sqlLiteral(root)} and dismissed_at is not null`
+  );
+  expect(Number(dismissed), "the people who dismissed the thread").toBe(0);
+}
+
+async function seedAThreadBetweenQuestions() {
+  await createProject({ key: "CORE", name: "Core" });
+  const { artifact } = await createProjectDocument("CORE", {
+    content: `# Runbook\n\n${LEDGER}\n`,
+    name: "runbook.md",
+  });
+  const asks: string[] = [];
+  const question = async (title: string, priority: 0 | 3) => {
+    const { key } = await createIssue({ project: "CORE", title });
+    await patchIssue(key, { priority });
+    const options = [{ label: "Ship" }, { label: "Hold" }, { label: "Wait" }];
+    asks.push((await createAsk(key, { options, question: `${title}?` }, asSession())).id);
+    return key;
+  };
+  const key = await question("Before", 0);
+  const root = await createArtifactComment(artifact.id, {
+    anchor: { artifact: artifact.slug, quote: "replays the ledger" },
+    body: "How far back?",
+  });
+  await createArtifactComment(artifact.id, { body: "One hour.", reply_to: root.id }, asSession());
+  await question("After", 3);
+  return { artifactId: artifact.id, asks, key, root: root.id, thread: replyRowId(root.id) };
+}
+
+async function replyInThePane(page: Page, thread: string): Promise<Locator> {
+  await page.goto("/");
+  await selectRow(page, thread);
+  const box = inboxPane(page)
+    .locator("[data-held-foot]")
+    .getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("It is ");
+  return box;
+}
+
+async function actsOnNothingInTheInbox(
+  page: Page,
+  {
+    asks,
+    key,
+    root,
+    thread,
+  }: { asks: readonly string[]; key: string; root: string; thread: string }
+): Promise<void> {
+  await changesNothing(page, key, () => sendAReplyThatActsAsKeys(page));
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
+  await expectUntouched(asks, root);
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+  test(`a reply goes on in its box while its document in the reading pane is gone and after it is back, and is sent as one, ${width} px wide`, async ({
+    browser,
+  }) => {
+    const seeded = await seedAThreadBetweenQuestions();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      const transport = await documentTransport(page);
+      const box = await replyInThePane(page, seeded.thread);
+      const block = inboxPane(page).locator("[data-dispatch-thread-anchor]");
+      await expect(block).toHaveCount(1);
+      transport.hold();
+      await switchTheSchema(transport);
+      await expect(block).toHaveCount(0);
+      await page.keyboard.type(DISMISSES_AND_DECLINES);
+      await expect(box).toHaveValue(`It is ${DISMISSES_AND_DECLINES}`);
+      await transport.release();
+      await expect(block.getByText("One hour.")).toBeVisible();
+      await expect(box).toBeFocused();
+      await page.keyboard.type(" it");
+      await expect(heldLine(page)).toHaveCount(0);
+      await page.keyboard.press("Control+Enter");
+      await expect
+        .poll(async () => (await listArtifactComments(seeded.artifactId)).map(({ body }) => body))
+        .toContain(`It is ${DISMISSES_AND_DECLINES} it`);
+      await expectUntouched(seeded.asks, seeded.root);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and somebody else edits it.
+test("a reply typed on and sent after somebody else deleted its paragraph answers no question of the Inbox, and a click into the box goes on with it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const box = await replyInThePane(page, seeded.thread);
+    const first = await box.elementHandle();
+    await editArtifact(
+      seeded.artifactId,
+      { ops: [{ find: LEDGER, op: "delete" }] },
+      { as: "agent" }
+    );
+    await expect.poll(() => first?.evaluate((element) => element.isConnected)).toBe(false);
+    await actsOnNothingInTheInbox(page, seeded);
+    await expect(heldLine(page)).toHaveCount(1);
+    await box.click();
+    await expect(heldLine(page)).toHaveCount(0);
+    await page.keyboard.press("End");
+    await page.keyboard.type("one hour");
+    await expect(box).toHaveValue("It is one hour");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+test("a reply in the reading pane that went as the connection closed and was refused stays in its box, and the next keys go into it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const transport = await documentTransport(page);
+    const box = await replyInThePane(page, seeded.thread);
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+    await route.fulfill(REFUSED_WRITE);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    await expectUntouched(seeded.asks, seeded.root);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the Inbox is seeded, and somebody else answers the question that its pane shows.
+test("an answer typed on and sent after somebody else answered the question of the reading pane answers no other question", async ({
+  browser,
+}) => {
+  const { decisionAskId, decisionIssueKey, documentAskId, plainAskId } = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(INBOX);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decisionAskId);
+    const card = inboxPane(page).locator(`[data-ask-card="${decisionAskId}"]`);
+    await card.getByRole("radio").first().check();
+    const box = card.locator("[data-ask-answer]");
+    await box.click();
+    await page.keyboard.type("It is ");
+    const asked = (await getAsk(decisionAskId)).ask.options;
+    await answerAsk(
+      decisionAskId,
+      { expected_edited_at: null, selected: [asked?.[0]?.label ?? ""] },
+      { login: "bob" }
+    );
+    await expect(box).toHaveCount(0);
+    await changesNothing(page, decisionIssueKey, () => sendAReplyThatActsAsKeys(page));
+    await expectUntouched([documentAskId, plainAskId]);
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+const AGENTS_DECISION =
+  ':::ask{#checks urgency="med" multiple="false" state="open"}\nWhich check runs first?\n\n- Docs\n- Tests\n:::\n';
+
+// SLOW(>=2s): an agent asks in a document, and its question is opened twice in one column.
+test("in one column the keys act after the person's own Back from the answer box, and not after somebody else's answer led the page back", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key, primary_artifact_id } = await createIssue({
+    project: "CORE",
+    spec: SPEC,
+    title: TITLE,
+  });
+  await editArtifact(
+    primary_artifact_id,
+    { ops: [{ after: "end", markdown: AGENTS_DECISION, op: "insert" }] },
+    asSession()
+  );
+  const { id } = await indexedBlockAsk(key, "checks");
+  await seedCommentThread(key, "Is the canary ready?", "The canary is ready.");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+    await page.goto(INBOX);
+    await expect(inboxList(page)).toBeVisible();
+    const box = inboxPane(page).locator("[data-held-foot] [data-ask-answer]");
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    const openTheBox = async () => {
+      await selectRow(page, id);
+      await expect(inboxPane(page).locator("[data-document-drawn]")).toHaveCount(1);
+      await box.click();
+      await expect(box).toBeFocused();
+    };
+
+    await openTheBox();
+    await page.goBack();
+    await expect(readingView(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expect(create).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(create).toHaveCount(0);
+
+    await openTheBox();
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(inboxList(page)).toBeVisible();
+    await changesNothing(page, key, async () => {
+      await page.keyboard.press("j");
+      await page.keyboard.press("c");
+    });
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the outline page opens with a row's editor, and somebody else deletes the row's block.
 test("a sentence typed on after somebody else deleted the block of the row changes nothing, and a line at the head of the page says so", async ({
@@ -807,7 +1156,7 @@ for (const { lose, name, words } of [
 
 for (const { leave, name } of [
   {
-    leave: (page: Page) => page.getByRole("tab", { name: "Spec" }).click(),
+    leave: clickBesideTheDocument,
     name: "a click beside the document",
   },
   {
@@ -956,7 +1305,7 @@ for (const { lose, name } of [
       for (const pressed of ["s", "d", "2"]) await page.keyboard.press(pressed);
     });
 
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await clickBesideTheDocument(page);
     await page.keyboard.press("2");
     await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
   });
@@ -1043,7 +1392,7 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await clickBesideTheDocument(page);
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
@@ -1467,9 +1816,7 @@ test("Tab stays in a priority's description, and Control+M and then Tab leads ou
   await page.keyboard.press("Tab");
   await expect(description).not.toBeFocused();
   await expect
-    .poll(
-      async () => (await listPriorities()).priorities?.find((row) => row.id === id)?.description
-    )
+    .poll(async () => (await listPriorities()).find((row) => row.id === id)?.description)
     .toContain(`Some words.${WORDS}`);
 });
 

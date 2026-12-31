@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -222,13 +223,13 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		var waited, armed bool
-		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: func(_ time.Time, ok bool) {
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, taskProgressSeams: taskProgressSeams{waiting: func(_ time.Time, ok bool) {
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
 				return
 			}
 			waited = true
 			armed = armed || ok
-		}}
+		}}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go service.RunTaskProgressReconciliation(ctx, nil, nil)
@@ -587,4 +588,85 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	requireHoldsNothing("while the loop rests")
 	resting.stop(t)
 	rig.requireEndedInTime(t, "a cancelled retry wait and a cancelled rest")
+}
+
+// A count the snapshot took is discarded where, by the publish, the issue's version moved under
+// a writer that counted it or another writer counted the version the snapshot read: the publish
+// writes neither issue, and leaves each count and stamp as its writer wrote it.
+func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
+	moved, recounted := keys[0], keys[1]
+	service, _ := taskProgressService(t, database)
+	count := newParkOnce(t)
+	var mu sync.Mutex
+	var publishes []taskProgressTransaction
+	service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff(testwait.UntilGiveUp(t)), taskProgressSeams: taskProgressSeams{
+		inCount: func(context.Context, []string) { count.park(0) },
+		afterTransaction: func(record taskProgressTransaction) {
+			if record.phase == "publish" {
+				mu.Lock()
+				publishes = append(publishes, record)
+				mu.Unlock()
+			}
+		},
+	}}
+	write := func(key string, version int, markdown string) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+			t.Fatalf("lock %s: %v", key, err)
+		}
+		spec := primaryDocumentOf(t, database, key)
+		if version > 1 {
+			if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')`, spec, version, markdown); err != nil {
+				t.Fatalf("write version %d of %s: %v", version, key, err)
+			}
+		}
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, markdown)); err != nil {
+			t.Fatalf("record the count of %s: %v", key, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	returned := reconcileInTheBackground(t, service)
+	testwait.Receive(t, "the batch to park in its count phase", count.parked)
+	write(moved, 2, threeOfAll)
+	write(recounted, 1, twoOfThree)
+	writers := map[string][2]string{}
+	for _, key := range keys {
+		writers[key] = [2]string{
+			rowXmin(t, database, "issues", "key", key),
+			rowXmin(t, database, "issue_task_progress_rules", "issue_key", key),
+		}
+	}
+	count.free()
+	if left := testwait.Receive(t, "the pass to return", returned); left {
+		t.Fatal("the pass left drift once both writers had counted")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(publishes) != 1 || publishes[0].err != nil {
+		t.Fatalf("the pass published %+v, want one successful publish", publishes)
+	}
+	requireCounted(t, database, moved, 3, 3, 2)
+	requireCounted(t, database, recounted, 2, 3, 1)
+	for _, key := range keys {
+		after := [2]string{
+			rowXmin(t, database, "issues", "key", key),
+			rowXmin(t, database, "issue_task_progress_rules", "issue_key", key),
+		}
+		if after != writers[key] {
+			t.Errorf("%s's issue row and stamp were last written by %v, want its writer's %v", key, after, writers[key])
+		}
+	}
 }

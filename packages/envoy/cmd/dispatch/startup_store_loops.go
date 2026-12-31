@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -70,13 +71,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
 	if runner.allows(jobTableSizes) {
 		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
-		runner.startJob(jobTableSizes, func() {
-			if boot.DBSizeRetry > 0 {
-				sizes.RunOn(ctx, clock.Real(), boot.DBSizeRetry)
-			} else {
-				sizes.Run(ctx)
-			}
-		})
+		runner.startJob(jobTableSizes, func() { sizes.Run(ctx, boot.DBSizeRetry) })
 	}
 	runner.startJob(jobKeyFill, func() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
@@ -93,7 +88,7 @@ func (startup *startupState) startStoreLoops() {
 			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
-	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
+	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
@@ -106,9 +101,9 @@ func (startup *startupState) startStoreLoops() {
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
+		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
-	if !boot.IndexBuildJobOff {
+	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
@@ -159,7 +154,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 }
@@ -186,8 +181,5 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 
 // kept for one release: decisions-step
 func decisionsStepInterval(boot bootConfig) time.Duration {
-	if boot.DecisionsStepInterval > 0 {
-		return boot.DecisionsStepInterval
-	}
-	return docs.BlockIndexReconcileInterval
+	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
 }

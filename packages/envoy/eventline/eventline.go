@@ -9,7 +9,8 @@
 // A write waits for no output: the Log queues the line, and one goroutine writes the queue to
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
-// the bytes they hold, is lost, and its number is a gap.
+// the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
+// text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
 package eventline
 
 import (
@@ -36,6 +37,7 @@ const (
 	Listener       Program = "listener"
 	Dispatch       Program = "dispatch"
 	IntakeReceiver Program = "intake-receiver"
+	RoleService    Program = "role-service"
 	Daemon         Program = "daemon"
 )
 
@@ -175,7 +177,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		queue:          make(chan queued, o.queueLength),
 		quit:           make(chan struct{}),
 	}
-	l.handler = NewHandler(w).WithAttrs([]slog.Attr{
+	l.handler = logging.NewCloudHandler(w).WithAttrs([]slog.Attr{
 		slog.String("program", string(program)),
 		slog.String("replica", replica),
 		slog.String("lifetime_id", l.lifetimeID),
@@ -192,8 +194,8 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 // write every line and record queued before the call; what is not written by then is lost when the
 // program exits. A program calls it, or its StopWindow's StopLog, right before an exit after Start
 // whose lines it must keep, with a deadline inside the stop's own budget, so a clean stop loses
-// nothing it wrote: Dispatch, the intake receiver and the daemon before each exit through their
-// windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
+// nothing it wrote: Dispatch, the intake receiver, the role service and the daemon before each exit
+// through their windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
 // each written in its turn, since a program can write one between its stop and its exit, and a
 // later call waits for those by its own deadline. Before Start it does nothing.
 func StopBy(deadline time.Time) {
@@ -220,7 +222,7 @@ func Stop() {
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
 // sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
-// string value copied (ownedAttr). Before Start, h writes r at once.
+// string value copied, and bounded as in a line (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -376,7 +378,7 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 func ownedAttr(a slog.Attr) slog.Attr {
 	switch a.Value.Kind() {
 	case slog.KindString:
-		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+		a.Value = slog.StringValue(strings.Clone(logging.BoundText(a.Value.String())))
 	case slog.KindGroup:
 		members := slices.Clone(a.Value.Group())
 		for i, member := range members {
@@ -419,10 +421,4 @@ func attrBytes(a slog.Attr) int64 {
 		}
 	}
 	return n
-}
-
-// NewHandler is the handler every line is written through, whatever handler the program writes its
-// other logs with: one JSON object a line, at INFO, in the form Cloud Logging reads.
-func NewHandler(w io.Writer) slog.Handler {
-	return logging.NewCloudHandler(w)
 }

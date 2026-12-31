@@ -50,7 +50,7 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatal("the comment anchor records no block")
 	}
 
-	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
+	routed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/"+*comment.Anchor.BlockID, nil, "alice")
 	if routed.Code != http.StatusOK {
 		t.Fatalf("block path: status=%d body=%s", routed.Code, routed.Body.String())
 	}
@@ -91,8 +91,8 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Contains(list.Body.String(), "anchor_block") {
 		t.Fatalf("the comment list carries anchor_block: %s", list.Body.String())
 	}
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
-	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/blocks/missing", nil, "alice")
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"BLOCK_NOT_FOUND"`) {
 		t.Fatalf("unknown block: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 	floating := apitest.DecodeBody[struct {
@@ -119,8 +119,9 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	if resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", nil, "alice"); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve comment: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "delete_row", "block": table.ID, "index": 2}},
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]any{{"op": "delete_row", "block": table.ID, "index": 2}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice"); edited.Code != http.StatusOK {
 		t.Fatalf("delete row: status=%d body=%s", edited.Code, edited.Body.String())
 	}

@@ -182,7 +182,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 			issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 			since := apitest.EventHead(t, rig.Database)
-			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 				"body": "**Replay** every byte of this.",
 			}, "alice"); posted.Code != http.StatusCreated {
 				t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())

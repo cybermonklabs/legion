@@ -121,8 +121,6 @@ type Tool struct {
 	Spec   toolspec.DispatchTool
 	Routes []Route
 	Class  WriteClass
-	Undo   UndoKind
-	Event  string
 }
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
@@ -158,7 +156,7 @@ func WritesV2() map[string][]Route { return writeRoutesV2 }
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
-			table[name] = write.routes
+			table[name] = slices.Concat(write.routes, write.unplanned)
 		}
 	}
 	return table

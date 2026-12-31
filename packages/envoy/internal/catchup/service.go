@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
@@ -51,9 +52,10 @@ type Service struct {
 	attendance    attendance
 	beside        sync.WaitGroup
 
-	inside chan struct{}
-	places chan struct{}
-	wave   chan struct{}
+	inside        chan struct{}
+	places        chan struct{}
+	requestPlaces *stores.Places
+	wave          chan struct{}
 
 	mu               sync.Mutex
 	first            *logins
@@ -77,16 +79,17 @@ type failure struct {
 // New is a replica that Run has not started.
 func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 	s := &Service{
-		settings: settings,
-		logger:   logger,
-		clock:    c,
-		registry: metrics.New(),
-		token:    natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
-		refused:  make(chan error, 1),
-		inside:   make(chan struct{}, requestsAtOnce),
-		places:   make(chan struct{}, writesAtOnce),
-		status:   listenerwire.HealthStarting,
-		why:      "the store has not answered yet",
+		settings:      settings,
+		logger:        logger,
+		clock:         c,
+		registry:      metrics.New(),
+		token:         natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
+		refused:       make(chan error, 1),
+		inside:        make(chan struct{}, requestsAtOnce),
+		places:        make(chan struct{}, writesAtOnce),
+		requestPlaces: stores.NewPlaces(),
+		status:        listenerwire.HealthStarting,
+		why:           "the store has not answered yet",
 	}
 	s.series = newSeries(s)
 	return s

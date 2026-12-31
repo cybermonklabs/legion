@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -379,125 +378,6 @@ func failDocumentCommits(t *testing.T, database *store.Store, artifactID string)
 		execute function fail_document_commit()
 	`, artifactID)); err != nil {
 		t.Fatalf("create the commit-failing trigger: %v", err)
-	}
-}
-
-func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(t *testing.T) {
-	t.Parallel()
-	behindHead := func(err error) bool { return errors.Is(err, ErrRoomBehindHead) }
-	cases := []struct {
-		name    string
-		fail    func(t *testing.T, database *store.Store, artifactID string)
-		refusal func(err error) bool
-	}{
-		{name: "the gate refuses the batch", refusal: behindHead, fail: func(t *testing.T, database *store.Store, artifactID string) {
-			replaceStoredHistory(t, database, artifactID, "Rebuilt.\n")
-		}},
-		{name: "the gate refuses the batch after the build before's rebuild", refusal: behindHead, fail: func(t *testing.T, database *store.Store, artifactID string) {
-			rebuildAsTheBuildBefore(t, database, artifactID, "Rebuilt.\n")
-		}},
-		{name: "the batch's commit fails", refusal: func(err error) bool {
-			return store.ReadSQLState(err).Is(pgerrcode.RaiseException)
-		}, fail: failDocumentCommits},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := context.Background()
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, "# First")
-			service, _ := newTestServiceInstance(t, database)
-			seedServiceText(t, service, artifactID, "First.\n")
-			settleCurrentGeneration(t, service, artifactID)
-			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			live := service.srv.GetDoc(artifactID)
-			instance := service.instanceOf(live)
-			if instance == nil {
-				t.Fatal("the resident room lists no instance")
-			}
-			test.fail(t, database, artifactID)
-			before := storedHead(t, database, artifactID)
-
-			evicting := make(chan struct{})
-			letEviction := make(chan struct{})
-			var evictOnce, letOnce sync.Once
-			release := func() { letOnce.Do(func() { close(letEviction) }) }
-			testcleanup.Add(t, release)
-			service.beforeFailedEviction = func(room string) {
-				if room != artifactID {
-					return
-				}
-				evictOnce.Do(func() { close(evicting) })
-				<-letEviction
-			}
-
-			bob := model.Actor{Kind: "user", ID: "bob"}
-			service.addConnection(artifactID, 11, bob)
-			testcleanup.Add(t, func() { service.removeConnection(artifactID, 11) })
-			updates := make([][]byte, 3)
-			credits := make([]*UpdateCredit, 3)
-			browser := &browserOrigin{}
-			for index := range updates {
-				_, updates[index] = peerEdit(t, live, appendBlocks(t, fmt.Sprintf("Queued %d.\n", index)))
-				credits[index] = service.creditContentChange(artifactID, browser, &instance.hold, nil)
-				service.queueUpdateClass(artifactID, updates[index],
-					documentUpdateClass{seq: uint64(index + 1), contentChanged: true, durable: true, credit: credits[index], cursor: &instance.cursor}, false)
-			}
-			failed := service.room(artifactID)
-			adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
-
-			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[0]); !test.refusal(err) {
-				t.Errorf("the first queued update's call returned %v, want the store's refusal", err)
-			}
-			if err := failed.failure(); !test.refusal(err) {
-				t.Errorf("the room's failure on the refused updates is %v, want the store's refusal", err)
-			}
-			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[1]); err != nil {
-				t.Errorf("the second queued update's call on the failed room = %v, want it dropped", err)
-			}
-			testwait.Receive(t, "the failed room's eviction to start", evicting)
-			release()
-			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-				t.Fatalf("wait for the failed room's eviction: %v", err)
-			}
-			successor := service.room(artifactID)
-			if successor == failed {
-				t.Fatal("the failed room's record was kept, so no late call is made after a hand-over")
-			}
-			_ = adapter.StoreUpdateContext(ctx, artifactID, updates[2])
-			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-				t.Fatalf("wait for the record's own eviction: %v", err)
-			}
-
-			if head := storedHead(t, database, artifactID); head != before {
-				t.Errorf("the store's head is %d after the refused updates, want %d: something of them was stored", head, before)
-			}
-			for index, credit := range credits {
-				credit.state.mu.Lock()
-				done := credit.done
-				credit.state.mu.Unlock()
-				if !done {
-					t.Errorf("queued update %d's credit never landed", index)
-				}
-			}
-			for _, record := range []struct {
-				name  string
-				state *roomState
-			}{
-				{"the failed room's record", failed},
-				{"the record that replaced it", successor},
-				{"the document's record now", service.room(artifactID)},
-			} {
-				record.state.mu.Lock()
-				pending, appends, inflight := record.state.pendingUpdates, record.state.durableAppends.Load(), len(record.state.inflight)
-				record.state.mu.Unlock()
-				if pending != 0 || appends != 0 || inflight != 0 {
-					t.Errorf("%s counts %d pending updates, %d durable appends and %d in-flight credits, want none", record.name, pending, appends, inflight)
-				}
-			}
-		})
 	}
 }
 

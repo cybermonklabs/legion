@@ -152,6 +152,42 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 }
 
+func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	caller := testserver.NewBrokerCaller(t)
+	f.Rig.Broker.Says("reader", apitest.ReadOnlyToken(caller.Jkt))
+	const missing = apitest.SightHidden + "-404"
+	for _, form := range []struct{ path, holds string }{
+		{"/api/v1/issues/%s/decisions?view=spec-marks", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?view=spec-marks&include=entries", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?include=entries", f.Hidden.Ask},
+		{"/api/v1/issues/%s/results?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v1/issues/%s/results?check=k1", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?check=k1", f.Hidden.Result},
+	} {
+		read := func(key, login string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(form.path, key), nil, login)
+		}
+		hidden, absent := read(f.Hidden.Issue, apitest.SightOutsider), read(missing, apitest.SightOutsider)
+		if hidden.Code != http.StatusNotFound || strings.ReplaceAll(hidden.Body.String(), f.Hidden.Issue, missing) != absent.Body.String() {
+			t.Errorf("GET %s of %s as %s: %d %s, want the 404 of an issue nobody holds, %s",
+				form.path, f.Hidden.Issue, apitest.SightOutsider, hidden.Code, hidden.Body.String(), absent.Body.String())
+		}
+		if entitled := read(f.Hidden.Issue, apitest.SightControl); entitled.Code != http.StatusOK || !strings.Contains(entitled.Body.String(), form.holds) {
+			t.Errorf("GET %s of %s as %s, who sees HIDDEN: %d %s, want %s in the answer",
+				form.path, f.Hidden.Issue, apitest.SightControl, entitled.Code, entitled.Body.String(), form.holds)
+		}
+		if reader := f.Rig.Serve(caller.Presenting(t, http.MethodGet, fmt.Sprintf(form.path, f.Seen.Issue), "reader", nil)); reader.Code != http.StatusOK {
+			t.Errorf("GET %s of %s with a read-only token: %d %s, want 200", form.path, f.Seen.Issue, reader.Code, reader.Body.String())
+		}
+		if anonymous := read(f.Seen.Issue, ""); anonymous.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s of %s with no credential: %d %s, want 401", form.path, f.Seen.Issue, anonymous.Code, anonymous.Body.String())
+		}
+	}
+}
+
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
