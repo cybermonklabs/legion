@@ -6,7 +6,6 @@ export type {
   AgentLiveView,
   AgentPodRow,
   AgentStateRow,
-  AgentToken,
   Anchor,
   AnchorInput,
   AnswerAskInput,
@@ -90,7 +89,6 @@ export type {
   CreateArtifactInput,
   CreateBroadcastInput,
   CreateCommentInput,
-  CreatedAgentToken,
   CreatedProject,
   CreateIssueInput,
   CreatePriorityInput,
@@ -308,7 +306,9 @@ export type {
   WriteValue,
 } from "@legion/contracts";
 export type {
+  AgentToken,
   ArtifactV2,
+  CreatedAgentToken,
   Member,
   ProjectAccess,
   ProjectV2,
