@@ -34,8 +34,16 @@ const (
 
 type unionPorts struct {
 	*initializerReceiptPorts
-	mu      sync.Mutex
-	results map[string]*codegraphsched.Result
+	mu           sync.Mutex
+	results      map[string]*codegraphsched.Result
+	observations int
+}
+
+func (p *unionPorts) ReadState(ctx context.Context, chain codegraphsched.Chain) ([2]codegraphsched.BucketState, error) {
+	p.mu.Lock()
+	p.observations++
+	p.mu.Unlock()
+	return p.initializerReceiptPorts.ReadState(ctx, chain)
 }
 
 func (p *unionPorts) RunResult(_ context.Context, request codegraphsched.JobRequest) (*codegraphsched.Result, error) {
@@ -49,17 +57,18 @@ func (p *unionPorts) RunResult(_ context.Context, request codegraphsched.JobRequ
 }
 
 type unionRig struct {
-	t         *testing.T
-	db        codegraphsched.DB
-	backend   *codegraphBackend
-	ports     *unionPorts
-	scheduler *codegraphsched.Scheduler
-	admin     *codegraphsched.Admin
-	chain     string
-	indexName string
-	mu        sync.Mutex
-	indexes   map[string][]byte
-	denied    map[string]bool // buckets whose index read the fake storage refuses before any byte
+	t          *testing.T
+	db         codegraphsched.DB
+	backend    *codegraphBackend
+	ports      *unionPorts
+	scheduler  *codegraphsched.Scheduler
+	admin      *codegraphsched.Admin
+	chain      string
+	indexName  string
+	mu         sync.Mutex
+	indexes    map[string][]byte
+	denied     map[string]bool // buckets whose index read the fake storage refuses before any byte
+	indexReads map[string]int
 }
 
 func unionEntry(generation, commit string, sequence int64, withdrawn bool) map[string]any {
@@ -136,7 +145,7 @@ func newUnionRig(t *testing.T, west, central []byte) *unionRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &unionRig{t: t, db: db, indexName: indexName, indexes: map[string][]byte{receiptWest: west, receiptCenter: central}, denied: make(map[string]bool)}
+	rig := &unionRig{t: t, db: db, indexName: indexName, indexes: map[string][]byte{receiptWest: west, receiptCenter: central}, denied: make(map[string]bool), indexReads: make(map[string]int)}
 
 	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -153,6 +162,7 @@ func newUnionRig(t *testing.T, west, central []byte) *unionRig {
 		case path == "/"+indexName && media:
 			rig.mu.Lock()
 			body, denied := rig.indexes[bucket], rig.denied[bucket]
+			rig.indexReads[bucket]++
 			rig.mu.Unlock()
 			if denied {
 				w.WriteHeader(http.StatusForbidden)
@@ -294,6 +304,17 @@ func (rig *unionRig) observedChain() codegraphsched.Chain {
 		Source: codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID, DefaultBranch: "main", Test: true},
 		Engine: codegraphsched.Engine{Hash: receiptEngine, Release: "v1.2.3", Settings: map[string]string{}, State: codegraphsched.Active, Test: true},
 	}
+}
+
+func (rig *unionRig) takeReads() (west, central, observations int) {
+	rig.mu.Lock()
+	west, central = rig.indexReads[receiptWest], rig.indexReads[receiptCenter]
+	rig.indexReads = make(map[string]int)
+	rig.mu.Unlock()
+	rig.ports.mu.Lock()
+	observations, rig.ports.observations = rig.ports.observations, 0
+	rig.ports.mu.Unlock()
+	return west, central, observations
 }
 
 // Ruling 196: Central's index withdraws the generation that West lists as its newest. The
@@ -481,6 +502,35 @@ func TestCodegraphSchedulerReadsAMisnamedIndexEntryAsAPartialIndex(t *testing.T)
 	}
 	if !states[0].Readable || states[0].Newest == nil || states[0].Newest.Generation != receiptGenWest {
 		t.Errorf("West state = %+v, want readable with newest %s", states[0], receiptGenWest)
+	}
+}
+
+func TestCodegraphSchedulerReadsEachRegionalIndexOncePerObservation(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name    string
+		central func(*testing.T, ...string) []byte
+	}{
+		{"complete", centralIndexBody},
+		{"cut-body", truncatedCentralIndexBody},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newUnionRig(t, westIndexBody(t), arm.central(t, receiptGenWest))
+			if _, err := rig.backend.ReadState(t.Context(), rig.observedChain()); err != nil {
+				t.Logf("read state: %v", err)
+			}
+			if west, central, _ := rig.takeReads(); west != 1 || central != 1 {
+				t.Errorf("one ReadState read West's index %d times and Central's %d times; want once each", west, central)
+			}
+			if err := rig.scheduler.Repair(t.Context()); err != nil {
+				t.Logf("repair: %v", err)
+			}
+			rig.startedPredecessor()
+			if west, central, observations := rig.takeReads(); observations == 0 || west != observations || central != observations {
+				t.Errorf("Repair and a Tick made %d observations with %d reads of West's index and %d of Central's; want one read of each index per observation", observations, west, central)
+			}
+		})
 	}
 }
 
