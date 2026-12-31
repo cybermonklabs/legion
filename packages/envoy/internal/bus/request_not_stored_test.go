@@ -26,12 +26,13 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 
 	forward := func(name string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID:       "evt-" + name,
-			Source:        "dispatch",
-			SourceEventID: "src-" + name,
-			Topic:         contracts.RoleTopicPrefix + "request-not-stored",
-			DedupeKey:     "envoy.role.forward.dispatch-" + name,
-			IssuedAt:      contracts.NowMillis(),
+			EventID:            "evt-" + name,
+			Source:             "dispatch",
+			SourceEventID:      "src-" + name,
+			Topic:              contracts.RoleTopicPrefix + "request-not-stored",
+			DedupeKey:          "envoy.role.forward.dispatch-" + name,
+			IssuedAt:           contracts.NowMillis(),
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 		}
 	}
 	held := func(subject string) uint64 {

@@ -31,12 +31,13 @@ func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server
 
 func forwardEnvelope(name string) contracts.Envelope {
 	return contracts.Envelope{
-		EventID:       "evt-" + name,
-		Source:        "dispatch",
-		SourceEventID: "src-" + name,
-		Topic:         "notifications.role.request-test",
-		DedupeKey:     "envoy.role.forward.dispatch-" + name,
-		IssuedAt:      contracts.NowMillis(),
+		EventID:            "evt-" + name,
+		Source:             "dispatch",
+		SourceEventID:      "src-" + name,
+		Topic:              "notifications.role.request-test",
+		DedupeKey:          "envoy.role.forward.dispatch-" + name,
+		IssuedAt:           contracts.NowMillis(),
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}
 }
 

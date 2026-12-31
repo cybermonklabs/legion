@@ -21,7 +21,8 @@ func TestLoginLevelRecordListenerCapture(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
-		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>", "notifications.envoy.kept.fence.>", "notifications.legion.*.wake",
+		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>", "notifications.envoy.kept.fence.>",
+		"notifications.envoy.kept.delivery-permit.*", "notifications.envoy.kept.delivery-duplicate.*", "notifications.legion.*.wake",
 	}, captured,
 		"the stream captures a protected family for the first time: before a release that does, the hub of each stack needs the login level that natslevel.FirstDeny gives the family's deny; then add the family here")
 }

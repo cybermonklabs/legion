@@ -22,13 +22,14 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 
 	envelope := func(eventID string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID:        eventID,
-			Source:         "dispatch",
-			Topic:          "notifications.agent.ses_dup",
-			DedupeKey:      "agent.ses_dup.message-1:steer",
-			IssuedAt:       contracts.NowMillis(),
-			PayloadSummary: "a retried targeted message",
-			TraceID:        "trace-" + eventID,
+			EventID:            eventID,
+			Source:             "dispatch",
+			Topic:              "notifications.agent.ses_dup",
+			DedupeKey:          "agent.ses_dup.message-1:steer",
+			IssuedAt:           contracts.NowMillis(),
+			PayloadSummary:     "a retried targeted message",
+			TraceID:            "trace-" + eventID,
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 		}
 	}
 
@@ -60,6 +61,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 
 	agent := envelope("fourth")
 	agent.Source = "agent"
+	agent.ControllerDelivery = ""
 	agent.Topic = "notifications.agent.ses_dup"
 	another := agent
 	another.EventID = "fifth"
