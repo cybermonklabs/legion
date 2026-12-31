@@ -1410,6 +1410,7 @@ export class Scenarios {
                 gate,
                 unfollow: (topic: string) => follow(this, host, topic, true),
                 conversation: () => this.conversationOf(host),
+                records: () => host.stored("records"),
                 asks: (topic: string) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
                 says: async (words: string) => {
                   const before = await answers();

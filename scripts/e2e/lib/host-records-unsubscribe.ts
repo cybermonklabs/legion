@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ListenerGate, SUBSCRIBE } from "./host-records-listener-gate";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, record, Refusal, until } from "./host-records-runtime";
+import { hostRecords, type Json, record, Refusal, until } from "./host-records-runtime";
 
 const PERSON = "host-records-proof";
 /** The program reads the request at once in a live session, and at its start in one that was away. */
@@ -376,6 +376,8 @@ export interface GatedSession extends AskingSession {
   asks(topic: string): Promise<unknown>;
   /** A whole turn with these words. */
   says(words: string): Promise<unknown>;
+  /** The session's records, as they are saved now. */
+  records(): Promise<string>;
 }
 
 /**
@@ -414,7 +416,6 @@ async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-aske
   // The conversation holds the tool's call before its answer. A heartbeat also sends the topics, so the request alone does not tell of the call.
   const named = async (): Promise<number> => (await host.conversation()).split(`"${bareOf(issue)}`).length;
   const namedBefore = await named();
-  const since = relay.deliveries.length;
   let isDecided = false;
   gate.hold("follows");
   const isHeld = (): boolean => gate.roleCalls.some(({ path, held, topics }) => path === SUBSCRIBE && held === "request" && topics.includes(bareOf(issue)));
@@ -429,11 +430,10 @@ async function asksWhileItEnds(host: GatedSession, order: "ended-before-and-aske
     note({ registrations: gate.roleCalls.filter(({ path }) => path === SUBSCRIBE).map((call) => ({ ...call })) });
     if (!isCalled) throw new Refusal(`The agent's follow of the bare topic was not held: ${JSON.stringify(seen)}`);
     await askToEnd(host, issue);
-    // The client gives a registration up after two tries of five seconds, so the hold ends well before that.
+    // The client gives a registration up after two tries of five seconds, so the hold ends well before that. The session decides what ends once it
+    // saves the removal, and answers the request only after the held registration.
     for (const end = Date.now() + 3_000; !isDecided && Date.now() < end; await Bun.sleep(50))
-      isDecided = relay.deliveries
-        .slice(since)
-        .some((row) => row.session === host.session && row.data.includes("subscription.removed") && row.data.includes(issue) && relay.answers(row).some(({ data }) => data === "done"));
+      isDecided = hostRecords(await host.records()).some(({ kind, payload }) => kind === "removal" && payload.state === "taken-out" && payload.topics.includes(topicOf(issue)));
     note({ isDecided, followsWhileHeld: await host.interests() });
   } finally {
     gate.letGo();
