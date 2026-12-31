@@ -1598,12 +1598,6 @@ func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, 
 			continue
 		}
 		at := shown
-		if asker.Requester != "" {
-			var err error
-			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
-				return err
-			}
-		}
 		if at > asker.ReadingSeq {
 			landings = append(landings, landing{asker: asker, at: at})
 		}
