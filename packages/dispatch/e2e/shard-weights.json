@@ -1691,7 +1691,7 @@
         "on a page naming no project the bare number heads the list with every project's issue of it": 1.98
       },
       "going-new-issue.e2e.ts": {
-        "the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone": 4.54,
+        "the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone": 4.54,
         "with the session cleared the issue is still made and the bar says no conversation was started @phone": 3.09
       },
       "going-operators.e2e.ts": {
@@ -3877,7 +3877,7 @@
         "the bar offers the words to the agent on the issue, and only approving sends them @phone": 2.48
       },
       "going-new-issue.e2e.ts": {
-        "the bar offers unmatched words as a new issue, and accepting makes it and starts the conversation @phone": 3.98,
+        "the bar offers unmatched words as a new issue, and accepting makes it, routes it and sends no first message @phone": 3.98,
         "with the session cleared the issue is still made and the bar says no conversation was started @phone": 2.68
       },
       "hover-preview.e2e.ts": {
