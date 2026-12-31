@@ -57,9 +57,10 @@ func (r *xpRig) startReadmittedArchitect(serving uint64) error {
 
 func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 	t.Parallel()
+	neverClosed := func(r *xpRig) { r.stop(r.notice(), false) }
 	stopped := func(r *xpRig) {
 		r.exec(`update issues set closed_on_checks_at = now() where key = $1`, xpRoot)
-		r.stop(r.notice(), false)
+		neverClosed(r)
 	}
 	link := func(r *xpRig) {
 		r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
@@ -80,6 +81,11 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 			r.board.issues[xpRoot].taskParent = true
 		}, waits: true},
 		{name: "bound by a parent task", bound: true, before: stopped, waits: true},
+		{name: "resumed after a stop, with no verified close", before: neverClosed},
+		{name: "bound by a parent task after its todo, with no verified close", before: neverClosed, later: func(r *xpRig) {
+			link(r)
+			r.board.issues[xpRoot].taskParent = true
+		}, waits: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,11 +112,21 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 
 func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T) {
 	t.Parallel()
-	for name, arrives := range map[string]bool{"the stop arrives late": true, "the stop never arrives": false} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		closed, arrives bool
+	}{
+		{"the stop arrives late", true, true},
+		{"the stop never arrives", true, false},
+		{"no verified close, and the stop arrives late", false, true},
+		{"no verified close, and the stop never arrives", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newXPRig(t, xpShape{})
-			r.exec(`update issues set closed_on_checks_at = now() where key = $1`, xpRoot)
+			if tc.closed {
+				r.exec(`update issues set closed_on_checks_at = now() where key = $1`, xpRoot)
+			}
 			r.stop(r.notice(), false)
 			serving := r.issue().Generation
 			r.read(r.todo())
@@ -121,7 +137,7 @@ func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T
 			if err := r.startReadmittedArchitect(serving); !errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), "the stop by "+xpStopped) {
 				t.Fatalf("the architect's start under a stop that only Dispatch holds = %v, want a launch wait that names it", err)
 			}
-			if arrives {
+			if tc.arrives {
 				r.read(stop)
 				if got := r.issue(); got.StoppedBy != xpStopped {
 					t.Fatalf("premise: the stop that arrived did not hold %s: %+v", xpRoot, got)
@@ -146,6 +162,15 @@ func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T
 
 func TestALinkOfARunningRootTellsItsParentOnce(t *testing.T) {
 	t.Parallel()
+	for name, listed := range map[string]bool{"the link delivered first": false, "a listing first": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tellsItsParentOnce(t, listed)
+		})
+	}
+}
+
+func tellsItsParentOnce(t *testing.T, listed bool) {
 	const parent = "LEGION-541"
 	r := newXPRig(t, xpShape{})
 	recordOutboxWrites(t, r.pool)
@@ -184,6 +209,10 @@ func TestALinkOfARunningRootTellsItsParentOnce(t *testing.T) {
 	link := r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "in_progress", "rank": "Y",
 		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": parent})
 	link.Lifecycle, link.ParentChanged = false, true
+	if listed {
+		list()
+		stage("a listing before the delivery of the link")
+	}
 	r.read(link)
 	stage("the delivery of the link")
 	r.read(link)

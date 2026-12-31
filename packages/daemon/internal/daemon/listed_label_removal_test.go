@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"maps"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -72,5 +74,57 @@ func TestAListingThatShowsTheLabelGoneEndsTheRunsOfTheWholeTree(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAListingThatShowsAMemberUnlabelledAndParkedReleasesItOnce(t *testing.T) {
+	t.Parallel()
+	const member = "LEGION-560"
+	type release struct {
+		Run          treeRun
+		Ends, Writes int
+	}
+	leaves := func(listed bool) release {
+		h := newHistoryRig(t, renameOfAFreeRoot)
+		recordOutboxWrites(t, h.pool)
+		parent := xpRoot
+		putOutboxIssue(t, h.pool, record.NewStore(), record.Issue{Key: member, Tree: xpRoot, Parent: &parent, Project: "LEGION", Title: member, Repo: gcRepo,
+			DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Rank: "Y1", LastDispatchSeq: 1, HandedOver: true})
+		gcClaim(t, h.pool, member, xpRoot)
+		h.board.put(member, "in_progress", xpRoot, true)
+		move := func(status string, change map[string]any) intake.IssueHint {
+			h.board.mu.Lock()
+			h.board.issues[member].status, h.board.issues[member].labeled = status, false
+			h.board.mu.Unlock()
+			maps.Copy(change, map[string]any{"key": member, "title": member, "rank": "Y1", "resolved_repo": gcRepo, "status": status, "labels": []string{}, "parent": xpRoot})
+			return h.board.store(member, "issue.updated", gcPerson, change)
+		}
+		for _, step := range []func() intake.IssueHint{
+			func() intake.IssueHint {
+				return move("in_progress", map[string]any{"changed": []string{"labels"}, "legion_label_change": "removed"})
+			},
+			func() intake.IssueHint { return move("backlog", map[string]any{"changed": []string{"status"}}) },
+		} {
+			if hint := step(); !listed {
+				h.deliver(hint)
+			}
+		}
+		h.list(false)
+		h.admit()
+		if len(h.broken) != 0 || len(h.failing) != 0 {
+			t.Fatalf("failed passes %q, failed events %q", h.broken, h.failing)
+		}
+		got := readIssue(t, h.pool, member)
+		tree := &gcRig{t: t, pool: h.pool, queue: h.queue}
+		return release{Run: treeRun{Phase: string(got.Phase), Status: got.DispatchStatus, StoppedBy: got.StoppedBy, Runs: tree.openFlowRuns(member), Ended: tree.sessionEnds(member, 0) > 0},
+			Ends: tree.sessionEnds(member, 0), Writes: outboxWrites(t, h.pool, member, record.OutboxKindSupervise)}
+	}
+	want := leaves(false)
+	if want.Run.Phase != string(phase.Done) || want.Run.StoppedBy != member || want.Ends != 1 {
+		t.Fatalf("control: the delivered events leave %+v, want the member stopped and its session ended once", want)
+	}
+	if got := leaves(true); got != want {
+		t.Errorf("a listing that shows both changes leaves\n%+v\nwant, as the delivered events leave it,\n%+v", got, want)
 	}
 }

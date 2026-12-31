@@ -126,7 +126,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 	}
 	leaves := taskStopMarked(ctx, issue.Key) && record.OutOfWorkflow(fact.Status)
-	removal := fact
+	removal, removed := fact, false
 	if leaves {
 		removal.Status = issue.Status
 	}
@@ -136,6 +136,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
+		ctx, removed = WithTaskStopMarks(ctx, func(string) bool { return false }), true
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
@@ -231,7 +232,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), removed || fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)

@@ -1161,7 +1161,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		sessionTodo = !superseded
 	}
-	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
+	if !snapshot.Open && !(stop && hint.Event == 0 && fact.Type == "issue.closed") || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
@@ -1255,7 +1255,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil {
 				return err
 			}
-			if current != nil && current.ReadmittedSeq > fact.Seq {
+			if current != nil && (current.ReadmittedSeq > fact.Seq || hint.Event == 0 && !current.Behind(fact.Seq)) {
 				return errTaskStopOutdated
 			}
 			var marking []string
@@ -1482,7 +1482,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
 	// observed view of a recorded issue applies nothing (intake.settleObserved).
 	fact.Observed, fact.Delivered = false, nil
-	if snapshot.Parent == nil {
+	if snapshot.Parent == nil && snapshot.Open {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
 		if err != nil {
 			return false, err
@@ -1497,33 +1497,6 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return false, err
 	}
 	return true, nil
-}
-
-func (q *taskIssueQueue) holdForRemovedLabel(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (context.Context, intake.Handler, error) {
-	local, err := q.recordedForStop(ctx, snapshot.Issue)
-	if err != nil || local == nil || !local.HandedOver || !local.Behind(fact.Seq) || snapshot.Labeled || fact.HandedOver {
-		return ctx, nil, err
-	}
-	targets, _, _, err := q.lifecycleIssues(ctx, snapshot.Issue, true, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	var marked []string
-	hold := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return err
-		}
-		marking, _, err := stopNotTakenYet(ctx, tx, targets, snapshot.Issue, fact.Seq)
-		if err != nil {
-			return err
-		}
-		if marked, err = q.work.records.MarkStoppedBy(ctx, tx, marking, snapshot.Issue, record.StopActorDispatch); err != nil {
-			return err
-		}
-		_, err = q.work.records.HoldStopSeq(ctx, tx, snapshot.Issue, snapshot.Issue, fact.Seq)
-		return err
-	})
-	return workflow.WithTaskStopMarks(ctx, func(key string) bool { return slices.Contains(marked, key) }), hold, nil
 }
 
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current

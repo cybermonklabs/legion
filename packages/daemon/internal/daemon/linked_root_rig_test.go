@@ -20,7 +20,7 @@ import (
 
 type rootEdit struct {
 	name, field, before, after string
-	bound, binds               bool
+	bound, binds, unbinds      bool
 }
 
 const (
@@ -234,7 +234,9 @@ func (h *historyRig) store(step rootStep) intake.IssueHint {
 	h.board.mu.Lock()
 	issue := h.board.issues[xpRoot]
 	issue.parent, issue.status, issue.labeled = h.parent, h.status, h.labeled
-	issue.taskParent = issue.taskParent || step.edits && h.edit.binds
+	if step.edits {
+		issue.taskParent = (issue.taskParent || h.edit.binds) && !h.edit.unbinds
+	}
 	h.board.mu.Unlock()
 	hint := h.board.store(xpRoot, kind, actor, payload)
 	hint.ParentChanged = slices.Contains(changed, "parent")

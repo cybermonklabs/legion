@@ -302,29 +302,24 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: snapshot.Revision, Reload: true})
 		return nil
 	}
-	if taskSnapshotStops(snapshot) {
-		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+	closed := !snapshot.Open && fact.Status == record.DoneStatus
+	if !closed && !taskSnapshotStops(snapshot) {
+		return w.recordRootParent(ctx, fact)
+	}
+	if closed {
+		fact.Type = "issue.closed"
+	}
+	if stopped, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact); err != nil || stopped || !closed {
 		return err
 	}
-	if snapshot.Open || fact.Status != record.DoneStatus {
-		return nil
-	}
-	fact.Type = "issue.closed"
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
 		handlers = w.handlers
 	}
-	applyCtx, hold, err := w.taskIssues.holdForRemovedLabel(ctx, snapshot, fact)
-	if err != nil {
-		return err
-	}
-	if hold != nil {
-		handlers = append([]intake.Handler{hold}, handlers...)
-	}
 	if err := w.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return err
 	}
-	_, err = intake.ApplyFact(applyCtx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
+	_, err = intake.ApplyFact(ctx, w.pool, taskStatusReadSource, fmt.Sprintf("status:%s:%d", fact.Key, fact.Seq), fact, handlers...)
 	return err
 }
 

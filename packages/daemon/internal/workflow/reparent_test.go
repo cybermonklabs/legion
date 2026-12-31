@@ -85,6 +85,15 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	if got := treeOf(t, pool, "LEGION-500"); got != "LEGION-500" {
 		t.Fatalf("the re-parented root is recorded in the tree of %s, want its own", got)
 	}
+
+	reparent("moved-under-no-issue", "", 8)
+	if got := toldParent(t, pool, "LEGION-500"); got != "" {
+		t.Fatalf("the parent recorded as told after the unlink = %q, want none", got)
+	}
+	reparent("moved-under-300-again", "LEGION-300", 9)
+	if seeds = reparentSeeds(t, pool, "LEGION-500"); len(seeds) != 3 || seeds[2].Parent != "LEGION-300" {
+		t.Fatalf("the re-parent seeds after an unlink and a second move under LEGION-300 = %#v, want a third reading LEGION-300", seeds)
+	}
 }
 
 func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {

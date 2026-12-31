@@ -157,7 +157,16 @@ func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, key string, parent
 }
 
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
-	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return nil
+	}
+	if issue.ToldParent != "" {
+		issue.ToldParent = ""
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	if fact.Parent == "" {
 		return nil
 	}
 	ran, err := e.RanAsRoot(ctx, tx, *issue)

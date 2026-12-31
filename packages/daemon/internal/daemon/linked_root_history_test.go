@@ -77,28 +77,45 @@ func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) 
 
 func TestTheOwedPassTakesBackAParentWhoseLastChildAPersonUnlinked(t *testing.T) {
 	t.Parallel()
-	h := newHistoryRig(t, unlink)
-	parent := func() record.Issue { return *readIssue(t, h.pool, liveParent) }
-	for _, step := range []rootStep{parkRoot, todoRoot} {
-		h.deliver(h.store(step))
-		h.admit()
-	}
-	if waiting := parent(); waiting.Phase != phase.AwaitingChildren {
-		t.Fatalf("premise: %s stands at %s, want it to wait on its child", liveParent, waiting.Phase)
-	}
-	h.deliver(h.store(editRoot))
-	h.list(false)
-	h.admit()
-	returned := parent()
-	if len(h.broken) != 0 || returned.Phase != phase.Implementing || returned.ChildrenWait != nil {
-		t.Fatalf("%s after its last child was unlinked = %+v, failed passes %q, want it back at implementing", liveParent, returned, h.broken)
-	}
-	if owed, paid, _ := h.w.admission.OwedPasses(); owed != paid {
-		t.Fatalf("the admission pass is still owed: %d owed, %d paid", owed, paid)
-	}
-	h.admit()
-	if again := parent(); len(h.broken) != 0 || !reflect.DeepEqual(again, returned) {
-		t.Fatalf("a second pass left %+v, failed passes %q, want %+v", again, h.broken, returned)
+	ownStart := rootStep{status: "in_progress", session: dispatch.DaemonSession(xpRoot)}
+	for _, tc := range []struct {
+		name     string
+		child    []rootStep
+		delivers bool
+	}{
+		{"a child at todo", []rootStep{parkRoot, todoRoot}, true},
+		{"a child in progress", []rootStep{parkRoot, todoRoot, ownStart}, true},
+		{"a child in progress, the unlink only in a listing", []rootStep{parkRoot, todoRoot, ownStart}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, unlink)
+			parent := func() record.Issue { return *readIssue(t, h.pool, liveParent) }
+			for _, step := range tc.child {
+				h.deliver(h.store(step))
+				h.admit()
+			}
+			if waiting := parent(); waiting.Phase != phase.AwaitingChildren {
+				t.Fatalf("premise: %s stands at %s, want it to wait on its child", liveParent, waiting.Phase)
+			}
+			if unlinked := h.store(editRoot); tc.delivers {
+				h.deliver(unlinked)
+			}
+			h.list(false)
+			h.admit()
+			returned := parent()
+			if len(h.broken) != 0 || returned.Phase != phase.Implementing || returned.ChildrenWait != nil {
+				t.Fatalf("%s after its last child was unlinked = %+v, failed passes %q, want it back at implementing", liveParent, returned, h.broken)
+			}
+			if owed, paid, _ := h.w.admission.OwedPasses(); owed != paid {
+				t.Fatalf("the admission pass is still owed: %d owed, %d paid", owed, paid)
+			}
+			h.list(false)
+			h.admit()
+			if again := parent(); len(h.broken) != 0 || !reflect.DeepEqual(again, returned) {
+				t.Fatalf("a second pass left %+v, failed passes %q, want %+v", again, h.broken, returned)
+			}
+		})
 	}
 }
 

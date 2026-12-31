@@ -17,8 +17,8 @@ func TestARootATaskBindsTakesThePersonsStopsAndTodos(t *testing.T) {
 		}
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
-			for _, order := range []string{"in order", "late"} {
-				for _, edit := range taskEdits {
+			for order := range readOrders {
+				for _, edit := range append([]rootEdit{{name: "a link from a task to no parent", field: "parent", before: liveParent, bound: true, unbinds: true}}, taskEdits...) {
 					if got := endOfHistory(t, edit, history, order); got.Ends != history.ends || got.Failing != "" {
 						t.Errorf("read %s, with %s the root ends at\n%+v\nwant it %s", order, edit.name, got, history.ends)
 					}
