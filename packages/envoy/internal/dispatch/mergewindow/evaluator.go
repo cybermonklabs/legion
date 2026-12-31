@@ -779,24 +779,24 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	total := 0
-	counted := map[conflicts.Question]bool{}
+	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
+		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
+	capacity := 0
+	for _, g := range groups {
+		capacity += len(g.questions)
+	}
+	answers = make(Answers, min(capacity, len(memo.answers)+len(needed)))
 	for _, g := range groups {
 		for _, q := range g.questions {
-			if !counted[q] {
-				counted[q] = true
-				total++
-			}
 			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
 			if a, ok := memo.answers[key]; ok {
 				answers[key] = a
 			}
 		}
 	}
-	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
-		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok
-	})
+	total := len(answers) + len(needed)
 	cost.questions = len(needed)
 	cost.askBy = by
 	var mu sync.Mutex
@@ -855,15 +855,23 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		})
 	}
 	wg.Wait()
-	memo.answers = Answers{}
-	cost.failed = total
-	for key, a := range answers {
+	cached := 0
+	for _, a := range answers {
 		if answered(a) || staleStack(a) {
-			memo.answers[key] = a
-			cost.answered++
-			cost.failed--
+			cached++
 		}
 	}
+	memo.answers = answers
+	if cached != len(answers) {
+		memo.answers = make(Answers, cached)
+		for key, a := range answers {
+			if answered(a) || staleStack(a) {
+				memo.answers[key] = a
+			}
+		}
+	}
+	cost.answered += cached
+	cost.failed = total - cached
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
 }
