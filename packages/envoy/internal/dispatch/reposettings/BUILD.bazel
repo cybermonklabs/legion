@@ -5,4 +5,5 @@ go_library(
     srcs = ["reposettings.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/reposettings",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/reponame"],
 )

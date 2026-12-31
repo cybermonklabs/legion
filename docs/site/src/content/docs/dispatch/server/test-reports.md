@@ -51,7 +51,7 @@ Dispatch takes the report only when all of these are true:
   - A `pull_request` run on the pull request's merge ref (`run_kind` `pull_request`).
   - A `push` to the default branch (`run_kind` `main`).
   - A `push` to a merge bot staging branch, at the staging commit that the merge bot recorded for that push (`run_kind` `group`).
-  - A `merge_group` run, at a merge group commit that Dispatch recorded (`run_kind` `group`). Until Dispatch records the commit, the answer is `503 REPORT_NOT_BOUND`.
+  - A `merge_group` run, at a merge group commit that Dispatch recorded from GitHub's `merge_group` event for the run's ref (`run_kind` `group`). Until Dispatch records that event, the answer is `503 REPORT_NOT_BOUND`. A merge group that only the merge queue's own read recorded does not count.
 
 The report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
 Its `repository`, `run_id`, `run_attempt`, `event` and `run_kind` must match the token's run (else `403 REPORT_NOT_THE_RUNS`).
@@ -72,6 +72,7 @@ The `inventory` holds every declaration in the tested tree, including targets th
 
 `outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests. A declared test without an outcome did not run.
 Send empty lists when there are no declarations.
+A body whose JSON does not fit the schema's types, such as a `files` value that is not a list of objects, is `400 INVALID_JSON`.
 A missing list, a count that does not match its list, or an outcome of an undeclared test is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
 
 ## The receipt
@@ -80,6 +81,6 @@ The answer is `201` with the report's `report_id`.
 Dispatch keeps a valid binding even if it refuses another binding in the same report.
 The `refused` list names each declaration Dispatch did not bind. It does not say whether the check is missing, outside the repository's scope, in an issue you cannot see, or proved by a named CI job.
 The `stale` list names each declaration whose revision is not the check's current one. Dispatch keeps it as a declaration.
-An identical retransmission returns the original report ID and stores nothing more.
+An identical retransmission returns the original receipt and stores nothing more, even after Dispatch has pruned the pull request head that the report was bound to.
 If two reports of the same attempt differ, Dispatch keeps both.
 Dispatch stores nothing for a refused report.

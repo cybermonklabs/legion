@@ -26,12 +26,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if options := appContextOptions(boot, routes.AppContextOptions{}); len(options.RepositorySettings) != 1 {
 			t.Errorf("the router is handed %d repositories' settings, want 1", len(options.RepositorySettings))
 		}
+		const entry = `{"id": 42, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}`
+		withBranch := func(branch string) string {
+			return `{"example-org/widgets": {"id": 42, "default_branch": "` + branch + `", "publisher": ".github/workflows/p.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}}`
+		}
 		for _, value := range []string{
 			"x",
+			"null",
+			"[]",
+			`{}]`,
+			`{} {}`,
+			`{"example-org/widgets": ` + entry,
 			`{"example-org/widgets": {"id": 0, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}}`,
 			`{"example-org/widgets": {"id": 42, "default_branch": "main", "publisher": ".github/workflows/p.yaml", "producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}], "extra": 1}}`,
+			`{"example-org/widgets": ` + entry + `, "example-org/widgets": ` + entry + `}`,
+			`{"example-org/widgets": ` + entry + `, "Example-Org/Widgets": ` + entry + `}`,
+			`{"ex ample/widgets": ` + entry + `}`,
+			`{"example-org/..": ` + entry + `}`,
+			withBranch("bad..branch"),
+			withBranch("release.lock"),
+			withBranch("-main"),
+			withBranch("main/"),
 		} {
 			refusedWith(t, map[string]string{"DISPATCH_REPOSITORY_SETTINGS": value}, "DISPATCH_REPOSITORY_SETTINGS")
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_REPOSITORY_SETTINGS": withBranch("release/2026.12")}); len(boot.RepositorySettings) != 1 {
+			t.Errorf("a default branch release/2026.12 left %d repositories' settings, want 1", len(boot.RepositorySettings))
 		}
 	},
 })
