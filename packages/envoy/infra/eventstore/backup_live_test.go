@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,6 +58,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	wget, err := exec.Command(wgetBinary, "--version").CombinedOutput()
 	require.NoError(t, err, "the backup script calls GNU wget, as the server's image ships it")
 	require.Contains(t, string(wget), "GNU Wget")
+	fixture := &server{name: "state_migrated", url: os.Getenv("TELEMETRY_CLICKHOUSE_URL")}
+	require.NotEmpty(t, fixture.url, "TELEMETRY_CLICKHOUSE_URL names the server of the clickhouse_migrated service, which restores //bazel/clickhouse:state_migrated")
 
 	bucket := newBucket(t)
 	endpoint := bucket.URL + "/" + backupBucket + "/" + backupPrefix
@@ -97,18 +100,27 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	writer := startReplica(1)
 	// The source and destination use independent servers and Keeper logs.
 	var applied []int
+	var fixtureShape, freshShape map[string]string
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
 			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+			freshShape = source.storeShape(t, telemetry.Login{User: "default"}, true)
 		})
 		t.Run("Destination", func(t *testing.T) {
 			t.Parallel()
 			applied = migrateBackupStore(t, writer, passwords.Schema)
 		})
+		t.Run("StateMigrated", func(t *testing.T) {
+			t.Parallel()
+			fixtureShape = fixture.storeShape(t, telemetrytest.Admin, false)
+		})
 	}) {
 		t.FailNow()
 	}
+	t.Run("TheStateMigratedFixtureEqualsAFreshMigration", func(t *testing.T) {
+		requireSameStore(t, fixtureShape, freshShape)
+	})
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -447,4 +459,142 @@ func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]in
 		counts[table] = n
 	}
 	return counts
+}
+
+var anyUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+var fixtureSyncSettings = []string{"fsync_after_insert", "fsync_part_directory"}
+
+func (s *server) storeShape(t *testing.T, login telemetry.Login, attribute bool) map[string]string {
+	t.Helper()
+	started := time.Now()
+	q := func(statement string) string { return s.query(t, login.User, login.Password, statement) }
+	for _, view := range strings.Fields(q("SELECT view FROM system.view_refreshes WHERE database = 'events' ORDER BY view")) {
+		s.exec(t, login.User, login.Password, "SYSTEM WAIT VIEW events.`"+view+"`")
+	}
+	shape := map[string]string{"database": q("SELECT engine FROM system.databases WHERE name = 'events'")}
+	snapshotTables := strings.Fields(q("SELECT table FROM system.columns WHERE database = 'events' AND name IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') GROUP BY table HAVING count() = 3 ORDER BY table"))
+	require.NotEmpty(t, snapshotTables, "%s has tables of snapshots", s.name)
+	for _, line := range strings.Split(q("SELECT name, engine, ifNull(total_rows, 0), replaceRegexpAll(create_table_query, '[[:space:]]+', ' ') FROM system.tables WHERE database = 'events' ORDER BY name FORMAT TSVRaw"), "\n") {
+		fields := strings.SplitN(line, "\t", 4)
+		require.Len(t, fields, 4, "a row of system.tables on %s: %q", s.name, line)
+		name, engine, rows, create := fields[0], fields[1], fields[2], fields[3]
+		shape["table "+name] = engine + "\t" + withoutSyncSettings(anyUUID.ReplaceAllString(create, "<uuid>"))
+		table := "events.`" + name + "`"
+		switch {
+		case rows == "0":
+		case name == "legion_schema_versions":
+			shape["rows "+name] = sortedLines(q("SELECT * EXCEPT applied_at FROM " + table + " FINAL"))
+		case slices.Contains(snapshotTables, name):
+			shape["rows "+name] = snapshotContents(q("SELECT toString(snapshot_id), * EXCEPT (snapshot_at, snapshot_id) FROM " + table))
+		default:
+			shape["rows "+name] = sortedLines(q("SELECT * FROM " + table))
+		}
+	}
+	for _, role := range strings.Fields(q("SELECT name FROM system.roles ORDER BY name")) {
+		shape["role "+role] = q("SHOW CREATE ROLE `" + role + "`")
+		shape["grants "+role] = sortedLines(q("SHOW GRANTS FOR `" + role + "`"))
+	}
+	type version struct {
+		name string
+		at   int64
+	}
+	var versions []version
+	if attribute {
+		for _, line := range strings.Split(q("SELECT version, toUnixTimestamp64Milli(applied_at) FROM events.legion_schema_versions FINAL ORDER BY applied_at, version"), "\n") {
+			var v version
+			_, err := fmt.Sscan(line, &v.name, &v.at)
+			require.NoError(t, err, "a version row on %s: %q", s.name, line)
+			versions = append(versions, v)
+		}
+	}
+	for _, table := range snapshotTables {
+		var snapshots []string
+		for _, line := range strings.Split(q("SELECT toUnixTimestamp64Milli(snapshot_at), toString(snapshot_at), count() FROM events.`"+table+"` GROUP BY snapshot_id, snapshot_at ORDER BY snapshot_at"), "\n") {
+			if line == "" {
+				continue
+			}
+			var at int64
+			var when string
+			var rows int
+			_, err := fmt.Sscan(strings.ReplaceAll(line, " ", "T"), &at, &when, &rows)
+			require.NoError(t, err, "a snapshot of events.%s on %s: %q", table, s.name, line)
+			during := ""
+			if attribute {
+				during = " after the last migration"
+				if i := slices.IndexFunc(versions, func(v version) bool { return v.at >= at }); i >= 0 {
+					during = " while " + versions[i].name + " applied"
+				}
+			}
+			snapshots = append(snapshots, fmt.Sprintf("%s (%d rows)%s", when, rows, during))
+		}
+		t.Logf("%s holds %d snapshots in events.%s: %s", s.name, len(snapshots), table, strings.Join(snapshots, "; "))
+	}
+	t.Logf("reading %d items of %s took %s", len(shape), s.name, time.Since(started))
+	return shape
+}
+
+func withoutSyncSettings(create string) string {
+	at := strings.LastIndex(create, " SETTINGS ")
+	if at < 0 {
+		return create
+	}
+	head, tail, comment := create[:at], create[at+len(" SETTINGS "):], ""
+	if i := strings.Index(tail, " COMMENT "); i >= 0 {
+		tail, comment = tail[:i], tail[i:]
+	}
+	kept := slices.DeleteFunc(strings.Split(tail, ", "), func(setting string) bool {
+		name, _, _ := strings.Cut(setting, " = ")
+		return slices.Contains(fixtureSyncSettings, name)
+	})
+	if len(kept) == 0 {
+		return head + comment
+	}
+	return head + " SETTINGS " + strings.Join(kept, ", ") + comment
+}
+
+func sortedLines(text string) string {
+	lines := strings.Split(text, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+func snapshotContents(text string) string {
+	snapshots := map[string][]string{}
+	for _, line := range strings.Split(text, "\n") {
+		id, row, _ := strings.Cut(line, "\t")
+		snapshots[id] = append(snapshots[id], row)
+	}
+	var contents []string
+	for _, rows := range snapshots {
+		slices.Sort(rows)
+		contents = append(contents, strings.Join(rows, "\n"))
+	}
+	slices.Sort(contents)
+	return strings.Join(slices.Compact(contents), "\n--\n")
+}
+
+func requireSameStore(t *testing.T, fixture, fresh map[string]string) {
+	t.Helper()
+	for _, shape := range []map[string]string{fixture, fresh} {
+		require.Contains(t, shape, "rows legion_schema_versions", "the shape holds the versions the migrations recorded")
+		require.Contains(t, shape, "grants "+telemetry.RoleReader, "the shape holds the roles the migrations made")
+	}
+	keys := slices.Sorted(maps.Keys(fresh))
+	for key := range fixture {
+		if _, ok := fresh[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	differ := 0
+	for _, key := range keys {
+		got, inFixture := fixture[key]
+		want, inFresh := fresh[key]
+		if inFixture && inFresh && got == want {
+			continue
+		}
+		differ++
+		t.Errorf("%s differs (in state_migrated: %t, in the fresh migration: %t):\n  //bazel/clickhouse:state_migrated: %.1000s\n  a fresh migration:                  %.1000s", key, inFixture, inFresh, got, want)
+	}
+	t.Logf("%d of %d items differ between //bazel/clickhouse:state_migrated and a fresh migration", differ, len(keys))
 }
