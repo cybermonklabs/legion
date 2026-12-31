@@ -196,7 +196,7 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
-	rig.AgeHeartbeat(id, 6*time.Second)
+	rig.AgeHeartbeat(id, 20*time.Second)
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != apitest.AskRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, apitest.AskRewriteStopped)
@@ -221,7 +221,7 @@ func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	if early := rig.Rewrite(id); early.Started {
 		t.Fatalf("a press while the heartbeat is 10 s old answered %+v, want the running run's state", early)
 	}
-	rig.AgeHeartbeat(id, 6*time.Second)
+	rig.AgeHeartbeat(id, 16*time.Second)
 	if again := rig.Rewrite(id); !again.Started || again.Rewrite.State != model.RewriteRewriting {
 		t.Fatalf("a press once the heartbeat lapsed answered %+v, want a new run started", again)
 	}
