@@ -142,8 +142,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...\n",
-		"usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>\n",
 		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",

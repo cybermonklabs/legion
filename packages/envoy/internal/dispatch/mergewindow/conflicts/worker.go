@@ -204,6 +204,8 @@ type handler struct {
 	clock          deadlineClock
 	stall          time.Duration
 	relay          string
+	maintenanceEnd context.Context
+	endMaintenance context.CancelFunc
 	workerHooks
 }
 
@@ -253,6 +255,7 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		cache:       make(map[cacheKey]*list.Element),
 		stall:       defaultStall,
 	}
+	h.maintenanceEnd, h.endMaintenance = context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)

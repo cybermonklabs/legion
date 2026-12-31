@@ -62,17 +62,6 @@ func MaintainAfter(h http.Handler, repo string, units int64) error {
 	return nil
 }
 
-// ReachOriginThrough makes the handler's git reach its origin through the proxy at relayURL (Relay).
-// A request that names a proxy of its own keeps that one.
-func ReachOriginThrough(h http.Handler, relayURL string) error {
-	wh, ok := h.(*handler)
-	if !ok {
-		return fmt.Errorf("%T is not a handler NewHandler or NewUnchangedHandler made", h)
-	}
-	wh.relay = relayURL
-	return nil
-}
-
 func WaitMaintenance(h http.Handler) {
 	wh, ok := h.(*handler)
 	if !ok {
@@ -83,6 +72,16 @@ func WaitMaintenance(h http.Handler) {
 	wh.reposMu.Unlock()
 	for _, r := range repos {
 		r.maintenance.Wait()
+	}
+}
+
+// EndMaintenance ends the maintenance passes of a handler that NewHandler made, with the git
+// commands that they run, and makes each later pass end at once. A pass outlives the request that
+// started it, and its git runs in a process group of its own that no terminal's interrupt reaches, so
+// a tool that stops before its passes end calls it.
+func EndMaintenance(h http.Handler) {
+	if wh, ok := h.(*handler); ok {
+		wh.endMaintenance()
 	}
 }
 
