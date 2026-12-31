@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		}
 	})
 	readers, database := sightReaders(t, f), f.Rig.Database
+	agents := sightAgents(t, f, apitest.SightOutsider)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	types := []string{"question", "decision", "approval", "comment", "message", "agent"}
 	question, missingID := everyKindWords([]string{"issue"}, kindOpenQuestion)[0], "00000000-0000-4000-8000-0000000000ff"
@@ -268,7 +270,11 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		{"pin an agent", http.MethodPut, "/api/v1/me/agents/{id}/state", func(everyKind) string { return f.HiddenSession }, missingID,
 			fixed(map[string]any{"pinned": true}), false, true},
 	} {
-		for _, reader := range readers {
+		callers := readers
+		if write.own {
+			callers = append(slices.Clip(readers), agents...)
+		}
+		for _, reader := range callers {
 			login := reader.login
 			apitest.SeedExec(t, database, "set the person's marks back", `
 				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_agent_thread_dismissed where login = $1),
@@ -293,11 +299,15 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 			}
 			send := func(id string, body string) string {
 				response := reader.send(write.method, strings.ReplaceAll(write.path, "{id}", id), json.RawMessage(body))
-				return ownWrite.ReplaceAllString(fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String())), "")
+				return fmt.Sprintf("%d %s", response.Code, strings.TrimSpace(response.Body.String()))
 			}
 			before := f.Lookup(everyMark, login)
 			answer := send(id, string(encoded))
 			changed := f.Lookup(everyMark, login) != before
+			if shown := strings.Contains(answer, `"pinned_at":"`); write.own && shown != reader.own {
+				t.Errorf("%s as %s answered with the person's pin %t: %s", write.name, reader.name, shown, answer)
+			}
+			answer = ownWrite.ReplaceAllString(answer, "")
 			if reader.hidden {
 				if !changed || !strings.HasPrefix(answer, "20") {
 					t.Errorf("%s as %s, who reads HIDDEN: changed a mark %t and answered %s, want a change", write.name, reader.name, changed, answer)
@@ -313,7 +323,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				}
 				continue
 			}
-			if missing := send(write.missing, strings.ReplaceAll(string(encoded), id, write.missing)); strings.ReplaceAll(answer, id, write.missing) != missing {
+			if missing := send(write.missing, strings.ReplaceAll(string(encoded), id, write.missing)); strings.ReplaceAll(answer, id, write.missing) != ownWrite.ReplaceAllString(missing, "") {
 				t.Errorf("%s as %s answered %s, and for a row that nobody holds %s", write.name, reader.name, answer, missing)
 			}
 		}

@@ -138,30 +138,43 @@ func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows
 // sightReader is one reader of the sight fixture: a person at their own sign-in, or an agent of theirs.
 type sightReader struct {
 	name, login string
-	hidden      bool
+	hidden, own bool
 	send        func(method, path string, body any) *httptest.ResponseRecorder
 }
 
-// sightReaders are the person who does not read HIDDEN, the person who does, and an agent of the second
-// whose token names SEEN alone.
+// sightReaders are the person who does not read HIDDEN, the person who does, and the agents of the second.
 func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	t.Helper()
 	var readers []sightReader
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-		readers = append(readers, sightReader{login, login, login == apitest.SightControl, func(method, path string, body any) *httptest.ResponseRecorder {
+		readers = append(readers, sightReader{login, login, login == apitest.SightControl, true, func(method, path string, body any) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, f.Rig.Handler, method, path, body, login)
 		}})
 	}
-	const token = "a-token-for-SEEN-alone"
-	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person, answer.Scope = "an-agent-on-SEEN", apitest.SightControl, oauthwire.ScopePerson
-	answer.Projects, answer.ProjectScope = []string{apitest.SightSeen}, ciphertoken.ProjectScopePerson
-	f.Rig.Broker.Says(token, answer)
-	return append(readers, sightReader{"an agent of " + apitest.SightControl, apitest.SightControl, false, func(method, path string, body any) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		f.Rig.Handler.ServeHTTP(response, caller.Presenting(t, method, path, token, body))
-		return response
+	return append(readers, sightAgents(t, f, apitest.SightControl)...)
+}
+
+// sightAgents are what acts for a person who is not at the keyboard: an agent whose token names SEEN
+// alone, an agent whose token names no project, and a personal token. None reads HIDDEN, whoever made it.
+func sightAgents(t *testing.T, f *testserver.SightFixture, login string) []sightReader {
+	t.Helper()
+	var readers []sightReader
+	for name, projects := range map[string][]string{"that names SEEN": {apitest.SightSeen}, "that names no project": nil} {
+		name = "an agent of " + login + " " + name
+		caller := testserver.NewBrokerCaller(t)
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Session, answer.Person, answer.Scope = strings.ReplaceAll(name, " ", "-"), login, oauthwire.ScopePerson
+		answer.Projects, answer.ProjectScope = projects, ciphertoken.ProjectScopePerson
+		f.Rig.Broker.Says(name, answer)
+		readers = append(readers, sightReader{name, login, false, false, func(method, path string, body any) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			f.Rig.Handler.ServeHTTP(response, caller.Presenting(t, method, path, name, body))
+			return response
+		}})
+	}
+	token := apitest.MintPersonalToken(t, f.Rig.Handler, login, "a reader", nil).Token
+	return append(readers, sightReader{"a personal token of " + login, login, false, false, func(method, path string, body any) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, f.Rig.Handler, method, path, body, token)
 	}})
 }
 
@@ -264,7 +277,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "pin HIDDEN's session for a person who does not read it",
 		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`, apitest.SightOutsider, f.HiddenSession)
-	for _, reader := range readers {
+	for _, reader := range append(slices.Clip(readers), sightAgents(t, f, apitest.SightOutsider)...) {
 		child, unread := written[reader.login].child, 0
 		var above any
 		if reader.hidden {
@@ -278,7 +291,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		}
 		var agents core.UserAgentStatesForTest
 		read(reader, "/api/v1/me/agents/state", &agents)
-		if reader.login != reader.name {
+		if !reader.own {
 			if len(agents) != 0 {
 				t.Errorf("GET /api/v1/me/agents/state as %s: %+v, want none", reader.name, agents)
 			}
