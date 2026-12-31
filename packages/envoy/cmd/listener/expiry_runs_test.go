@@ -67,8 +67,15 @@ type listenerRun struct {
 	failed  atomic.Int32
 }
 
+func (r *listenerRun) logPhase(phase string, start time.Time, first, last uint64) {
+	end := time.Now()
+	r.t.Logf("retention phase=%s first=%d last=%d start=%d end=%d elapsed=%d",
+		phase, first, last, start.UnixNano(), end.UnixNano(), end.Sub(start).Nanoseconds())
+}
+
 func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun {
 	t.Helper()
+	start := time.Now()
 	r := &listenerRun{t: t, url: testnats.StartCluster(t, 3).URLs()[0], maxAge: maxAge, places: places}
 	r.listen(bus.ConnectOwningStream)
 	js := r.rig.harness.client.JS()
@@ -91,6 +98,7 @@ func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun
 			}
 		}
 	}()
+	r.logPhase("fixture", start, 0, 0)
 	return r
 }
 
@@ -154,23 +162,29 @@ func (r *listenerRun) startAgain() {
 // message at oldest has to be stored still: once it expires, its place goes to a message that waits at the server.
 func (r *listenerRun) fill(oldest, last uint64) {
 	r.t.Helper()
+	start := time.Now()
 	r.attach()
 	testwait.Eventually(r.t, fmt.Sprintf("the message at %d to reach the session, or the one at %d to expire", last, oldest), func() bool {
 		r.cycle()
 		return r.host.handed(last) || r.front() > oldest
 	})
+	r.logPhase("fill-delivery", start, oldest, last)
+	start = time.Now()
 	hold := &runHold{held: make(chan struct{}), release: make(chan struct{})}
 	r.hold.Store(hold)
 	testwait.Receive(r.t, "the relay to have no request for more mail at the server", hold.held)
+	r.logPhase("pull-held", start, oldest, last)
 	r.inTime(oldest, "when the relay asked for no more mail")
 }
 
 // inTime skips a try whose setup came too late for its case: the message at sequence had to be stored still.
 func (r *listenerRun) inTime(sequence uint64, when string) {
 	r.t.Helper()
+	start := time.Now()
 	if front := r.front(); front > sequence {
 		r.t.Skipf("the setup came too late: the stream begins at %d, and the message at %d had to be stored still %s", front, sequence, when)
 	}
+	r.logPhase("still-stored", start, sequence, sequence)
 }
 
 func (r *listenerRun) releasePulls() {
@@ -181,6 +195,7 @@ func (r *listenerRun) releasePulls() {
 
 func (r *listenerRun) store(count int) runMail {
 	r.t.Helper()
+	start := time.Now()
 	inbox := r.rig.inbox()
 	data := marshalListenerEnvelope(r.t, listenerTestEnvelope(inbox, "expiry-run"))
 	acks := make([]natsgo.PubAckFuture, count)
@@ -209,28 +224,39 @@ func (r *listenerRun) store(count int) runMail {
 		r.t.Fatalf("UNKNOWN: %d messages have the sequences %d to %d, want them in a row", count, stored.first, stored.last)
 	}
 	stored.at = time.Now()
+	r.logPhase("publish-and-ack", start, stored.first, stored.last)
 	return stored
 }
 
 func (r *listenerRun) awaitAge(mail runMail, age time.Duration) {
 	r.t.Helper()
+	start := time.Now()
 	testwait.Until(r.t, fmt.Sprintf("the messages through %d to be %s old", mail.last, age), func() (time.Duration, bool) {
 		old := time.Since(mail.at)
 		return old, old >= age
 	})
+	r.logPhase("intended-aging", start, mail.first, mail.last)
 }
 
 // awaitExpired waits until the message at sequence has left the stream. A listener that runs goes on with its cycles
 // meanwhile, as it does each minute: a minute of the 72 hours is a few milliseconds here, so at each look.
 func (r *listenerRun) awaitExpired(sequence uint64) {
 	r.t.Helper()
+	start := time.Now()
+	var cycleWork time.Duration
+	var cycles int
 	testwait.Until(r.t, fmt.Sprintf("the message at %d to expire", sequence), func() (uint64, bool) {
 		if !r.stopped {
+			cycleStart := time.Now()
 			r.cycle()
+			cycleWork += time.Since(cycleStart)
+			cycles++
 		}
 		first := r.front()
 		return first, first > sequence
 	})
+	r.logPhase("native-expiry", start, sequence, sequence)
+	r.t.Logf("retention expiry target=%d cycles=%d cycle_work=%d", sequence, cycles, cycleWork.Nanoseconds())
 }
 
 func (r *listenerRun) front() uint64 {
@@ -253,11 +279,13 @@ func (r *listenerRun) cycle() {
 func (r *listenerRun) passOver(mail runMail) {
 	r.t.Helper()
 	r.awaitAge(mail, r.maxAge/3*2)
+	start := time.Now()
 	testwait.Until(r.t, fmt.Sprintf("the listener's walk to pass the messages through %d", mail.last), func() (uint64, bool) {
 		r.cycle()
 		through := r.rig.readPlace(r.t).Through
 		return through, through >= mail.last
 	})
+	r.logPhase("walk", start, mail.first, mail.last)
 }
 
 func (h *runHost) take(frame relayedFrame) []string {
@@ -296,12 +324,14 @@ func (h *runHost) handed(sequence uint64) bool {
 
 func (r *listenerRun) awaitHanded(sequence uint64) {
 	r.t.Helper()
+	start := time.Now()
 	testwait.Eventually(r.t, fmt.Sprintf("the message at %d to reach the session or to expire", sequence), func() bool {
 		return r.host.handed(sequence) || r.front() > sequence
 	})
 	if !r.host.handed(sequence) {
 		r.inTime(sequence, "until it reached the session")
 	}
+	r.logPhase("delivery", start, sequence, sequence)
 }
 
 func (r *listenerRun) requireNeverHanded(sequence uint64) {
@@ -332,7 +362,10 @@ func (r *listenerRun) reply(first, last uint64) {
 
 func (r *listenerRun) answer(first, last uint64) {
 	r.t.Helper()
+	start := time.Now()
 	r.reply(first, last)
+	r.logPhase("answer-reply", start, first, last)
+	start = time.Now()
 	streamID := r.rig.streamID(r.t)
 	testwait.Until(r.t, fmt.Sprintf("the listener to have the answers to the messages from %d through %d", first, last), func() (uint64, bool) {
 		answered := r.rig.relays.answeredExpiry(expirySession, streamID)
@@ -344,6 +377,7 @@ func (r *listenerRun) answer(first, last uint64) {
 		}
 		return last, true
 	})
+	r.logPhase("answer-judgment", start, first, last)
 }
 
 func (r *listenerRun) register() (told bool) {
@@ -460,12 +494,14 @@ func requireSlowReaderHears(t *testing.T, places, most int) {
 	const half, step = 50, 10
 	r := newListenerRun(t, 24*time.Second, places)
 	slowly := func(mail runMail) {
+		start := time.Now()
 		for first := mail.first; first <= mail.last; first += step {
 			r.awaitHanded(first + step - 1)
 			r.answer(first, first+step-1)
 			r.cycle()
 			r.register()
 		}
+		r.logPhase("read-batch", start, mail.first, mail.last)
 	}
 	first := r.store(half)
 	r.awaitAge(first, 8*time.Second)
@@ -584,11 +620,13 @@ func requireHandedAndWaitingLossTold(t *testing.T, places int) {
 	t.Helper()
 	r := newRunBehind(t, 24*time.Second, 7*time.Second, places)
 	r.awaitExpired(r.next - 1)
+	firstExpired := time.Now()
 	r.cycle()
 	r.hear("after the message that was handed out expired", 1)
 	r.requireNames("after the message that was handed out expired", r.handed, r.handed)
 	r.register()
 	r.answer(r.next, r.next)
+	r.logPhase("first-expiry-to-next-answer", firstExpired, r.next, r.next)
 	r.awaitExpired(r.last)
 	r.requireNeverHanded(r.waits)
 	r.cycle()
