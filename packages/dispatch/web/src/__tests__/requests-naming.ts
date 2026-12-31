@@ -1,5 +1,8 @@
 /** The requests among `calls` whose URL or text body holds `value`, plain or URL-encoded. */
-export function requestsNaming(calls: readonly Parameters<typeof fetch>[], value: string): string[] {
+export function requestsNaming(
+  calls: readonly Parameters<typeof fetch>[],
+  value: string
+): string[] {
   return calls
     .map(([input, init]) => {
       const url = input instanceof Request ? input.url : String(input);

@@ -689,8 +689,9 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
           event?: { type: string; project?: string; payload: { project?: string } };
         };
         if (frame.type === "events_start") signals.push(frame.type);
-        if ((frame.event?.payload.project ?? frame.event?.project) === "DIRECT") {
-          signals.push(frame.event.type);
+        const event = frame.event;
+        if (event !== undefined && (event.payload.project ?? event.project) === "DIRECT") {
+          signals.push(event.type);
         }
       });
     });

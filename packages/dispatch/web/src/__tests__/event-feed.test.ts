@@ -2240,7 +2240,9 @@ test("a direct access change refreshes that project's access panel and clears op
   for (const key of [finished, otherFinished, otherSteps]) {
     expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
   }
-  expect(queryClient.getQueryData(changed)).toEqual({ owner: "previous@example.com" });
+  expect(queryClient.getQueryData<{ owner: string }>(changed)).toEqual({
+    owner: "previous@example.com",
+  });
   expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
@@ -2282,7 +2284,7 @@ test("an access group change refreshes Finished reads across projects", () => {
   for (const key of [finished, otherFinished, steps]) {
     expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
   }
-  expect(queryClient.getQueryData(issue)).toEqual({ key: "OTHER-1" });
+  expect(queryClient.getQueryData<{ key: string }>(issue)).toEqual({ key: "OTHER-1" });
   expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
