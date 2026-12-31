@@ -5,7 +5,6 @@ package routes_test
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"slices"
@@ -304,35 +303,13 @@ func TestAnAPIV2PostReadAtACutHoldsWhatOnlyItGives(t *testing.T) {
 }
 
 // TestAnAPIV2CommentListAtACutKeepsItsETag holds that the ETag of the list at a past time is one of
-// that time: a later write leaves it, and a request that holds it is answered 304.
+// that time: a later write leaves it, and neither time's list is answered 304 for the other's ETag.
 func TestAnAPIV2CommentListAtACutKeepsItsETag(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDQ")
-	world.Comment(t, map[string]any{"body": "A comment before the cut."})
-	cut := takeCut()
-	target := "/api/v2/issues/" + world.Issue + "/comments"
-	read := func(target, held string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		if held != "" {
-			request.Header.Set("If-None-Match", held)
-		}
-		response := httptest.NewRecorder()
-		world.Handler.ServeHTTP(response, request)
-		return response
-	}
-	past := testserver.WithAsOf(t, target, cut)
-	first, present := read(past, ""), read(target, "")
-	etag := first.Header().Get("ETag")
-	if first.Code != http.StatusOK || etag == "" || etag == present.Header().Get("ETag") {
-		t.Fatalf("GET %s answers %d under the ETag %q, want 200 under one that the present list's, %q, is not", past, first.Code, etag, present.Header().Get("ETag"))
-	}
-	world.Comment(t, map[string]any{"body": "A comment after the cut."})
-	world.Settle(t)
-	if again := read(past, etag); again.Code != http.StatusNotModified || again.Header().Get("ETag") != etag {
-		t.Errorf("GET %s with its ETag after a later write answers %d under %q, want 304 under %q", past, again.Code, again.Header().Get("ETag"), etag)
-	}
+	requireAnETagOfItsOwnAtACut(t, world, takeCut, "/api/v2/issues/"+world.Issue+"/comments", func(body string) {
+		world.Comment(t, map[string]any{"body": body})
+	})
 }
 
 // TestAPrivateProjectsPostsAreMissingAtEveryCutToAPersonItDoesNotList holds that a person whom a

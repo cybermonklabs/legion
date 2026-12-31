@@ -25,6 +25,7 @@ The block index can be rewritten after a version is saved with no record of when
 A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed; the block of a deleted post reads removed with no text at every cut, even one before the delete.
 Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
 An old document version stored without a token has no dated record from which to recover one.
+The removal of a document deletes its row, so a read at any cut lists no document that was removed since, even one that existed at the cut, and the answer does not say so.
 The review-hash fill appends no event and records no fill time, so a backfilled review's hash and source are unknown at a cut.
 The person an ask waits on can be unknown where no event at the cut records the project default.
 The migration that filled approval-request documents appended no event, so an ask whose latest event at the cut predates 2026-11-04T16:42Z can lack them.

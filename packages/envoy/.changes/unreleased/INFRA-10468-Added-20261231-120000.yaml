@@ -17,11 +17,11 @@ body: |-
   is `include` with `design_gates`, `reach`, `referenced_by_count`, `legion`, `blocker_evidence`,
   `plan_needs`, `pull_request` or `conversation_nodes`.
 
-  In the `/api/v2` OpenAPI document, `last_event_id` of a listed issue and `question`, `options`, `multiple`
-  and `urgency` of an ask (`AskV2`) are no longer required, since an answer at a past time can leave them out.
-  An answer at the present still has them. The document still requires the other members that only an answer
-  at a past time leaves out, where the web app or the `dispatch` command relies on them. A client that sends
-  `as_of` reads `Dispatch-As-Of-Absent` for the members that are not there.
+  In the `/api/v2` OpenAPI document, `last_event_id` of a listed issue is no longer required, since an
+  answer at a past time can leave it out. An answer at the present still has it. The document still
+  requires each other member that only an answer at a past time leaves out, such as the question of an
+  ask, where the web app or the `dispatch` command relies on it. A client that sends `as_of` reads
+  `Dispatch-As-Of-Absent` for the members that are not there.
 time: 2026-12-31T12:00:00Z
 custom:
   Issue: INFRA-10468

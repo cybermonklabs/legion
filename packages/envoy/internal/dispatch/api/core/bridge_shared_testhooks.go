@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -55,7 +56,6 @@ var ApiRouteDecodedForTest = ApiRoute.Decoded
 type ApiRouteFieldsForTest struct {
 	Successor Successor
 	Version   ApiVersion
-	Columns   bool
 	Ref       RouteRef
 	RouteRow  RouteRow
 }
@@ -795,7 +795,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -954,7 +954,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)

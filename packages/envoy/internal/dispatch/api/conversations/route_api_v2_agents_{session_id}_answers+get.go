@@ -49,6 +49,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		AbsentFields: asof.SessionAnswersFields(),
 		Refusals:     core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

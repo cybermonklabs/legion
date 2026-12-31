@@ -34,6 +34,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.FormNotServedAtACutRefusal, searchNotFilledRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),
 		AbsentFields: asof.StillRequiring(requiredBySearchHit, asof.SearchFields("/items/*"), "/items/*/href", "/items/*/snippet"),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

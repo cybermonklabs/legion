@@ -573,6 +573,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.AnswerPastList(w, r, cut, trees, read)
 		return
 	}
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -583,7 +584,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, read)
+	s.AnswerCommentListV2(w, r, generation, commentListV2Route, key, etag, basis, read)
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {

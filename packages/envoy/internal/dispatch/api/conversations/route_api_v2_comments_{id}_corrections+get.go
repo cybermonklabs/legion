@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:          V2CommentIDs(),
 		AbsentFields: []asof.AbsentField{},
 		Refusals:     core.ListRefusals(core.PositionRefusal, CommentMissingRefusal),
-		RefusalForm:  core.RefusalProblem,
 	}
 })

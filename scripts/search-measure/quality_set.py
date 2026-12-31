@@ -206,9 +206,10 @@ unknown model or route
 a mode has no --mark and the gate has no --no-mark
 a search of the main side shows the mark at work
 a run lacks the reads of run --commit
-an item has lacked a current vector since before the first search
+an item may have lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
+Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
 cannot read the search records
 expected a plain request header
 expected another file than --out
@@ -232,7 +233,7 @@ without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_U
 _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"expected [0-9]+ scored wordings, found [0-9]+|"
     r"wording [1-9][0-9]* field q must be (?:text|nonempty after folding)|"
-    r"(?:required cases file|required frozen set) \((?:missing or invalid|no response)\)|"
+    r"(?:required cases file|required frozen set) \((?:missing or invalid|cut short|no response)\)|"
     r"header declares set version -?[0-9]+|expected mode (?:full|keywords_only)|HTTP status [1-5][0-9]{2}|"
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"

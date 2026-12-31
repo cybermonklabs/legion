@@ -549,6 +549,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
+		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -577,6 +578,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		}.Encode(),
 		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-window/tail":      url.Values{"repo": {"acme/widgets"}}.Encode(),
 		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
@@ -866,9 +868,9 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	owned.priority = apitest.CreateTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	owned.deployRepo = "acme/widgets"
 	apitest.PostDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": apitest.HeadCommit}, http.StatusCreated)
-	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
+	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, owned.deployRepo+"/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
-	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
 	owned.goingRun = apitest.StartCommandBarRun(t, handler, "alice")
 	if stopped := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommandBarRuns+"/"+owned.goingRun+"/state",

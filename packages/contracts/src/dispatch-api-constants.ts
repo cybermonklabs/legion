@@ -530,6 +530,29 @@ export const REFERENCE_TARGETS_MAX = 256;
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
+export const UNKEYED_V2_ROUTES: readonly string[] = [
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+  "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
+  "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
+  "/api/v2/projects/{key}/legion/daemon",
+  "/api/v2/projects/{key}/privacy-state/acks/{store}",
+  "/api/v2/settings/delivery",
+];
+
+export function putOrDeleteReadsKey(path: string): boolean {
+  if (!path.startsWith("/api/v2/")) return false;
+  const [route = ""] = path.split("?");
+  const sent = route.split("/");
+  return !UNKEYED_V2_ROUTES.some((pattern) => {
+    const segments = pattern.split("/");
+    return (
+      segments.length === sent.length &&
+      segments.every((segment, at) => segment.startsWith("{") || segment === sent[at])
+    );
+  });
+}
+
 /** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
 export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
 
@@ -589,6 +612,7 @@ export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+export const CARRY_BY_IMPLEMENTER = "CARRY_BY_IMPLEMENTER";
 
 /** Maximum Unicode characters in the one-line reason for carrying a pass. */
 export const RESULT_CARRY_REASON_MAX = 300;
@@ -942,8 +966,8 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route outside both the approve list (the routes whose declaration
- * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * `approve` alone - to a route outside both the approve list (the routes whose own declaration
+ * states `ApproveOnly`) and the caller-introspection routes,
  * and for a body that the listed route does not take from it, such as an answer of an ask that is
  * not an approval request. The route ran nothing, and the request wrote only the record of the
  * token's use: its spent DPoP proof and, where the Dispatch process holds no memory of the tie, its

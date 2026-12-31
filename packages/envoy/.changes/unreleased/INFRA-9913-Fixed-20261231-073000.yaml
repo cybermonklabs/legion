@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The two guides that restore a hub's buckets, `infra/docs/buckets.md` and `infra/docs/nats-hub.md`, name `envoy-listener raise-holder-epochs` between the restore of `envoy_roles` and the start of the listeners. Without it a restored claim can stand below a holder epoch that was answered between the backup and the restore.
+time: 2026-12-31T07:30:00Z
+custom:
+  Issue: INFRA-9913
