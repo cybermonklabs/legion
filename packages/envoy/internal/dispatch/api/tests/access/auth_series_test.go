@@ -1237,8 +1237,8 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 	}
 }
 
-// A run report that waited for GitHub asks the broker again whether its writer's credential stands,
-// and the broker's answer is in the request's one observation.
+// A launch that reads GitHub checks whether its daemon's credential is still active before
+// confirming. The broker's answer contributes to the request's observed authentication time.
 //
 // Control: recheckBrokerWriter without its span is observed under the hold.
 func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.T) {
