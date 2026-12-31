@@ -907,16 +907,34 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
-func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
+func measureExcerptPhases(t *testing.T) func(string) {
+	started := time.Now()
+	last := started
+	phase := func(name string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("excerpt phase %s: %s elapsed; %s total", name, now.Sub(last), now.Sub(started))
+		last = now
+	}
+	t.Cleanup(func() { phase("cleanup") })
+	return phase
+}
+
+func startExcerptPair(t *testing.T, prev, curr *excerptSide, phase func(string), stage string) {
 	t.Helper()
 	prev.launch(t)
 	curr.launch(t)
+	phase(stage + " launch both processes")
 	waitTwoBuildHealthy(t, prev.process)
+	phase(stage + " previous process ready")
 	waitTwoBuildHealthy(t, curr.process)
+	phase(stage + " current process ready")
 }
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	phase := measureExcerptPhases(t)
+	defer phase("body ended")
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
@@ -925,8 +943,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
+	phase("build inputs and both database setups")
 	dispatchSlots.reserve(t, 2)
-	startExcerptPair(t, prev, curr)
+	phase("reserve test process slots")
+	startExcerptPair(t, prev, curr, phase, "initial")
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1155,11 +1175,16 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "same.md",
 	})
+	phase("initial live requests and pre-drain comparisons")
 
 	releaseCurr()
+	phase("release current worker for initial drains")
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	phase("release previous lease or restart for initial drain")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
+	phase("wait for initial previous settlement")
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
+	phase("wait for initial current settlement")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1260,8 +1285,11 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
+	phase("initial post-drain comparisons and rebuild fixture")
 	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(prev.rebuildRefs(t)))
+	phase("previous rebuild-refs command")
 	t.Logf("current rebuild-refs: %s", strings.TrimSpace(curr.rebuildRefs(t)))
+	phase("current rebuild-refs command")
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1282,10 +1310,15 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
+	phase("rebuilt rows and pre-drain comparisons")
 	releaseCurr()
+	phase("release current worker for rebuilt drains")
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	phase("release previous lease or restart for rebuilt drain")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
+	phase("wait for rebuilt previous settlement")
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
+	phase("wait for rebuilt current settlement")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,
@@ -1448,13 +1481,17 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockText:   behindNew,
 		wantBlockID:     true,
 	})
+	phase("post-drain comparisons and behind-version fixture")
 
 	stop(t, prev.process, curr.process)
+	phase("stop both processes")
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
-	startExcerptPair(t, prev, curr)
+	phase("write backoff before restart")
+	startExcerptPair(t, prev, curr, phase, "restart")
 	prev.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	curr.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	phase("wait for both first excerpt passes")
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1471,8 +1508,11 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	clearBackoffAndNotify(t, prev.name, prev.database, behindPrev.ID)
 	clearBackoffAndNotify(t, curr.name, curr.database, behindCurr.ID)
+	phase("restart comparisons and release backoff")
 	waitForExcerptSettlement(t, prev.name, prev.database, nil, prev.process)
+	phase("wait for previous settlement after restart")
 	waitForExcerptSettlement(t, curr.name, curr.database, nil, curr.process)
+	phase("wait for current settlement after restart")
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after reconciliation",
@@ -1995,18 +2035,25 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
 	t.Parallel()
+	phase := measureExcerptPhases(t)
+	defer phase("body ended")
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	phase("shared database setup")
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := builds.build.commit == currentCommit
 
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
+	phase("twin database setup and schema witness")
 	dispatchSlots.reserve(t, 2)
+	phase("reserve test process slots")
 
 	curr := builds.startCurrent(t, referenceEnv())
+	phase("initial current process ready")
 	twin.start(t)
+	phase("initial twin process ready")
 	alone := &excerptSide{
 		name:        builds.currentName() + " serving the shared database alone",
 		database:    builds.database,
@@ -2094,6 +2141,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 			t.Fatalf("%s: owed mention keys differ: %s=%v twin=%v", stage, side.name, sideOwed, twinOwed)
 		}
 	}
+	phase("initial live fixture and version 1 checks")
 
 	releaseSharedExcerpts := holdWorkerLeases(t, alone.name, alone.database, []string{docs.ReferenceExcerptLease}, curr)
 	releaseSharedIndex := holdWorkerLeases(t, alone.name, alone.database, append([]string{docs.BlockIndexLease}, formsLeases...), curr)
@@ -2108,6 +2156,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		t.Fatalf("shared database: a live process owes excerpts by row = %t (%v), want false: the %s serves it alone",
 			byRow, err, builds.currentName())
 	}
+	phase("hold worker leases and prepare deferred writes")
 
 	v2MD := "# Owed\n\n" + keepText + "\n\n" + editV2 + "\n\n" + secondV2 + "\n\nUncited large marker two.\n\n" +
 		largeListTail(excerptItemsOverBlockBound)
@@ -2151,16 +2200,21 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		t.Fatalf("%s: the freshness of %s = %v, want 1", alone.name, docName, fresh)
 	}
 	compareWithTwin("owed whole while this build serves alone, drains held", alone, "artifact", named)
+	phase("deferred writes and comparisons before rollback")
 
 	stop(t, curr)
+	phase("stop current process for rollback")
 	if live, err := processes.Live(ctx, builds.database.Pool); err != nil || len(live) != 0 {
 		t.Fatalf("shared database: live server processes once the %s stopped = %+v (%v), want none",
 			builds.currentName(), live, err)
 	}
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
+	phase("verify no live processes, write backoff and release excerpt lease")
 	prev := builds.startPrevious(t, referenceIndexWakeEnv())
+	phase("rolled-back process ready")
 	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	phase("rolled-back process first excerpt pass")
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
 		database:    builds.database,
@@ -2189,6 +2243,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	compareWithTwin("after the rollback's first excerpt pass, drains held", rolledBack, "artifact", named)
 	requireOwedLikeTwin("after the rollback's first excerpt pass, drains held", rolledBack)
+	phase("compare rolled-back answers with backoff")
 
 	clearBackoffAndNotify(t, "shared database", builds.database, doc.ID)
 	rolledBack.startIndexDrain(t, func() {
@@ -2196,12 +2251,16 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		wakeTwoBuildBlockIndex(t, rolledBack.database)
 	}, sameSource)
 	twin.startIndexDrain(t, releaseTwin, sameSource)
+	phase("clear backoff and start both index drains")
 	if !sameSource {
 		waitTwoBuildHealthy(t, rolledBack.process)
 		waitTwoBuildHealthy(t, twin.process)
 	}
+	phase("drain process readiness when restarted")
 	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, rolledBack.process)
+	phase("wait for rolled-back settlement")
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
+	phase("wait for twin settlement")
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
 	requireOwedLikeTwin("after the rollback's drains", rolledBack)
 }
