@@ -24,12 +24,14 @@ const (
 	keptQuestion
 	keptNoProject
 	keptBroadcast
+	keptMarks
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles.
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+// names the items that it marked, which the route judges once the caller may have the answer (AuthorizeStoredSuccess).
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
@@ -52,8 +54,8 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /me/inbox/dismiss-by-type":           keptNoProject,
 	"POST /me/inbox/read":                      keptNoProject,
 	"POST /me/inbox/read-by-type":              keptNoProject,
-	"PATCH /me/marks":                          keptNoProject,
-	"PATCH /me/marks/{kind}/{id}":              keptNoProject,
+	"PATCH /me/marks":                          keptMarks,
+	"PATCH /me/marks/{kind}/{id}":              keptMarks,
 	"PUT /members/{email}":                     keptNoProject,
 	"POST /priorities":                         keptNoProject,
 	"PATCH /priorities/{id}":                   keptNoProject,
@@ -120,10 +122,11 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		return false
 	}
 	notThere := missing != nil && held.Status != nil && *held.Status == http.StatusNotFound
-	if sightReadsPathRow(mounted.Sight) || notThere || route.JudgesStoredSuccess(held) {
+	names := keptAnswerOf(mounted)
+	if sightReadsPathRow(mounted.Sight) || notThere || names != keptMarks && route.JudgesStoredSuccess(held) {
 		return true
 	}
-	err := s.refuseKept(r, keptAnswerOf(mounted), held)
+	err := s.refuseKept(r, names, held)
 	switch {
 	case err == nil:
 		return true
@@ -152,7 +155,7 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptBroadcast || refused {
+	if names == keptNoProject || names == keptBroadcast || names == keptMarks || refused {
 		return s.refuseOtherWriter(r, held)
 	}
 	ctx := r.Context()
