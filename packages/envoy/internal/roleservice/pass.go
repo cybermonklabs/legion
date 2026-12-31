@@ -41,6 +41,10 @@ func (e *Engine) Run(ctx context.Context) {
 // are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, and
 // cleans up if no engine of the process did so within the hour. An error at one role stops nothing at another,
 // and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
+//
+// It ends the old messages of a role that a listener serves too: they stay here when the group of the role goes
+// back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
+// lie on the other side too, and be read there.
 func (e *Engine) Pass(ctx context.Context) error {
 	groups, err := e.passGroups(ctx)
 	if err != nil {
@@ -115,10 +119,10 @@ func (e *Engine) passMail(ctx context.Context) error {
 			sights[i].unreadable = 1
 			return nil
 		}
-		return e.serve(ctx, role, func(ctx context.Context, group Group) (err error) {
+		return e.serveOn(ctx, role, func(ctx context.Context, group Group) (err error) {
 			sights[i], err = e.passMailbox(ctx, group, role, boxes[i])
 			return err
-		})
+		}, SideService, SideListener)
 	})
 	now := e.now()
 	var oldest, live time.Duration
@@ -145,10 +149,16 @@ func (e *Engine) passMail(ctx context.Context) error {
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
 	var expired error
 	var untold int
-	if box.Due {
+	ends := box.Due && group.StartedAt.IsZero()
+	if ends {
 		var ended int
-		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role))
+		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
 		e.signals.ended.Add(int64(ended), endedByAge)
+	}
+	switch {
+	case group.Side == SideListener:
+		box = rolemailbox.Mailbox{Unreadable: box.Unreadable}
+	case ends:
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {
 			return mailSight{unreadable: untold}, errors.Join(expired, err)
@@ -218,7 +228,11 @@ func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 }
 
 func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error) error {
-	ctx, end, group, err := e.begin(ctx, role, true)
+	return e.serveOn(ctx, role, do, SideService)
+}
+
+func (e *Engine) serveOn(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error, sides ...Side) error {
+	ctx, end, group, err := e.beginOn(ctx, role, true, sides...)
 	switch {
 	case errors.Is(err, ErrListenerServes), errors.Is(err, errMoving):
 		return nil

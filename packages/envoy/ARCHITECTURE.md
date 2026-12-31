@@ -1634,6 +1634,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - What is in a role's mailbox is unread, also after its holder has read it: only a receipt, a refusal or its age takes a message out, and nothing records how far a reader got.
   So a new holder starts at the oldest message, and a message whose push was lost is still there for the next read.
+  A message ends by its age also where a listener serves its role: it stays behind when the group of the role goes back, no holder reads it there, and its sender would never hear of it.
+  There the service writes no lease, since the listener keeps the holders of its roles itself.
+  While the move of a group is not finished, no message of its roles ends by its age, since a copy can lie on the other side and be read there.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.

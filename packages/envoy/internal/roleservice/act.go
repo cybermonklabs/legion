@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -68,17 +69,23 @@ func (g Groups) Of(role rolelease.Role) Group {
 }
 
 func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) (context.Context, context.CancelFunc, Group, error) {
+	return e.beginOn(ctx, role, usesTime, SideService)
+}
+
+func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool, sides ...Side) (context.Context, context.CancelFunc, Group, error) {
 	ctx, cancel := context.WithTimeout(ctx, actLimit)
 	answer, asked, clockOK, err := e.groups.read(ctx)
 	group := answer.Of(role)
 	switch {
 	case err != nil:
+	case slices.Contains(sides, group.Side):
+		if usesTime && !clockOK {
+			err = errClock
+		}
 	case group.Side == SideListener:
 		err = ErrListenerServes
-	case group.Side != SideService:
+	default:
 		err = errMoving
-	case usesTime && !clockOK:
-		err = errClock
 	}
 	if err != nil {
 		cancel()

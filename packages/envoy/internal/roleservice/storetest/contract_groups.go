@@ -24,10 +24,10 @@ func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.Group
 			Small: roleservice.Group{Side: roleservice.SideListener}, Rest: roleservice.Group{Side: roleservice.SideService},
 		},
 		"a group moves": {
-			Small: roleservice.Group{Side: roleservice.SideMoving}, Rest: roleservice.Group{Side: roleservice.SideListener}, InSmall: named,
+			Small: roleservice.Group{Side: roleservice.SideMoving, StartedAt: lost}, Rest: roleservice.Group{Side: roleservice.SideListener}, InSmall: named,
 		},
 		"each group has its own times": {
-			Small:   roleservice.Group{Side: roleservice.SideService, LeasesLostAt: lost},
+			Small:   roleservice.Group{Side: roleservice.SideService, StartedAt: restored, LeasesLostAt: lost},
 			Rest:    roleservice.Group{Side: roleservice.SideService, LeasesLostAt: restored, RestoredAt: lost},
 			InSmall: named,
 		},
