@@ -993,7 +993,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		m.send != nil || m.awaitsResult() || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}
 	}
