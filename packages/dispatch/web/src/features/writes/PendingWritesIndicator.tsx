@@ -13,9 +13,13 @@ import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/clie
 import {
   ARM_ON_PRESS,
   causedByReader,
+  controlOfPress,
   focusOwnStop,
   inSightNow,
+  isIdle,
   outOfSight,
+  pressOfWrite,
+  returnFromPlaceOf,
 } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -48,6 +52,7 @@ import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
   ofKind,
+  pressStillReaders,
   refusalNote,
   retryWords,
   useWriteSelection,
@@ -193,7 +198,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   const held = useRef<Element | null>(null);
   const heldRow = useRef<string | null>(null);
   const from = useRef<HTMLElement | null>(null);
+  const clickedOn = useRef<{
+    readonly back: ReturnType<typeof returnFromPlaceOf>;
+    readonly control: HTMLElement;
+  } | null>(null);
   const forget = useCallback(() => {
+    clickedOn.current = null;
     held.current = null;
     heldRow.current = null;
     from.current = null;
@@ -218,8 +228,12 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     const pressed = (event: PointerEvent) => {
       press = inPanel(event.target) ? "panel" : "elsewhere";
     };
-    const clicked = () => {
+    const clicked = (event: MouseEvent) => {
       const ended = press;
+      const control = event.detail > 0 ? controlOfPress(event) : null;
+      if (control !== null && inPanel(control)) {
+        clickedOn.current = { back: returnFromPlaceOf(control), control };
+      }
       setTimeout(() => {
         press = null;
         if (ended === "elsewhere" && !inPanel(document.activeElement)) forget();
@@ -242,6 +256,15 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
     };
   }, [forget]);
   useLayoutEffect(() => {
+    const clicked = clickedOn.current;
+    if (clicked !== null && !clicked.control.isConnected) {
+      forget();
+      const sends = causedByReader(clicked.control) && pressStillReaders(pressOfWrite());
+      if (sends && focusOnDocument() && !clicked.back(null, isIdle)) {
+        focusFirst([document.getElementById("main-content")]);
+      }
+      return;
+    }
     const left = held.current;
     if (left === null || left.isConnected) return;
     const box = panel.current;

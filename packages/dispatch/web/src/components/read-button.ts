@@ -33,6 +33,7 @@ export interface ButtonRead {
   readonly error?: unknown;
   readonly ended?: { readonly error: unknown };
   readonly fetchStatus: FetchStatus;
+  readonly queued?: boolean;
   readonly stateNow?: (() => Pick<ReadState, "kind">) | undefined;
 }
 
@@ -60,7 +61,12 @@ export function nextPageRead(
   list: Pick<UseInfiniteQueryResult, "error" | "fetchStatus" | "isFetchingNextPage" | "isPaused">
 ): ButtonRead {
   const { error, fetchStatus, isFetchingNextPage, isPaused } = list;
-  return { error, fetchStatus: isFetchingNextPage || isPaused ? fetchStatus : "idle" };
+  const own = isFetchingNextPage || isPaused;
+  return {
+    error,
+    fetchStatus: own ? fetchStatus : "idle",
+    queued: !own && fetchStatus !== "idle",
+  };
 }
 
 export function retryPages<R>(
@@ -112,6 +118,7 @@ interface PressOfRead {
 
 export function usePressOfRead(reads: readonly ButtonRead[]): PressOfRead {
   const out = reads.some(readOut);
+  const queued = reads.some((read) => read.queued === true);
   const waits = reads.some(unanswered);
   const [presses, setPresses] = useState(0);
   const press = useRef<{
@@ -134,12 +141,13 @@ export function usePressOfRead(reads: readonly ButtonRead[]): PressOfRead {
       return;
     }
     if (!own.begun) {
+      if (queued) return;
       const wait = setTimeout(end, FRAME_WAIT_MS);
       return () => clearTimeout(wait);
     }
     if (waits) own.limit ??= setTimeout(end, ACTION_BOUND_MS);
     else if (own.limit === undefined) end();
-  }, [end, out, presses, waits]);
+  }, [end, out, presses, queued, waits]);
   useEffect(() => end, [end]);
   const begin = useCallback(
     (of: WritePress, ends: () => void) => {

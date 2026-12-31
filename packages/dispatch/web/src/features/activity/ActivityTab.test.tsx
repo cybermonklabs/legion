@@ -205,6 +205,50 @@ test.each([
   }
 );
 
+for (const by of ["key", "click"] as const) {
+  test(`Load older pressed by ${by} while the list is refreshed for longer than a press lasts, then refused, hands the focus to the error's Retry`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const newest = Array.from({ length: 200 }, (_, index) => message(200 - index));
+    const refresh = Promise.withResolvers<DispatchEvent[]>();
+    const older = Promise.withResolvers<DispatchEvent[]>();
+    const getIssueEvents = spyOn(api, "getIssueEvents")
+      .mockReturnValue(older.promise)
+      .mockResolvedValueOnce(newest)
+      .mockReturnValueOnce(refresh.promise);
+    const stop = emulateChromiumFocusFixup();
+    const queryClient = new DispatchQueryClient(QUERY_DEFAULTS);
+    const view = renderTab({}, queryClient);
+    try {
+      await tick(300, 100);
+      const loadOlder = screen.getByRole("button", { name: "Load older" });
+      act(() => void queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+      await tick(300, 100);
+      if (by === "key") {
+        act(() => loadOlder.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await user.click(loadOlder);
+      }
+      await tick(2 * ACTION_BOUND_MS, 1_000);
+      expect(getIssueEvents).toHaveBeenCalledTimes(2);
+
+      await act(async () => refresh.resolve(newest));
+      await tick(300, 100);
+      expect(getIssueEvents.mock.lastCall?.[1]?.before).toBe(1);
+      await act(async () => older.reject(refusal()));
+      await tick(300, 100);
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load the activity.");
+      expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    } finally {
+      view.unmount();
+      stop();
+      getIssueEvents.mockRestore();
+      realClock();
+    }
+  });
+}
+
 test("Retry after a failed Load older reads the older events, not the newest ones again", async () => {
   const user = userEvent.setup();
   const asked: (number | undefined)[] = [];

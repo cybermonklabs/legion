@@ -615,6 +615,32 @@ async function twoRefusedRows(
   return { attempts, row };
 }
 
+for (const beside of [true, false]) {
+  test(`a Retry pressed by pointer that takes its row away, ${beside ? "beside another change" : "the only one"}, puts the focus on the page's main content before its answer`, async () => {
+    const user = userEvent.setup();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const { unmount, writes } = mountOnPage();
+    const answer = Promise.withResolvers<null>();
+    try {
+      const { attempts, row } = await twoRefusedRows(writes, () => answer.promise);
+      if (!beside) act(() => writes.discard(writes.rows()[1]?.id ?? 0));
+      const retry = row(ONE).getByRole("button", { name: "Retry" });
+      await user.click(retry);
+      await settle();
+      expect(attempts).toEqual([ONE, TWO, ONE]);
+      expect(retry).not.toBeInTheDocument();
+      expect(document.getElementById("main-content")).toHaveFocus();
+
+      answer.resolve(null);
+      await settle();
+      expect(document.getElementById("main-content")).toHaveFocus();
+    } finally {
+      unmount();
+      stopBlurring();
+    }
+  });
+}
+
 async function onPageOnFakeClock(
   body: (user: UserEvent, writes: Writes) => Promise<void>
 ): Promise<void> {
