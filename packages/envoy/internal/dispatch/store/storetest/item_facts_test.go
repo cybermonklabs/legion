@@ -104,7 +104,8 @@ func requireSameGraph(t *testing.T, got, want []string) {
 
 func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 	t.Parallel()
-	answer := model.AskAnswer{User: "Carol", Selected: []string{"Yes & no", `a "b" <c>`}, Text: new("Both."), At: handEndedAt}
+	act := &model.ActorAct{Session: "s-worker", SessionProven: true, Agent: model.ActAgentCommandBar}
+	answer := model.AskAnswer{User: "Carol", Selected: []string{"Yes & no", `a "b" <c>`}, Text: new("Both."), At: handEndedAt, Act: act}
 	plain := model.AskAnswer{User: "carol", At: handEndedAt.Add(1500 * time.Microsecond)}
 	declined := model.AskResolution{
 		Kind: model.AskResolutionDeclined, Reason: "Not mine.", DispatchWords: "Ask <again>.", At: handEndedAt,
@@ -141,7 +142,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 			args: []any{handID, handNotes, handSpec, encoded(t, handSession), encoded(t, answer), handAt, handEndedAt},
 			want: func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple) {
 				nodes, facts := question(handSession, "HAND", nil, graphstore.AskPlaces{Anchor: "HAND-1/spec", Owner: "HAND/notes"})
-				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &answer, nil, model.Actor{Kind: "user", ID: "Carol"}, handEndedAt)
+				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &answer, nil, model.Actor{Kind: "user", ID: "Carol", Act: act}, handEndedAt)
 				reader := model.Actor{Kind: "session", ID: "s-reader"}
 				return append(nodes, graphstore.SessionNode("s-reader", reader, handEndedAt, graphstore.NoEvent)),
 					append(facts, asks.FollowedBy(handID, "s-reader", true, reader, handEndedAt, graphstore.NoEvent))

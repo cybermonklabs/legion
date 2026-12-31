@@ -3,6 +3,7 @@ package facts
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -75,33 +76,33 @@ func UnfollowAsk(t testing.TB, database itemExecer, askID, sessionID string) {
 // each what its row says then.
 func ExecItems(t testing.TB, database itemDatabase, statement string, args ...any) pgconn.CommandTag {
 	t.Helper()
-	var changed pgconn.CommandTag
-	if err := pgx.BeginFunc(t.Context(), database, func(tx pgx.Tx) (err error) {
-		if changed, err = tx.Exec(t.Context(), statement, args...); err != nil {
-			return err
-		}
-		_, err = tx.Exec(t.Context(), `select by_hand.follow_rows()`)
-		return err
-	}); err != nil {
-		t.Fatalf("change rows by hand with their facts: %v", err)
+	changed, err := TryExecItems(t.Context(), database, statement, args...)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return changed
 }
 
+// TryExecItems is ExecItems for a goroutine that may not end the test.
+func TryExecItems(ctx context.Context, database itemDatabase, statement string, args ...any) (changed pgconn.CommandTag, err error) {
+	if err = pgx.BeginFunc(ctx, database, func(tx pgx.Tx) (err error) {
+		if changed, err = tx.Exec(ctx, statement, args...); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `select by_hand.follow_rows()`)
+		return err
+	}); err != nil {
+		return changed, fmt.Errorf("change rows by hand with their facts: %w", err)
+	}
+	return changed, nil
+}
+
 // LetRowsDiffer lets a test hold a comment or a question that has no node, or that differs from the
-// graph. From then on its database gives no row its facts and refuses none.
+// graph. From then on its database gives no row its facts.
 func LetRowsDiffer(t testing.TB, database itemExecer) {
 	t.Helper()
 	byHand(t, database, `
-		do $$ declare
-			held record;
-		begin
-			for held in select tgname, tgrelid::regclass as relation from pg_trigger
-				where tgname in ('hand_written_facts', 'item_guard_insert', 'item_guard_update', 'item_guard_delete')
-					and tgrelid in ('public.asks'::regclass, 'public.comments'::regclass, 'public.ask_followers'::regclass,
-						'public.graph_nodes'::regclass, 'public.graph_tuples'::regclass)
-			loop
-				execute format('drop trigger %I on %s', held.tgname, held.relation);
-			end loop;
-		end $$`)
+		drop trigger if exists hand_written_facts on public.asks;
+		drop trigger if exists hand_written_facts on public.comments;
+		drop trigger if exists hand_written_facts on public.ask_followers`)
 }

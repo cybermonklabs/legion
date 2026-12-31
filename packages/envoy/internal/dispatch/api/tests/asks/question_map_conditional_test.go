@@ -1471,8 +1471,8 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 		requireQuestionMap(t, initialB, qmIssueMap(docB, issue.Key), "B before either commit")
 		var betweenA, betweenB questionMapAnswer
 		txMove := func(ctx context.Context, tx pgx.Tx) error {
-			facts.ExecItems(t, tx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, docB, askID)
-			return nil
+			_, err := facts.TryExecItems(ctx, tx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, docB, askID)
+			return err
 		}
 		txReserve := func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('ask', $1, 'ask', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0) on conflict (kind, id) do update set visibility = 'author', made_by = excluded.made_by`, askID)
