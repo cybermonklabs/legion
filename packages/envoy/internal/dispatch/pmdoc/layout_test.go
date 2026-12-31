@@ -115,10 +115,25 @@ func sameMap[K, V comparable](a, b map[K]V) bool {
 	return (a == nil) == (b == nil) && maps.Equal(a, b)
 }
 
-func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, next *Node, runs []BlockRun) bool {
+func blocksOf(doc *Node) func(index int) (*Node, error) {
+	return func(index int) (*Node, error) { return doc.Children[index], nil }
+}
+
+func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc, next *Node, runs []BlockRun) bool {
 	t.Helper()
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
-	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, func(index int) (*Node, error) { return next.Children[index], nil })
+	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, blocksOf(next), nil)
+	if !layoutsEqual(layout, before) {
+		t.Fatalf("%s: Splice without the old blocks modified the layout it was called on", name)
+	}
+	if !offsetsEqual(offsets, offsetsBefore) {
+		t.Fatalf("%s: Splice without the old blocks modified the offsets it was called with", name)
+	}
+	byRows, byRowsOffsets, byRowsLayout, byRowsOK := layout.Splice(markdown, offsets, runs, blocksOf(next), blocksOf(doc))
+	if byRowsOK != ok || byRows != got || !reflect.DeepEqual(byRowsOffsets, gotOffsets) || !reflect.DeepEqual(byRowsLayout, gotLayout) {
+		t.Errorf("%s: Splice of %v given the blocks as they were answers %q, %+v, %+v, %v; without them %q, %+v, %+v, %v",
+			name, runs, byRows, byRowsOffsets, byRowsLayout, byRowsOK, got, gotOffsets, gotLayout, ok)
+	}
 	if !layoutsEqual(layout, before) {
 		t.Fatalf("%s: Splice modified the layout it was called on", name)
 	}
@@ -445,7 +460,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
 			next := replaceBlocks(doc, map[int]*Node{index: changed})
-			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
+			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
 			tally.count(kind, isTextEdit(kind, block), ok)
 		}
 	}
@@ -458,7 +473,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 			changes[index] = changed
 		}
 		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
 		tally.count("several", false, ok)
 	}
 }
@@ -615,7 +630,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large block %d %s", index, kind)
 			t.Run(name, func(t *testing.T) {
 				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}))
+				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
 				tally.count(kind, isTextEdit(kind, block), ok)
 			})
 		}
@@ -630,7 +645,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large round %d", round)
 			t.Run(name, func(t *testing.T) {
 				touched := slices.Sorted(maps.Keys(changes))
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
 				tally.count("several", false, ok)
 			})
 		}
@@ -704,7 +719,7 @@ func TestIncrementalRenderReadsBlocksAsTheWholeRead(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, []BlockRun{{Edit: BlockChanged, Blocks: len(children)}}, read)
+		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, []BlockRun{{Edit: BlockChanged, Blocks: len(children)}}, read, nil)
 		if !ok {
 			continue
 		}
@@ -754,7 +769,7 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 		t.Fatalf("%s: %v", name, err)
 	}
 	touched := slices.Sorted(maps.Keys(changes))
-	if got := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched)); got != want {
+	if got := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched)); got != want {
 		t.Errorf("%s: Splice answered %v, want %v", name, got, want)
 	}
 }
@@ -856,11 +871,11 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			"a deletion of every block":       {{BlockDeleted, 3}},
 			"a deletion of all but one block": {{BlockDeleted, 2}, {BlockKept, 1}},
 		} {
-			if _, _, _, ok := layout.Splice(markdown, offsets, runs, read); ok {
+			if _, _, _, ok := layout.Splice(markdown, offsets, runs, read, nil); ok {
 				t.Errorf("Splice of %s (%v) answered", name, runs)
 			}
 		}
-		if _, _, _, ok := layout.Splice(markdown+"x", offsets, changeSecond, read); ok {
+		if _, _, _, ok := layout.Splice(markdown+"x", offsets, changeSecond, read, nil); ok {
 			t.Error("Splice of markdown the layout was not recorded with answered")
 		}
 		bad := map[string]*Node{
@@ -872,14 +887,14 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		for name, block := range bad {
 			spliceCase(t, name, doc, map[int]*Node{1: block}, false)
 		}
-		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { return nil, fmt.Errorf("no read") }); ok {
+		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { return nil, fmt.Errorf("no read") }, nil); ok {
 			t.Error("Splice answered where read failed")
 		}
-		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { panic("read panicked") }); ok {
+		if _, _, _, ok := layout.Splice(markdown, offsets, changeSecond, func(int) (*Node, error) { panic("read panicked") }, nil); ok {
 			t.Error("Splice answered where read panicked")
 		}
 		var none *Layout
-		if _, _, _, ok := none.Splice(markdown, offsets, changeSecond, read); ok {
+		if _, _, _, ok := none.Splice(markdown, offsets, changeSecond, read, nil); ok {
 			t.Error("a nil layout answered")
 		}
 
@@ -893,7 +908,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		}
 		read = func(index int) (*Node, error) { return identified.Children[index], nil }
 		for _, runs := range [][]BlockRun{{{BlockKept, 3}}, {{BlockKept, 1}, {BlockKept, 2}}} {
-			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, read)
+			got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, read, nil)
 			if !ok || got != markdown || gotLayout != layout || len(gotOffsets) != len(offsets) || &gotOffsets[0] != &offsets[0] {
 				t.Errorf("Splice of %v, which keeps every block, does not answer the rendering it was given", runs)
 			}
@@ -915,7 +930,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 			"an offset past its block's end":    changedFrom(func(offsets []BlockOffset) { offsets[0].To = int(layout.ends[0]) + 1 }),
 			"an offset ending before it starts": changedFrom(func(offsets []BlockOffset) { offsets[2].To = offsets[2].From - 1 }),
 		} {
-			if _, _, _, ok := layout.Splice(markdown, wrong, changeFirst, read); ok {
+			if _, _, _, ok := layout.Splice(markdown, wrong, changeFirst, read, nil); ok {
 				t.Errorf("Splice with %s answered", name)
 			}
 		}
@@ -924,11 +939,38 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), func(index int) (*Node, error) { return next.Children[index], nil })
+		got, gotOffsets, gotLayout, ok := layout.Splice(markdown, nil, changedRuns(3, []int{1}), blocksOf(next), nil)
 		if !ok || got != want || !reflect.DeepEqual(gotLayout, wantLayout) || !reflect.DeepEqual(gotOffsets, wantOffsets[1:2]) {
 			t.Errorf("Splice with no offsets answered %q, %+v, offsets %+v (%v); want %q, %+v, offsets %+v", got, gotLayout, gotOffsets, ok, want, wantLayout, wantOffsets[1:2])
 		}
 	})
+}
+
+func TestSpliceDeclinesWhereTheOldTableCannotBeRead(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("First paragraph.\n\n| a |\n| --- |\n| b |\n| c |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := replaceBlocks(doc, map[int]*Node{1: edited(doc.Children[1])})
+	for name, read := range map[string]struct {
+		was  func(int) (*Node, error)
+		want bool
+	}{
+		"answers the table":   {blocksOf(doc), true},
+		"fails":               {func(int) (*Node, error) { return nil, fmt.Errorf("no read") }, false},
+		"answers no block":    {func(int) (*Node, error) { return nil, nil }, false},
+		"panics":              {func(int) (*Node, error) { panic("read panicked") }, false},
+		"is not there at all": {nil, true},
+	} {
+		if _, _, _, ok := layout.Splice(markdown, offsets, changedRuns(2, []int{1}), blocksOf(next), read.was); ok != read.want {
+			t.Errorf("where the reader of the old table %s, Splice answered %v, want %v", name, ok, read.want)
+		}
+	}
 }
 
 func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
