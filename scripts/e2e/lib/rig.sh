@@ -309,7 +309,7 @@ start_process() {
 # a finished list that names no private project. A listener that reads no finished list refuses each act
 # that needs it (503 private_projects_unknown). A fixturebuckets built from a release before one of those
 # flags has no such flag; the listener of that release reads a missing list as no private project, so the
-# flag is left out.
+# flag is left out. Every other flag, such as -ci-evidence, passes as asked.
 provision_fixture_buckets() {
   local help flag
   local -a asked=("${@:4}") flags=()
