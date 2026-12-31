@@ -44,7 +44,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/envoy",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentsession",
         "//packages/envoy/clikit",
+        "//packages/envoy/envoyops",
         "//packages/envoy/internal/buildversion",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
@@ -85,7 +87,11 @@ go_binary(
     name = "envoy_test_serverprobe",
     testonly = True,
     srcs = ["testdata/serverprobe/main.go"],
-    deps = ["//packages/envoy/clikit/problem"],
+    deps = [
+        "//packages/envoy/clikit/problem",
+        "//packages/envoy/envoyops",
+        "//packages/envoy/slackpost",
+    ],
 )
 
 _ENVOY_TEST_BINARIES = json.encode([
@@ -142,7 +148,9 @@ go_test(
     name = "envoy_test",
     srcs = [
         "closure_test.go",
+        "config_test.go",
         "conformance_test.go",
+        "exits_test.go",
         "frame_test.go",
         "helpreads_test.go",
         "migration_test.go",
