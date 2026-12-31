@@ -15,7 +15,7 @@ const (
 func Vocabulary() []Fact {
 	return []Fact{
 		BackwardMove{}, BasisChangesRead{}, CatchUpApplied{}, CheckBound{}, CheckLookEnded{},
-		CheckReport{}, CheckWakeDue{}, CheckWakeRescheduled{}, ChildAdoption{}, ClaimFailed{}, ClaimLaunched{}, ClaimReady{},
+		CheckReport{}, CheckWakeDue{}, CheckWakeRescheduled{}, ChildAdoption{}, ChildArchitectStopped{}, ClaimFailed{}, ClaimLaunched{}, ClaimReady{},
 		ClaimWriteRefused{}, CloseRoot{}, ControllerMemoryGuardKill{},
 		ControllerTick{}, DaemonBooted{}, DefectReport{}, DefectWithdrawal{},
 		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
@@ -70,6 +70,7 @@ var owned = []engine.Owned{
 	engine.Own[CheckBound](OwnerWorkflow, engine.Final),
 	engine.Own[CheckLookEnded](OwnerWorkflow, engine.Final),
 	engine.Own[CheckWakeDue](OwnerWorkflow, engine.Final),
+	engine.Own[ChildArchitectStopped](OwnerWorkflow, engine.Final),
 	engine.Own[ClaimFailed](OwnerWorkflow, engine.Final),
 	engine.Own[ClaimLaunched](OwnerWorkflow, engine.Final),
 	engine.Own[ClaimReady](OwnerWorkflow, engine.Final),
