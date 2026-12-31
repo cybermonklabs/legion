@@ -1527,7 +1527,7 @@ func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 }
 
-// decodeJSONWithin is decodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
+// DecodeJSONWithin is DecodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
 // past limit bytes is tooLarge, the 413 that route answers one with.
 func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) error {
 	body, err := ReadJSONBody(r, value, limit, tooLarge)
@@ -1538,7 +1538,7 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 	return nil
 }
 
-// decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
+// decodeJSONBody is DecodeJSON for a route that reads its body's bytes again for what the decoded
 // value cannot say, such as whether a member was there at all (replaceFieldsRefusal); it answers
 // them.
 func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
