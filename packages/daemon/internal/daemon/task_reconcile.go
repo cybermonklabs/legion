@@ -1676,10 +1676,11 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 	if err != nil || team == "" {
 		return nil, err
 	}
-	pending, err := q.stopGrantPending(ctx, snapshot, snapshot.Tasks, team)
+	waiting, err := q.stopGrantWait(ctx, snapshot, snapshot.Tasks, team)
 	if err != nil {
 		return nil, err
 	}
+	pending := waiting != ""
 	if pending {
 		q.wakeLifecycleIssue(ctx, snapshot.Issue)
 	}
@@ -1710,26 +1711,29 @@ func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispat
 			q.wakeOutsideIssue(key)
 		}
 	}
+	if waiting != "" {
+		return nil, fmt.Errorf("resume of %s waits for its task custody to be released: %s", snapshot.Issue, waiting)
+	}
 	if pending {
 		return nil, fmt.Errorf("resume of %s waits for its task custody to be released", snapshot.Issue)
 	}
 	return sources, nil
 }
 
-func (q *taskIssueQueue) stopGrantPending(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot, team string) (bool, error) {
+func (q *taskIssueQueue) stopGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot, team string) (string, error) {
 	for _, slot := range slots {
 		if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team {
 			continue
 		}
 		if slot.ClosedAt == nil {
-			return true, nil
+			return fmt.Sprintf("task %s is not closed", slot.Key), nil
 		}
-		ended, err := q.work.closedTaskGrantEnded(ctx, snapshot, slot)
-		if err != nil || !ended {
-			return !ended, err
+		waiting, err := q.work.closedTaskGrantWait(ctx, snapshot, slot)
+		if err != nil || waiting != "" {
+			return waiting, err
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
@@ -2242,6 +2246,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
+	closed := false
 	for _, action := range taskgraph.Decide(facts) {
 		var err error
 		switch action.Kind {
@@ -2251,6 +2256,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
+			closed = closed || err == nil && slots[action.Task].ClosedAt == nil
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -2258,6 +2264,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
 
@@ -2410,9 +2417,8 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 }
 
 func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
-	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
-	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
+	stopped := taskIssueStopped(snapshot, local)
 	taskSlots := snapshot.Tasks
 	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
 	if releasingPlan {
@@ -2457,6 +2463,11 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		slots[slot.Key] = slot
 	}
 	return facts, slots, waitingOn
+}
+
+func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+	managed := snapshot.Labeled || snapshot.Parent != nil
+	return local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && snapshot.Status != "done"
 }
 
 func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
