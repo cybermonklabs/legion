@@ -893,6 +893,7 @@ The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.Mar
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
 The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
+Before them it takes `search_upkeep_switched` (`upkeep.HoldUpkeepSwitch`), because its commit records the switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
