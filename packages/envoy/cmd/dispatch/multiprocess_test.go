@@ -6422,8 +6422,7 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 
 func (d deliveryUnderTest) chosenWaits(t *testing.T, database *store.Store) []time.Duration {
 	t.Helper()
-	_, _, _, id := d.owner()
-	rows, err := database.Pool.Query(context.Background(), `select wait from chosen_waits where post_id = $1`, id)
+	rows, err := database.Pool.Query(context.Background(), `select wait from chosen_waits where post_id = $1`, d.commentID())
 	if err != nil {
 		t.Fatalf("read the waits chosen for %s: %v", d.what, err)
 	}
