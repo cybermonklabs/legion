@@ -560,6 +560,8 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
 	reported, taken := make(chan map[string]any, 1), make(chan struct{})
+	take := sync.OnceFunc(func() { close(taken) })
+	t.Cleanup(take)
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
 		case "/v1/interests/unsubscribe":
@@ -588,7 +590,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended, before the agent reads the notice", reported))
 	i.isSaved(put.ID)
 	i.read(func() { require.NotContains(t, i.replies, "reply-1 done", "Dispatch has not taken the report") })
-	close(taken)
+	take()
 	testwait.Eventually(t, "the listener to hear that all is done", func() (done bool) {
 		i.read(func() { done = slices.Contains(i.replies, "reply-1 done") })
 		return done

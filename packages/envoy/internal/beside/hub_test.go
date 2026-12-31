@@ -52,6 +52,7 @@ type hub struct {
 	clients      map[*hubClient]bool
 	joins        []legionacp.AttachParams
 	asked        int
+	calls        map[string][]string // the methods with which each message came, also a repeat
 	idle         func()
 	noForks      bool
 	questions    []string // what the copies of the conversation were asked, each after its writer
@@ -64,13 +65,14 @@ type hubClient struct {
 	conn    net.Conn
 	joined  bool
 	copy    string
+	took    map[string]bool // what the launcher has from this connection: it must not come again
 	prompts map[string]json.RawMessage
 }
 
 func startHub(t testing.TB) *hub {
 	h := &hub{
 		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{},
-		states: map[string]string{}, held: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, ran: map[string]any{},
+		states: map[string]string{}, held: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, ran: map[string]any{}, calls: map[string][]string{},
 	}
 	t.Cleanup(h.stop)
 	return h
@@ -112,7 +114,7 @@ func (h *hub) admit(conn net.Conn) bool {
 	if h.away {
 		return false
 	}
-	c := &hubClient{conn: conn, prompts: map[string]json.RawMessage{}}
+	c := &hubClient{conn: conn, prompts: map[string]json.RawMessage{}, took: map[string]bool{}}
 	h.clients[c] = true
 	go h.serve(c)
 	return true
@@ -177,7 +179,7 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		}
 		c.reply(id, legionacp.AttachResult{SessionID: h.session, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: state}, nil)
 	case legionacp.MethodSteering:
-		message, known := h.message(c, id, params)
+		message, known := h.message(c, method, id, params)
 		switch {
 		case known:
 		case h.turn == "":
@@ -190,6 +192,7 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			idle, h.idle = h.idle, nil
 		default:
 			delete(h.held, message)
+			c.took[message] = true
 			h.waiting = append(h.waiting, message)
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		}
@@ -208,13 +211,14 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			h.question(c, id, params)
 			return
 		}
-		message, known := h.message(c, id, params)
+		message, known := h.message(c, method, id, params)
 		switch {
 		case known:
 		case h.turn != "":
 			c.reply(id, nil, acp.NewRequestError(-32600, "busy", map[string]string{"reason": "session_busy", "turn": h.turn}))
 		default:
 			delete(h.held, message)
+			c.took[message] = true
 			c.prompts[message] = id
 			h.beginLocked(message)
 			h.waiting = append(h.waiting, message)
@@ -284,7 +288,7 @@ func (h *hub) shut(c *hubClient, id json.RawMessage) bool {
 }
 
 // message reads the message of a request, and answers the request itself where the hub knows the ID.
-func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
+func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (string, bool) {
 	var asked struct {
 		SessionID string             `json:"sessionId"`
 		Prompt    []acp.ContentBlock `json:"prompt"`
@@ -300,6 +304,10 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 	if asked.SessionID != h.session || message == "" {
 		h.t.Errorf("a message for session %q with the ID %q", asked.SessionID, message)
 	}
+	h.calls[message] = append(h.calls[message], method)
+	if c.took[message] {
+		h.t.Errorf("the program sent %s again, and the launcher has it: %v", message, h.calls[message])
+	}
 	h.texts[message], h.blocks[message], h.writers[message] = asked.Prompt[0].Text.Text, asked.Prompt, writer
 	// The first time only: the connection ends before the launcher has the message ("lost") or before it
 	// answers ("taken"), or its answer comes only when the test calls late ("silent", or "slow" where it
@@ -307,6 +315,7 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 	if fate := h.fates[message]; fate != "" {
 		delete(h.fates, message)
 		if fate == "taken" || fate == "slow" {
+			c.took[message] = true
 			h.waiting = append(h.waiting, message)
 		}
 		if fate == "silent" || fate == "slow" {
@@ -329,6 +338,7 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 		return message, true
 	}
 	if slices.Contains(h.conversation, message) || slices.Contains(h.waiting, message) {
+		c.took[message] = true
 		c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		if state := h.states[message]; state != "" {
 			h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": state})
@@ -374,7 +384,15 @@ func (h *hub) sayOfLocked(session string, update map[string]any) {
 }
 
 func (h *hub) dropLocked(message string) {
+	h.lostLocked(message)
 	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "dropped"})
+}
+
+// lostLocked lets the message come again.
+func (h *hub) lostLocked(message string) {
+	for c := range h.clients {
+		delete(c.took, message)
+	}
 }
 
 func (h *hub) beginLocked(message string) {
@@ -395,15 +413,22 @@ func (h *hub) begin() {
 }
 
 // save puts what waits into the conversation, as a program does when it saves it.
-func (h *hub) save() {
+func (h *hub) save() { h.saveThose(func(string) bool { return true }) }
+
+func (h *hub) saveThose(which func(message string) bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var wait []string
 	for _, message := range h.waiting {
+		if !which(message) {
+			wait = append(wait, message)
+			continue
+		}
 		h.conversation = append(h.conversation, message)
 		h.states[message] = "saved"
 		h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "saved"})
 	}
-	h.waiting = nil
+	h.waiting = wait
 }
 
 // saveUnseen saves what waits, and the launcher is gone before it says so.
@@ -433,12 +458,46 @@ func (h *hub) shortTurn() {
 	h.endLocked(acp.StopReasonEndTurn)
 }
 
+// endKept is a stop after which the program keeps what waits for its next turn. The launcher says so before
+// the turn ends, or after it.
+func (h *hub) endKept(first bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	say := func() {
+		for _, message := range h.waiting {
+			h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "waiting"})
+		}
+	}
+	if first {
+		say()
+	}
+	h.completeLocked(acp.StopReasonCancelled)
+	if !first {
+		say()
+	}
+}
+
+// fail ends the turn with an error of the model. The launcher still has new tries: what waits goes in
+// again with retry.
+func (h *hub) fail() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.completeLocked(legionacp.StopReasonFailed)
+}
+
+func (h *hub) retry(message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beginLocked(message)
+}
+
+// endLocked ends the turn. After a stop, or an error of the model without a new try, what waits is nowhere.
 func (h *hub) endLocked(reason acp.StopReason) {
-	h.turn = ""
 	switch reason {
 	case acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted:
 		for _, message := range h.waiting {
 			h.held[message] = true
+			h.lostLocked(message)
 			if !h.unsure {
 				h.dropLocked(message)
 			}
@@ -447,6 +506,11 @@ func (h *hub) endLocked(reason acp.StopReason) {
 	default:
 		clear(h.held)
 	}
+	h.completeLocked(reason)
+}
+
+func (h *hub) completeLocked(reason acp.StopReason) {
+	h.turn = ""
 	h.sayLocked(map[string]any{"sessionUpdate": legionacp.UpdateTurnComplete, "stopReason": reason})
 	for c := range h.clients {
 		for message, id := range c.prompts {
