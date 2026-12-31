@@ -8,11 +8,11 @@ body: |-
   each pod (`OfPods`) to any program with a Kubernetes client. `OfPods` gives an error while a server
   outside the declared range still has a pod, where the StatefulSet does not count a declared pod, and
   where the StatefulSet or its status changes during the reads. Its comment names what it cannot see.
-  The legacy-subjects gate now reads the `auth.conf` that the servers' volume `config` holds, and no
-  other ConfigMap that the pod template names. It refuses a ConfigMap whose name holds the hash of
-  another text, a hub that has not settled on its last change or whose roll was taken back half way, and
-  a StatefulSet that changed while its `auth.conf` was read. It counts the hub's servers from the
-  StatefulSet's first ordinal.
+  The legacy-subjects gate now reads the `auth.conf` that the servers' volume `config` or `hub-file`
+  holds, and no other ConfigMap that the pod template names. It refuses a ConfigMap whose name holds
+  the hash of another text, a hub that has not settled on its last change or whose roll was taken
+  back half way, and a StatefulSet that changed while its `auth.conf` was read. It counts the hub's
+  servers from the StatefulSet's first ordinal.
 time: 2026-12-30T04:45:00Z
 custom:
   Issue: INFRA-9582

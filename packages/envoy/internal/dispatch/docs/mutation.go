@@ -1318,7 +1318,7 @@ func (s *Service) renderedRead(ctx context.Context, artifactID string, mode docu
 		s.serviceSeams.runAfterDocumentRead(artifactID)
 		switch {
 		case read != nil:
-			return &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}, nil
+			return &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks, unnamed: read.unnamed}, nil
 		case tree == nil:
 			return nil, nil
 		}
@@ -1487,11 +1487,17 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 }
 
 func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
+
+func (s *Service) indexedDocument(ctx context.Context, artifactID string) (rendered renderedDocument, hasState bool, err error) {
 	text, err := s.renderedRead(ctx, artifactID, readRendered, renderDocumentTree)
 	if text == nil {
-		return "", nil, false, err
+		return renderedDocument{}, false, err
 	}
-	return text.markdown, artifactBlockOffsets(text.blocks), true, nil
+	text.offsets = artifactBlockOffsets(text.blocks)
+	return *text, true, nil
 }
 
 func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
@@ -1599,6 +1605,7 @@ type renderedDocument struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	blocks   []model.ArtifactBlock
+	unnamed  bool
 	token    string
 	tokenErr error
 }
@@ -1644,7 +1651,8 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, unnamed: pmdoc.BlockIDRepairCount(tree.Node()) > 0,
+		token: tokens.document, tokenErr: tokens.documentErr}, nil
 }
 
 func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
