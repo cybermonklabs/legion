@@ -21,7 +21,8 @@ Run it on Linux with jj 0.38 or newer.
 ## Checks
 
 The two issues use the same native Dispatch plan.
-A and B produce independent work in the issue's own copy and a separate worktree respectively.
+A is placed in the issue's working copy and B in a separate worktree, and they produce independent work.
+The daemon names each task that produces work its own branch, `legion/<KEY>.<task>`, so A also works in a copy of its own.
 C waits for B's report and its separate review.
 D waits for A and C and their reviews.
 E waits for D and its review.
@@ -50,7 +51,7 @@ Each control ends the run at its named check with a nonzero status.
 | Control | Change | Expected check result |
 | :--- | :--- | :--- |
 | `rows-deleted` | Delete the first issue's selected native plan record, facts and task slots before admission. | `UNKNOWN two-tasks-two-copies` with no selected task population. |
-| `working-copy-drops-branch` | Run the retained Git worktree driver with the branch argument dropped. | `FAIL two-tasks-two-copies` when B has no separate copy. |
+| `working-copy-drops-branch` | Run the retained Git worktree driver with the branch argument dropped. | `FAIL two-tasks-two-copies` when A has no copy of its own. |
 | `no-needs` | Remove C's needs and make E need B and D. | `FAIL d-starts-from-the-join` because D's start lacks B's commit. |
 | `starts-unrecorded` | Remove the observed start head of D. | `UNKNOWN d-starts-from-the-join` with an empty start head. |
 | `no-repair` | Suppress C's merge in D's agent after it receives the correct inputs. | `FAIL join-conflict-repaired` because there was no conflict on C's revision. |
