@@ -22,6 +22,16 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, s.refuseCapRebuild(ctx, op, roomOpenHere)
 	}
+	retired := op.fork.StateVector()
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
+	if err != nil {
+		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
+	}
+	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
+	if err != nil {
+		return nil, 0, err
+	}
+	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
 	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, s.refuseCapRebuild(ctx, op, roomRebuilding)
@@ -32,17 +42,12 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, s.refuseCapRebuild(ctx, op, cause)
 	}
-	retired := op.fork.StateVector()
-	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
-	if err != nil {
-		return nil, 0, err
-	}
-	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
-	if err != nil {
-		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
-	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
+	var refusal *liveRebuildError
+	if errors.As(err, &refusal) {
+		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
+		return nil, 0, s.refuseCapRebuild(ctx, op, refusal.cause)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -101,12 +106,12 @@ func (s *Service) refuseCapRebuild(ctx context.Context, op *liveOperation, cause
 
 func capRebuildRefused(kind capRebuildKind, cause string, deploying bool) error {
 	words := kind.words()
-	next, refusal := words.closeThen, ErrDocumentTooLarge
+	next, refusal := words.readThen, ErrDocumentTooLarge
 	switch cause {
-	case roomOwnerUnanswered:
+	case roomOpenHere, roomOpenElsewhere:
+		next = words.closeThen
+	case roomOwnerUnanswered, roomOwnerCutOff:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
-	case roomRebuilding:
-		next = words.readThen
 	}
 	if deploying {
 		next = words.afterDeploy

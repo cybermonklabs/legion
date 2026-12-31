@@ -57,9 +57,9 @@ type Watcher struct {
 
 	first bus.KeyValue
 
-	after       AfterFunc
-	idleAfter   AfterFunc
-	beforeApply func(Read)
+	after     AfterFunc
+	idleAfter AfterFunc
+	hooks     watcherHooks
 
 	mu              sync.RWMutex
 	kv              bus.KeyValue
@@ -405,9 +405,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
-			if w.beforeApply != nil {
-				w.beforeApply(read)
-			}
+			w.hooks.scanDelivered(read)
 			scan.count(entry)
 			last = w.now()
 		}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -232,7 +233,7 @@ func newUnloadableService(t *testing.T, database *store.Store) (*Service, *unloa
 	held := &unloadableStore{VersionedStore: NewPgVersioned(database)}
 	logs, logger := testLogger(slog.LevelInfo)
 	deps := testServiceDeps(database)
-	deps.Persistence, deps.Logger, deps.Settle = held, logger, time.Hour
+	deps.Persistence, deps.Logger, deps.Settle, deps.Rooms = held, logger, time.Hour, roombus.None()
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
