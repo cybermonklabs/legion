@@ -175,6 +175,11 @@ export class SessionService {
     else this.#state.topicRules.set(topic, structuredClone(rule));
   }
 
+  /** @internal The end of the stay on this path. A loss that fan-out can tell by now is noted in the session's record. */
+  endStay(session: string): void {
+    this.#ledger.settle(session);
+  }
+
   /** @internal The move's mailbox and handovers are outside the read-service model. */
   move(session: string, place: bigint, topics: readonly string[] = []): void {
     this.#state.cameBy.set(session, place);

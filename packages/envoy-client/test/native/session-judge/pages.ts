@@ -30,20 +30,26 @@ function passesOver(
   const shownIds = new Set(page.copies.map(({ message_id }) => message_id));
   const isPassed = (id: string, store: string | undefined, seq: bigint) =>
     store === page.mailbox_id && seq <= through && !open.some(({ name }) => name === id);
+  const putOff = new Map(
+    [...facts.putOff].filter(([id]) => {
+      const heard = facts.heard.get(id);
+      const isShown = from !== undefined || shownIds.has(id);
+      return isShown || !isPassed(id, heard?.store, heard?.seq ?? 0n);
+    })
+  );
+  const leftOut = [...facts.putOff].flatMap(([id, at]) => {
+    const seq = facts.heard.get(id)?.seq;
+    return putOff.has(id) || seq === undefined ? [] : [{ id, seq, at }];
+  });
   return {
     ...facts,
+    putOff,
+    leftOut: [...facts.leftOut, ...leftOut],
     copies: facts.copies.filter(
       ({ isPast, store, copy: { message_id, seq } }) =>
         shown.has(seq) ||
         !(from === undefined || (isPast && seq > from)) ||
         !isPassed(message_id, store, seq)
-    ),
-    putOff: new Map(
-      [...facts.putOff].filter(([id]) => {
-        const heard = facts.heard.get(id);
-        const isShown = from !== undefined || shownIds.has(id);
-        return isShown || !isPassed(id, heard?.store, heard?.seq ?? 0n);
-      })
     ),
   };
 }
@@ -111,6 +117,7 @@ export function lateFacts(
     return {
       ...facts,
       dropped: shownIn(facts, wordsOf(page)),
+      ...namedWait(facts, call, page, now),
       openAt: named === undefined && !after.has(SESSION) ? facts.newest : facts.openAt,
     };
   const crossed = crossesGaps(facts, page);

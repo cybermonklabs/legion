@@ -138,6 +138,11 @@ export const GAP_CONTROLS: readonly Control[] = [
     ...hidesGaps("stay.cameBy !== undefined")
   ),
   only(
+    "275 a gap that the end of the old stay has noted is dropped after the move",
+    LOST_LIST,
+    ...hidesGaps("stay.cameBy !== undefined")
+  ),
+  only(
     "269 a list that is lost without a move brings the host no gap",
     LOST_LIST,
     ...hidesGaps("stay.cameBy === undefined")
