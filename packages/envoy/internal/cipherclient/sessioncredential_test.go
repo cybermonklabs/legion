@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -330,6 +331,90 @@ func TestSessionCacheAuditInactiveAnswerClassification(t *testing.T) {
 			t.Errorf("%s response body was not preserved", tc.name)
 		}
 	}
+}
+
+// Not parallel: sets the process-wide trade attempt budget.
+func TestSessionCredentialEndsTheInProcessWaitAtTheAttemptBudget(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	setAttemptBudget(t, budget)
+	broker := newStubBroker(t, credentialAnswer)
+	const target = "https://example.test"
+	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": broker.URL()})})
+	c.mu.Lock()
+	started := time.Now()
+	status, err := credentialCall(watchdogContext(t, 20*budget, "the request behind a held in-process lock"), c.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("the service saw a request while another request held the credential")
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})), target+"/resource")
+	elapsed := time.Since(started)
+	if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > 8*budget || len(broker.Requests()) != 0 {
+		t.Errorf("while another request held the credential, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline once the budget ran out and no trade",
+			status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(broker.Requests()))
+	}
+	c.mu.Unlock()
+	if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request after the release"), c.Transport(acceptingService()), target+"/resource"); err != nil || status != http.StatusOK || len(broker.Requests()) != 1 {
+		t.Errorf("after the other request released the credential, status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(broker.Requests()))
+	}
+}
+
+// Not parallel: sets the process-wide trade attempt budget.
+func TestSessionCredentialKeepsTheBrokerOutageWait(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	const retryAfter = time.Second
+	setAttemptBudget(t, budget)
+	var asked atomic.Int32
+	broker := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != TokenPath || r.ParseForm() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		n := asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
+			return
+		}
+		_, answer := credentialAnswer(int(n), r.PostForm)
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	const target = "https://example.test"
+	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": broker})})
+	started := time.Now()
+	status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request through a broker outage"), c.Transport(acceptingService()), target+"/resource")
+	elapsed := time.Since(started)
+	if err != nil || status != http.StatusOK || elapsed < retryAfter || asked.Load() != 2 {
+		t.Errorf("through a broker outage of %s, the request returned status %d with error %t after %s and %d broker calls on a %s attempt budget; want 200 from the second call once the outage ended",
+			retryAfter, status, err != nil, elapsed, asked.Load(), budget)
+	}
+}
+
+func setAttemptBudget(t *testing.T, budget time.Duration) {
+	t.Helper()
+	previous := deviceLoginAttempt
+	deviceLoginAttempt = budget
+	t.Cleanup(func() { deviceLoginAttempt = previous })
+}
+
+func watchdogContext(t *testing.T, limit time.Duration, what string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	timer := time.AfterFunc(limit, func() {
+		t.Errorf("watchdog: %s did not return within %s", what, limit)
+		cancel()
+	})
+	t.Cleanup(func() {
+		timer.Stop()
+		cancel()
+	})
+	return ctx
+}
+
+func acceptingService() http.RoundTripper {
+	return roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
 }
 
 func credentialCall(ctx context.Context, transport http.RoundTripper, target string) (int, error) {
