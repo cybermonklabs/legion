@@ -112,9 +112,9 @@ type editPreloadWatch struct {
 	loads atomic.Int64
 }
 
-func (w *editPreloadWatch) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
+func (w *editPreloadWatch) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
 	w.loads.Add(1)
-	return w.API.LoadBeforeLock(ctx, artifactID, conditional)
+	return w.API.LoadBeforeLock(ctx, artifactID, owner)
 }
 
 func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
@@ -163,7 +163,7 @@ func TestAnEditPreloadFailureKeepsTheRouteRefusalAndReleasesItsTurn(t *testing.T
 	handler, database, broken := testserver.NewBrokenTestServer(t)
 	artifactID := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed preload", "before\n").PrimaryArtifactID
 	broken.FailNextLoad(artifactID)
-	path := "/api/v1/artifacts/" + artifactID + "/edits"
+	path := "/api/v2/artifacts/" + artifactID + "/edits"
 	body := map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}}
 	refused := apitest.SessionRequest(t, handler, http.MethodPost, path, body)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOCUMENT_UNLOADABLE" {

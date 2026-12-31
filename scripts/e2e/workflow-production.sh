@@ -179,7 +179,7 @@ person() {
   )
 }
 mint_person_token() {
-  (umask 077 && dispatch_human POST me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
+  (umask 077 && dispatch_human POST /api/v2/me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
     jq -er .token >"$work/person-token") || fail "Dispatch minted the person no token"
 }
 file_issue() {
@@ -497,12 +497,12 @@ take_in_release_refusal() {
     [ -n "$session" ] || continue
     response=$(bun -e '
       const [parser, log, issue, session] = process.argv.slice(-4);
-      const { dispatchRequestLine, requestNumber } = await import(parser);
+      const { wholeRequestLine } = await import(parser);
       for (const line of (await Bun.file(log).text()).split("\n")) {
-        const request = dispatchRequestLine(line);
+        const request = wholeRequestLine(line);
         if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
             request.path === `/api/v1/issues/${issue}` && request.caller === session &&
-            requestNumber(request.status) === 403 && request.credential === "shared-token") {
+            String(request.status) === "403" && request.credential === "shared-token") {
           console.log(line);
           process.exit(0);
         }
@@ -528,11 +528,11 @@ release_taken_in() {
 }
 close_read_unavailable() {
   record "$issue_adopted" | jq -e '
-    .phase == "verifying" and (.closeWait.unread.cause // "" | contains("repository_unreadable"))' >/dev/null || rest
+    .phase == "verifying" and (.closeWait.unread.cause // "" | contains("no_github_reader"))' >/dev/null || rest
 }
 await_close_stop() {
   until_true 7200 "$issue_adopted to reach merge verification without a Dispatch App" close_read_unavailable
-  note "stop: repository_unreadable; staging verifies the recorded merge and the issue close"
+  note "stop: no_github_reader; staging verifies the recorded merge and the issue close"
 }
 judged() {
   local control want out status
@@ -542,7 +542,7 @@ judged() {
     new-attempt:take-in) want='executes-once' ;;
     new-attempt:takeover) want='attempts-retained' ;;
     new-attempt:subset) want='who-ran-it' ;;
-    unrelated-pass:*) want='repository-unreadable' ;;
+    unrelated-pass:*) want='no-github-reader' ;;
     esac
     status=0
     out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal --control "$control" 2>&1 | keep judge "control-$control.txt") || status=$?
@@ -619,7 +619,7 @@ take_in_operation() {
   pass
   scenario taken-in -- until_true 3600 "the take-in receipt on $issue_adopted" receipt_in take_in
   scenario child-release taken-in -- release_taken_in
-  scenario repository-unreadable child-release -- await_close_stop
+  scenario no-github-reader child-release -- await_close_stop
 }
 
 takeover_operation() {
@@ -646,7 +646,7 @@ takeover_operation() {
   start_issue "$issue_enclosing"
   pass
   scenario taken-over -- await_takeover
-  scenario repository-unreadable taken-over -- await_close_stop
+  scenario no-github-reader taken-over -- await_close_stop
 }
 
 subset_operation() {
@@ -678,7 +678,7 @@ subset_operation() {
   tell_architect "$issue_enclosing" "Task $task of $issue_adopted, a child of your issue, is ready and waits for its agent. Claim it now with the legion tool's claim_tasks (issue $issue_adopted, tasks [$task])."
   pass
   scenario claimed -- await_subset_claim "$block"
-  scenario repository-unreadable claimed -- await_close_stop
+  scenario no-github-reader claimed -- await_close_stop
 }
 
 composed_controls() {
@@ -775,7 +775,7 @@ take-in) take_in_operation ;;
 takeover) takeover_operation ;;
 subset) subset_operation ;;
 esac
-scenario end repository-unreadable -- capture end
+scenario end no-github-reader -- capture end
 scenario judged end -- judged
 scenario every-launch-endpoint-checked -- every_launch_endpoint_checked
 proof_verdict
