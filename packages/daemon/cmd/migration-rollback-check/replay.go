@@ -374,6 +374,7 @@ type replayCase struct {
 	reports []string
 	clone   bool
 	logging bool
+	partial string
 	trace   bool
 }
 
@@ -400,7 +401,26 @@ var (
 )
 
 func (test *replayCase) read(output string) {
-	raw := strings.TrimRight(output, "\r\n")
+	test.partial += output
+	for {
+		line, rest, found := strings.Cut(test.partial, "\n")
+		if !found {
+			return
+		}
+		test.partial = rest
+		test.classify(line)
+	}
+}
+
+func (test *replayCase) finish() {
+	if line := test.partial; line != "" {
+		test.partial = ""
+		test.classify(line)
+	}
+}
+
+func (test *replayCase) classify(physical string) {
+	raw := strings.TrimRight(physical, "\r")
 	line := strings.TrimSpace(raw)
 	continued := test.logging && strings.HasPrefix(raw, "        ")
 	test.logging = false
@@ -453,6 +473,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		switch event.Action {
 		case "pass", "fail", "skip":
 			test.result = event.Action
+			test.finish()
 		}
 		if event.Test != "" {
 			if event.Action == "output" {
@@ -473,6 +494,9 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	}
 	if scan.Err() != nil {
 		_, _ = io.Copy(io.Discard, stream)
+	}
+	for _, test := range suite.cases {
+		test.finish()
 	}
 	return suite, errors.Join(append(problems, scan.Err())...)
 }
