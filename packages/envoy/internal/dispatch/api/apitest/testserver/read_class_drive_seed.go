@@ -419,8 +419,8 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 
 	apitest.PutStepOK(t, w.Rig.Handler, issue.Key, uuid.NewString(), apitest.ImplementerStart(daemonActor))
 	w.Values["phase"] = "planning"
-	handoff := w.AsSession(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
-		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
+	handoff := w.AsSession(t, session, http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs",
+		map[string]any{"phase": w.Values["phase"], "body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
 		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,

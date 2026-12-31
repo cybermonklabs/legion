@@ -135,7 +135,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 			}
 			send := func(id, writer string) *httptest.ResponseRecorder {
 				if prefix == "/api/v1" {
-					return apitest.RetractAsSession(t, handler, id, writer, "The run used the wrong commit.")
+					return apitest.BearerRequest(t, handler, method, prefix+"/results/"+id+"/retract", as(writer, map[string]any{"reason": "The run used the wrong commit."}))
 				}
 				return apitest.BearerRequest(t, handler, method, prefix+"/results/"+id+"/state", as(writer, map[string]any{"state": "retracted", "reason": "The run used the wrong commit."}))
 			}

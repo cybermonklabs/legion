@@ -657,7 +657,7 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation held the issue lock while waiting for GitHub")
 	}
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
-		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
+		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusOK)
 	releaseGitHub()
 	select {
 	case <-pending.Done:

@@ -62,7 +62,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); !held || row.State != "no" || row.Reason != "no_result" {
 		t.Fatalf("step 2: while A is held after its compute, the stored state of k1 at H1 is %s/%s (held %v), want no/no_result, step 1's", row.State, row.Reason, held)
 	}
-	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
+	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts the pass."); retracted.Code != http.StatusOK {
 		t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 	if ran, _, _ := delivery.CheckStatesSettlerSettleForTest(b, ctx, rig.Issue); ran {
@@ -82,7 +82,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	step = apitest.EventsOfCheck(settleBy(t, rig, a), "k1", apitest.EachHeadH1)
 	apitest.WantEvents(t, "step 3, A", step, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 	k1 = append(k1, step...)
-	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts the pass again."); retracted.Code != http.StatusCreated {
+	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts the pass again."); retracted.Code != http.StatusOK {
 		t.Fatalf("writer 2's second retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 	step = apitest.EventsOfCheck(settleBy(t, rig, b), "k1", apitest.EachHeadH1)
@@ -91,7 +91,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	wantPublishedIsComputed(t, "step 3", rig, "k1", apitest.EachHeadH1)
 
 	pass = testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
-	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts before a settle."); retracted.Code != http.StatusCreated {
+	if retracted := apitest.RetractAsPerson(t, rig.Handler, pass, "Writer 2 retracts before a settle."); retracted.Code != http.StatusOK {
 		t.Fatalf("writer 2's third retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 	if events := settleBy(t, rig, a); len(events) != 0 {
@@ -717,7 +717,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 			dutytest.LoseLease(t, rig.Database.Pool, delivery.CheckStatesLeasePrefixForTest+rig.Issue)
 			if row.noMark {
 				testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
-			} else if retracted := apitest.RetractAsPerson(t, rig.Handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
+			} else if retracted := apitest.RetractAsPerson(t, rig.Handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusOK {
 				t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 			}
 			settleBy(t, rig, b)

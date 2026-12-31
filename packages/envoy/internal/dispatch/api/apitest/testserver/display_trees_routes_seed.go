@@ -173,8 +173,8 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the reason the issue's components give", http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"components": map[string]any{"mode": "none", "reason": "It touches no **component**: it changes a read alone."}}, http.StatusOK)
 
-	w.AsSession(t, apitest.DriveSession, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+w.Values["phase"],
-		map[string]any{"body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
+	w.AsSession(t, apitest.DriveSession, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs",
+		map[string]any{"phase": w.Values["phase"], "body": `{"summary":"Shipped the **parser**.","proof":["` + "`go test ./...`" + ` passes.","The *second* proof."]}`},
 		http.StatusCreated)
 
 	if recorded := RecordResult(t, w.Rig.Handler, issue, apitest.ResultBody("k1", "pass", apitest.HeadCommit,

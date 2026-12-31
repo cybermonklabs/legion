@@ -2420,7 +2420,7 @@ func TestARetractedPassDoesNotStand(t *testing.T) {
 	}
 
 	reason := "The run was against the wrong branch."
-	if retracted := apitest.RetractAsPerson(t, handler, pass.Result.ID, reason); retracted.Code != http.StatusCreated {
+	if retracted := apitest.RetractAsPerson(t, handler, pass.Result.ID, reason); retracted.Code != http.StatusOK {
 		t.Fatalf("retract the pass: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 

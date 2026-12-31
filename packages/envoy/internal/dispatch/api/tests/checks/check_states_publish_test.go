@@ -385,7 +385,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		fail := testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "fail", apitest.EachHeadH1)
 		testserver.SettleOwed(t, rig)
-		if retracted := apitest.RetractAsPerson(t, rig.Handler, fail, "The run was against the wrong build."); retracted.Code != http.StatusCreated {
+		if retracted := apitest.RetractAsPerson(t, rig.Handler, fail, "The run was against the wrong build."); retracted.Code != http.StatusOK {
 			t.Fatalf("retract the fail: status=%d body=%s", retracted.Code, retracted.Body.String())
 		}
 		events := testserver.SettleOwed(t, rig)

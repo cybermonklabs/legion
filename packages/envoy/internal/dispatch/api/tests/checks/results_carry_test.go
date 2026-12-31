@@ -208,7 +208,7 @@ func TestACarryFromACommitWithoutAPassIsRefused(t *testing.T) {
 				r.CarrySourceResult(t, apitest.FormerA, "fail")
 			case "retracted":
 				id := r.CarrySourceResult(t, apitest.FormerA, "pass")
-				if res := apitest.RetractAsSession(t, r.Handler, id, apitest.CarrySession, "Read the wrong run."); res.Code != http.StatusCreated {
+				if res := apitest.RetractAsSession(t, r.Handler, id, apitest.CarrySession, "Read the wrong run."); res.Code != http.StatusOK {
 					t.Fatalf("retract source: HTTP %d %s", res.Code, res.Body)
 				}
 			case "conflict":

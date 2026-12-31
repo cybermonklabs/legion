@@ -239,7 +239,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) {
 				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				id := r.Pass(t, "k1", apitest.HeadCommit)
-				if response := apitest.RetractAsPerson(t, r.handler, id, "The run was against the wrong branch."); response.Code != http.StatusCreated {
+				if response := apitest.RetractAsPerson(t, r.handler, id, "The run was against the wrong branch."); response.Code != http.StatusOK {
 					t.Fatalf("retract %s: status=%d body=%s", id, response.Code, response.Body.String())
 				}
 			}},

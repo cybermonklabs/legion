@@ -555,7 +555,7 @@ func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	apitest.UploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
 	rows.Record(t, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
-		testserver.RecordResult(t, linked, issue, apitest.ResultBody("k1", "pass", commit, nil)))
+		recordResultV1(t, linked, issue, apitest.ResultBody("k1", "pass", commit, nil)))
 }
 
 func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {

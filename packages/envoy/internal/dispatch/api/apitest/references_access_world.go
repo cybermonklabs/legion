@@ -691,7 +691,7 @@ func (s *referencesAccessSeeder) message(label, issue string, hidden bool, body 
 func (s *referencesAccessSeeder) result(label, issue, check string) {
 	s.t.Helper()
 	s.write(label, true, func() {
-		recorded := s.send("record "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/results", map[string]any{
+		recorded := s.send("record "+label, http.MethodPost, "/api/v2/issues/"+s.world.keys[issue]+"/results", map[string]any{
 			"check": check, "verdict": "pass", "commit": referencesAccessCommit, "negative_control": "Broke the read and the run failed.",
 		}, http.StatusCreated)
 		s.holdStored(label, "result", stringField(s.t, objectField(s.t, recorded, "result"), "id"))

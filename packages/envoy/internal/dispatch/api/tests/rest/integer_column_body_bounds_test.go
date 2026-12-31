@@ -4,11 +4,19 @@ package rest_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
+
+func recordResultV1(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	testserver.HoldRole(t, handler, issue, "implementer", "ses-implementer")
+	body["actor"] = map[string]any{"kind": "session", "id": "ses-implementer"}
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+}
 
 func TestABodyNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
@@ -21,11 +29,11 @@ func TestABodyNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 		if count != "failed" {
 			fields["failed"] = 1
 		}
-		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, fields)); response.Code < 400 || response.Code >= 500 {
+		if response := recordResultV1(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, fields)); response.Code < 400 || response.Code >= 500 {
 			t.Errorf("a result with %s 2147483648: status=%d body=%s, want a 4xx refusal of the caller's input", count, response.Code, response.Body.String())
 		}
 		fields[count] = 2147483647
-		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, fields)); response.Code != http.StatusCreated {
+		if response := recordResultV1(t, handler, issue.Key, apitest.ResultBody("k1", "fail", apitest.HeadCommit, fields)); response.Code != http.StatusCreated {
 			t.Errorf("a result with %s 2147483647 (the control): status=%d body=%s, want 201", count, response.Code, response.Body.String())
 		}
 	}

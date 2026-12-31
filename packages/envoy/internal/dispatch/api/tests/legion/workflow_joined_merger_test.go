@@ -774,7 +774,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				retract := func(id string) {
 					t.Helper()
 					apitest.WantStatus(t, "retract the Verification pass",
-						apitest.RetractAsPerson(t, f.Handler, id, "The result did not establish the required behavior."), http.StatusCreated)
+						apitest.RetractAsPerson(t, f.Handler, id, "The result did not establish the required behavior."), http.StatusOK)
 				}
 				first := recordPass("The first run passed.")
 				beforeRetraction := f.Workflow(t).Revision
@@ -1396,7 +1396,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					retract := func(id string) {
 						t.Helper()
-						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
+						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusOK)
 					}
 					currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
 					assertVerification("with a failure at the current head and an earlier pass", []string{forwardManual}, nil, 0)

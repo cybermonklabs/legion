@@ -370,8 +370,8 @@ func (tour *RouteTour) broadcast(t *testing.T) string {
 
 func (tour *RouteTour) Handoff(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
-	created := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/plan", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "body": `{"plan":"the tour"}`,
+	created := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/handoffs", map[string]any{
+		"phase": "plan", "actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "body": `{"plan":"the tour"}`,
 	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("record handoff: %d %s", created.Code, created.Body.String())

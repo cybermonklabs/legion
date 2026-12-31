@@ -136,7 +136,7 @@ func markRows() []markRow {
 				r.RecordChildFail(t)
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				if response := apitest.RetractAsSession(t, r.Handler, r.Result, "ses-worker", "The run was against the wrong commit."); response.Code != http.StatusCreated {
+				if response := apitest.RetractAsSession(t, r.Handler, r.Result, "ses-worker", "The run was against the wrong commit."); response.Code != http.StatusOK {
 					t.Fatalf("retract %s: status=%d body=%s", r.Result, response.Code, response.Body.String())
 				}
 			},

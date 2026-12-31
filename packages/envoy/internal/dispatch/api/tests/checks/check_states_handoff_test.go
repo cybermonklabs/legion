@@ -104,7 +104,8 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 		t.Fatalf("the settle of the tester's pass published %v, want k1 yes at H1", apitest.EventLines(changes))
 	}
 	for route, answer := range map[string]map[string]json.RawMessage{
-		"POST /api/v1/issues/{key}/handoffs/test": apitest.WantCreated(t, "the v1 test handoff", apitest.PostHandoff(t, rig.Handler, rig.Issue, "test", `{"tested":"H1"}`)),
+		"POST /api/v1/issues/{key}/handoffs/test": apitest.WantCreated(t, "the v1 test handoff", apitest.SessionRequest(t, rig.Handler, http.MethodPost,
+			"/api/v1/issues/"+rig.Issue+"/handoffs/test", map[string]any{"actor": apitest.SessionActor(), "body": `{"tested":"H1"}`})),
 		"POST /api/v2/issues/{key}/handoffs": apitest.WantCreated(t, "the v2 test handoff", apitest.SessionRequest(t, rig.Handler, http.MethodPost,
 			"/api/v2/issues/"+rig.Issue+"/handoffs", map[string]any{"phase": "test", "actor": apitest.SessionActor(), "body": `{"tested":"H1"}`})),
 	} {

@@ -551,7 +551,7 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + check
 	body := apitest.ResultBody(ref+"@v2", "pass", apitest.HeadCommit, nil)
 	draft := testserver.RecordResult(t, handler, issue.Key, body)
-	if code, _ := testserver.RefusalOf(t, draft); draft.Code != http.StatusBadRequest || code != apicode.UnknownCheck.V1Name() {
+	if code, _ := testserver.RefusalOf(t, draft); draft.Code != http.StatusBadRequest || code != apicode.UnknownCheck.Name() {
 		t.Fatalf("pin to reworded draft: status=%d body=%s, want 400 UNKNOWN_CHECK", draft.Code, draft.Body.String())
 	}
 	pinned := testserver.RecordStored(t, handler, issue.Key, ref+"@v1", apitest.HeadCommit)
