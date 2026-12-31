@@ -7,7 +7,6 @@ parameter which functions of the library it needs, so that taking one out fails 
 from __future__ import annotations
 
 import dataclasses
-import errno
 import fnmatch
 import importlib.util
 import mmap
@@ -891,7 +890,7 @@ def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, 
     )
     found = stage.run(programs["calls"], "old_realpath-buffer", "file.txt", cwd=tmp_path)
     assert found.stdout == "0 0\n"
-    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")] * 2  # also where it was refused
     for way in ("posix_spawn", "posix_spawnp"):
         found = stage.run(programs["calls"], f"old_{way}", "./script", cwd=tmp_path)
         assert found.stdout == "0 0\n"
@@ -2791,13 +2790,14 @@ def test_a_writer_that_was_killed_is_stepped_over(stage: Stage, programs, tmp_pa
 # The table: each call of tests/programs/cells.c with each answer, a row. With the library, the program gets the answer,
 # the errno and the variables that it gets without it, and the call leaves what its cell wants.
 
-ROW = re.compile(r'^\s*(LOOK|CELL)\((\w+), "([^"]*)"(?:, (yes|no|error))?', re.M)
+ROW = re.compile(r'^\s*(LOOK|CELL|FAILS)\((\w+), "([^"]*)"(?:, (yes|no|error))?', re.M)
+FAILS = ("loop", "under", "long")
 
 
 def rows() -> list[str]:
     found = []
     for kind, function, variant, answer in ROW.findall((PROGRAMS / "cells.c").read_text()):
-        answers = ("yes", "no", "error") if kind == "LOOK" else (answer,)
+        answers = {"LOOK": ("yes", "no", "error", *FAILS), "FAILS": FAILS}.get(kind, (answer,))
         found += [f"{function}{variant} {one}" for one in answers]
     return found
 
@@ -2815,6 +2815,9 @@ class Limit:
     """What the reader cannot compare. The limits of the package say so in these words."""
 
     words: str
+
+
+ANY = "slrbdwamgpXSC"
 
 
 def asks(path: str) -> Note:
@@ -2854,12 +2857,19 @@ def syscalls(names: str) -> str:
     return " ".join(f"syscall-{name}" for name in names.split())
 
 
+def fails(names: str) -> None:
+    """With each other error that a path can give: a note for that path, of whichever kind."""
+    for answer, path in zip(FAILS, ("loop", "file/under", "n" * 300), strict=True):
+        cell(names, answer, Note(ANY, path))
+
+
 def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
     """A LOOK of a path: `file` is there, `absent` is not, and `closed/file` is in a directory without the right to look
     into it."""
     cell(names, "yes", asks("file"), *yes, to_come=to_come)
     cell(names, "no", asks("absent"), to_come=to_come)
     cell(names, "error", Note("o", "10*closed"))
+    fails(names)
 
 
 STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"
@@ -2885,12 +2895,14 @@ for row in (
     cell(row, "yes", asks("link"))
     cell(row, "no", asks("absent"))
     cell(row, "error", asks("file"))
+    fails(row)
 
 READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
 cell(READS, "yes", Note("rb", "file"))
 cell(READS, "no", asks("absent"))
 cell(READS, "error", RIGHTS)
+fails(READS)
 cell("open-write creat creat64 syscall-creat fopen-w", "yes", Note("w", "file"))
 cell("open-write creat creat64 syscall-creat fopen-w", "no", asks("absent/new"))
 cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
@@ -2932,6 +2944,7 @@ cell(
     Note("d", "dir/sub"),
 )
 cell("ftw fts_read", "no", asks("absent"))
+cell(" ".join(f"{name}-file" for name in WALKS), "yes", asks("file"))
 cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
 cell("syscall-getdents", "yes", Note("d", "dir"))
 cell("getdirentries getdirentries64", "yes", Note("d", "dir"))
@@ -2989,6 +3002,43 @@ cell("dlopen", "yes", Note("rb", "lib.so"))
 cell("dlopen", "no", asks("absent.so"))
 cell("dlopen", "error", Note("rb", "plain"))
 cell("dlmopen", "yes", Note("U", "*"))
+# What fails for a reason of its own.
+OTHER_ERRORS = "getxattr lgetxattr removexattr lremovexattr setxattr lsetxattr syscall-getxattr syscall-lgetxattr"
+cell(" ".join(f"{name}-other" for name in OTHER_ERRORS.split()), "error", asks("plain"), ATTRIBUTES)
+cell("syscall-removexattr-other", "error", asks("plain"), ATTRIBUTES)
+SMALL = "getxattr lgetxattr listxattr llistxattr syscall-getxattr"
+cell(" ".join(f"{name}-small" for name in SMALL.split()), "error", asks("file"), ATTRIBUTES)
+cell("name_to_handle_at-small syscall-name_to_handle_at-small", "error", asks("file"))
+cell("realpath-under", "error", asks("file"))
+cell("open-nofollow", "error", asks("link"))
+cell("open-nobody", "error", Note(ANY, "pipe"))
+cell("open-busy", "error", Note(ANY, "prog"))
+cell("open-shut", "error", asks("shut"), RIGHTS)
+cell("open-shut-write truncate-shut", "error", Note("o", "20*shut"))
+cell("access-shut", "error", Note("o", "40*shut"))
+cell("mkdir-fixed unlink-fixed rename-fixed", "error", Note("o", "20*fixed"))
+cell("rename-over", "error", asks("file"))
+cell("rename-inside", "error", asks("dir"))
+cell("chdir-closed", "error", Note(ANY + "o", "*closed"))
+cell("opendir-closed", "error", Note("d", "closed"), RIGHTS)
+for row in (
+    "open-write open-new open-both open-append open-change open-directory open-tmpfile creat creat64",
+    "syscall-creat fopen-w fopen-a fopen-x fopen-r+",
+    "opendir scandir scandir64 scandirat scandirat64 ftw ftw64 nftw nftw64 old_nftw old_nftw64",
+    "fts_read fts64_read",
+    "mkdir mkdirat syscall-mkdir syscall-mkdirat mkfifo mkfifoat mknod mknodat syscall-mknod",
+    "syscall-mknodat",
+    "rename renameat renameat2 syscall-rename rename-to renameat-to renameat2-to",
+    "linkat link-to linkat-to symlink symlinkat",
+    "unlink unlinkat syscall-unlink syscall-unlinkat rmdir syscall-rmdir remove",
+    "truncate truncate64 truncate-keep syscall-truncate chdir syscall-chdir",
+    "execve execv execvp execl execle execveat syscall-execve posix_spawn old_posix_spawn",
+):
+    fails(row)
+cell("link", "loop", Note("w", "new"))  # which it does not follow
+cell("link", "under", asks("file/under"))
+cell("link", "long", asks("n" * 300))
+
 cell("getenv secure_getenv", "yes", Note("v", "WATCH_SET"))
 cell("getenv secure_getenv", "no", Note("v", "WATCH_ABSENT"))
 cell("__secure_getenv", "yes", Note("v", "WATCH_SET"))
@@ -3006,6 +3056,9 @@ ALSO = {
             "mmap yes",
             "mmap no",
             "mmap error",
+            "mmap loop",
+            "mmap under",
+            "mmap long",
         ),
         "open",
     ),
@@ -3021,7 +3074,7 @@ ALSO = {
     **dict.fromkeys(("system yes", "system no", "popen yes", "popen no"), "execve"),
     **{
         f"posix_spawn_file_actions_addopen {answer}": "posix_spawn"
-        for answer in ("yes", "no", "error")
+        for answer in ("yes", "no", "error", *FAILS)
     },
 }
 
@@ -3053,14 +3106,15 @@ def cells(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path]:
 
 def cell_directory(place: pathlib.Path, cells: dict[str, pathlib.Path]) -> None:
     """What the calls of cells.c find: `file`, `dir` with a file and a directory, `empty`, `closed` (no right to look
-    into it), `link` to `file`, the program `prog`, the text `plain`, `bin1` empty and `bin2` with `prog2`, and
-    `lib.so`."""
+    into it), `link` to `file`, `loop` to itself, the program `prog`, the text `plain`, `bin1` empty and `bin2` with
+    `prog2`, `lib.so`, the pipe `pipe`, `shut` (no right to read or write it), and `fixed` with a file (no right to
+    change its names)."""
     if place.exists():
-        (place / "closed").chmod(0o755)
+        open_again(place)
         shutil.rmtree(place)
     place.mkdir()
     (place / "file").write_text("text")
-    os.setxattr(place / "file", "user.watch", b"1")
+    os.setxattr(place / "file", "user.watch", b"12")
     (place / "dir/sub").mkdir(parents=True)
     (place / "dir/a").write_text("a")
     (place / "empty").mkdir()
@@ -3074,6 +3128,19 @@ def cell_directory(place: pathlib.Path, cells: dict[str, pathlib.Path]) -> None:
     (place / "bin2").mkdir()
     os.link(cells["cells"], place / "bin2/prog2")
     os.link(cells["lib.so"], place / "lib.so")
+    (place / "loop").symlink_to("loop")
+    os.mkfifo(place / "pipe")
+    (place / "shut").write_text("shut")
+    (place / "shut").chmod(0)
+    (place / "fixed").mkdir()
+    (place / "fixed/file").write_text("fixed")
+    (place / "fixed").chmod(0o555)
+
+
+def open_again(place: pathlib.Path) -> None:
+    for name in ("closed", "fixed"):
+        if (place / name).exists():
+            (place / name).chmod(0o755)
 
 
 VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*) ([0-9a-f]{16})")
@@ -3157,12 +3224,9 @@ def test_a_cell_of_the_table(
         finally:
             notes, lost = stage.read()
     finally:
-        if (place / "closed").exists():
-            (place / "closed").chmod(0o755)
+        open_again(place)
     (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
     assert heard_answers == answers
-    if row.endswith("name_to_handle_at yes") and answers[0] == f"-1 {errno.EOPNOTSUPP}":
-        pytest.skip("this file system gives no handles, and an overlay does not")
     assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], (
         "variables that differ with the library"
     )
