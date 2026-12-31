@@ -378,8 +378,8 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 
 // One rule says who may see an ask, so no list, count or recipient tells of an ask that its own
 // route refuses to open. No route writes an ask on a file of an agent's conversation, so the test
-// stores one. Everybody may open it until a project is private. From then on a conversation with no
-// recorded owner has no reader.
+// stores one. Everybody may open it until a project is private. From then on the readers of the
+// agent's conversation are those who see the project that it worked in.
 func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -443,7 +443,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	check("with a private project", []string{},
 		seen{login: "bob", opens: http.StatusNotFound},
-		seen{login: "alice", opens: http.StatusNotFound, ids: []string{privateAsk}, issueKeys: []string{issue}})
+		seen{login: "alice", opens: http.StatusOK, ids: both, issueKeys: []string{issue}})
 }
 
 func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.TourContract, login, session string, want, issueKeys []string, waiting int) {
