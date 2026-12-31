@@ -721,6 +721,8 @@ const unmatchedRoute = "unmatched"
 
 var assetRoots = []string{"/assets"}
 
+const retainedAssetRoute = "/assets/"
+
 var sourceMapRoots = []string{"/source-maps"}
 
 const (
