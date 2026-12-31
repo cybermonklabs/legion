@@ -371,10 +371,10 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart,
       .getByTestId("issue-header")
       .getByRole("button", { exact: true, name: CONTROL_LABELS.details });
     await expect(details).toBeVisible();
-    const [press] = await readPresses(details);
-    expect
-      .soft(press?.press.height, "the press of Details in the header")
-      .toBeGreaterThanOrEqual(44);
+    const [read] = await readPresses(details);
+    expect.soft(read?.press.height, "the press of Details").toBeGreaterThanOrEqual(44);
+    expect.soft(read?.press.width, "the press of Details").toBeGreaterThanOrEqual(44);
+    expect.soft(read?.faults, "what the press of Details lies over").toEqual([]);
     const face = await details.boundingBox();
     expect
       .soft((face?.y ?? 0) + (face?.height ?? 0) / 2, "the window cuts the press of Details")

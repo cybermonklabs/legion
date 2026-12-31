@@ -25,6 +25,7 @@ const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
 const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
+const LEFT_BESIDE_THE_PINNED = { height: 44, width: 51 };
 const WIDTHS = [390, 1280];
 const LONG_TITLE =
   "A child whose title is as long as the line of its links, so that it stands right over the button that shows the rest of them";
@@ -147,15 +148,16 @@ async function expectClear(controls: Locator, count: number, where: string, cove
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  for (const { face, faults, name, press, under } of read) {
+  const least = cover === undefined ? { height: 44, width: 44 } : LEFT_BESIDE_THE_PINNED;
+  for (const { face, faults, free, name, press } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-    expect
-      .soft(under > 0 && under < 9, `${size} is partly under ${cover}, at ${under} points of nine`)
-      .toBe(cover !== undefined);
+    const hit = `a finger hits "${name}" on ${free.width}x${free.height} px in ${where}`;
+    expect.soft(free.width, hit).toBeGreaterThanOrEqual(least.width);
+    expect.soft(free.height, hit).toBeGreaterThanOrEqual(least.height);
   }
 }
 
