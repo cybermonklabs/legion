@@ -29,13 +29,14 @@ function PageChips({ name }: { readonly name: string }) {
     <section aria-label={name} className="flex flex-col gap-6">
       <h2 className="font-semibold">{name}</h2>
       <div className={CONTROL_WRAP} data-row="choices">
-        {CHOICES.map((label) => (
+        {CHOICES.map((label, index) => (
           <Chip
             key={label}
             label={label}
             onClick={() => setChoice(label)}
             selected={choice === label}
             size="page"
+            value={index === 0 ? undefined : index}
           />
         ))}
       </div>
