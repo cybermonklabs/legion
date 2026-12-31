@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A side question (BTW) that was asked just before Oh My Pi ended says at the next start that it may
+  be a repeat.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-8612

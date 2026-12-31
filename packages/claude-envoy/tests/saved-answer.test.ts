@@ -143,10 +143,12 @@ function sideQuestionsOn(
   {
     ask,
     reply,
+    runningSession = () => sessionId,
     ...options
   }: {
     readonly ask: (question: string) => Promise<string>
     readonly reply: UserTurnRouterOptions["reply"]
+    readonly runningSession?: () => string
   } & Partial<Pick<ClaudeRecordDeliveryOptions, "dispatch" | "notifier" | "runningTurns">>,
 ) {
   const unused = async () => {
@@ -157,7 +159,7 @@ function sideQuestionsOn(
       ? claudeRouter(f, runtime, reply, { fork: ask })
       : createCodexUserTurnRouter({
           records: runtime,
-          runningSession: () => sessionId,
+          runningSession,
           sessionId: () => sessionId,
           ask,
           deliver: unused,
@@ -266,6 +268,116 @@ test.each(HOSTS.flatMap((host) => [false, true].map((late) => ({ host, late })))
     expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
       "answered-side-question",
     ])
+  },
+)
+
+const SAVES_THAT_FAIL = 50
+
+function storeThatTakesNoNote(f: Fixture) {
+  const failed = Promise.withResolvers<void>()
+  let isDown = true
+  let saves = 0
+  const records: Fixture["records"] = {
+    ...f.records,
+    async append(address, batch) {
+      if (!isDown || !batch.some(({ kind }) => kind === "hand-over")) {
+        return await f.records.append(address, batch)
+      }
+      if (++saves === SAVES_THAT_FAIL) failed.resolve()
+      return { kind: "unavailable", reason: "the disk is full" }
+    },
+  }
+  return {
+    runtime: runtimeOn(records, { answerSaveMs: 1 }),
+    failed: failed.promise,
+    answers(): void {
+      isDown = false
+    },
+  }
+}
+
+test.each(HOSTS.flatMap((host) => ["stays", "moves"].map((path) => ({ host, path }))))(
+  "on $host, a side question is asked once, and only after the records have noted it (the path $path)",
+  async ({ host, path }) => {
+    const f = await fixture("what blocks it?", "btw")
+    const dispatch = answersAtDispatch()
+    const store = storeThatTakesNoNote(f)
+    let asked = 0
+    let isOpen = true
+    const answered = sideQuestionsOn(host, f, store.runtime, {
+      ask: async () => {
+        asked++
+        return "the migration guard"
+      },
+      reply: dispatch.reply,
+    })
+      .enqueue({ subject, raw: f.raw }, { ...openDelivery, isOpen: () => isOpen })
+      .catch(() => undefined)
+    await Promise.race([answered, store.failed])
+    expect(asked).toBe(0)
+    if (path === "moves") isOpen = false
+    store.answers()
+    await answered
+    expect({ asked, stored: dispatch.stored }).toEqual({
+      asked: 1,
+      stored: [{ body: "the migration guard" }],
+    })
+  },
+)
+
+test("a side question is asked only in its own Codex thread, also where Codex leaves it before the records have noted the question", async () => {
+  const f = await fixture("what blocks it?", "btw")
+  const store = storeThatTakesNoNote(f)
+  let running = sessionId
+  let looks = 0
+  const askedIn: string[] = []
+  const answered = sideQuestionsOn("Codex", f, store.runtime, {
+    ask: async () => {
+      askedIn.push(running)
+      return "the migration guard"
+    },
+    reply: answersAtDispatch().reply,
+    runningSession: () => {
+      looks++
+      return running
+    },
+  }).enqueue({ subject, raw: f.raw }, openDelivery)
+  await store.failed
+  const seen = looks
+  running = "55555555-5555-4555-8555-555555555555"
+  store.answers()
+  await until("Codex to ask or to look again", () => askedIn.length > 0 || looks > seen)
+  running = sessionId
+  await answered
+  expect(askedIn).toEqual([sessionId])
+})
+
+test.each(HOSTS)(
+  "on %s, the records name a side question before it is asked, and its end can be waited for",
+  async (host) => {
+    const f = await fixture("what blocks it?", "btw")
+    const { person } = f.identity
+    if (person === undefined) throw new Error("the question names its person's message")
+    const dispatch = answersAtDispatch()
+    const asking = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<string>()
+    const answered = sideQuestionsOn(host, f, f.runtime, {
+      ask: async () => {
+        asking.resolve()
+        return await answer.promise
+      },
+      reply: dispatch.reply,
+    }).enqueue({ subject, raw: f.raw }, openDelivery)
+    await asking.promise
+    const { handOvers } = await f.runtime.read()
+    expect(handOvers.map((begun) => begun.person?.id)).toEqual([messageId])
+    const next = { ...f.identity, person: { ...person, attempt: person.attempt + 1 } }
+    expect(f.runtime.stillHandling(next)).toBeUndefined()
+    const end = f.runtime.stillHandling(f.identity)
+    answer.resolve("the migration guard")
+    expect((await end)?.kind).toBe("answered-side-question")
+    await answered
+    expect(dispatch.stored).toEqual([{ body: "the migration guard" }])
   },
 )
 
