@@ -128,7 +128,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 				return
 			} else if found && !ended.EndedAt.IsZero() {
 				if ended.Tester == TesterBuild && b.BuildTester != nil {
-					b.BuildTester.retire(ended)
+					b.BuildTester.retire(ctx, ended)
 				}
 				if err := b.finishStagings(ctx, repo); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
@@ -356,7 +356,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
 		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
-		b.retireBuild(s, ended, endErr)
+		b.retireBuild(ctx, s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
 	return false, err
@@ -667,13 +667,13 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	}
 	mode := b.endMode(s)
 	ended, err := b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, mode)
-	b.retireBuild(s, ended, err)
+	b.retireBuild(ctx, s, ended, err)
 	return stagingCAS(ended, err)
 }
 
-func (b *Bot) retireBuild(s Staging, ended bool, err error) {
+func (b *Bot) retireBuild(ctx context.Context, s Staging, ended bool, err error) {
 	if ended && err == nil && s.Tester == TesterBuild && b.BuildTester != nil {
-		b.BuildTester.retire(s)
+		b.BuildTester.retire(ctx, s)
 	}
 }
 

@@ -261,6 +261,8 @@ type preparedBuildJob struct {
 	req     buildJobRequest
 	body    json.RawMessage
 	oneShot bool
+	// planParts, for a part Job, is the number of parts of its plan, which its intent records.
+	planParts int
 }
 
 func randomLower(n int) (string, error) {

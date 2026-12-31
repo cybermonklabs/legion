@@ -55,6 +55,7 @@ const (
 var BuildEventKinds = []string{
 	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
+	BuildPartsHeld,
 }
 
 // BuildObjectRef is one object of a Job's manifest.
@@ -175,6 +176,8 @@ type buildJobState struct {
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
+	// planParts is the number of parts of the plan a part Job belongs to, where its intent says.
+	planParts int
 }
 
 type buildObservedPod struct {
@@ -187,6 +190,19 @@ type buildRunState struct {
 	order  []string
 	lost   string
 	lostAt time.Time
+	// held says that the run's last parts_held event follows its last part Job's intent.
+	held bool
+}
+
+// buildPartsLeft says whether the plan may have parts that the run's part Jobs leave out: where a
+// part's intent gives the plan's number of parts, whether the run holds fewer part Jobs.
+func buildPartsLeft(parts []*buildJobState) bool {
+	for _, j := range parts {
+		if j.planParts > 0 {
+			return len(parts) < j.planParts
+		}
+	}
+	return true
 }
 
 func (r buildRunState) plan() *buildJobState {
@@ -214,6 +230,10 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		if e.Kind == BuildRefusal || e.Kind == BuildResult || e.Kind == BuildEvidence {
 			continue
 		}
+		if e.Kind == BuildPartsHeld {
+			r.held = true
+			continue
+		}
 		j := r.jobs[e.Job]
 		if j == nil {
 			if e.Kind != BuildJobIntent {
@@ -225,7 +245,8 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		}
 		switch e.Kind {
 		case BuildJobIntent:
-			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
+			j.token, j.role, j.part, j.arch, j.planParts = e.Token, e.Role, e.Part, e.Arch, e.PlanParts
+			r.held = r.held && e.Role != BuildRolePart
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
 			j.oneShot = e.OneShot
