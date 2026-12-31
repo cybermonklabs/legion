@@ -1504,21 +1504,24 @@ describe("the subagents a call's line remembers from the session's list", () => 
       ["Writer", 18, "completed"],
     ] as const;
     const newest: AgentStreamSubagentState[] = ["completed", "completed"];
-    expect(shown(mergeReplay(held, [states(9, other)]))).toEqual(newest);
+    for (const take of [applyFrames, mergeReplay]) {
+      expect(shown(take(held, [states(9, other)]))).toEqual(newest);
+      expect(shown(take(held, [states(10, other)]))).toEqual(newest);
+    }
     expect(shown(mergeHistory(held, [states(1, other)]))).toEqual(newest);
     expect(shown(mergeHistory(held, [states(1, other, true)]))).toEqual(newest);
-    expect(shown(applyFrames(held, [states(10, other)]))).toEqual(newest);
-    expect(shown(mergeReplay(held, [states(10, other)]))).toEqual(newest);
     const later = [
       ["Scout", 12, "running"],
       ["Writer", 21, "completed"],
     ] as const;
+    expect(shown(applyFrames(held, [states(9, later)]))).toEqual(newest);
     expect(shown(mergeReplay(held, [states(9, later)]))).toEqual(newest);
     expect(shown(mergeHistory(held, [states(1, later)]))).toEqual(newest);
     const older = [
       ["Scout", 12, "running"],
       ["Writer", 10, "failed"],
     ] as const;
+    expect(applyFrames(held, [states(9, older)])).toBe(held);
     expect(mergeReplay(held, [states(9, older)])).toBe(held);
     expect(mergeHistory(held, [states(1, older)])).toBe(held);
   });
@@ -1538,6 +1541,17 @@ describe("the subagents a call's line remembers from the session's list", () => 
       expect(shown(take(state, [result(21, [["Scout", "running"]])]))).toEqual(["running"]);
     }
   );
+
+  test("a live result gives a call the children that a full replay left out of the same result", () => {
+    const full = result(5, [
+      ["Scout", "completed"],
+      ["Writer", "running"],
+    ]);
+    const { view: _view, ...plain } = full.result;
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [call, { ...full, result: plain }]);
+    expect(shown(replayed)).toEqual([]);
+    expect(shown(applyFrames(replayed, [full]))).toEqual(["completed", "running"]);
+  });
 
   test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [

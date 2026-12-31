@@ -228,10 +228,12 @@ export function applyRenderableFrame(
   if (frame.kind === "tool-result") {
     if (frame.seq <= cleared) return state;
     const key = `t:${frame.result.toolCallId}`;
-    if ((state.applied[key] ?? 0) >= frame.seq) return state;
+    const heldSeq = state.applied[key] ?? 0;
+    if (heldSeq > frame.seq) return state;
     const { toolCallId } = frame.result;
     const held = state.results[toolCallId];
-    const result = held === undefined ? frame.result : withNewerChildren(frame.result, held);
+    const result = mergedResult(held, frame.result, frame.seq > heldSeq);
+    if (result === undefined || result === held) return state;
     return {
       ...state,
       applied: { ...state.applied, [key]: frame.seq },
@@ -454,13 +456,10 @@ export function mergeReplay(
     ([id, result]) => {
       const key = `t:${id}`;
       const known = state.results[id];
-      if (accept(key)) {
-        return [[id, known === undefined ? result : withNewerChildren(result, known)]];
-      }
-      const seq = replay.applied[key];
-      if (known === undefined || seq === undefined || seq !== state.applied[key]) return [];
-      const pictured = withNewImages(withNewerChildren(known, result), result);
-      return pictured === known ? [] : [[id, pictured]];
+      const newer = accept(key);
+      if (!newer && replay.applied[key] !== state.applied[key]) return [];
+      const merged = mergedResult(known, result, newer);
+      return merged === undefined || merged === known ? [] : [[id, merged]];
     }
   );
   const context = accept("context") ? replay.context : state.context;
@@ -513,6 +512,16 @@ function withNewerChildren(
   return { ...held, view: { ...latest, children } };
 }
 
+function mergedResult(
+  held: AgentStreamToolResult | undefined,
+  read: AgentStreamToolResult,
+  readWins: boolean
+): AgentStreamToolResult | undefined {
+  if (held === undefined) return readWins ? read : undefined;
+  if (readWins) return withNewerChildren(read, held);
+  return withNewImages(withNewerChildren(held, read), read);
+}
+
 function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
   if (!Object.hasOwn(state.results, result.toolCallId)) return true;
   return result.isError && state.results[result.toolCallId]?.isError !== true;
@@ -549,12 +558,13 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      if (pageResultShows(state, frame.result)) {
-        const shown = withNewerChildren(frame.result, result);
-        older = applyRenderableFrame(older, { ...frame, result: shown });
+      const readWins = pageResultShows(state, frame.result);
+      const next = mergedResult(result, frame.result, readWins);
+      if (next === undefined) continue;
+      if (readWins) {
+        older = applyRenderableFrame(older, { ...frame, result: next });
         continue;
       }
-      const next = withNewImages(withNewerChildren(result, frame.result), frame.result);
       if (next !== result) {
         pictured ??= {};
         pictured[frame.result.toolCallId] = next;
