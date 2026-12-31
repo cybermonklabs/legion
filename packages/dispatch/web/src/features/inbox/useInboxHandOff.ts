@@ -37,8 +37,9 @@ import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxListRow } from "./list-row";
-import type { PhoneMore } from "./PhoneReadingView";
+import { landAmongRows } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
+import { PANE_CONTENT_SELECTOR } from "./ReadingView";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
@@ -71,7 +72,6 @@ export function useInboxHandOff({
   paneRef,
   paneScroller,
   paneSelection,
-  reach,
   rowFocusPending,
   rows,
   readerTook,
@@ -89,7 +89,6 @@ export function useInboxHandOff({
     PaneSelection,
     "id" | "keepBegun" | "nextAfterSelected" | "paneId" | "retainedRow"
   >;
-  reach: PhoneMore["reach"];
   rowFocusPending: () => boolean;
   rows: () => readonly HTMLElement[];
   readerTook: (id: string) => boolean;
@@ -219,12 +218,23 @@ export function useInboxHandOff({
         askId === undefined ? null : changeEndAfterKeep(paneSelection.keepBegun(place.id), askId);
       if (askId !== undefined && press !== null) {
         const id = CSS.escape(askId);
-        const target =
-          (scrolledAway
-            ? null
-            : place.container.querySelector<HTMLElement>(
-                `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`
-              )) ?? paneScroller();
+        const changeAnswer = `[data-ask-card="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}, [data-ask-record="${id}"] ${ASK_CHANGE_ANSWER_SELECTOR}`;
+        const container = place.container;
+        const drawn = scrolledAway ? null : container.querySelector<HTMLElement>(changeAnswer);
+        if (
+          drawn === null &&
+          !scrolledAway &&
+          container.querySelector(`${PANE_CONTENT_SELECTOR}:empty`) !== null
+        ) {
+          requestAnimationFrame(() => {
+            const later = container.querySelector<HTMLElement>(changeAnswer) ?? paneScroller();
+            if (later !== null && focusLost() && focusNoScroll(later)) {
+              keepFocusThroughRedraw(press, later);
+            }
+          });
+          return true;
+        }
+        const target = drawn ?? paneScroller();
         if (target !== null && focusNoScroll(target)) {
           keepFocusThroughRedraw(press, target);
           return true;
@@ -280,6 +290,13 @@ export function useInboxHandOff({
       keepFocusThroughRedraw(press, target);
       return true;
     }
+    if (place.kind === "row" && mode === "cards" && answerRecorded(itemId)) {
+      const landed = landAmongRows(rows(), place.index, "controls");
+      if (landed !== null) {
+        keepFocusThroughRedraw(press, landed);
+        return true;
+      }
+    }
     const target = replacementOf(place);
     if (target === null) return false;
     return landAt(place, target, press);
@@ -318,14 +335,9 @@ export function useInboxHandOff({
       paneRef.current === pane;
     const finish = (control: HTMLElement) => {
       if (!canFinish() || !pane.contains(control)) return;
-      const land = (target: HTMLElement) => {
-        if (!canFinish() || !pane.contains(target)) return;
-        const landed = handoff.preventScroll ? focusNoScroll(target) : landNearest(target);
-        if (landed) keepFocusThroughRedraw(handoff.press, target);
-        clearReadingHandOff();
-      };
-      if (handoff.preventScroll) land(control);
-      else reach(control, land);
+      const landed = handoff.preventScroll ? focusNoScroll(control) : landNearest(control);
+      if (landed) keepFocusThroughRedraw(handoff.press, control);
+      clearReadingHandOff();
     };
     const selector = `[data-inbox-dismiss="${CSS.escape(handoff.next)}"]`;
     const control =

@@ -2,7 +2,6 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  api,
   apiErrorMessage,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -10,6 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
+import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -78,8 +78,6 @@ import {
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
 import {
-  REQUEST_IS_NEWER,
-  REVIEW_TEXT_HELD,
   type ReviewScope,
   reviewRefusal,
   reviewSubject,
@@ -152,7 +150,7 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
-function ReviewsDialog({
+export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,
@@ -163,10 +161,7 @@ function ReviewsDialog({
 }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
-  const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
-    queryKey: ["artifact-reviews", artifactId],
-  });
+  const reviews = useQuery(artifactReviewsQuery(artifactId));
   const read = usePageRead(["artifact-reviews", artifactId], reviews);
 
   return (
@@ -393,16 +388,12 @@ export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
   alsoReads?: readonly QueryKey[] | undefined;
   approve?: boolean;
-  heldText?: keyof typeof REVIEW_TEXT_HELD;
-  requestedVersion?: number;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
-  onReviewSent?(): void;
-  onReviewFailed?(): void;
 };
 
 interface DocumentReview {
@@ -417,14 +408,10 @@ export function ApprovalChip({
   alsoReads = [],
   approve = true,
   artifact,
-  heldText,
   keepActionsTogether = false,
   layout = "inline",
-  onReviewFailed,
-  onReviewSent,
   onReviewed,
   read,
-  requestedVersion,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -447,15 +434,10 @@ export function ApprovalChip({
   const scope: ReviewScope = {
     others: alsoReads,
     read: read ?? [],
-    requested:
-      requestedVersion === undefined
-        ? null
-        : { artifactId: artifact.id, version: requestedVersion },
+    requested: null,
   };
-  const textRefusal = heldText === undefined ? null : REVIEW_TEXT_HELD[heldText];
   const subject = drawsActions ? reviewSubject(artifact.id) : undefined;
-  const refusalNow = () =>
-    reviewRefusal(queryClient, withOpenTexts(queryClient, subject, scope)) ?? textRefusal;
+  const refusalNow = () => reviewRefusal(queryClient, withOpenTexts(queryClient, subject, scope));
   const refusal = useReadsRefusal(refusalNow);
   useDrawnReview(subject, scope);
   const refusalId = useId();
@@ -483,7 +465,6 @@ export function ApprovalChip({
           press: at,
         });
       }
-      onReviewFailed?.();
     },
     onKeptError: (error, write) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
@@ -736,7 +717,6 @@ export function ApprovalChip({
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
-                  onReviewSent?.();
                   const chip = chipRef.current;
                   review.mutate({
                     artifact,
@@ -779,11 +759,7 @@ export function ApprovalChip({
       {}
       {drawsActions && refusal !== null ? (
         <p
-          className={
-            refusal === REQUEST_IS_NEWER || refusal === textRefusal
-              ? "sr-only"
-              : `basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`
-          }
+          className={`basis-full min-w-0 text-xs ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
           id={refusalId}
         >
           {refusal}
@@ -828,7 +804,6 @@ export function ApprovalChip({
             send(() => {
               setKeptRefusal(null);
               sendWatched("changes_requested");
-              onReviewSent?.();
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },

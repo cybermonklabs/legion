@@ -12,7 +12,7 @@ export function isText(
 
 export const currentTextKey = (artifactId: string): string[] => ["artifact", artifactId, "text"];
 
-function versionTextQuery(artifactId: string, version: number) {
+export function versionTextQuery(artifactId: string, version: number) {
   return queryOptions({
     queryFn: async (): Promise<ArtifactVersionText> => {
       const content = await api.getArtifactVersion(artifactId, version);

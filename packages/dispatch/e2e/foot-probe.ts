@@ -426,6 +426,7 @@ export async function readFootElements(): Promise<FootElements> {
       "the live view's composer": '[data-testid="agent-composer"]',
       "the live view's rows": '[data-testid="agent-composer-footer"]',
       "Jump to latest": '[data-testid="jump-to-latest"]',
+      "the Inbox card's held foot": "[data-held-foot]",
     })
       .map(([name, selector]) => [name, document.querySelector(selector)] as const)
       .filter((entry): entry is readonly [string, Element] => shown(entry[1]));

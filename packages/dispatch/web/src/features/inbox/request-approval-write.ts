@@ -3,7 +3,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { readState } from "../../api/page-error";
 import { inboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
-import { approvalDocuments } from "../doc/form-refusals";
+import { approvalDocuments } from "../doc/approval-documents";
 import {
   isVersionText,
   keptScope,
@@ -105,11 +105,9 @@ function retryHeldBecause(
     return "unreadable";
   }
   if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
-  if (requested !== null) {
-    if (drawn && namesNewer(client, requested)) {
-      return kindOf(read) === "old" ? "newer" : "newer_loading";
-    }
-    if (namesNewerThanShown(kept, requested)) return "newer_unshown";
+  if (requested !== null && namesNewerThanShown(kept, requested)) {
+    if (!drawn || !namesNewer(client, requested)) return "newer_unshown";
+    return kindOf(read) === "old" ? "newer" : "newer_loading";
   }
   if (!stopped) return null;
   const missing = (drawn ? texts : [read, ...others]).filter(

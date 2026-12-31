@@ -1,17 +1,32 @@
-import { type MouseEventHandler, type ReactNode, useId } from "react";
+import { type MouseEventHandler, type ReactNode, type Ref, useId } from "react";
 
-import { chipRemoveButton, pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
+  cardHoverBorder,
+  chipRemoveButton,
+  pagePaperBg,
+  pageSend,
+  primaryButton,
+  primaryButtonDisabled,
+} from "../theme/classes";
+import {
+  borderDefault,
   pageInkFill,
   pageLineBorder,
   pageMutedText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  secondaryButtonDisabledText,
+  textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsControlBox } from "./design-controls";
 import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const LOOKS = {
+  card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${secondaryButtonDisabledText}`,
   "chip-remove": chipRemoveButton,
   "page-send": pageSend,
   primary: primaryButton,
@@ -21,6 +36,8 @@ const LOOKS = {
 } as const;
 
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
+  card: `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  "card-secondary": `${dsControlBox} border font-medium ${pageLineBorder} ${pageMutedText} refused:text-page-quiet`,
   "chip-remove": `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50`,
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
@@ -57,6 +74,7 @@ export function RefusableButton({
   onMouseDown,
   onPress,
   onRefusedPress,
+  ref,
   refusal,
   refusalShownBy,
   tabIndex,
@@ -72,6 +90,7 @@ export function RefusableButton({
   readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
   readonly onRefusedPress?: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
   readonly refusal: string | null;
   readonly refusalShownBy?: string;
   readonly tabIndex?: number;
@@ -107,6 +126,7 @@ export function RefusableButton({
           onPress?.(event);
         }}
         onMouseDown={onMouseDown}
+        ref={ref}
         tabIndex={tabIndex}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
@@ -120,3 +140,7 @@ export function RefusableButton({
 }
 
 export { PAGE_LOOKS };
+
+export function refusableLook(look: keyof typeof LOOKS, tooltips: boolean): string {
+  return (tooltips ? LOOKS : PAGE_LOOKS)[look];
+}

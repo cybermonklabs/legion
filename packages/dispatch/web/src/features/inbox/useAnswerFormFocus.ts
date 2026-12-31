@@ -23,7 +23,11 @@ export const InboxItemFocusContext = createContext(false);
 
 function focusableAroundCard(form: HTMLElement): HTMLElement | null {
   const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
-  return card.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+  return (
+    card.querySelector<HTMLElement>(`:scope > ${PANE_SCROLLER_SELECTOR}`) ??
+    card.parentElement?.closest<HTMLElement>("[tabindex]") ??
+    null
+  );
 }
 
 export function handOffPlace(form: HTMLElement): HTMLElement | null {
@@ -84,7 +88,11 @@ export function handOffFrom(form: HTMLElement, lost: Element, byReader: boolean)
   }
   queueMicrotask(() => {
     const stillLost = document.activeElement === lost || focusLost();
-    if (stillLost && place.isConnected && place.querySelector(shown) !== null) {
+    if (
+      stillLost &&
+      place.isConnected &&
+      (place.closest(shown) !== null || place.querySelector(shown) !== null)
+    ) {
       place.focus({ preventScroll: true });
     }
   });
@@ -100,6 +108,7 @@ interface AnswerFormFocusOptions {
   formRefusal: ApiError | null;
   onFormAttached: (form: HTMLFormElement) => void;
   pending: boolean;
+  sendDrawn: boolean;
   takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
@@ -108,6 +117,7 @@ export function useAnswerFormFocus({
   formRefusal,
   onFormAttached,
   pending,
+  sendDrawn,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
   const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
@@ -132,7 +142,8 @@ export function useAnswerFormFocus({
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
+    if (formRefusal === null || !sendDrawn) return;
+    if (!takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     if (pressed === null && answerFormOf(document.activeElement) === formRef.current) return;
     const control =
       pressed?.isConnected === true
@@ -143,6 +154,6 @@ export function useAnswerFormFocus({
               : "[data-ask-answer]"
           );
     if (control?.matches(":disabled") === false) control.focus();
-  }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
+  }, [formRef, formRefusal, pending, sendDrawn, takeFormRefusalFocus]);
   return [formRef, trackForm];
 }

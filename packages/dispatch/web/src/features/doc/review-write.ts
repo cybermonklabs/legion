@@ -26,16 +26,6 @@ export const DOCUMENT_UNREADABLE =
 const DOCUMENT_MAY_BE_OLD =
   "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
 
-export const REQUEST_IS_NEWER =
-  "This request is for a newer version than the text shown here. That version is loading now, and you can review it once it is shown here.";
-
-export const REVIEW_TEXT_HELD = Object.freeze({
-  failed:
-    "You can request changes once the text of this request is shown here. It could not be loaded.",
-  loading:
-    "You can request changes once the text of this request is shown here. It is still loading.",
-});
-
 const REVIEW_NOT_LOADED =
   "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.";
 
@@ -68,23 +58,16 @@ export function namesNewer(
   return versions.length > 0 && versions.every(({ number }) => number < version);
 }
 
-export function reviewRefusal(
-  client: QueryClient,
-  { others, read, requested }: ReviewScope
-): string | null {
+export function reviewRefusal(client: QueryClient, { others, read }: ReviewScope): string | null {
   const kinds = new Set([read, ...others].map((queryKey) => readState(client, queryKey).kind));
   if (kinds.has("refused")) return DOCUMENT_UNREADABLE;
   if (kinds.has("old") || kinds.has("failed")) return DOCUMENT_MAY_BE_OLD;
-  return requested !== null && namesNewer(client, requested) ? REQUEST_IS_NEWER : null;
+  return null;
 }
 
-function notLoaded(client: QueryClient, scope: ReviewScope, drawn: boolean): boolean {
-  const { others, read, requested } = scope;
-  return (
-    (drawn ? others : [read, ...others]).some(
-      (queryKey) => !isCurrentText(queryKey) && readState(client, queryKey).kind === "loading"
-    ) ||
-    (requested !== null && versionsOf(client, requested.artifactId).length === 0)
+function notLoaded(client: QueryClient, { others, read }: ReviewScope, drawn: boolean): boolean {
+  return (drawn ? others : [read, ...others]).some(
+    (queryKey) => !isCurrentText(queryKey) && readState(client, queryKey).kind === "loading"
   );
 }
 

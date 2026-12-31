@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 
 import { issueDecisionsQuery } from "../features/doc/spec-marks";
 import { projectArtifactQuery } from "../features/document/useProjectArtifact";
-import { artifactQueryOptions } from "../features/inbox/PaneDocument";
 import { askQuery } from "../features/refs/reference-target";
 import { ApiError } from "./client";
 import { readState } from "./page-error";
 import {
+  artifactQueryOptions,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,

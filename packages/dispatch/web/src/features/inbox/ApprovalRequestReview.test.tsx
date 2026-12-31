@@ -16,14 +16,20 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
+import { artifactQueryOptions } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
-import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
+import {
+  requestRefusalKey,
+  takeFormRefusalFocus,
+  useFormRefusal,
+  useRefusalSurface,
+} from "../doc/form-refusals";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
-import { artifactQueryOptions } from "./PaneDocument";
+import { ApprovalRequestReview, requestHold, useRequestDocuments } from "./ApprovalRequestReview";
+import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -94,11 +100,13 @@ const currentRead: PageRead = {
 
 const waitingDocuments = [
   {
+    artifact: leadDocument(),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
     read: currentRead,
     state: "awaiting" as const,
   },
   {
+    artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
     document: {
       artifact_id: "artifact-v",
       name: "verification.md",
@@ -114,13 +122,22 @@ function ReviewFromReads({ version }: { version?: number }): ReactNode {
   const ask = approvalRow(version);
   const documents = useRequestDocuments(ask.approval, false);
   const lead = useQuery({ ...artifactQueryOptions("artifact-1"), enabled: false }).data;
-  return lead === undefined ? null : (
+  if (lead === undefined) return null;
+  const drawn = lead.versions?.[0]?.number ?? 0;
+  const held = requestHold(documents, {
+    artifactId: lead.id,
+    name: lead.name,
+    text: "drawn",
+    version: drawn,
+  });
+  return (
     <ApprovalRequestReview
       artifact={lead}
       ask={ask}
       documents={documents}
+      hold={held?.words}
       onAnswered={() => undefined}
-      text="drawn"
+      textRead={held === null ? ["artifact", lead.id, "version", drawn] : undefined}
     />
   );
 }
@@ -142,18 +159,11 @@ function leadDocumentAt(number: number): Artifact {
 
 const UNREAD_DOCUMENTS = [
   [
-    "of a newer version than the text shown, while that text may be old,",
-    "artifact-1",
-    3,
-    noAnswer,
-    "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
-  ],
-  [
-    "of a newer version than the text shown, while that version loads,",
+    "of a newer version than the text shown",
     "artifact-1",
     3,
     undefined,
-    "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
+    "You are reading version 3 of spec.md. This request is for version 4.",
   ],
   [
     "of a document that can no longer be read",
@@ -181,6 +191,10 @@ test.each(UNREAD_DOCUMENTS)(
     queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const { queryKey } = artifactQueryOptions(unread);
     queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+    queryClient.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
+      ...leadDocumentAt(2),
+      id: "artifact-v",
+    });
     for (const number of [3, 4]) {
       queryClient.setQueryData(["artifact", shown.id, "version", number], { markdown: "", number });
     }
@@ -201,8 +215,6 @@ test.each(UNREAD_DOCUMENTS)(
       view.rerender(drawn(4));
 
       if (error !== undefined) await read(() => Promise.reject(error()));
-      const [sight] = screen.getAllByText(why);
-      expect(sight?.closest(".sr-only")).toBeNull();
       for (const button of [approve, retry]) {
         expect(button).toHaveAccessibleDescription(why);
         await user.click(button);
@@ -227,25 +239,17 @@ test.each(UNREAD_DOCUMENTS)(
 
 test.each([
   {
-    drawn: 4,
     name: "the version that the pane shows while that text may be old",
     unanswered: "artifact-1",
   },
   {
-    drawn: 4,
     name: "two documents while the read of the second one got no answer",
     unanswered: "artifact-v",
   },
-  { drawn: 5, name: "an older version than the one that the pane shows", unanswered: undefined },
-  {
-    drawn: 5,
-    name: "an older version than the one that the pane shows, while that text may be old",
-    unanswered: "artifact-1",
-  },
-  { drawn: 4, name: "a second document newer than its last read", unanswered: undefined },
-])("the Inbox's Approve still sends for $name", async ({ drawn, unanswered }) => {
+  { name: "a second document newer than its last read", unanswered: undefined },
+])("the Inbox's Approve still sends for $name", async ({ unanswered }) => {
   const user = userEvent.setup();
-  const shown = leadDocumentAt(drawn);
+  const shown = leadDocumentAt(4);
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -273,7 +277,6 @@ test.each([
     }
     const approve = screen.getByRole("button", { name: "Approve" });
     expect(approve).not.toHaveAttribute("aria-disabled");
-    expect(screen.queryByText(/^This request is for a newer version/)).toBeNull();
     act(() => approve.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -306,6 +309,10 @@ test.each([
     const { client, writes } = reloadWith(key, kept);
     const { queryKey } = artifactQueryOptions(unread);
     client.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+    client.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
+      ...leadDocumentAt(2),
+      id: "artifact-v",
+    });
     const view = render(
       <QueryClientProvider client={client}>
         <ReviewFromReads />
@@ -351,7 +358,6 @@ test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sendi
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -400,7 +406,6 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -457,7 +462,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -489,7 +493,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
           ask={ask}
           documents={waitingDocuments}
           onAnswered={(id) => answered.push(id)}
-          text="drawn"
         />
       ) : null}
     </QueryClientProvider>
@@ -557,7 +560,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -587,7 +589,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -635,7 +636,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -660,7 +660,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -713,7 +712,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
-        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -739,7 +737,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
           ask={ask}
           documents={waitingDocuments}
           onAnswered={() => undefined}
-          text="drawn"
         />
       </div>
     </QueryClientProvider>
@@ -771,6 +768,11 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
   }
 });
 
+function CardRefusal({ ask }: { ask: InboxRow }) {
+  const refusal = useFormRefusal(requestRefusalKey(ask.id), formRefusalVersionsOf(ask));
+  return refusal === undefined ? null : <p role="alert">{refusal.message}</p>;
+}
+
 for (const moved of [true, false]) {
   const outcome = moved
     ? "owes no focus after a move inside main; a later same-key stand-in takes none"
@@ -801,13 +803,13 @@ for (const moved of [true, false]) {
               ask={ask}
               documents={waitingDocuments}
               onAnswered={() => undefined}
-              text="drawn"
             />
           ) : (
             <div data-testid="stand-in">
               <button type="button">Approve</button>
             </div>
           )}
+          {review ? <CardRefusal ask={ask} /> : null}
           {elsewhere ? <button type="button">Another question</button> : null}
         </main>
       </QueryClientProvider>
