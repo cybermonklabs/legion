@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "approver_test.go",
         "capabilities_test.go",
+        "refusal_log_fields_test.go",
     ],
     deps = [
         ":ciphercontrol",

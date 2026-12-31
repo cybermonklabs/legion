@@ -79,7 +79,11 @@ func (s *server) countPending(w http.ResponseWriter, r *http.Request, _ string) 
 		writePendingUnread(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pendingCountResponse{Pending: len(rows)})
+	counted := pendingCountResponse{Pending: len(rows)}
+	if len(rows) != 0 {
+		counted.OldestRequestedAt = &rows[len(rows)-1].RequestedAt
+	}
+	writeJSON(w, http.StatusOK, counted)
 }
 
 // writePendingUnread answers a failed read of the pending records. One that failed because its caller

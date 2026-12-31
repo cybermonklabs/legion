@@ -6,14 +6,15 @@ import (
 	"io/fs"
 	"net/http"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
+func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*ciphercontrol.Approver, bool) {
 	if s.Deps.AgentSecrets == nil {
 		WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
 		return nil, false
@@ -21,7 +22,7 @@ func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 	return s.Deps.AgentSecrets, true
 }
 
-func (s *Server) BrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *cipher.Client, bool) {
+func (s *Server) BrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *ciphercontrol.Approver, bool) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return model.Actor{}, nil, false
@@ -35,7 +36,7 @@ func RefusalConversionFields(r *http.Request, err error, code string, status int
 }
 
 func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
-	var tokenErr *cipher.AccountTokenError
+	var tokenErr *ciphertoken.AccountTokenError
 	if errors.As(err, &tokenErr) {
 		fields := []any{"setting", tokenErr.Setting}
 		var pathErr *fs.PathError
@@ -69,7 +70,10 @@ func (s *Server) GetCredentialCapabilities(w http.ResponseWriter, r *http.Reques
 	}
 	capabilities := CredentialCapabilities{}
 	if s.Deps.AgentSecrets != nil {
-		served := s.Deps.AgentSecrets.Capabilities(r.Context())
+		served, err := s.Deps.AgentSecrets.Capabilities(r.Context())
+		if err != nil {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
+		}
 		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
 	}
 	WriteJSON(w, http.StatusOK, capabilities)

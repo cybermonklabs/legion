@@ -82,6 +82,8 @@ type PendingResponse struct {
 type PendingCountResponse struct {
 	// How many records the named person can still decide: those GET /v1/pending?state=pending lists.
 	Pending int `json:"pending"`
+	// When the oldest of them was requested, left out where there is none.
+	OldestRequestedAt *time.Time `json:"oldest_requested_at,omitempty"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one
