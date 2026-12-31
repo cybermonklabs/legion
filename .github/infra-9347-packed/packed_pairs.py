@@ -17,6 +17,7 @@ import argparse
 import datetime
 import glob
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import sys
 import tempfile
 import time
 import uuid
+import urllib.parse
 from pathlib import Path
 
 REPO_URL = "https://github.com/cybermonklabs/legion"
@@ -416,6 +418,7 @@ def cmd_arm(args):
                  "mem_total_kb": next((int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal:")), None)},
         "phase_seconds": {"sign_in": args.signin_seconds},
     }
+    receipt["client"] = client_identity(remote, root)
     (private / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     version = subprocess.run([args.bazel, "--version"], capture_output=True, text=True, cwd=source, env=env)
     receipt["bazel_version"] = version.stdout.strip()
@@ -540,6 +543,47 @@ def cmd_selftest(args):
 # ---------------------------------------------------------------- summary
 
 
+def client_identity(remote, root):
+    """The client host, its CPU and memory, and its path to the executor, for the pair check.
+
+    The executor's endpoint and address are private, so the receipt holds only an HMAC of each, keyed
+    with a salt that stays in this job's private root: equal values give equal HMACs within the job."""
+    salt_file = Path(root) / "client-salt"
+    if not salt_file.exists():
+        salt_file.write_bytes(os.urandom(32))
+        salt_file.chmod(0o600)
+    salt = salt_file.read_bytes()
+
+    def keyed(text):
+        return hmac.new(salt, text.encode(), hashlib.sha256).hexdigest()
+
+    cpuinfo = Path("/proc/cpuinfo").read_text(errors="replace").splitlines()
+    client = {
+        "hostname": socket.gethostname(), "runner_name": os.environ.get("RUNNER_NAME"),
+        "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "cpus": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0)),
+        "cpu_model": next((l.split(":", 1)[1].strip() for l in cpuinfo if l.startswith("model name")), None),
+        "mem_total_kb": next((int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal:")), None),
+    }
+    executor = next((f.split("=", 1)[1] for f in remote if f.startswith("--remote_executor=")), None)
+    if executor is None:
+        client["executor"] = "none (local analysis only)"
+        return client
+    parts = urllib.parse.urlsplit(executor)
+    try:
+        addresses = sorted({a[4][0] for a in socket.getaddrinfo(parts.hostname, parts.port or 443, proto=socket.IPPROTO_TCP)})
+    except OSError as error:
+        addresses = [f"unresolved: {error.__class__.__name__}"]
+    route = subprocess.run(["ip", "-o", "route", "get", addresses[0]], capture_output=True, text=True)
+    words = route.stdout.split()
+    client.update(
+        executor_endpoint_hmac=keyed(executor), executor_addresses_hmac=keyed(",".join(addresses)),
+        executor_address_count=len(addresses),
+        executor_route_device=words[words.index("dev") + 1] if "dev" in words else f"UNKNOWN: ip route get exited {route.returncode}",
+    )
+    return client
+
+
 def cmd_summarize(args):
     rows = []
     for path in sorted(Path(args.published).glob("*/receipt.json")):
@@ -555,8 +599,27 @@ def cmd_summarize(args):
             "build_and_test_wall_s": r.get("build_and_test_wall_s"), "bazel_reported_wall_ms": r.get("bazel_reported_wall_ms"),
             "phase_seconds": r.get("phase_seconds"), "test_attempts": len(r.get("test_attempts") or []),
             "invocation_id": r.get("invocation_id"), "problems": r.get("problems"), "margin_cases": leaves,
+            "pair": r.get("pair"), "position": r.get("position"), "client": r.get("client"),
         })
-    summary = {"written_at": now(), "arms": rows}
+    # INFRA-9347's architect: every arm must run from the same client host, CPU, memory and path to the
+    # executor. A pair whose two arms differ in any of these, or lack the record, is UNKNOWN.
+    pairs = {}
+    for row in rows:
+        pairs.setdefault(row["pair"], []).append(row)
+    verdicts = {}
+    for pair, arms in sorted(pairs.items(), key=lambda x: str(x[0])):
+        clients = [a.get("client") for a in arms]
+        if len(arms) != 2:
+            verdicts[pair] = f"UNKNOWN: {len(arms)} arm receipt(s), want 2"
+        elif not all(clients):
+            verdicts[pair] = "UNKNOWN: an arm has no client record"
+        else:
+            differ = sorted(k for k in set(clients[0]) | set(clients[1]) if clients[0].get(k) != clients[1].get(k))
+            verdicts[pair] = f"UNKNOWN: the arms' clients differ in {differ}" if differ else "same client"
+    every = [a.get("client") for a in rows]
+    across = sorted({k for c in every if c for k in c if any((d or {}).get(k) != c.get(k) for d in every)})
+    summary = {"written_at": now(), "pair_client_check": verdicts, "client_fields_differing_across_all_arms": across,
+               "arms": rows}
     text = json.dumps(summary, indent=2)
     print(text)
     if args.out:
