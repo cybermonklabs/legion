@@ -326,9 +326,9 @@ impl World {
     }
 
     /// The first process of the work is there.
-    pub fn begins(&self, first: i32) {
+    pub fn begins(&self, first: i32, keeper: i32) {
         self.starter.store(first, SeqCst);
-        self.state().spans.begins(first);
+        self.state().spans.begins(first, keeper);
     }
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
@@ -338,16 +338,6 @@ impl World {
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
-    /// The kernel said that no process of the work is left.
-    pub fn is_over(&self) {
-        self.state().spans.is_over();
-    }
-
-    /// Every process of the work that was ever seen.
-    pub fn known(&self) -> Vec<i32> {
-        self.state().spans.known()
     }
 
     /// Writes the digests that this run found, for the next one.
@@ -398,6 +388,11 @@ impl World {
         self.host_of(target, what.into());
     }
 
+    /// What the work finds of the machine now. Without the session of this process it has no terminal, whatever this one has.
+    fn host_now(&self, what: &str) -> Got {
+        if what == "terminal" && !self.settings.terminal { Got::Found("no".to_owned()) } else { answer::host(what) }
+    }
+
     fn host_of(&self, target: usize, what: Cow<'static, str>) {
         let mut state = self.state();
         // Which processors there are stays the same, and that question takes long where they are many.
@@ -405,7 +400,7 @@ impl World {
         let is_known = state.spans.targets[target].hosts.contains_key(&what);
         state.spans.note(target, Item::Host(what.clone()), UNKNOWN);
         if !is_steady && !is_known {
-            let now = answer::host(&what);
+            let now = self.host_now(&what);
             state.spans.targets[target].hosts.insert(what, Some(now));
         }
     }
@@ -2877,7 +2872,8 @@ impl World {
             return self.blind("nobody could see which descriptors the work was born with".to_owned());
         };
         let mut open: Vec<i32> = open.iter().filter_map(|name| name.to_str()?.parse().ok()).collect();
-        open.retain(|fd| !piped || *fd == 2);
+        let has_errors = self.settings.terminal && !self.settings.errors_into_output;
+        open.retain(|fd| !piped || (*fd == 2 && has_errors));
         open.sort_unstable();
         for fd in open {
             let mut there: stat64 = unsafe { std::mem::zeroed() };
@@ -2951,7 +2947,7 @@ impl World {
             let (place, kind) = match item {
                 Item::Host(what) => {
                     if !self.accepts("host", what) {
-                        let (had, now) = (state.spans.targets[target].hosts.get(what), answer::host(what));
+                        let (had, now) = (state.spans.targets[target].hosts.get(what), self.host_now(what));
                         if had.is_some_and(|had| had.as_ref().is_some_and(|had| *had != now)) {
                             let what = format!("{what}: it changed while the work ran");
                             moved.push(Gap { kind: "host", at: Vec::new(), what });
@@ -4075,7 +4071,7 @@ mod tests {
         let mut says = std::io::BufRead::lines(std::io::BufReader::new(worker.stdout.take().unwrap()));
         let [compiler, assembler] = [(); 2].map(|()| says.next().unwrap().unwrap().parse::<i32>().unwrap());
         let first = worker.id().cast_signed();
-        world.begins(first);
+        world.begins(first, -1);
         world.state().spans.look(first, b"/of-this-test/begin/one");
         let targets = [compiler, assembler].map(|tid| world.state().spans.target(tid));
         // In how many of 40 tries the reader went on in the tick in which the file was written.

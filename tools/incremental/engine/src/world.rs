@@ -24,12 +24,13 @@ use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::io::{self, ErrorKind, Read, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -92,6 +93,8 @@ pub struct World {
     given: Option<Vec<String>>,
     /// The plug-in with its arguments.
     command: Vec<OsString>,
+    /// Whether the plug-in has the terminal of this process.
+    terminal: bool,
     /// The first answer about each fact of the machine.
     hosts: RefCell<HashMap<String, Answer>>,
     /// What was looked at since the last write that the engine knows of, or `None` while something may write.
@@ -845,6 +848,7 @@ impl World {
             accepted: Vec::new(),
             given: None,
             command: Vec::new(),
+            terminal: false,
             hosts: RefCell::default(),
             looks: RefCell::default(),
             all: RefCell::default(),
@@ -1291,6 +1295,17 @@ impl World {
         self
     }
 
+    /// Says whether the plug-in has the terminal of this process ([`Watch::terminal`](crate::start::Watch::terminal)). Else it has none.
+    pub fn with_terminal(mut self, terminal: bool) -> Self {
+        self.terminal = terminal;
+        self
+    }
+
+    /// What a process of the plug-in finds of the machine now ([`Question::Host`]).
+    fn host(&self, name: &str) -> Answer {
+        if name == "terminal" && !self.terminal { Answer::Found("no".to_owned()) } else { host(name) }
+    }
+
     /// Says with which key the values of variables are hidden, where the host has one, and which of its own hold no secret.
     /// An engine takes the key of its store where the host has none.
     pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
@@ -1330,10 +1345,10 @@ impl World {
     }
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
-    pub fn lock(&self) -> Result<File> {
+    pub fn lock(&self) -> Result<Lock> {
         let root = self.opened()?;
-        self.wait_for(|| root.try_lock())?;
-        Ok(root)
+        self.wait_for(&root, || root.try_lock())?;
+        self.locked(root)
     }
 
     /// The same, but none where another engine is here now.
@@ -1347,13 +1362,33 @@ impl World {
     ///
     /// The directory is opened once for both. A program that another thread starts has all that this process has open until it
     /// runs its own code, so a lock that is let go by closing its file can live on there, and would keep out this engine too.
-    pub fn lock_beside<T>(&self, alone: impl FnOnce() -> Result<T>) -> Result<(File, Option<T>)> {
+    pub fn lock_beside<T>(&self, alone: impl FnOnce() -> Result<T>) -> Result<(Lock, Option<T>)> {
         let root = self.opened()?;
-        self.wait_for(|| root.try_lock_shared())?;
-        let did = if self.is_free(root.try_lock())? { Some(alone()?) } else { None };
+        self.wait_for(&root, || root.try_lock_shared())?;
+        let is_alone = || self.is_free(root.try_lock());
+        let mut did = is_alone()?;
+        // What a killed engine left asks for nothing before it writes.
+        for pause in PAUSES.into_iter().chain(LONGER) {
+            if did || an_engine_lives(&root) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+            did = is_alone()?;
+        }
+        if !did && !an_engine_lives(&root) {
+            return Err(self.is_taken(&root));
+        }
+        let did = if did { Some(alone()?) } else { None };
         // Also where it could not be made stronger, since it can be lost then.
-        self.wait_for(|| root.try_lock_shared())?;
-        Ok((root, did))
+        self.wait_for(&root, || root.try_lock_shared())?;
+        Ok((self.locked(root)?, did))
+    }
+
+    fn locked(&self, held: File) -> Result<Lock> {
+        let lives = self.opened()?;
+        // Where this can not be, nobody can tell either, and all wait as for one that lives.
+        let _ = mark(&lives, LIVES);
+        Ok(Lock { held: Arc::new(held), _lives: lives })
     }
 
     fn opened(&self) -> Result<File> {
@@ -1368,18 +1403,28 @@ impl World {
         }
     }
 
-    /// An engine that was killed can still have its lock for a moment, in a program that it was just starting.
-    fn wait_for(&self, lock: impl Fn() -> std::result::Result<(), TryLockError>) -> Result<()> {
-        for pause in PAUSES {
+    /// An engine that was killed can still have its lock for a moment, in a program that it was just starting. What it started has it
+    /// for longer: that is asked to end, and has two seconds for it. An engine that lives is not waited for.
+    fn wait_for(&self, root: &File, lock: impl Fn() -> std::result::Result<(), TryLockError>) -> Result<()> {
+        for (nth, pause) in PAUSES.into_iter().chain(LONGER).enumerate() {
             if self.is_free(lock())? {
                 return Ok(());
             }
+            if nth >= PAUSES.len() && an_engine_lives(root) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(pause));
         }
-        if self.is_free(lock())? {
-            return Ok(());
-        }
-        Err(Error::new(format!("another engine works in {}", self.root().display())))
+        if self.is_free(lock())? { Ok(()) } else { Err(self.is_taken(root)) }
+    }
+
+    fn is_taken(&self, root: &File) -> Error {
+        let at = self.root().display();
+        Error::new(if an_engine_lives(root) {
+            format!("another engine works in {at}")
+        } else {
+            format!("an engine that worked in {at} was killed, and something that it started has not ended yet")
+        })
     }
 
     /// Takes what an earlier engine saw, as the store has it.
@@ -1544,7 +1589,7 @@ impl World {
                 return Some(self.hide(question, arguments(&self.command)).unwrap_or(Answer::Unknown));
             }
             Question::Host(name) => {
-                let now = host(name);
+                let now = self.host(name);
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
                 return Some(now);
             }
@@ -2019,7 +2064,7 @@ impl World {
         let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
         match question {
             // An interface or a limit can change, and no time shows it.
-            Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
+            Question::Host(name) if self.hosts.borrow().get(name) == Some(&self.host(name)) => {}
             Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
                 let at = walk.follow(self.root().to_owned(), Path::new(path), false);
@@ -2506,6 +2551,67 @@ static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 /// that starts it has open.
 const PAUSES: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
+/// And then, for what a killed engine started: longer than the two seconds that this has to tidy up.
+const LONGER: [u64; 4] = [256, 512, 1024, 512];
+
+/// A project that this engine has, for itself alone or beside others that take it in the same way ([`World::lock`]).
+#[derive(Debug)]
+pub struct Lock {
+    held: Arc<File>,
+    /// Says that this engine lives ([`LIVES`]). Nothing that it starts gets this.
+    _lives: File,
+}
+
+impl Lock {
+    /// What holds it. A program that the engine starts gets it too ([`crate::start::Watch::lock`]), so that it is held for as long as
+    /// anything of that is there.
+    pub fn held(&self) -> &Arc<File> {
+        &self.held
+    }
+}
+
+/// The byte of a project's directory on which each engine that lives and has the project has a mark: a lock of the opened file. It
+/// goes with that file, so also where the engine is killed.
+const LIVES: i64 = 0;
+/// The byte on which one that asks tries whether there can be marks here.
+const TRIED: i64 = 1;
+
+/// Whether an engine that lives has this project, and not only what a killed one started. Yes too where nobody can tell.
+fn an_engine_lives(root: &File) -> bool {
+    mark(root, TRIED).is_err() || is_marked(root, LIVES).unwrap_or(true)
+}
+
+#[cfg(target_os = "linux")]
+fn mark(file: &File, at: i64) -> io::Result<()> {
+    lock_of_the_opened(file, at, libc::F_OFD_SETLK, libc::F_RDLCK).map(drop)
+}
+
+/// Whether somebody else has a mark there.
+#[cfg(target_os = "linux")]
+fn is_marked(file: &File, at: i64) -> io::Result<bool> {
+    Ok(lock_of_the_opened(file, at, libc::F_OFD_GETLK, libc::F_WRLCK)? != libc::F_UNLCK)
+}
+
+#[cfg(target_os = "linux")]
+fn lock_of_the_opened(file: &File, at: i64, call: libc::c_int, how: libc::c_int) -> io::Result<libc::c_int> {
+    // SAFETY: zero is a value of each field, and the call writes only to this.
+    let mut one: libc::flock = unsafe { std::mem::zeroed() };
+    (one.l_type, one.l_whence, one.l_start, one.l_len) = (how as i16, libc::SEEK_SET as i16, at, 1);
+    // SAFETY: as above, and the file is open.
+    let failed = unsafe { libc::fcntl(file.as_raw_fd(), call, &raw mut one) } != 0;
+    if failed { Err(io::Error::last_os_error()) } else { Ok(one.l_type.into()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mark(_: &File, _: i64) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_marked(_: &File, _: i64) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// The files that somebody still had open for writing after all pauses, so that each costs them once: by device and inode, and
 /// by when it was made, since a new file can get the inode of one that is gone.
 static HELD: Mutex<BTreeSet<(u64, u64, Option<SystemTime>)>> = Mutex::new(BTreeSet::new());
@@ -2892,7 +2998,6 @@ mod tests {
     use super::*;
     use crate::apart::{Opens, set};
     use crate::start::tests::NOBODY_TELLS;
-    use std::os::fd::AsRawFd as _;
 
     /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
     /// file, so what is read of a file of somebody else that has just changed is no digest for its stamp.
