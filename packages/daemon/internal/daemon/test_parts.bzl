@@ -191,6 +191,7 @@ def daemon_test_parts(daemon_test_env):
             anchored(_KEPT_PROPERTY),
         ],
         deadline = 120,
+        env = daemon_test_env | {"LEGION_TEST_WAL_LOG_CLONES": "1"},
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
         services = [
             "nats_jetstream",

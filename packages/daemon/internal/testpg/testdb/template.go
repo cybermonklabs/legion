@@ -127,7 +127,11 @@ func (s *Template) newClone(prefix string) (string, error) {
 	if s.borrowed != "" {
 		source = pgx.Identifier{s.borrowed}.Sanitize()
 	}
-	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+source+" strategy file_copy"); err != nil {
+	strategy := "file_copy"
+	if os.Getenv("LEGION_TEST_WAL_LOG_CLONES") == "1" {
+		strategy = "wal_log"
+	}
+	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+source+" strategy "+strategy); err != nil {
 		return "", fmt.Errorf("clone %s from the template: %w", name, err)
 	}
 	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
