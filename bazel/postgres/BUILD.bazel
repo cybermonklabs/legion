@@ -198,15 +198,25 @@ postgres_snapshot(
     builder_inputs = _COLD_START_BUILDER_INPUTS,
 )
 
-_DISPATCH_SNAPSHOT_INPUTS = [
+_SNAPSHOT_SCRIPT_INPUTS = [
     "pg_snapshot.sh",
     "pg_server.sh",
     ":bin_postgres",
     ":locale_ctype",
     ":libfixed_clock.so",
-    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
-    "@bsd_tar_toolchains//:resolved_target_toolchain",
 ]
+
+_SNAPSHOT_TAR = "@bsd_tar_toolchains//:resolved_target_toolchain"
+
+_DISPATCH_SNAPSHOT_INPUTS = _SNAPSHOT_SCRIPT_INPUTS + [
+    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    _SNAPSHOT_TAR,
+]
+
+_COLD_START_SNAPSHOT_INPUTS = _SNAPSHOT_SCRIPT_INPUTS + [
+    ":build_cold_start_templates",
+    _SNAPSHOT_TAR,
+] + _COLD_START_BUILDER_INPUTS
 
 sh_test(
     name = "dispatch_snapshot_bytes_test",
@@ -216,6 +226,19 @@ sh_test(
     data = _DISPATCH_SNAPSHOT_INPUTS + [
         "bin/locale",
         ":dispatch_snapshot",
+        ":locale",
+        ":postgres",
+    ],
+)
+
+sh_test(
+    name = "dispatch_cold_start_snapshot_bytes_test",
+    size = "small",
+    srcs = ["dispatch_snapshot_bytes.test.sh"],
+    args = ["$(rootpath %s)" % file for file in [":dispatch_cold_start_snapshot"] + _COLD_START_SNAPSHOT_INPUTS],
+    data = _COLD_START_SNAPSHOT_INPUTS + [
+        "bin/locale",
+        ":dispatch_cold_start_snapshot",
         ":locale",
         ":postgres",
     ],
