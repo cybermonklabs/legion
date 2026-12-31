@@ -504,7 +504,11 @@ impl Answers {
 
     /// Takes the names that are in the directory, as `names` reads them.
     fn list(&mut self, names: impl FnOnce(&[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32>) -> Result<(), i32> {
-        let read = || names(&self.path);
+        let read = || {
+            #[cfg(test)]
+            scenes::stand(&self.path, scenes::Moment::Between);
+            names(&self.path)
+        };
         let (names, stamp) = match answer::stat(&self.path, true) {
             Ok(there) => answer::read_for(&self.path, answer::stamp(&there), read),
             Err(_) => (read(), None),
@@ -525,6 +529,8 @@ impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Before);
         let Some(who) = state.doer(tid) else { return false };
         let target = who.span;
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
@@ -532,6 +538,8 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let known = state.places.get(&*key(path, kind)).copied();
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Walked);
         if let Some(place) = known
             && state.spans.has_with(target, &Item::Path(place, kind), who.program)
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
@@ -571,6 +579,8 @@ impl World {
         let place = state.place(path, kind);
         state.answers[place].by = target;
         let gap = look(self, &mut state.answers[place]);
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::After);
         let had = &state.answers[place];
         for at in [had.stamp.map(|(at, _)| at), had.link_at.map(|(at, _)| at)].into_iter().flatten() {
             let same = state.by_file.entry((at.dev, at.ino)).or_default();
@@ -583,6 +593,8 @@ impl World {
             state.spans.gap(target, kind, path, what);
         }
         drop(state);
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Ways);
         self.links_to(tid, path, kind);
         true
     }
@@ -593,6 +605,8 @@ impl World {
         // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
         for at in answer::links(path, kind != LINK).iter().filter(|at| !at.starts_with(b"/proc/")) {
             self.look_at(tid, at);
+            #[cfg(test)]
+            scenes::stand(at, scenes::Moment::Link);
         }
     }
 
@@ -617,6 +631,8 @@ impl World {
                 Some((Some(moved), there)) if *moved == self.moved.load(SeqCst) => (Vec::new(), Ok(*there)),
                 _ => (self.moves_now(), answer::stat(&had.path, true)),
             };
+            #[cfg(test)]
+            scenes::stand(&had.path, scenes::Moment::Between);
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
             match &there {
                 // Another stamp can come from that call then, so what it holds says whether it is the same, and not the stamp.
@@ -712,6 +728,8 @@ impl World {
         let is_new = self.ask(tid, path, LINK, &|_, had| {
             let (moved, moves) = (self.moved.load(SeqCst), self.moves_now());
             let there = answer::stat(&had.path, false);
+            #[cfg(test)]
+            scenes::stand(&had.path, scenes::Moment::Between);
             if had.link.is_none() {
                 let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
                 had.link_at = still.and_then(|there| link_at(&had.path, there));
@@ -998,6 +1016,8 @@ impl World {
 
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Changes);
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
         self.close(&mut state, tid, path);
@@ -1011,6 +1031,8 @@ impl World {
     /// The call changes the file that a path leads to: its content, its mode or its times.
     fn write(&self, tid: i32, path: &[u8]) {
         self.look(tid, path);
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Changes);
         // A directory keeps its names, whatever its mode and its times are.
         if !answer::stat(path, true).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
             return;
@@ -1064,6 +1086,8 @@ impl World {
     /// The call takes away what is at `path`.
     fn take_away(&self, tid: i32, path: &[u8]) {
         self.look_at(tid, path);
+        #[cfg(test)]
+        scenes::stand(path, scenes::Moment::Changes);
         let Ok(there) = answer::stat(path, false) else { return };
         let leads = [S_IFDIR, S_IFLNK].contains(&(there.st_mode & S_IFMT));
         self.right_beside(tid, path);
@@ -1129,6 +1153,8 @@ impl World {
     fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
         self.look_at(tid, from);
         self.look_at(tid, to);
+        #[cfg(test)]
+        scenes::stand(from, scenes::Moment::Changes);
         let Ok(there) = answer::stat(from, false) else {
             return;
         }; // it moves nothing
@@ -2594,6 +2620,8 @@ impl World {
         }
         let own = if target == SHARED { Vec::new() } else { self.state().spans.targets[target].items.clone() };
         seen.knows_root.extend(programs(&own));
+        #[cfg(test)]
+        scenes::stand(unit.unwrap_or_default().as_bytes(), scenes::Moment::Facts);
         let (facts, moved) = self.facts(&own, target, results);
         seen.asked = facts;
         seen.asked.extend(self.others(target, results));
@@ -2891,6 +2919,9 @@ impl World {
         self.state().spans.targets.iter().flat_map(|of| of.gaps.keys().map(|gap| gap.what.clone())).collect()
     }
 }
+
+#[cfg(test)]
+mod scenes;
 
 #[cfg(test)]
 mod tests {
