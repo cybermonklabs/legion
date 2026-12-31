@@ -239,11 +239,13 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
     await user.click(pressed);
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-    expect(pressed.textContent).toBe("✓Agreed");
+    expect(pressed.textContent).toBe("Agreed");
+    expect(pressed.querySelector('svg[data-icon="check"]')).not.toBeNull();
     rendered.rerender(line(replaced));
     const replacement = document.querySelector('[data-done-agree="105"]');
     expect(replacement).toHaveAttribute("aria-pressed", "false");
     expect(replacement?.textContent).toBe("Agree");
+    expect(replacement?.querySelector('svg[data-icon="check"]')).toBeNull();
     expect(replacement).toHaveAttribute("aria-disabled", "true");
     expect(replacement).toHaveAccessibleDescription(
       "Still saving the Agree mark on the earlier answer"
@@ -500,19 +502,21 @@ test("an Agree refused in the row and in the pane is told nowhere once a Retry i
     other.unmount();
     both.leaveDone();
     expect(pending().getAllByRole("button", { name: /Retry/ })).toHaveLength(3);
-    both.returnToDone();
     const mine = writesOf(both.queryClient)
       .rows()
       .findIndex((row) => row.target === "agreement:ask-1");
     await user.click(pending().getAllByRole("button", { name: /Retry/ })[mine] as HTMLElement);
-    await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(pending().getAllByRole("button", { name: /Retry/ })).toHaveLength(1)
+    );
     expect(both.agreements).toHaveBeenCalledTimes(4);
     expect(
       writesOf(both.queryClient)
         .rows()
         .map((row) => row.target)
     ).toEqual(["agreement:ask-2"]);
-    expect(pending().getAllByRole("button", { name: /Retry/ })).toHaveLength(1);
+    both.returnToDone();
+    await waitFor(() => expect(both.agreeIn("Row")).toHaveAttribute("aria-pressed", "true"));
   } finally {
     both.unmount();
   }
