@@ -453,7 +453,8 @@ var CutReadTables = map[string]string{
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
-		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+		"that person may not see today. The node and tuple store keeps no history of a node's visibility. " +
+		"For a direct message, only its parties and who wrote it, to decide by access.DirectMessageClause whether the caller may read it today.",
 	"item_person_mentions": "Only current naming evidence, to decide which logins a limited member can see in the answer at a cut.",
 	"people":               "Only current membership status, for project authorization at the cut.",
 	"project_access":       "Only current project grants, for project authorization at the cut.",

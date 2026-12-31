@@ -869,6 +869,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		if answer.IssueKey == nil {
+			reads, err := core.DirectMessageReadable(r.Context(), tx, answer.ID)
+			if err == nil && !reads {
+				err = core.ErrMessageMissing
+			}
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
 		if err := commandOutcomeFollowUpRefusal(input.CommandOutcome != nil && followUp && input.Body != nil, answer, actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

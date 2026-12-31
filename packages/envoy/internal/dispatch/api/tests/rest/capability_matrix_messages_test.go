@@ -160,7 +160,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixSessionWithdrawnMessage:    {&posted, nil, session, "A message the broker's session deletes."},
 		matrixPrivateMessage:             {&private, nil, session, "A message of a private issue."},
 		matrixMismatchMessage:            {&posted, nil, session, "A message a body naming another session asks about."},
-		matrixStatedDirectMessage:        {nil, &recipient, session, "A direct message whose conversation is the person's."},
+		matrixStatedDirectMessage:        {nil, &recipient, person, "A direct message whose conversation is the person's."},
 		matrixTargetedIssueMessage:       {&posted, &recipient, person, "A message of the issue sent to a session."},
 		matrixSessionConversationMessage: {nil, &ownSession, person, "A direct message to the broker's session."},
 	} {
@@ -283,8 +283,7 @@ var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidd
 })
 
 var matrixStatedDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), map[string]apitest.MatrixWant{
-	"person-broker": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), "box-sign-in": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
-	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
+	"browser": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), "project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
 var matrixPrivateMessageCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{
@@ -398,10 +397,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantAllowed(), nil)},
-	{tool: "dispatch_send_to_agent", state: "reply-in-its-conversation",
+	{tool: "dispatch_send_to_agent", state: "reply-beside-a-private-project-in-a-conversation-that-names-nobody",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
-		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate,
-			apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}, nil)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},

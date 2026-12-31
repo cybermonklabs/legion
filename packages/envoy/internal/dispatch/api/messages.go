@@ -311,10 +311,12 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r))
+	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r), core.Errorf(apicode.NotFound, "message not found"))
 }
 
-func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+// readableThreadAs answers the thread of message id. Its opening message is another one where id is a reply, and a caller who
+// may not read that one gets missing: the thread stands on it.
+func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
 	var rootID string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
@@ -331,6 +333,16 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return messageRead{}, false
+	}
+	if root.IssueKey == nil && root.ID != id {
+		reads, err := core.DirectMessageReadable(ctx, s.Deps.Store.Pool, root.ID)
+		if err == nil && !reads {
+			err = missing
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
 	}
 	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
 	if needsParticipant {

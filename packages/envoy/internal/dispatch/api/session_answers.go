@@ -25,7 +25,8 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks. " +
+	"Answers and declines on asks with no project and comments on conversation files do not use conversation access checks. " +
+	"While a project is private, a message with no issue is included only if the caller may read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."

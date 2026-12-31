@@ -417,12 +417,15 @@ func readablePost(viewer string, atCut bool) string {
 	return access.ConversationFilePostClause(project, session, viewer)
 }
 
+// readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
+// past. A case in place of the two conditions makes the planner read a whole index of issues.
 func readableMessage(viewer string, atCut bool) string {
 	project := "i.project_key"
 	if atCut {
 		project = "coalesce(i.project_key, current_issue.project_key)"
 	}
-	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
+	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its

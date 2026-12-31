@@ -271,8 +271,8 @@ func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, 
 	return hydrateMessageReplyBlocks(ctx, q, who, credential, messages)
 }
 
-// HydrateMessageReplyBlocksForServer gives each message the block that it answers. Only an event or a frame takes it, which
-// goes to more readers than the caller.
+// HydrateMessageReplyBlocksForServer gives each message the block that it answers, whoever calls: an event or a frame goes to
+// more readers than the caller. The answer to an edit or a delete shows the block too, and only an issue's message takes one.
 func HydrateMessageReplyBlocksForServer(ctx context.Context, q Queryer, messages ...*model.Message) error {
 	return hydrateMessageReplyBlocks(ctx, q, EveryReader, nil, messages)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -90,6 +91,11 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
+	alice := model.Actor{ID: "alice", Kind: "user"}
+	credential, err := access.CredentialArgument(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, walk := range []struct {
 		name, statement, keyed string
 		args                   []any
@@ -104,16 +110,7 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			name:      "message reply chains",
 			statement: core.MessageReplyChainsQueryForTest,
 			keyed:     "in_reply_to = r.id",
-			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}},
-		},
-		{
-			name:      "scoped message reply chains",
-			statement: core.ScopedMessageReplyChainsQueryForTest,
-			keyed:     "in_reply_to = r.id",
-			args: []any{
-				[]string{"10000000-0000-0000-0000-000000000001"},
-				refs.VisibilityArg(model.Actor{ID: "alice", Kind: "user"}),
-			},
+			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}, refs.VisibilityArg(alice), credential},
 		},
 		{
 			name:      "inbox ask reply chains",

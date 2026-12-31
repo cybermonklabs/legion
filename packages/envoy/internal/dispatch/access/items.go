@@ -58,52 +58,42 @@ func ItemClause(alias, viewerParam string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
 // conversation with a hidden one is neither for its answers, and does not read them.
 func MessagePartiesSQL(idExpr string) string {
-	return `(select ` + withParties("message_node.parties", `
-			select `+writingSession("message_node.made_by")+` as session, true as reads
-			union all
-			select named.session, named.reads from (
+	return `(select case when coalesce(cardinality(message_node.parties), 0) = 0
+				or not (select exists (select 1 from public.projects where visibility = 'private'))
+			then message_node.parties
+			else message_node.parties || array(
 				with recursive above as (
 					select m.in_reply_to, m.author, m.target from messages m
-					where m.id = `+store.CastableUUID("message_node.id")+`
+					where m.id = ` + store.CastableUUID("message_node.id") + `
 					union all
 					select up.in_reply_to, up.author, up.target from above join messages up on up.id = above.in_reply_to
+				), named as (
+					select ` + writingSession("message_node.made_by") + ` as session, true as wrote, true as reads
+					union all
+					select ` + writingSession("author") + `, true, false from above where in_reply_to is null
+					union all
+					select substr(target, 9), false, true from above where in_reply_to is null and target like 'session:_%'
 				)
-				select author, target from above where in_reply_to is null
-			) first cross join lateral (values (`+writingSession("first.author")+`, false), (`+addressedSession("first.target")+`, true)) named(session, reads)`) + `
+				select distinct stands.party from named
+				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+				where named.session is not null and stands.holds and stands.party <> all(message_node.parties)
+				order by stands.party) end
 		from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
-}
-
-// NodePartiesSQL is the parties of the graph_nodes row alias as MessagePartiesSQL names a message's, for StoreNodeClause. The
-// last stored party is the one that the conversation is addressed to (graphstore.ThreadParties).
-func NodePartiesSQL(alias string) string {
-	return `(` + withParties(alias+".parties", `
-			select `+writingSession(alias+".made_by")+` as session, true as reads
-			union all
-			select `+addressedSession(alias+".parties[cardinality("+alias+".parties)]")+`, true`) + `)`
 }
 
 func writingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
-func addressedSession(target string) string {
-	return `case when ` + target + ` like 'session:%' then nullif(substr(` + target + `, 9), '') end`
-}
-
-func withParties(stored, sessions string) string {
-	return `case when coalesce(cardinality(` + stored + `), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
-			then ` + stored + ` else ` + stored + ` || array(
-			select distinct stands.party from (` + sessions + `) of_session
-			cross join lateral (values ('session:' || of_session.session, true), ('reader:session:' || of_session.session, of_session.reads)) stands(party, holds)
-			where of_session.session is not null and stands.holds and stands.party <> all(` + stored + `)
-			order by stands.party) end`
+// DirectMessageClause passes the direct message idExpr by its parties (MessagePartiesSQL).
+func DirectMessageClause(idExpr, viewerParam string) string {
+	return `(select ` + PartyClause("stated.parties", viewerParam) + ` from (select ` + MessagePartiesSQL(idExpr) + ` as parties offset 0) stated)`
 }
 
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else (select `+PartyClause("stated.parties", viewerParam)+` from (select `+MessagePartiesSQL(alias+`.id::text`)+` as parties offset 0) stated) end)`)
+		else `+DirectMessageClause(alias+`.id::text`, viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees

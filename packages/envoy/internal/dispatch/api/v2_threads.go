@@ -560,7 +560,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r))
+	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing)
 	if !ok {
 		return
 	}
@@ -605,7 +605,7 @@ func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r)); !ok {
+	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing); !ok {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)
