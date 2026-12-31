@@ -203,6 +203,28 @@ function seeded(seed: number): () => number {
   };
 }
 
+test("a live row that fits only without its failure is published without it, its time included in the count", () => {
+  const live = (total: number, stopReason: string) => {
+    const { published, stream } = harness(failureOf);
+    const content = Array.from({ length: Math.ceil(total / partChars) }, (_, index) => ({
+      text: "x".repeat(Math.min(partChars, total - index * partChars)),
+      type: "text",
+    }));
+    const errorMessage = "502 Bad Gateway";
+    stream.record(SUBJECT, reply(50, "", { content, errorMessage, stopReason }), false);
+    const [frame] = messageFrames(published);
+    if (frame === undefined) throw new Error("the reply was not published");
+    return frame;
+  };
+  const start = 522_000;
+  const total = start + historyBytes - 2 - bytesOf(live(start, "error"));
+  expect(bytesOf(live(total, "error"))).toBe(historyBytes - 2);
+  expect(failures([live(total, "error")])).toHaveLength(1);
+  const over = live(total + 1, "error");
+  expect(failures([over])).toEqual([]);
+  expect(bytesOf(over)).toBe(bytesOf(live(total + 1, "stop")));
+});
+
 const LETTERS = ["a", "é", "界", "😀", '"', "\n"] as const;
 
 interface Session {

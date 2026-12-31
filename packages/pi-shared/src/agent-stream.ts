@@ -1549,9 +1549,10 @@ export class AgentStreamPublisher {
       this.#tools.describer !== undefined && !fitsHistory(described)
         ? agentStreamFrameWithoutTools(described)
         : described;
+    const stamp = { publishedAt: publishedAt ?? this.#deps.now() };
     const failed = failure === undefined ? undefined : agentStreamFrameWithFailure(fitted, failure);
-    const frame = failed !== undefined && fitsHistory(failed) ? failed : fitted;
-    const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
+    const frame = failed !== undefined && fitsHistory({ ...failed, ...stamp }) ? failed : fitted;
+    const timed = JSON.stringify({ ...frame, ...stamp });
     const omitStamp =
       publishedAt !== undefined &&
       encoder.encode(timed).length + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes;

@@ -691,6 +691,17 @@ describe("a reply that failed", () => {
     ]);
   });
 
+  test("a failure that an earlier answer had no room for shows once a replay of the same reply brings it", () => {
+    const parts = [{ text: "Reading.", type: "text" }];
+    const held = applyFrames(EMPTY_CONVERSATION, [failedReply(1, "a10", 10, parts)]);
+    const merged = mergeReplay(held, [failedReply(1, "a10", 10, parts, FAILURE)]);
+    expect(toThreadMessages(merged).map((row) => row.content)).toEqual([
+      [{ text: "Reading.", type: "text" }, FAILURE_NOTICE],
+    ]);
+    expect(mergeReplay(merged, [failedReply(1, "a10", 10, parts, FAILURE)])).toBe(merged);
+    expect(mergeReplay(merged, [failedReply(1, "a10", 10, parts)])).toBe(merged);
+  });
+
   test("a failure this build cannot read draws no notice, and the reply still draws", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       failedReply(1, "a10", 10, [{ text: "Reading.", type: "text" }], { title: 7 }),

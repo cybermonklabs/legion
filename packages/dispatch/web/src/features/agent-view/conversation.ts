@@ -354,10 +354,13 @@ export function mergeReplay(
       seq > (state.applied.conversation ?? 0) &&
       isTypedBackgroundNotice(message) &&
       completesBackgroundNotice(previous, message);
-    const next = withNewImages(
-      completes ? { ...previous, parts: message.parts } : previous,
-      message
-    );
+    const completed = completes ? { ...previous, parts: message.parts } : previous;
+    const { failure } = message;
+    const told =
+      completed.failure === undefined && failure !== undefined
+        ? { ...completed, failure }
+        : completed;
+    const next = withNewImages(told, message);
     if (next !== previous) {
       byID.set(message.id, next);
       messagesChanged = true;
