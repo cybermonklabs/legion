@@ -484,7 +484,7 @@ test("a send the person stopped says it may have been sent, not that it could no
   }
 });
 
-const hitOption = optionId(oneHit().results?.[0] as SearchResult);
+const hitOption = optionId(oneHit().items?.[0] as SearchResult);
 
 async function pressTheLastRow(answerCard: "off" | "on") {
   const user = userEvent.setup();
