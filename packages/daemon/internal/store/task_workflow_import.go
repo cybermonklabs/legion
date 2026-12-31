@@ -922,34 +922,55 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 }
 
 // WithFinishedStepCommits gives each passed run of a step before a running task's position that
-// names no commit it ended at the head the step's phase row handed off: the row of the run's role at
-// its task and place that finishedPhase finds. The earlier release kept no commit on a run
-// (step_starts took start_commit and end_commit later), but its phase row kept that head. A step
-// after it then starts at that head (WithUncountedRunStarts) and attests the pass. A run at the
-// task's position keeps what it recorded.
+// names no commit it ended at the head that its phase row handed off. The earlier release kept no
+// commit on a run (step_starts took start_commit and end_commit later), but its phase row kept that
+// head. The phases table keeps one row per role, task and place, so a run takes the row's head only
+// where the row is the one that run wrote (handoffRow). A step after it then starts at that head
+// (WithUncountedRunStarts) and attests the pass. A run at the task's position keeps what it recorded.
 func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSource {
 	var runs []LegacyTaskRun
-	for i, run := range s.Runs {
-		if run.Kind != "step" || run.Generation != generation || run.Record.Result != "passed" ||
-			cmp.Or(run.EndCommit, run.Record.EndCommit) != "" || !slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
-			return task.Generation == generation && task.Task == run.Task && task.State == "running" &&
-				task.RunningKind == "step" && run.Place < task.Position
-		}) {
+	for _, task := range s.Tasks {
+		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" {
 			continue
 		}
-		row, found := s.finishedPhase(run.Task, run.Place, run.Role)
-		if !found || row.Commit == "" {
-			continue
+		for i, run := range s.Runs {
+			if run.Kind != "step" || run.Generation != generation || run.Task != task.Task || run.Place >= task.Position ||
+				run.Record.Result != "passed" || cmp.Or(run.EndCommit, run.Record.EndCommit) != "" {
+				continue
+			}
+			row, found := s.handoffRow(run)
+			if !found || row.Commit == "" {
+				continue
+			}
+			if runs == nil {
+				runs = slices.Clone(s.Runs)
+			}
+			runs[i].EndCommit = row.Commit
 		}
-		if runs == nil {
-			runs = slices.Clone(s.Runs)
-		}
-		runs[i].EndCommit = row.Commit
 	}
 	if runs != nil {
 		s.Runs = runs
 	}
 	return s
+}
+
+func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, bool) {
+	row, found := s.finishedPhase(run.Task, run.Place, run.Role)
+	if !found || row.Claim != run.Claim || run.StartedAt == nil || row.CompletedAt.Before(*run.StartedAt) ||
+		row.Entry != 0 && row.Entry != run.Entry ||
+		row.Session != "" && run.Record.Session != "" && row.Session != run.Record.Session ||
+		row.Handoff != "" && run.Record.Report != "" && row.Handoff != run.Record.Report {
+		return LegacyTaskPhaseReport{}, false
+	}
+	if slices.ContainsFunc(s.Runs, func(next LegacyTaskRun) bool {
+		return next.Kind == run.Kind && next.Task == run.Task && next.Place == run.Place && next.Role == run.Role &&
+			next.Claim == run.Claim && (row.Entry == 0 || next.Entry == row.Entry) &&
+			(next.Generation > run.Generation || next.Generation == run.Generation && next.Starts > run.Starts) &&
+			next.StartedAt != nil && !next.StartedAt.After(*row.CompletedAt)
+	}) {
+		return LegacyTaskPhaseReport{}, false
+	}
+	return row, true
 }
 
 // WithUncountedRunStarts gives each run the earlier release left running uncounted, and that names no
