@@ -33,13 +33,12 @@ var recordedIssue = regexp.MustCompile(`ACME-[0-9]+`)
 func (names hiddenNames) in(value any, member string) any {
 	switch value := value.(type) {
 	case map[string]any:
+		if value["kind"] == "session" || member == "act" {
+			return value
+		}
 		out := make(map[string]any, len(value))
 		for key, held := range value {
 			out[key] = names.in(held, key)
-		}
-		if value["kind"] == "session" {
-			out["id"], out["project"] = names.session, names.project
-			return out
 		}
 		text, _ := json.Marshal(out)
 		if held, named := out["project"].(string); named && held != "" && strings.Contains(string(text), names.issue) {
@@ -111,24 +110,19 @@ func leftOutOfTheLog(kind string) string {
 		return "the reader does not see the issue that recorded the result"
 	case kind == model.RoleUndeliveredEventType, kind == "result.superseded":
 		return "only a reader of every project may read it"
-	case kind == "user_agent_state.updated":
-		return "the reader does not see the agent that the mark is on"
 	}
 	return ""
 }
 
-func leftOutOfTheIssuesList(kind string) string {
-	if contracts.IsDispatchChildEvent(kind) {
-		return "the reader does not see the child"
-	}
-	return ""
-}
+func leftOutOfTheIssuesList(string) string { return "" }
 
-// TestEventAnswersNameNothingThatTheListenerLeavesOut: every recorded payload of every event type names one hidden issue and
-// one hidden agent wherever the recording names another issue or an agent. What the listener cuts from the event for an agent
-// outside the project is also absent from the lists of a person outside. Control: the listener does cut names from stored payloads.
+// TestEventAnswersNameNothingThatTheListenerLeavesOut: every recorded payload of every event type names one hidden issue wherever the
+// recording names another issue, and one hidden agent wherever it names an agent otherwise than as an author, whom the lists keep.
+// What the listener cuts from the event for an agent outside the project is also absent from the lists of a person outside.
+// Control: the listener does cut names from stored payloads.
 func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	t.Parallel()
+	const agentActor = `{"kind":"session","id":"an-agent"}`
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 	names := hiddenNames{
@@ -183,11 +177,10 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		actor := fmt.Sprintf(`{"kind":"session","id":%q,"project":%q}`, names.session, names.project)
 		var id int64
 		if err := rig.Database.Pool.QueryRow(t.Context(), `with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
 			insert into events (issue_key, seq, type, actor, payload, notify) select $1, last_seq, $2, $3::jsonb, $4::jsonb, false from next returning id`,
-			names.owner, recorded.Type, actor, encoded).Scan(&id); err != nil {
+			names.owner, recorded.Type, agentActor, encoded).Scan(&id); err != nil {
 			t.Fatalf("store %s: %v", filepath.Base(path), err)
 		}
 		events[id] = stored{filepath.Base(path), recorded.Type, encoded}
@@ -201,7 +194,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	for id, event := range events {
 		text, err := json.Marshal(map[string]any{
 			"id": id, "type": event.kind, "issue_key": names.owner, "project": apitest.BrokerTestProject,
-			"actor": json.RawMessage(fmt.Sprintf(`{"kind":"session","id":%q,"project":%q}`, names.session, names.project)), "payload": event.payload,
+			"actor": json.RawMessage(agentActor), "payload": event.payload,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -267,7 +260,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 						continue
 					}
 					seen++
-					served[event.Type] = true
+					served[held.kind] = true
 					if beyond := names.beyond(string(row), heard[event.ID]); len(beyond) != 0 {
 						t.Errorf("%s names %s: %s", held.recording, strings.Join(beyond, ", "), row)
 					}

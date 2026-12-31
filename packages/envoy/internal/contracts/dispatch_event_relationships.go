@@ -23,7 +23,7 @@ func (relationships DispatchEventRelationships) Needed() bool { return relations
 // NeedsPayload reports whether the payload can name something hidden. Of the other events only the actor can.
 func (relationships DispatchEventRelationships) NeedsPayload() bool {
 	kind := string(relationships)
-	return kind == dispatchPlanRecorded || dispatchArtifactAttributionEvent(kind) || relationships.Needed() && !DispatchWorkflowActorScoped(kind)
+	return kind == dispatchPlanRecorded || DispatchArtifactAttributionEvent(kind) || relationships.Needed() && !DispatchWorkflowActorScoped(kind)
 }
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
@@ -41,12 +41,10 @@ func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, pa
 		namesHidden = redactNamedReferences(payload, sees)
 		changed, err = redactDispatchIssueEvent(kind, payload, sees)
 	case IsDispatchResultEvent(kind):
-		if changed = hiddenDispatchIssueKey(payload["issue"], sees); changed {
-			delete(payload, "issue")
-		}
+		changed = hiddenDispatchIssueKey(payload[DispatchSecondIssueField(kind)], sees) && HideDispatchResult(payload)
 	case kind == dispatchPlanRecorded:
 		changed, err = projectDispatchPlanEvent(payload, sees)
-	case dispatchArtifactAttributionEvent(kind):
+	case DispatchArtifactAttributionEvent(kind):
 		shown, hidden, err := RedactDispatchActors(stored, source, sees, func(string) bool { return true })
 		if err != nil || !hidden {
 			return nil, err

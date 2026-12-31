@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer " +
 			"from 1 to 200 (default 200), applied to each issue. Each page equals GET /api/v2/issues/{key}/events " +
 			"with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending " +
-			"seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
+			"seq order, a row of type event.withheld among them. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
 			"page {issue_key, events, error}; error is null on success, and an absent issue, or one of a project hidden from the caller, gets empty events and " +
 			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
 			"events_limit is its issue's last page. Payloads, trees and totals are not returned. No issues, " +

@@ -374,7 +374,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
-        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"
@@ -434,16 +434,22 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
       const { issue, role } = event.payload;
+      if (event.payload.verdict === undefined) {
+        return `A result was recorded for check ${event.payload.check_block_id}`;
+      }
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
-      if (role !== "") {
+      if (role) {
         return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
+      if (event.payload.reason === undefined) {
+        return `A result of check ${event.payload.check_block_id} was retracted`;
+      }
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
-      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
+      return `The result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
