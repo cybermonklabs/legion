@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"time"
@@ -206,36 +205,11 @@ func (s *Server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	excluded := s.withoutHiddenTitles(ctx, point.Excluded)
+	excluded := point.Excluded
 	if excluded == nil {
 		excluded = []core.BroadcastExclusion{}
 	}
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: read, Excluded: excluded})
-}
-
-func (s *Server) withoutHiddenTitles(ctx context.Context, excluded []core.BroadcastExclusion) []core.BroadcastExclusion {
-	if !core.ViewerHidesRows(ctx) {
-		return excluded
-	}
-	viewer, _ := core.ViewerFrom(ctx)
-	var titled []string
-	for _, item := range excluded {
-		if item.Title != "" {
-			titled = append(titled, item.SessionID)
-		}
-	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), titled, viewer)
-	if err != nil {
-		s.Log().WarnContext(ctx, "dispatch: a repeated broadcast leaves without the titles of its excluded sessions, since it could not be read which agents its caller sees",
-			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-	}
-	shown := slices.Clone(excluded)
-	for index := range shown {
-		if !seen[shown[index].SessionID] {
-			shown[index].Title = ""
-		}
-	}
-	return shown
 }
 
 func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {

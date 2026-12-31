@@ -74,22 +74,14 @@ func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
 
 var holderRefusals = []apicode.Code{apicode.IssueClaimed, apicode.ClaimContended}
 
-func (s *Server) withoutHiddenAgent(r *http.Request, body []byte) ([]byte, error) {
+func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, error) {
 	var refused struct {
 		Code  string            `json:"code"`
 		Claim *model.IssueClaim `json:"claim"`
 	}
-	if json.Unmarshal(body, &refused) != nil {
-		return body, nil
-	}
-	hidden := false
-	switch {
-	case refused.Code == apicode.BroadcastEmpty.Name():
-		hidden = ViewerHidesRows(r.Context())
-	case slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }):
-		hidden = refused.Claim != nil && refused.Claim.Actor.Kind == "session" && !s.callerSeesHolder(r, refused.Claim.Actor.ID)
-	}
-	if !hidden {
+	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil || refused.Claim.Actor.Kind != "session" ||
+		!slices.ContainsFunc(holderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
+		s.callerSeesHolder(r, refused.Claim.Actor.ID) {
 		return body, nil
 	}
 	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })

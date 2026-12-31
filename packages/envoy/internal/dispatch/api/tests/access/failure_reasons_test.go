@@ -575,6 +575,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/asks", everyone, "/api/v2/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/asks/{id}", everyone, "/api/v2/asks/"+r.Seen.Ask+"?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}", everyone, issue, func(bool) []string { return nil })
+		r.read("/api/v2/issues/{key}/ask-threads", everyone, issue+"/ask-threads?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,

@@ -395,15 +395,19 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			return
 		}
 		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
-		if err == nil && *held.Status >= http.StatusBadRequest {
-			body, err = s.withoutHiddenAgent(r, body)
-		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		headers := held.Headers
 		body = s.refreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {

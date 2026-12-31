@@ -143,7 +143,8 @@ func TestARepeatedClaimGivesTheTitleOfItsFirstRefusalOnlyToWhoMaySeeItNow(t *tes
 		reader                         reasonReader
 	}
 	var claims []sentClaim
-	w := newReasonWorld(t, nil, func(w *reasonWorld) {
+	fault := &lateFault{FailingStatement: apitest.FailingStatement{Marker: access.RosterSessionsSQL}}
+	w := newReasonWorld(t, fault, func(w *reasonWorld) {
 		w.heldBy(t, apitest.SightHiddenSession)
 		for code, title := range map[string]string{"ISSUE_CLAIMED": reasonTitle, "CLAIM_CONTENDED": claimedAsTitle} {
 			w.listener.set(func(l *reasonListener) { l.onLookup = nil })
@@ -171,18 +172,27 @@ func TestARepeatedClaimGivesTheTitleOfItsFirstRefusalOnlyToWhoMaySeeItNow(t *tes
 		}
 		w.listener.set(func(l *reasonListener) { l.onLookup = nil })
 	})
-	for _, claim := range claims {
-		again := w.send(t, claim.reader, claim.method, claim.path, map[string]any{}, claim.key)
-		body := again.Body.String()
-		refused := apitest.DecodeBody[refusal](t, again)
-		switch {
-		case again.Code != http.StatusConflict || !apitest.Replayed(again):
-			t.Errorf("%s, sent again: %d %s, want its replay", claim.what, again.Code, body)
-		case claim.reader.told && body != claim.first:
-			t.Errorf("%s, sent again: %s, want the first answer %s", claim.what, body, claim.first)
-		case !claim.reader.told && (refused.Error != core.KeptRefusalTextForTest || strings.HasPrefix(claim.path, "/api/v2/") && refused.Detail != refused.Error || refused.Claim.Actor.ID == ""):
-			t.Errorf("%s, sent again: %s, want the holder and no sentence about it", claim.what, body)
+	repeated := func(when string, told func(sentClaim) bool) {
+		t.Helper()
+		for _, claim := range claims {
+			again := w.send(t, claim.reader, claim.method, claim.path, map[string]any{}, claim.key)
+			body := again.Body.String()
+			refused := apitest.DecodeBody[refusal](t, again)
+			switch {
+			case again.Code != http.StatusConflict || !apitest.Replayed(again):
+				t.Errorf("%s, %s: %d %s, want its replay", claim.what, when, again.Code, body)
+			case told(claim) && body != claim.first:
+				t.Errorf("%s, %s: %s, want the first answer %s", claim.what, when, body, claim.first)
+			case !told(claim) && (refused.Error != core.KeptRefusalTextForTest || strings.HasPrefix(claim.path, "/api/v2/") && refused.Detail != refused.Error || refused.Claim.Actor.ID == ""):
+				t.Errorf("%s, %s: %s, want the holder and no sentence about it", claim.what, when, body)
+			}
 		}
+	}
+	repeated("sent again", func(claim sentClaim) bool { return claim.reader.told })
+	fault.begun.Store(true)
+	repeated("sent again while the agents that its caller sees cannot be read", func(sentClaim) bool { return false })
+	if failed := int(fault.Failed.Load()); failed < len(claims) {
+		t.Errorf("%d reads of the agents that a caller sees failed, want one at least for each of the %d claims", failed, len(claims))
 	}
 }
 

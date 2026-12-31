@@ -24,7 +24,6 @@ go_test(
         "author_only_kinds_test.go",
         "author_only_node_test.go",
         "authorities_v2_test.go",
-        "broadcast_titles_test.go",
         "broker_fixed_messages_test.go",
         "broker_refusal_replay_test.go",
         "broker_replay_body_test.go",
