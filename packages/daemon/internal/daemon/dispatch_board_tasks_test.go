@@ -30,6 +30,9 @@ type liveTaskWork struct {
 	attempts []*liveTaskAttempt
 	requests map[string]liveTaskRequest
 	reads    int
+	takes    int
+	// childChanges holds, for each child of the issue, the issue's read count at the child's latest custody change.
+	childChanges map[string]int
 }
 
 // liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it and its release.
@@ -96,39 +99,43 @@ func (b *liveDispatch) selectTaskPlan(key string, tasks []dispatch.WorkflowTask)
 	b.taskWork[key] = work
 }
 
-// taskWorkReads counts the workflow snapshots of key the board answered from its task custody.
-func (b *liveDispatch) taskWorkReads(key string) int {
+// taskWorkReads counts the workflow snapshots of key the board answered from its task custody, and says whether the
+// board holds a task plan of key at all.
+func (b *liveDispatch) taskWorkReads(key string) (int, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if work := b.taskWork[key]; work != nil {
-		return work.reads
+		return work.reads, true
+	}
+	return 0, false
+}
+
+// taskTakes counts every take request the board received for a task of key, granted or refused.
+func (b *liveDispatch) taskTakes(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if work := b.taskWork[key]; work != nil {
+		return work.takes
 	}
 	return 0
 }
 
-// taskAttemptsOf counts the attempts teams took of the tasks of key.
-func (b *liveDispatch) taskAttemptsOf(key string) int {
+// readSinceChildChanges says whether the board answered a read of key's workflow after the latest custody change of
+// each of children. Each such change sends key a task dependency wake (publishLocked), on which the daemon reloads key.
+// A child whose custody never changed has no such read.
+func (b *liveDispatch) readSinceChildChanges(key string, children []string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if work := b.taskWork[key]; work != nil {
-		return len(work.attempts)
+	work := b.taskWork[key]
+	if work == nil {
+		return false
 	}
-	return 0
-}
-
-// openDelegations names the children the plan of key delegates a task to that are still open.
-func (b *liveDispatch) openDelegations(key string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var open []string
-	if work := b.taskWork[key]; work != nil {
-		for _, task := range work.plan.Tasks {
-			if task.ChildIssue != "" && b.childOpenLocked(task.ChildIssue) {
-				open = append(open, task.ChildIssue)
-			}
+	for _, child := range children {
+		if at, changed := work.childChanges[child]; !changed || work.reads <= at {
+			return false
 		}
 	}
-	return open
+	return true
 }
 
 // liveTaskSlotKey keys a task's slot as Dispatch does (envoy dispatch/workflowstore/task_plan.go:43-51 PlanTask.TaskKey)
@@ -222,6 +229,12 @@ func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, chan
 			return map[string]any{"task": changed.task.ID}
 		})
 	b.publishLocked(b.t, key, report.TaskChangedEvent, raw, id)
+	if parent := b.taskWork[b.issues[key].parent]; parent != nil {
+		if parent.childChanges == nil {
+			parent.childChanges = map[string]int{}
+		}
+		parent.childChanges[key] = parent.reads
+	}
 }
 
 // publishLocked sends the event id of key, raw, through the board's publish hook as Dispatch's outbox sends a stored
@@ -392,6 +405,7 @@ func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *htt
 	if rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/"); ok && req.Method == http.MethodPost {
 		// A task key may hold a slash, as "default/<id>" does, so the operation is read from the end of the path.
 		if task, take := strings.CutSuffix(rest, "/take"); take {
+			work.takes++
 			b.takeTaskLocked(key, work, task, w, req)
 		} else if task, closing := strings.CutSuffix(rest, "/release/close"); closing {
 			b.closeTaskLocked(key, work, task, w, req)
