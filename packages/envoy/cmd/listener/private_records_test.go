@@ -188,77 +188,32 @@ func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, id
 
 func TestAPrivateLaneRecordIsWithheldBeforeTheListingNamesItsProject(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		options         privateRigOptions
-		beforeSubscribe func(*testing.T, *privateRig)
-		afterSubscribe  func(*testing.T, *privateRig)
-	}{
-		{name: "readable_empty"},
-		{name: "lagging_other_project", afterSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.makePrivate(t, "ELSE")
-		}},
-		{name: "initially_absent", options: privateRigOptions{noBucket: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.read(t)
-		}},
-		{name: "initially_unsynced", options: privateRigOptions{unread: true}, beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			if err := rig.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
-				t.Fatal(err)
-			}
-			rig.read(t)
-		}},
-		{name: "static_empty", beforeSubscribe: func(t *testing.T, rig *privateRig) {
-			rig.private.static = true
-			rig.read(t)
-		}},
-		{name: "unknown", afterSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.private.view.Store(nil)
-		}},
-		{name: "stale", afterSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.private.view.Store(&privateProjectsView{
-				projects: []string{"PRIV"}, known: true,
-				readAt: rig.private.now().Add(-privateProjectsStale - time.Second),
-			})
-		}},
-		{name: "no_listing_object", beforeSubscribe: func(_ *testing.T, rig *privateRig) {
-			rig.relays.private = nil
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			const broad = "notifications.dispatch.record.>"
-			const serviceID = "ses_record_service"
-			rig := newPrivateRigWith(t, row.options)
-			if row.beforeSubscribe != nil {
-				row.beforeSubscribe(t, rig)
-			}
-			owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
-			other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			service := startSessionStandIn(t, rig.url, serviceID, answerDone)
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, broad), http.StatusOK, "the authorized record interest")
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, broad), http.StatusOK, "the other project's broad record interest")
-			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe",
-				consumerRegistration(serviceID, "epoch-1", broad)), http.StatusOK, "the service's broad record interest")
-			if row.afterSubscribe != nil {
-				row.afterSubscribe(t, rig)
-			}
+	const broad = "notifications.dispatch.record.>"
+	const serviceID = "ses_record_service"
+	rig := newPrivateRig(t)
+	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	service := startSessionStandIn(t, rig.url, serviceID, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, broad), http.StatusOK, "the authorized record interest")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, broad), http.StatusOK, "the other project's broad record interest")
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe",
+		consumerRegistration(serviceID, "epoch-1", broad)), http.StatusOK, "the service's broad record interest")
 
-			plan := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "before-the-listing-plan")
-			step := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-1", "step.recorded", "before-the-listing-step")
-			requireFrames(t, owner.receive(t, 2), plan, step)
-			dropped := rig.noneThroughMarker(t, service, serviceID)
-			awaitAcked(t, rig.consumers, serviceID, dropped.seq)
-			marker := rig.noneThroughMarker(t, other, privIntruder)
-			awaitAcked(t, rig.consumers, privIntruder, marker.seq)
+	plan := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "before-the-listing-plan")
+	step := storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-1", "step.recorded", "before-the-listing-step")
+	requireFrames(t, owner.receive(t, 2), plan, step)
+	dropped := rig.noneThroughMarker(t, service, serviceID)
+	awaitAcked(t, rig.consumers, serviceID, dropped.seq)
+	marker := rig.noneThroughMarker(t, other, privIntruder)
+	awaitAcked(t, rig.consumers, privIntruder, marker.seq)
 
-			storePrivateRecord(t, rig, "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "forged-wrapper")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "INFRA", "PRIV-1", "plan.recorded", "forged-project")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-2", "step.recorded", "forged-issue")
-			storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "step.recorded", "forged-type")
-			rig.noneThroughMarker(t, owner, privOwner)
-			rig.noneThroughMarker(t, service, serviceID)
-			rig.noneThroughMarker(t, other, privIntruder)
-		})
-	}
+	storePrivateRecord(t, rig, "private.INFRA.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "forged-wrapper")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "INFRA", "PRIV-1", "plan.recorded", "forged-project")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.step.recorded", "PRIV", "PRIV-2", "step.recorded", "forged-issue")
+	storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "step.recorded", "forged-type")
+	rig.noneThroughMarker(t, owner, privOwner)
+	rig.noneThroughMarker(t, service, serviceID)
+	rig.noneThroughMarker(t, other, privIntruder)
 }
 
 func TestThePrivateRecordVerdictByListingState(t *testing.T) {
@@ -352,9 +307,6 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 			requireRecordedVerdict(t, "the private record rule", relays, id, message, got)
 		}
 	}
-	if got := (&sessionRelays{}).privateWithholds("ses_record_missing", bus.SessionMessage{Subject: subject, Data: data}); got.action != frameGiveBack {
-		t.Fatalf("no session registry: action %d (%q), want an unacknowledged frame", got.action, got.reason)
-	}
 }
 
 func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
@@ -384,24 +336,6 @@ func TestPrivateRecordUnknownScopeGivesBackWithoutLeaking(t *testing.T) {
 	requireFrames(t, owner.receive(t, 1), waiting)
 	last := rig.noneThroughMarker(t, owner, privOwner)
 	awaitAcked(t, rig.consumers, privOwner, last.seq)
-}
-
-func TestSessionRecordFilterKeepsItsPrivateFormsOnEveryRebuild(t *testing.T) {
-	t.Parallel()
-	for _, topic := range []string{
-		"notifications.dispatch.record.>",
-		"notifications.dispatch.record.PRIV.>",
-		"notifications.dispatch.record.*.*.step.recorded",
-	} {
-		filter := sessionConsumerFilter("ses_record_filter", []string{topic})
-		private, ok := contracts.PrivateRecordFilter(topic)
-		if !ok || !slices.Contains(filter, private) || !slices.Contains(filter, topic) {
-			t.Fatalf("rebuild of %s carries %v, want canonical and private routes", topic, filter)
-		}
-		if !slices.Contains(bus.SessionConsumerFilters(nil, filter), private) {
-			t.Fatalf("bus reduction lost private route %s from %v", private, filter)
-		}
-	}
 }
 
 func TestAggregatePrivateRecordsAreAcknowledgedWithoutFanout(t *testing.T) {

@@ -119,11 +119,9 @@ func recordedError(reason string) error {
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		projects, verdict := m.edgeProjects(sessionID)
-		if verdict.action != framePass {
-			return verdict
-		}
-		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
+			return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		})
 	}
 	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()
