@@ -223,7 +223,7 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 
 func (s *Server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
 	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
-		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
+		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifact, core.StepPath{"id": id}, viewer)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
