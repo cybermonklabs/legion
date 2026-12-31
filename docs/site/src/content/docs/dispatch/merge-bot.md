@@ -374,6 +374,9 @@ admission, exact heads, exclusions, unit holds and cooldowns before starting a h
 half emptied by eligibility can be consumed without an empty staging or throwaway CI run. A
 cooldown-blocked half stays pending, and another eligible half can proceed. Fresh head-read
 failures also leave the half pending while the latest group's ready members can be considered.
+When a unit of the half must run alone on `main` (see [Holds and cooldowns](#holds-and-cooldowns)),
+that unit runs outside the half, and the half stays pending in its place, so its other members run
+as the next half.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
@@ -420,9 +423,14 @@ through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` fi
 ancestor directory, or a global file. A target without named paths uses the ordinary reach
 rule.
 
-- `leaves` names members that alone reach a failed target.
+- `leaves` names members that alone reach a failed target. A failed job that shows no member as
+  the only cause of a failure does not stop them leaving: one with no failed-target file, a file
+  the reader cannot read, of a version it does not know, or with no packages, global files or
+  failed target, or a job that exceeded its time limit. A fault in the file that names the
+  member, such as an infrastructure mark or a target that failed to build for an unknown cause,
+  stops them, and so does a member change the reader could not read.
 - `splits` applies when a failed target reaches several members without a uniquely attributable
-  failure, or the cause is unknown. Stacked chains remain whole.
+  failure, or the cause is unknown and no member leaves. Stacked chains remain whole.
 - `lands` requires complete evidence that no member reaches any failure left in the verdict
   after comparison with the base, and no cancellation.
 - `runs_again` applies to cancellation when no member is uniquely named and no shared failure
@@ -449,11 +457,11 @@ test in the same configuration. Build failures caused by infrastructure or a sig
 a failure class and diagnostic, also stay unknown. Missing or unusable evidence leaves the
 cause unknown.
 
-A known failed test or target action can end a one-unit staging as `failed_alone` only if
-`oom-kills.json` in the same archive reports at least one readable count and no increase.
-The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before` and
-`cgroup.after` for the job. A count the runner cannot read is null, not zero.
-This describes the staging result, not a file-based match to a member.
+A known failed test or target action is evidence that names no member, rather than an unknown
+cause, only if `oom-kills.json` in the same archive reports at least one readable count and no
+increase. The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before`
+and `cgroup.after` for the job. A count the runner cannot read is null, not zero.
+Either way the file names no member, so a one-unit staging runs once more alone on `main`.
 The job listing supplies separate setup and cancellation evidence.
 
 The build-service Bazel command runs `bazel/stage-change-base.py` when the checkout contains it.
@@ -584,14 +592,11 @@ write requests a fresh state read instead of ending the old snapshot stalled.
 ## Holds and cooldowns
 
 When a `splits` cause leaves only one unit, a group of one member or of one stack's unit, that
-unit cannot be divided. On readable failed-target evidence that is not complete, with no member
-named alone, the failure is the unit's own: every member leaves as `failed_alone` with the failed
-tests, and the unit stays excluded while every one of its layers keeps its departed head; a new
-head on any layer brings the whole unit back. Otherwise, on an unknown cause or on complete
-evidence that several members reach, it ends `unknown` without naming a member or writing a
-failure exclusion. A uniquely attributed failure takes the ordinary `leaves` path instead: a named
-layer leaves, the layers above it wait for it in the next group, and the layers below it run once
-more.
+unit cannot be divided. With no member named alone, whether the cause is unknown, the evidence is
+readable but not complete, or complete evidence shows several members reaching a failure, it
+ends `unknown` without naming a member or writing a failure exclusion. A uniquely attributed
+failure takes the ordinary `leaves` path instead: a named layer leaves, the layers above it wait
+for it in the next group, and the layers below it run once more.
 
 A layer cannot stay in a staging without the layer below it. When a staging ends with
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
@@ -601,10 +606,14 @@ merge on. A `layer_below_left` departure keeps no head out of a later group:
 the layer goes in again once the layer below it does.
 
 An `unknown` ending of a one-unit group runs that unit once more, alone, as the next staging, on
-`main` as it is then. If that run passes, the unit merges. If it fails, its cause stays unknown, so
-every member leaves as `failed_alone` and the unit stays out until a head of it changes. The store
-refuses to start a staging that puts such a unit beside another. An `unknown` ending of a larger
-group splits it in board order, and holds no members or heads back.
+`main` as it is then. The ending also holds a stack built on that unit at the same heads, such as
+one with a layer that became ready above it since: the whole stack runs alone. If that run
+passes, the unit merges; in `stage` mode, where nothing merges, the pass ends the hold, and the
+unit goes back to its group or half. If it fails, every member leaves as `failed_alone` with the failed
+tests, and the unit stays excluded while every one of its layers keeps its departed head; a new
+head on any layer brings the whole unit back. The store refuses to start a staging that puts such
+a unit beside another. An `unknown` ending of a larger group splits it in board order, and holds
+no members or heads back.
 
 `stalled` and `cancelled_three_times` use an infrastructure cooldown. Consecutive such endings of
 the same ordered number/head sequence use **30 minutes,

@@ -233,9 +233,10 @@ type Outcome struct {
 
 // RunCause records one failed merge-group run attempt, even when no member's head ended.
 // At is when the run ended. Verdict is lands, leaves, splits, runs_again or unknown.
-// Unexplained failed jobs or unread member changes make it unknown. Named holds members
-// only for leaves or splits; Tests holds the failed targets, and Cancelled marks a
-// cancelled sibling job.
+// Unexplained failed jobs or unread member changes make it unknown, except that a failed target
+// naming one member alone makes it leaves where the only unexplained jobs wrote no failed-target
+// file. Named holds members only for leaves or splits; Tests holds the failed targets, and
+// Cancelled marks a cancelled sibling job.
 type RunCause struct {
 	Repo      string
 	Run       int64
@@ -316,8 +317,8 @@ const (
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
-	// unit, whose run failed on readable evidence that is not complete and names no member alone:
-	// such a group cannot split, so the failure is its own. The departure's Test names the failed
+	// unit, whose run once more alone on main failed after a run that named no member alone: such
+	// a group cannot split, so the failure is its own. The departure's Test names the failed
 	// tests, and later groups leave the unit out while each of its layers keeps its departed head.
 	LeftFailedAlone = "failed_alone"
 	// LeftLayerBelow is a layer of a stack whose layer below left its staging, for any reason: a
@@ -368,7 +369,8 @@ type Staging struct {
 	Tester              string
 }
 
-// StagingHold is the bounded history of unknown results for one unit's exact heads.
+// StagingHold is the bounded history of unknown results for one unit's exact heads since a run
+// that held all those heads last passed.
 type StagingHold struct {
 	BaseSHA string
 	Count   int

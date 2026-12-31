@@ -21,8 +21,12 @@ type StagingMemberHold struct {
 
 func runsAlone(unit []Member, holds []StagingMemberHold) bool {
 	return slices.ContainsFunc(holds, func(h StagingMemberHold) bool {
-		return h.History.Count > 0 && sameStagingMembers(h.Members, unit)
+		return h.History.Count > 0 && h.prefixOf(unit)
 	})
+}
+
+func (h StagingMemberHold) prefixOf(unit []Member) bool {
+	return !h.Whole && len(h.Members) <= len(unit) && sameStagingMembers(h.Members, unit[:len(h.Members)])
 }
 
 func StagingUnits(members []Member) [][]Member {
@@ -76,7 +80,8 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 }
 
 // StartsAfterStagingHolds reports whether members may start as one staging: no cooldown holds
-// them, and a unit that ended with no known cause at its heads starts only alone.
+// them, and a unit that ended with no known cause at its heads, alone or as the lower layers of a
+// stack, starts only alone.
 func StartsAfterStagingHolds(members []Member, holds []StagingMemberHold) bool {
 	if eligible, _ := splitByStagingHolds(members, holds); len(eligible) != len(members) {
 		return false
@@ -101,7 +106,7 @@ func splitByStagingHolds(members []Member, holds []StagingMemberHold) ([]Member,
 	var blocked map[int]StagingMemberHold
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.Cooldown.Active || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if !h.Cooldown.Active || !h.prefixOf(unit) {
 				continue
 			}
 			if blocked == nil {

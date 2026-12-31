@@ -9,7 +9,7 @@ func runCauseOf(record RunCause, cause Cause) (RunCause, CauseVerdict) {
 	record.Tests = nil
 	record.Cancelled = cause.Cancelled
 	record.BaseRuns = cause.BaseRuns
-	if cause.Unknown != "" {
+	if cause.Unknown != "" && verdict != CauseLeaves {
 		record.Verdict = "unknown"
 		record.Named = nil
 	}

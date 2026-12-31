@@ -8,12 +8,15 @@ import (
 
 var ErrStagingHalfSelectionBudget = errors.New("staging half selection reached its per-step limit")
 
+// StagingSelection is the members a staging takes from its candidates. RunsAlone says that the
+// selection shrank to one unit that must run alone on main, leaving out other eligible members.
 type StagingSelection struct {
 	Matched     bool
 	Members     []Member
 	ReadHeads   []int
 	CoolingDown bool
 	Drops       []StagingDrop
+	RunsAlone   bool
 }
 
 func SelectStagingCandidates(candidates []Member, group Group, excluded map[int][]string, holds []StagingMemberHold) StagingSelection {
@@ -63,6 +66,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	out.Members = eligible
 	for _, unit := range StagingUnits(out.Members) {
 		if runsAlone(unit, holds) {
+			out.RunsAlone = len(unit) < len(out.Members)
 			out.Members = unit
 			break
 		}

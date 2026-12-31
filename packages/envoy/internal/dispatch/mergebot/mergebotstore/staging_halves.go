@@ -156,6 +156,9 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			cursor = next
 			continue
 		}
+		if selected.RunsAlone {
+			next = cursor
+		}
 		if err := s.saveHalfCursor(ctx, repo, initial, next); err != nil {
 			return mergebot.Staging{}, nil, false, err
 		}

@@ -253,7 +253,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true, Tester: tester}
 		var halfDrops []StagingDrop
-		if hasHalf {
+		if hasHalf && !selected.RunsAlone {
 			staging.HalfOf = split.ID
 			halfDrops = openDrops(drops)
 		}
@@ -510,7 +510,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
+				cause.Unknown, cause.UnknownNamesOnlyMembers, cause.UnknownJobsOnly = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false, cause.Unknown == "" || cause.UnknownJobsOnly
 				break
 			}
 		}
