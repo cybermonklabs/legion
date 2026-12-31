@@ -98,6 +98,11 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, decisionsFence),
 			fenced(docsStep{
+				name: "the decisions document's links", order: docsProjectionStep,
+				hold: holdDocsTableWrites(r, "refs"), at: "delete from refs where from_kind = $1",
+				takes: []docsTableLock{{"refs", docsRowExclusiveMode}},
+			}, decisionsFence),
+			fenced(docsStep{
 				name: "the decisions document's excerpt freshness", order: docsProjectionStep,
 				hold: gatedDocsWrites(r, "insert", "reference_excerpt_freshness", func() string {
 					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
@@ -271,7 +276,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	}
 }
 
-const excerptRecordStatement = "with e(kind, id, block_id, text) as ( select s.kind, s.id, case when not s.cleared then s.block_id end,"
+const excerptRecordStatement = "with e(source, kind, id, block_id, text) as materialized ( select $1::text, s.kind, s.id, case when not s.cleared then s.block_id end,"
 
 func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
 	t.Helper()
