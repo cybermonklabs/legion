@@ -142,6 +142,9 @@ func newOutsideStart(t *testing.T, state supervise.ClaimState, generation uint64
 	}
 	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Project: r.project,
 		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: generation}
+	if supervise.IsGone(state) {
+		c.Failure, c.FailureCause, c.FailedAt = "launch failures ran out", supervise.CauseDied, time.Now()
+	}
 	if err := r.st.AdmitTaskClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
