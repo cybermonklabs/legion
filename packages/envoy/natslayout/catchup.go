@@ -18,7 +18,7 @@ func catchupTargets() map[string]string {
 	for _, stream := range []string{
 		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
-		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
+		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
 		topology.ControlStream,
 	} {

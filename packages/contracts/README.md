@@ -48,7 +48,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/dispatch_endpoints_generated.go` (the bodies of the endpoints that the listener
   serves for Dispatch, from `src/envoy-dispatch-endpoints.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `role_calls_generated.go`, `role_chain_generated.go`, `marks_generated.go` and
+  `role_calls_generated.go`, `role_chain_generated.go` and
   `roles_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
   `fixtures/envoy-native/`) and `launcherwire/launcher_generated.go` (the launcher's local
   connection and the saved requests, from `schemas/launcher.schema.json`),
