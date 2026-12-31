@@ -75,6 +75,7 @@ go_test(
         "trace_receipt_test.go",
     ],
     data = [
+        "testdata/codegraph-bases-lifecycle.json",  # keep
         "//packages/envoy/internal/codegraphbases:list_run_result_schema",  # keep
         "//packages/envoy/internal/codegraphbases:run_result_schema",  # keep
     ],

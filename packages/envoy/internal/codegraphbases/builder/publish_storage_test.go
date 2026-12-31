@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"google.golang.org/api/option"
 )
@@ -57,7 +56,72 @@ type publicationStorage struct {
 	before    map[string]map[publicationKey]func()
 	refuse    map[publicationKey]bool
 	conflicts map[publicationKey]int
-	lifecycle storage.Lifecycle
+	lifecycle []publicationLifecycleRule
+}
+
+// publicationLifecycleRule is one Delete rule of a bucket lifecycle. It deletes an object once the
+// object is ageDays days old and its name starts with one of prefixes, or with any name when
+// prefixes is empty.
+type publicationLifecycleRule struct {
+	ageDays  int64
+	prefixes []string
+}
+
+func (r publicationLifecycleRule) deletes(name string, age time.Duration) bool {
+	if age < time.Duration(r.ageDays)*24*time.Hour {
+		return false
+	}
+	return len(r.prefixes) == 0 || slices.ContainsFunc(r.prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+}
+
+// lifecycleTestdata holds the lifecycle rules of the production and the test CodeGraph base
+// buckets, in the shape that `gcloud storage buckets describe --format='json(lifecycle_config)'`
+// prints. Its source note names the theorem-labs/agent-infra declaration it came from.
+const lifecycleTestdata = "testdata/codegraph-bases-lifecycle.json"
+
+// loadLifecycleRules returns every rule of the named set ("production" or "test") in
+// lifecycleTestdata. It refuses a field or an action that the fake bucket cannot apply, so that a
+// rule the fake would skip fails the test instead.
+func loadLifecycleRules(t *testing.T, set string) []publicationLifecycleRule {
+	t.Helper()
+	data, err := os.ReadFile(lifecycleTestdata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sets map[string]struct {
+		Config *struct {
+			Rule []struct {
+				Action struct {
+					Type string `json:"type"`
+				} `json:"action"`
+				Condition struct {
+					Age           *int64   `json:"age"`
+					MatchesPrefix []string `json:"matchesPrefix"`
+				} `json:"condition"`
+			} `json:"rule"`
+		} `json:"lifecycle_config"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&sets); err != nil {
+		t.Fatalf("%s: %v", lifecycleTestdata, err)
+	}
+	described, ok := sets[set]
+	if !ok || described.Config == nil || len(described.Config.Rule) == 0 {
+		t.Fatalf("%s has no lifecycle rules for the %s buckets", lifecycleTestdata, set)
+	}
+	rules := make([]publicationLifecycleRule, 0, len(described.Config.Rule))
+	for i, rule := range described.Config.Rule {
+		if rule.Action.Type != "Delete" {
+			t.Fatalf("%s %s rule %d has action %q; the fake bucket applies only Delete", lifecycleTestdata, set, i, rule.Action.Type)
+		}
+		var age int64
+		if rule.Condition.Age != nil {
+			age = *rule.Condition.Age
+		}
+		rules = append(rules, publicationLifecycleRule{ageDays: age, prefixes: rule.Condition.MatchesPrefix})
+	}
+	return rules
 }
 
 func newPublicationStore(t *testing.T) (*publicationStorage, *codegraphbases.Store) {
@@ -68,10 +132,7 @@ func newPublicationStore(t *testing.T) (*publicationStorage, *codegraphbases.Sto
 		before:    map[string]map[publicationKey]func(){http.MethodPost: {}, http.MethodDelete: {}},
 		refuse:    make(map[publicationKey]bool),
 		conflicts: make(map[publicationKey]int),
-		lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{{
-			Action:    storage.LifecycleAction{Type: "Delete"},
-			Condition: storage.LifecycleCondition{AgeInDays: 90, MatchesPrefix: []string{"runs/"}},
-		}}},
+		lifecycle: loadLifecycleRules(t, "production"),
 	}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
 	t.Cleanup(server.Close)
@@ -217,22 +278,24 @@ func publicationCRC(body []byte) string {
 	return base64.StdEncoding.EncodeToString(crc[:])
 }
 
+// advance moves the clock to now and applies every lifecycle rule to every object, as Cloud
+// Storage does once an object meets all conditions of a rule.
 func (f *publicationStorage) advance(now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.clock = now
 	for key, obj := range f.objects {
-		for _, rule := range f.lifecycle.Rules {
-			if rule.Action.Type != "Delete" || now.Sub(obj.created) < time.Duration(rule.Condition.AgeInDays)*24*time.Hour {
-				continue
-			}
-			for _, prefix := range rule.Condition.MatchesPrefix {
-				if strings.HasPrefix(key.name, prefix) {
-					delete(f.objects, key)
-				}
-			}
+		if slices.ContainsFunc(f.lifecycle, func(rule publicationLifecycleRule) bool { return rule.deletes(key.name, now.Sub(obj.created)) }) {
+			delete(f.objects, key)
 		}
 	}
+}
+
+// setLifecycle replaces the bucket's lifecycle rules.
+func (f *publicationStorage) setLifecycle(rules []publicationLifecycleRule) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifecycle = rules
 }
 
 func (f *publicationStorage) now() time.Time {

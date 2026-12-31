@@ -1,0 +1,36 @@
+{
+  "production": {
+    "lifecycle_config": {
+      "rule": [
+        {
+          "action": {
+            "type": "Delete"
+          },
+          "condition": {
+            "age": 90,
+            "matchesPrefix": [
+              "runs/"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "test": {
+    "lifecycle_config": {
+      "rule": [
+        {
+          "action": {
+            "type": "Delete"
+          },
+          "condition": {
+            "age": 30,
+            "matchesPrefix": [
+              "runs/"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
