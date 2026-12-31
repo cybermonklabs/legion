@@ -591,10 +591,12 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give. Where the base requires
-Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
-newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. Only a success lets the merge go on there. Where the base does not require it, the check is
-advice and the merger does not wait for it. A success whose title starts
+Dispatch's merge window, `Legion merge order` (`merge-window` before its rename), the merger reads
+it before it merges or enqueues: the newest `Legion merge order` run of the App the base's rules
+require for it, or of any App while the rules name no App for it, and the newest `merge-window` run
+the same way only where the head has no `Legion merge order` run. Only a success lets the merge go
+on there, and a head with no run of either name waits. Where the base does not require it, the
+check is advice and the merger does not wait for it. A success whose title starts
 `Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
 repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
 holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
