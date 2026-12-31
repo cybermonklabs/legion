@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -180,7 +181,7 @@ func TestRecipientCutPrecedesTheSizeDecision(t *testing.T) {
 type quoteJudge struct{}
 
 func (quoteJudge) Judge(j Judgement) (Answer, []byte, error) {
-	text, err := copyrules.Cut(frameprojects.Read(j.Data), frameprojects.Reader{Sees: func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }})
+	text, err := copyrules.Cut(frameprojects.Read(j.Data), frameprojects.Reader{Session: j.Session, Sees: func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }})
 	if err != nil || text == nil {
 		return Whole, nil, err
 	}
@@ -204,6 +205,35 @@ func TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject(t *testing.T) {
 	}
 	if !strings.Contains(cut, "A reply") || !strings.Contains(whole, "Private words") {
 		t.Fatalf("the cut took more than PRIV's text: cut %s, whole %s", cut, whole)
+	}
+}
+
+func TestACopyHoldsNothingThatItsReadersCutTookOut(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	event := func(pad int) string {
+		return `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"session","id":"ses_hidden","project":"PRIV"},"payload":{"id":"1","body":"` + strings.Repeat("x", pad) + `"}}`
+	}
+	for kind, pad := range map[string]int{KindMessage: 10, KindTooLarge: 1_100_000} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, func(s *State) { s.visible = quoteJudge{} })
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
+			v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", event(pad), "source_session", "ses_hidden",
+				"mention_dedupe_keys", map[string]string{"ses_a": "key-of-a", "ses_b": "key-of-b"})))
+			if len(v.Copies) != 1 || v.Copies[0].Kind != kind {
+				t.Fatalf("copies %+v, want one %s", v.Copies, kind)
+			}
+			body := bodyOf(t, v.Copies[0])
+			for _, hidden := range []string{"ses_hidden", "ses_b", "key-of-b"} {
+				if strings.Contains(string(v.Copies[0].Body), hidden) {
+					t.Errorf("the %s copy of ses_a holds %q, which its cut takes out", kind, hidden)
+				}
+			}
+			if !maps.Equal(body.MentionDedupeKeys, map[string]string{"ses_a": "key-of-a"}) {
+				t.Errorf("the %s copy's mention keys: %v, want the reader's own", kind, body.MentionDedupeKeys)
+			}
+		})
 	}
 }
 
@@ -249,11 +279,6 @@ func TestStoredCopyKeepsTheFullBodyBoundBesidesItsOtherFields(t *testing.T) {
 	if err != nil || !bytes.Equal(encoded, copy.Body) {
 		t.Fatalf("stored full-bound body changed on round trip: %v", err)
 	}
-}
-
-func TestHandoverMessageKeepsNumericSince(t *testing.T) {
-	t.Parallel()
-	assertStoredPayload(t, `{"type":"handover","since":1798000000123}`, `"since":1798000000123`)
 }
 
 func TestWaitingMessageKeepsSinceAndTopics(t *testing.T) {

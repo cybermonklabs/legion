@@ -261,13 +261,16 @@ go_control_run_test(
     )
     for fault, case, message in [
         ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
+        ("copy-under-another-context-passes", "TestJudgeNamesWhatEachRunMissed/a_copy_under_the_rights_of_another_session", "failures [], want one that starts \"1 of 400 copies were stored under another session's rights\""),
         ("direct-mail-ends-early", "TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd", "Copies:18 CopiesUnion:17"),
         ("filling-counts-mail-after-an-own-end", "TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows", "the filling differs where the day names an ended session for its direct mail"),
         ("filling-forgets-its-seed", "TestTheSameSeedGivesTheSameFilling", "two fillings of one seed differ"),
+        ("disorder-in-the-window-is-the-leads", "TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault", "failures [], want that 1 of 360 copies were stored out of order"),
         ("held-up-loader-is-late-by-no-rule", "TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring", "messages count as stored late"),
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),
         ("mail-without-an-own-end-left-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/no_entry_of_it_at_all", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
+        ("missing-cpu-figure-ends-the-play", "TestAWatchGoesOnWhereTheContainerShowsNoCPU", "the watch does not start: open"),
         ("needed-blocks-of-another-server", "TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes", "8 sessions with a block each on n2"),
         ("no-row-written-again", "TestAFillingHasARowForEachSessionAndWritesHalfAgain", "40 rows and 0 written again"),
         ("one-leaders-clock-taken-for-two", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "copies excused by the clocks; want a miss true and copies excused false"),
@@ -281,6 +284,7 @@ go_control_run_test(
         ("text-within-the-limit-counts-as-too-large", "TestTheKindOfACopyIsThatOfItsTextsLength/at_the_limit_stored_as_too_large", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
         ("topic-counts-as-direct-mail", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/mail_on_a_topic_after_its_own_end_before_the_load", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
         ("unanswered-quiet-copy-counts-nothing", "TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd", "two quiet copies, one of them without an answer:"),
+        ("unanswered-request-holds-the-leads", "TestALeadThatMovedWithoutAnAnswerIsSeen", "a lead that moved without an answer is not seen:"),
         ("unowed-copy-is-only-counted", "TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails", "failures [], want \"1 of 401 stored copies are owed to nobody\" alone"),
     ]
 ]
@@ -383,8 +387,10 @@ control_run_inventory_test(
     runs = [
         ":control_claim_not_looked_at",
         ":control_clocks_far_apart_count_in_full",
+        ":control_copy_under_another_context_passes",
         ":control_day_before_the_lists_are_taken",
         ":control_direct_mail_ends_early",
+        ":control_disorder_in_the_window_is_the_leads",
         ":control_filling_counts_mail_after_an_own_end",
         ":control_filling_forgets_its_seed",
         ":control_filling_without_its_comparison",
@@ -397,6 +403,7 @@ control_run_inventory_test(
         ":control_mark_under_the_old_claim",
         ":control_marked_session_loses_a_copy",
         ":control_missing_answer_counts",
+        ":control_missing_cpu_figure_ends_the_play",
         ":control_needed_blocks_of_another_server",
         ":control_no_row_written_again",
         ":control_old_blocks_stay_in_memory",
@@ -416,6 +423,7 @@ control_run_inventory_test(
         ":control_text_within_the_limit_counts_as_too_large",
         ":control_topic_counts_as_direct_mail",
         ":control_unanswered_quiet_copy_counts_nothing",
+        ":control_unanswered_request_holds_the_leads",
         ":control_unowed_copy_is_only_counted",
         ":control_window_sessions_share_a_block",
     ],

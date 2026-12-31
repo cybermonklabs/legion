@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -405,7 +405,7 @@
+ 	switch {
+ 	case unanswered.Is(failed):
+ 		return Unknown, w.pause(wait, session)
+-	case wrongLast(failed):
++	case wrongLast(failed) || errors.As(failed, &refusal):
+ 		select {
+ 		case <-w.ctx.Done():
+ 			return Unknown, w.ctx.Err()

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -136,7 +136,7 @@
+ 	if s.busy && !s.blocked {
+ 		return
+ 	}
+-	s.position = position{seq: seq, at: at, known: seq, unread: seq}
++	s.position = position{seq: seq, at: at, known: seq, unread: seq, read: slices.DeleteFunc(s.read, func(e Result) bool { return e.Answer.Seq <= seq })}
+ 	if s.blocked {
+ 		s.blocked = false
+ 		if len(s.queue) > 0 && !s.busy {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -347,7 +347,7 @@
+ 			}
+ 			continue
+ 		}
+-		if later {
++		if later && false {
+ 			r.Err = errors.Join(w.owned(req.copy.Session), errLaterStay)
+ 			return r, pos
+ 		}

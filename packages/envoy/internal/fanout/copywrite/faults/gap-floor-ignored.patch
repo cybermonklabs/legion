@@ -1,10 +1,9 @@
-diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -240,7 +240,7 @@
+@@ -236,7 +236,7 @@
  
- func floorLogSeq(r *Result) uint64 {
- 	if r.Header.Kind == native.SessionLiveGap {
+ func (r *Result) number() uint64 {
+ 	if r.isGap() {
 -		return r.Gap.LastLostLogSeq
 +		return 0
  	}

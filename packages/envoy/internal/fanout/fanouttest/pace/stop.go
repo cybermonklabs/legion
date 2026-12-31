@@ -67,7 +67,7 @@ func (r *Result) noteStop(ctx context.Context, began, ended time.Time, plan fano
 		return
 	}
 	stopped := end
-	if stopped == nil {
+	if endedItself := errors.Is(load, context.Canceled) && ctx.Err() == nil; stopped == nil && !endedItself {
 		stopped = load
 	}
 	whole := len(r.Run.Slices) > 0 && !slices.ContainsFunc(r.Run.Slices, func(s fanouttest.SliceRun) bool { return !s.Done })

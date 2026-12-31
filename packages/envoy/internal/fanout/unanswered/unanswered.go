@@ -8,40 +8,43 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/kvpublish"
 )
 
 // ErrLimit means that no server answered a request within the time that one request has.
 var ErrLimit = errors.New("no server answered within the limit of one request")
 
-const (
-	jetStreamUnavailable = 10008
-	notTheLeader         = 10009
-)
+var full = []string{"maximum bytes exceeded", "maximum messages exceeded", "maximum messages per subject exceeded", "message too large"}
 
 var missing = []error{
 	ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
 }
 
-// Is reports whether err is a missing answer. The end of the sender's own context is none.
+// Is reports whether err is a missing answer, or an answer that the server could not take the request for now
+// (kvpublish.Unavailable). A full stream and a message too large for it come under one of those codes too,
+// and are answers: asking again changes nothing. The end of the sender's own context is no missing answer.
 func Is(err error) bool {
 	for _, answerless := range missing {
 		if errors.Is(err, answerless) {
 			return true
 		}
 	}
-	code := 0
+	var code uint16
+	var text string
 	var answer *jetstream.APIError
 	var legacy *nats.APIError
 	if errors.As(err, &answer) {
-		code = int(answer.ErrorCode)
+		code, text = uint16(answer.ErrorCode), answer.Description
 	} else if errors.As(err, &legacy) {
-		code = int(legacy.ErrorCode)
+		code, text = uint16(legacy.ErrorCode), legacy.Description
 	}
-	return code == jetStreamUnavailable || code == notTheLeader
+	return kvpublish.Unavailable(code) && !slices.Contains(full, text)
 }
 
 // Ask sends one request, which ends at limit however long ctx still lives. The client takes a limit of its

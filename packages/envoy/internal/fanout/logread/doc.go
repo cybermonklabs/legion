@@ -18,10 +18,14 @@
 // log's identity again after Open.
 //
 // A lane header is read at the leader before its message is returned, since a delivered header
-// map omits bytes after an empty line. A new consumer replaces one that a pull lost; the old
-// one's deletion is sent and not waited for, since a consumer whose server is gone answers none
-// and an unused one ends by itself. A server answers no request that the reader has no right to
-// send, or whose answer it has no right to hear: only the connection's last error tells this
-// from a missing answer. Delivered headers and bodies remain owned by the
-// NATS client buffers and stored time comes from server metadata.
+// map omits bytes after an empty line. A lane message that the leader no longer has by then is
+// a Hole of that one number. Where the leader has another subject, time or body under the
+// number, the reading starts again there: the log was put back between the two reads.
+//
+// A new consumer replaces one that a pull lost; the old one's deletion is sent and not waited
+// for, since a consumer whose server is gone answers none and an unused one ends by itself. A
+// server answers no request that the reader has no right to send, or whose answer it has no
+// right to hear: only the connection's last error tells this from a missing answer. Delivered
+// headers and bodies remain owned by the NATS client buffers and stored time comes from server
+// metadata.
 package logread

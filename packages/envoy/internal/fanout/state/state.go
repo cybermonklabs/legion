@@ -41,9 +41,17 @@ type Owner struct {
 	Revision uint64
 }
 
-type pending struct {
-	body   []byte
-	header nats.Header
+const (
+	rowLife       = "144h"
+	endedMarkLife = "1h"
+)
+
+type write struct {
+	key, condition string
+	revision       uint64
+	body           []byte
+	life           string
+	ended          bool
 }
 
 // State keeps conditional write settlement for one program's fan-out bucket handle.
@@ -52,12 +60,12 @@ type State struct {
 	js      jetstream.JetStream
 	mu      sync.Mutex
 	locks   map[string]*sync.Mutex
-	pending map[string]pending
+	pending map[string]bool
 }
 
 // New opens state over an existing fan-out bucket; it creates no store.
 func New(kv bus.KeyValue) *State {
-	return &State{kv: kv, js: kv.Streams(), locks: make(map[string]*sync.Mutex), pending: make(map[string]pending)}
+	return &State{kv: kv, js: kv.Streams(), locks: make(map[string]*sync.Mutex), pending: make(map[string]bool)}
 }
 
 func (s *State) lock(key string) func() {
@@ -82,7 +90,7 @@ func (s *State) WriteRow(ctx context.Context, slice int, session string, row nat
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
-	return s.write(ctx, key, body, key, revision)
+	return s.write(ctx, write{key: key, condition: key, revision: revision, body: body, life: rowLife})
 }
 
 // WritePlace writes only under the slice's answered owner claim, and began stays the slice's first
@@ -115,7 +123,7 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
-	answer, err := s.writeLocked(ctx, key, body, condition, owner.Revision)
+	answer, err := s.writeLocked(ctx, write{key: key, condition: condition, revision: owner.Revision, body: body})
 	if notKnown && answer.Outcome == Stored {
 		slog.WarnContext(ctx, "fanout: a slice's place had no readable began, so every list entry counts as passed",
 			"slice", slice, "log_id", place.LogID, "log_seq", place.LogSeq)
@@ -133,7 +141,7 @@ func (s *State) TakeOwner(ctx context.Context, slice int, process string, revisi
 	if err != nil {
 		return Owner{}, Answer{Outcome: Unknown}, err
 	}
-	answer, err := s.write(ctx, key, body, key, revision)
+	answer, err := s.write(ctx, write{key: key, condition: key, revision: revision, body: body})
 	owner := Owner{Process: process}
 	if answer.Outcome == Stored {
 		owner.Revision = answer.Seq
@@ -147,70 +155,70 @@ func (s *State) WriteBehind(ctx context.Context, slice int, session string, mark
 	if err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
-	return s.writeMark(ctx, slice, session, body, owner)
+	return s.writeMark(ctx, slice, session, owner, write{body: body})
 }
 
 // EndBehind ends a session's behind mark under the slice's answered owner claim, with a delete marker
 // that lives one hour.
 func (s *State) EndBehind(ctx context.Context, slice int, session string, owner Owner) (Answer, error) {
-	return s.writeMark(ctx, slice, session, nil, owner)
+	return s.writeMark(ctx, slice, session, owner, write{ended: true, life: endedMarkLife})
 }
 
-func (s *State) writeMark(ctx context.Context, slice int, session string, body []byte, owner Owner) (Answer, error) {
-	key, err := native.FanoutBehindKey(slice, session)
-	if err != nil {
+func (s *State) writeMark(ctx context.Context, slice int, session string, owner Owner, w write) (Answer, error) {
+	var err error
+	if w.key, err = native.FanoutBehindKey(slice, session); err != nil {
 		return Answer{Outcome: Unknown}, err
 	}
 	if owner.Revision == 0 || owner.Process == "" {
 		return Answer{Outcome: Unknown}, errors.New("state: a behind mark requires an answered owner claim")
 	}
-	condition, _ := native.FanoutOwnerKey(slice)
-	return s.write(ctx, key, body, condition, owner.Revision)
+	w.condition, _ = native.FanoutOwnerKey(slice)
+	w.revision = owner.Revision
+	return s.write(ctx, w)
 }
 
-func (s *State) write(ctx context.Context, key string, body []byte, condition string, revision uint64) (Answer, error) {
-	defer s.lock(key)()
-	if condition != key {
-		defer s.lock(condition)()
+func (s *State) write(ctx context.Context, w write) (Answer, error) {
+	defer s.lock(w.key)()
+	if w.condition != w.key {
+		defer s.lock(w.condition)()
 	}
-	return s.writeLocked(ctx, key, body, condition, revision)
+	return s.writeLocked(ctx, w)
 }
 
-func (s *State) writeLocked(ctx context.Context, key string, body []byte, condition string, revision uint64) (Answer, error) {
+func (s *State) writeLocked(ctx context.Context, w write) (Answer, error) {
+	header := nats.Header{jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(w.revision, 10)}}
+	if w.life != "" {
+		header.Set(jetstream.MsgTTLHeader, w.life)
+	}
+	if w.ended {
+		header.Set("KV-Operation", "DEL")
+	}
+	if w.condition != w.key {
+		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, "$KV."+s.kv.Bucket()+"."+w.condition)
+	}
 	s.mu.Lock()
-	previous, unsettled := s.pending[key]
+	unsettled := s.pending[w.key]
 	s.mu.Unlock()
 	if unsettled {
-		entry, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (bus.LeaderEntry, error) { return s.kv.ReadFromLeader(ctx, key) })
+		entry, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (bus.LeaderEntry, error) { return s.kv.ReadFromLeader(ctx, w.key) })
 		if err != nil {
 			return Answer{Outcome: Unknown}, err
 		}
 		s.mu.Lock()
-		delete(s.pending, key)
+		delete(s.pending, w.key)
 		s.mu.Unlock()
-		if entry.Kind == bus.LeaderPut && bytes.Equal(entry.Value, previous.body) && bytes.Equal(body, previous.body) && sameHeader(entry.Header, previous.header) {
+		if entry.Kind == bus.LeaderPut && bytes.Equal(entry.Value, w.body) && sameHeader(entry.Header, header) {
 			return Answer{Outcome: Stored, Seq: entry.Revision}, nil
 		}
 	}
-	header := nats.Header{jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(revision, 10)}}
-	if strings.HasPrefix(key, "newest.") {
-		header.Set(jetstream.MsgTTLHeader, "144h")
-	}
-	if body == nil {
-		header.Set("KV-Operation", "DEL")
-		header.Set(jetstream.MsgTTLHeader, "1h")
-	}
-	if condition != key {
-		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, "$KV."+s.kv.Bucket()+"."+condition)
-	}
 	ack, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (*jetstream.PubAck, error) {
-		return s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + key, Header: header, Data: body}, jetstream.WithRetryAttempts(0))
+		return s.js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + s.kv.Bucket() + "." + w.key, Header: header, Data: w.body}, jetstream.WithRetryAttempts(0))
 	})
 	if err == nil {
 		return Answer{Outcome: Stored, Seq: ack.Sequence}, nil
 	}
 	s.mu.Lock()
-	s.pending[key] = pending{body: body, header: header}
+	s.pending[w.key] = true
 	s.mu.Unlock()
 	var api *jetstream.APIError
 	if errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {

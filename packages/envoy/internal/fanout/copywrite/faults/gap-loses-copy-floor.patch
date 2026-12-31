@@ -1,12 +1,11 @@
-diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -433,7 +433,7 @@
- 		if err != nil {
- 			return nil, nil, nil, err
+@@ -396,7 +396,7 @@
+ 		if len(read) > 0 {
+ 			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
  		}
--		if fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
-+		if false && fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
- 			fallback = raw
- 		}
- 		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.SessionLiveGap && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {
+-		pos.read = append(pos.read, read...)
++		pos.read = append(pos.read, read[:min(1, len(read))]...)
+ 	}
+ }
+ 

@@ -68,7 +68,7 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	started := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	rec := &Record{Result: boundRun(smoke), Read: true,
 		Loaded: &fanouttest.Loaded{FirstSeq: 1, LastSeq: 1, Messages: 1, Seqs: []uint64{1}, Began: started, Sent: []int64{0}, Blocked: []int64{0}, Ended: started},
-		Stored: []fanouttest.StoredCopy{{Session: "a", Seq: 1, Kind: native.SessionMailCopyKindMessage, LogSeq: 1, LogTime: started.UnixNano(), StoredAt: started.Add(time.Second).UnixNano()}}}
+		Stored: []fanouttest.StoredCopy{{Session: "a", Context: fanouttest.FixtureContext("a"), Seq: 1, Kind: native.SessionMailCopyKindMessage, LogSeq: 1, LogTime: started.UnixNano(), StoredAt: started.Add(time.Second).UnixNano()}}}
 	rec.Result.Run.Started, rec.Result.Run.TimesFrom, rec.Result.Run.LogTimes = started, 1, []int64{0}
 	if rec.window, err = readWindow(replay, smoke); err != nil {
 		t.Fatal(err)
@@ -87,6 +87,10 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	again, err := back.Judge(runProcesses, t.TempDir())
 	if err != nil || again != first {
 		t.Fatalf("the record judged again: %v\n%s\nwant\n%s", err, again, first)
+	}
+	back.Stored[0].Context = ""
+	if older, err := back.Judge(runProcesses, t.TempDir()); err != nil || !strings.Contains(older, "under whose rights is not recorded for 1") {
+		t.Fatalf("the record without its copy's context: %v, want a summary that says so:\n%s", err, older)
 	}
 	back.Stored = nil
 	if lost, err := back.Judge(runProcesses, t.TempDir()); err == nil || !strings.HasPrefix(lost, "pace MISS") {
@@ -168,7 +172,7 @@ func TestAShortPlayNeverPassesAndShowsNoLateCopy(t *testing.T) {
 	for set := range a.Sets {
 		seq := uint64(set + 1)
 		rec.Result.Run.LogTimes = append(rec.Result.Run.LogTimes, logged.Sub(started).Nanoseconds())
-		rec.Stored = append(rec.Stored, fanouttest.StoredCopy{Session: fanouttest.SetName("a", set, a.Sets), Seq: seq, Kind: native.SessionMailCopyKindMessage, LogSeq: seq, LogTime: logged.UnixNano(), StoredAt: logged.Add(3 * time.Second).UnixNano()})
+		rec.Stored = append(rec.Stored, fanouttest.StoredCopy{Session: fanouttest.SetName("a", set, a.Sets), Context: fanouttest.FixtureContext(fanouttest.SetName("a", set, a.Sets)), Seq: seq, Kind: native.SessionMailCopyKindMessage, LogSeq: seq, LogTime: logged.UnixNano(), StoredAt: logged.Add(3 * time.Second).UnixNano()})
 	}
 	if err := rec.Write(out); err != nil {
 		t.Fatal(err)

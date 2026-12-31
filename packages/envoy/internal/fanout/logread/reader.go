@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
 
-// Hole names an inclusive range absent from the log's delivery order.
+// Hole names an inclusive range for which the log's leader answered that no message stands. A leader gives
+// that answer for a message that it cannot read as well, so the caller asks again before it counts a loss.
 type Hole struct{ First, Last uint64 }
 
 func (h *Hole) Error() string { return fmt.Sprintf("log hole: %d through %d", h.First, h.Last) }

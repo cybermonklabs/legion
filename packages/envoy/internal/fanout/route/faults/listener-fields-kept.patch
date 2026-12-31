@@ -1,17 +1,11 @@
-diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -109,12 +109,9 @@
+@@ -112,7 +112,7 @@
  }
  
  func (msg *mail) shown(text []byte) built {
 -	text, err := frameprojects.WithoutListenerFields(text)
--	if err != nil {
--		return built{err: err}
--	}
- 	item := msg.envelope
- 	if !bytes.Equal(text, msg.Data) {
-+		var err error
- 		if item, err = listenerwire.DecodeEnvelope(text); err != nil {
- 			return built{err: err}
- 		}
++	_, err := frameprojects.WithoutListenerFields(text)
+ 	if err != nil {
+ 		return built{err: err}
+ 	}

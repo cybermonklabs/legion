@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
 --- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
 +++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
-@@ -314,7 +314,7 @@
+@@ -303,7 +303,7 @@
  		r.Outcome, r.NoResult = ControlAgain, again
  	default:
  		r.Outcome = ControlShown

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,53 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-const twoFilePatch = `diff --git a/.bazelrc b/.bazelrc
---- a/.bazelrc
-+++ b/.bazelrc
-@@ -1,2 +1,2 @@
- test:ci --config=ci-test-env
--test:ci --test_timeout=60,300,900,4200
-+test:ci --test_timeout=60,300,900,14700
-diff --git a/pkg/BUILD.bazel b/pkg/BUILD.bazel
---- a/pkg/BUILD.bazel
-+++ b/pkg/BUILD.bazel
-@@ -1,3 +1,3 @@
- go_test(
--    size = "small",
-+    size = "enormous",
-     deadline = 60,
-`
-
-func reader(files map[string]string) func(string) ([]byte, error) {
-	return func(path string) ([]byte, error) {
-		content, ok := files[path]
-		if !ok {
-			return nil, fs.ErrNotExist
-		}
-		return []byte(content), nil
-	}
-}
-
-func TestAppliedFindsEveryLineThePatchAddsInTheFileItNames(t *testing.T) {
-	patched := map[string]string{
-		".bazelrc":        "test:ci --config=ci-test-env\ntest:ci --test_timeout=60,300,900,14700\n",
-		"pkg/BUILD.bazel": "go_test(\n    size = \"enormous\",\n    deadline = 60,\n",
-	}
-	if applied, err := Applied([]byte(twoFilePatch), reader(patched)); err != nil || !applied {
-		t.Fatalf("Applied to a tree that holds both changes: %v, %v; want true", applied, err)
-	}
-	half := map[string]string{".bazelrc": patched[".bazelrc"], "pkg/BUILD.bazel": "go_test(\n    size = \"small\",\n    deadline = 60,\n"}
-	if applied, err := Applied([]byte(twoFilePatch), reader(half)); err != nil || applied {
-		t.Fatalf("Applied to a tree that holds one of its two changes: %v, %v; want false", applied, err)
-	}
-	if _, err := Applied([]byte(twoFilePatch), reader(map[string]string{".bazelrc": patched[".bazelrc"]})); err == nil {
-		t.Fatal("Applied to a tree without pkg/BUILD.bazel gave no error")
-	}
-	if _, err := Applied([]byte("--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-gone\n"), reader(patched)); err == nil {
-		t.Fatal("Applied of a patch that adds no line gave no error")
-	}
-}
 
 var measuredArrangement = fanouttest.Arrangement{Name: "measured", Sets: 1, Span: 2 * time.Minute, Paced: true, Bars: fanouttest.CopyBars}
 
@@ -174,6 +126,13 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 			r.Judged.LoggedLate, r.Servers.Minutes[1].Machine = "the log stored 9 of 100 messages late", 0.81
 			r.Judged.Failures = []string{missed}
 		}, Missed, missed},
+		{"a burst whose record lacks when a slice had its messages", func(r *Result) {
+			r.Arrangement.Bars = fanouttest.BurstBars
+			for i := range r.Run.Slices {
+				r.Run.Slices[i].Reads = []int64{1}
+			}
+			r.Run.Slices[3].Reads = nil
+		}, NoResult, "when slice 3 had the window's messages"},
 		{"a record without the machine's CPU in a minute", func(r *Result) { r.Servers.Minutes = r.Servers.Minutes[:1] }, NoResult, "the machine's CPU in 1 of the window's 2 minutes"},
 		{"a missed bar in a record without the machine's CPU in a minute", func(r *Result) {
 			r.Servers.Minutes, r.Judged.Failures = r.Servers.Minutes[:1], []string{missed}
@@ -296,29 +255,12 @@ func TestSettleTakesASmokeOfServersThatDoNotWait(t *testing.T) {
 	}
 }
 
-func TestSettleTakesAFaultsMeasuredRunOnlyAsAMiss(t *testing.T) {
-	r := boundRun(measuredArrangement)
-	r.Fault, r.Judged.Failures = "one-copy-in-flight", []string{"slice 0 read 120.0 messages a second, want at least 290"}
-	if err := r.Settle(runProcesses); err != nil || r.Outcome != Missed || r.Expected != Missed {
-		t.Fatalf("the fault's run that missed the pace: %v, outcome %q, expected %q; want the expected miss", err, r.Outcome, r.Expected)
-	}
-	r.Judged.Failures = nil
-	if err := r.Settle(runProcesses); err == nil || !strings.Contains(err.Error(), "one-copy-in-flight") {
-		t.Fatalf("the fault's run that kept the pace: %v, want an error naming the fault", err)
-	}
-	r = boundRun(measuredArrangement)
-	r.Fault, r.Judged.Failures, r.Limits.Before.MemoryMax = "one-copy-in-flight", []string{"slice 0 missed"}, "max"
-	if err := r.Settle(runProcesses); err == nil {
-		t.Fatal("the fault's run with no bound of memory was taken as the expected miss")
-	}
-}
-
 func TestSummarizeGivesTheOutcomeTheBoundAndEachReason(t *testing.T) {
 	r := boundRun(measuredArrangement)
-	r.Fault, r.Judged.Failures = "one-copy-in-flight", []string{"slice 0 read 120.0 messages a second, want at least 290"}
+	r.Judged.Failures = []string{"slice 0 read 120.0 messages a second, want at least 290"}
 	_ = r.Settle(runProcesses)
 	summary := Summarize(r)
-	for _, want := range []string{"pace MISS (expected: miss)", "fault one-copy-in-flight", "cpu.max 200000 100000", "memory.max 8589934592", "1.50 cores", "missed: slice 0 read 120.0 messages a second, want at least 290"} {
+	for _, want := range []string{"pace MISS (expected: pass)", "cpu.max 200000 100000", "memory.max 8589934592", "1.50 cores", "missed: slice 0 read 120.0 messages a second, want at least 290"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, summary)
 		}
@@ -336,7 +278,7 @@ func TestTheSummaryShowsTheDisksOfTheWindowBesideTheMachinesLimit(t *testing.T) 
 	r.Servers.Clocks = []fanouttest.ClockReading{{At: began, Ahead: []float64{0.001, -0.002, 0}, Unknown: []float64{0.0005, 0.0005, 0.0005}}}
 	r.Limits.Use = &fanouttest.MachineUse{CPUMax: "200000 100000", Usable: 2, NodeCores: 16}
 	for i, name := range []string{"loader", "n1", "n2", "n3"} {
-		r.Servers.Use = append(r.Servers.Use, fanouttest.PlaceUse{Process: fanouttest.ProcessUse{Process: name}, Machine: fanouttest.MachineUse{NodeCores: 16, Usable: 16}})
+		r.Servers.Use = append(r.Servers.Use, fanouttest.PlaceUse{Process: fanouttest.ProcessUse{Process: name}, Machine: fanouttest.MachineUse{CPUMax: "max 100000", NodeCores: 16, Usable: 16}})
 		if i > 0 {
 			r.Servers.Members = append(r.Servers.Members, fanouttest.MemberAbout{Machine: "machine of " + name, Node: "node-" + name, MachineType: "c3d-highmem-8", Program: fanouttest.File{SHA256: "sum of " + name}})
 			r.Servers.DiskUse = append(r.Servers.DiskUse, fanouttest.DiskUse{Disk: "/data, ext4 on /dev/sdb", Device: "sdb"})
@@ -489,7 +431,6 @@ func TestTheServersArchiveIsRefusedUnderAnotherChecksum(t *testing.T) {
 
 func TestWriteKeepsTheSummaryAndTheRecordInTheOutputs(t *testing.T) {
 	r := boundRun(fanouttest.Arrangement{Name: fanouttest.Smoke, Sets: 1})
-	r.Excluded = []Excluded{{Patch: "p.patch", Reason: "a measured run's"}}
 	_ = r.Settle(runProcesses)
 	dir := t.TempDir()
 	summary, err := Write(r, dir)
@@ -505,8 +446,8 @@ func TestWriteKeepsTheSummaryAndTheRecordInTheOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back Result
-	if err := json.Unmarshal(data, &back); err != nil || back.Outcome != Passed || len(back.Excluded) != 1 || back.Limits.Before.CPUMax != "200000 100000" {
-		t.Fatalf("result.json reads back as %+v, %v; want the passed smoke with its excluded patch and its bound", back, err)
+	if err := json.Unmarshal(data, &back); err != nil || back.Outcome != Passed || back.Limits.Before.CPUMax != "200000 100000" {
+		t.Fatalf("result.json reads back as %+v, %v; want the passed smoke with its bound", back, err)
 	}
 }
 

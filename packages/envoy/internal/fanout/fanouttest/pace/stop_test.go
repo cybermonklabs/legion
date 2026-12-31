@@ -3,6 +3,7 @@ package pace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,6 +38,33 @@ func TestOnlyASignalExcusesAReplicaThatFailed(t *testing.T) {
 					t.Fatalf("exit %d, signal %+v, run %+v; want exit %d, a signal %v, and the run from its start to its end", r.Replica.ExitCode, r.Signal, r.Run, c.exit, c.signal)
 				}
 			})
+		})
+	}
+}
+
+func TestALoadThatEndsWithItsReplicaStoppedNothing(t *testing.T) {
+	ended := fmt.Errorf("publish the window: %w", context.Canceled)
+	for _, c := range []struct {
+		name     string
+		outside  error
+		load     error
+		stopping bool
+	}{
+		{"the replica had ended by itself", nil, ended, false},
+		{"the run was ended from outside", errors.New("the time is over"), ended, true},
+		{"the load failed", nil, errors.New("the log is gone"), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, end := context.WithCancelCause(t.Context())
+			defer end(nil)
+			if c.outside != nil {
+				end(c.outside)
+			}
+			r := Result{Run: fanouttest.ReplicaRun{Started: time.Now(), Slices: []fanouttest.SliceRun{{Err: "the state refused the row"}}}}
+			r.noteStop(ctx, time.Now(), time.Now(), fanouttest.ReplicaConfig{}, nil, c.load)
+			if (r.Run.Stopped != "") != c.stopping {
+				t.Fatalf("a load that ended with %v: stopped for %q, want %s", c.load, r.Run.Stopped, map[bool]string{true: "a stop", false: "no stop"}[c.stopping])
+			}
 		})
 	}
 }

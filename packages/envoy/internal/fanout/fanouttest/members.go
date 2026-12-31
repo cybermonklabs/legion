@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -116,9 +118,11 @@ type Procs struct {
 }
 
 // MachineUse is what everything in this process's container, and everything on its machine, took over a
-// watch, in cores, beside the container's bound and the machine's cores.
+// watch, in cores, beside the container's bound and the machine's cores. CPUMax is empty where the container's
+// cgroup shows no bound, and NoTime says that it does not show what the container took.
 type MachineUse struct {
 	CPUMax       string        `json:"cpu_max"`
+	NoTime       bool          `json:"no_time,omitempty"`
 	Usable       int           `json:"usable"`
 	Cores        float64       `json:"cores"`
 	PeakCores    float64       `json:"peak_cores"`
@@ -127,6 +131,7 @@ type MachineUse struct {
 	PeakNodeBusy float64       `json:"peak_node_busy"`
 	Marks        []MachineMark `json:"marks"`
 	seconds      float64
+	cgroup       string
 }
 
 // MachineMark is the CPU that this process's container and its machine had taken until At, in seconds.
@@ -173,8 +178,11 @@ func (m *MachineUse) CoresOver(from, to time.Time) (container, node float64) {
 }
 
 // Minutes are the minutes from from to to, of which the last can be shorter, as far as the watch read
-// them once a second.
+// them once a second. There are none where the container's cgroup lacks its bound or its time.
 func (m *MachineUse) Minutes(from, to time.Time) []MinuteUse {
+	if m.CPUMax == "" || m.NoTime {
+		return nil
+	}
 	bound := float64(m.Usable)
 	if quota, period, ok := strings.Cut(m.CPUMax, " "); ok && quota != "max" {
 		q, errQ := strconv.ParseFloat(quota, 64)
@@ -200,13 +208,22 @@ func (m *MachineUse) Minutes(from, to time.Time) []MinuteUse {
 	return minutes
 }
 
-func readMachine() (marks MachineMark, nodeCores int, err error) {
+func readIfThere(dir, name string) (text string, there bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	return string(data), err == nil, err
+}
+
+func (m *MachineUse) read() (marks MachineMark, nodeCores int, err error) {
 	marks.At = time.Now()
-	container, err := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	container, there, err := readIfThere(m.cgroup, "cpu.stat")
 	if err != nil {
 		return marks, 0, err
 	}
-	for line := range strings.Lines(string(container)) {
+	m.NoTime = m.NoTime || !there
+	for line := range strings.Lines(container) {
 		if value, ok := strings.CutPrefix(line, "usage_usec "); ok {
 			used, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 			if err != nil {
@@ -243,7 +260,7 @@ func readMachine() (marks MachineMark, nodeCores int, err error) {
 }
 
 func (m *MachineUse) take(seconds float64) error {
-	marks, cores, err := readMachine()
+	marks, cores, err := m.read()
 	if err != nil {
 		return err
 	}
@@ -261,9 +278,12 @@ func (m *MachineUse) take(seconds float64) error {
 	return nil
 }
 
-func newMachineUse() (MachineUse, error) {
-	bound, err := os.ReadFile("/sys/fs/cgroup/cpu.max")
-	return MachineUse{CPUMax: strings.TrimSpace(string(bound)), Usable: runtime.NumCPU()}, err
+// Cgroup is where the cgroup (version 2) of a process's container shows itself.
+const Cgroup = "/sys/fs/cgroup"
+
+func newMachineUse(cgroup string) (MachineUse, error) {
+	bound, _, err := readIfThere(cgroup, "cpu.max")
+	return MachineUse{CPUMax: strings.TrimSpace(bound), Usable: runtime.NumCPU(), cgroup: cgroup}, err
 }
 
 func (m *MachineUse) average() {
@@ -273,10 +293,10 @@ func (m *MachineUse) average() {
 	}
 }
 
-// WatchMachine reads what this process's container and its machine take, once a second, until the stop
-// that it returns.
-func WatchMachine(ctx context.Context) (stop func() (MachineUse, error), err error) {
-	machine, err := newMachineUse()
+// WatchMachine reads what this process's container, whose cgroup shows itself in cgroup, and its machine
+// take, once a second, until the stop that it returns.
+func WatchMachine(ctx context.Context, cgroup string) (stop func() (MachineUse, error), err error) {
+	machine, err := newMachineUse(cgroup)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +348,7 @@ type PlaceUse struct {
 
 func watchUse(name string, pid int) (stop func() (PlaceUse, error), err error) {
 	use := PlaceUse{Process: ProcessUse{Process: name}}
-	if use.Machine, err = newMachineUse(); err != nil {
+	if use.Machine, err = newMachineUse(Cgroup); err != nil {
 		return nil, err
 	}
 	take := func(seconds float64) error {
@@ -387,7 +407,8 @@ func (r *Rig) WatchDisks(ctx context.Context) (stop func() ([]DiskUse, error), e
 	}, nil
 }
 
-// AllowedCores is the Cpus_allowed_list of the process whose /proc status file is status.
+// AllowedCores is the Cpus_allowed_list of the process whose /proc status file is status, and empty where the
+// kernel gives none.
 func AllowedCores(status string) (string, error) {
 	data, err := os.ReadFile(status)
 	if err != nil {
@@ -398,5 +419,5 @@ func AllowedCores(status string) (string, error) {
 			return strings.TrimSpace(list), nil
 		}
 	}
-	return "", fmt.Errorf("%s holds no Cpus_allowed_list", status)
+	return "", nil
 }

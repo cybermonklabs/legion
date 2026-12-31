@@ -1,6 +1,7 @@
 package logread
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,8 +171,18 @@ func (r *Reader) read(ctx context.Context) (route.Message, error) {
 			}
 			if copyrules.OnEnvoyLane(r.pending.Subject) {
 				raw, err := r.raw(ctx, r.pending.Seq)
+				if errors.Is(err, nats.ErrMsgNotFound) {
+					r.terminal = &Hole{First: r.next, Last: r.next}
+					r.endBatch()
+					return route.Message{}, r.terminal
+				}
 				if err != nil {
 					return route.Message{}, err
+				}
+				if raw.Subject != r.pending.Subject || raw.Time.UnixNano() != r.pending.StoredAt || !bytes.Equal(raw.Data, r.pending.Data) {
+					r.pending = route.Message{}
+					r.leaveConsumer()
+					return route.Message{}, errChangedMessage
 				}
 				r.pending.HeaderBlock = raw.Header
 			}
@@ -292,8 +303,9 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 }
 
 var (
-	errDeliveryOrder = errors.New("delivery out of order")
-	errStoredHeader  = errors.New("unreadable stored header")
+	errDeliveryOrder  = errors.New("delivery out of order")
+	errStoredHeader   = errors.New("unreadable stored header")
+	errChangedMessage = errors.New("the log's leader holds another message under the number of a delivered one")
 )
 
 var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader}

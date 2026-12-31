@@ -163,7 +163,8 @@ type timedMail struct {
 func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	began := time.Now()
 	ack, err := m.JetStream.PublishMsg(ctx, msg, opts...)
-	w := CopyWrite{Session: mailboxSession(msg.Subject), At: began.Sub(m.started).Nanoseconds(), Took: time.Since(began).Nanoseconds(), Failed: err != nil}
+	session, _ := mailboxOf(msg.Subject)
+	w := CopyWrite{Session: session, At: began.Sub(m.started).Nanoseconds(), Took: time.Since(began).Nanoseconds(), Failed: err != nil}
 	w.LogSeq, _ = strconv.ParseUint(msg.Header.Get(native.HeaderLogSeq), 10, 64)
 	var refusal *jetstream.APIError
 	w.Refused = errors.As(err, &refusal)

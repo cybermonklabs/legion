@@ -25,8 +25,10 @@ go_test(
     srcs = [
         "copywrite_live_test.go",
         "gap_floor_live_test.go",
+        "owners_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,  # keep
@@ -36,6 +38,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
@@ -52,8 +55,10 @@ go_test(
     srcs = [
         "copywrite_live_test.go",
         "gap_floor_live_test.go",
+        "owners_live_test.go",
         "recovery_live_test.go",
         "refusal_live_test.go",
+        "standing_live_test.go",
         "unanswered_live_test.go",
     ],
     deadline = 60,
@@ -63,6 +68,7 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/seededcases",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
@@ -85,11 +91,22 @@ _CONTROLS = [
     ("one-copy-in-flight", "TestSessionOrderAndOtherSessionsPass", "one held answer delayed an unrelated session's copy"),
     ("refusal-drops-first-only", "TestRefusalDiscardsBothWaitingCopiesWithoutPublishingAgain", "refusal did not discard both waiting copies: publishes=2 copies=3, want 1 and 2"),
     ("refusal-floor-not-kept", "TestRefusalFloorCoversCopiesQueuedLater", "copy queued after refusal was written again:"),
+    ("own-word-not-kept", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "entries with each project's word once"),
+    ("known-keeps-what-was-read", "TestTwoOwnersStoreEachOwedWordOnceInOrder", "the owner holds a session that lost nothing"),
     ("floor-from-earlier-stay", "TestRefusalFloorDoesNotCoverAnEarlierStay", "earlier-stay floor suppressed source 51:"),
     ("gap-loses-copy-floor", "TestNoNumberGapKeepsTheQualifyingCopyFloor", "no-number gap lost or invented a copy floor:"),
     ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
     ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
     ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("removal-floor-by-number", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
+    ("known-words-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 2 entries with each project's word once"),
+    ("words-behind-a-gap-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
+    ("held-before-the-end-is-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "a copy of a later stay stands in the mailbox; recovery is required"),
+    ("nothing-kept-without-an-answer", "TestWhatStandsIsKeptWithoutAnAnswerToo", "after 2 writes, want 10 and 11 once each after one"),
+    ("written-behind-another-owners-gap", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", ", where it stood"),
+    ("written-behind-a-later-stay", "TestACopyIsNotWrittenBehindALaterStay", "want nothing of the earlier stay behind the later one"),
+    ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
+    ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
 ]
 
 # keep

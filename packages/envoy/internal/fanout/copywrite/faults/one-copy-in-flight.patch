@@ -1,21 +1,20 @@
-diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -79,6 +79,7 @@
- 	ctx      context.Context
- 	cancel   context.CancelFunc
- 	mu       sync.Mutex
+@@ -104,6 +104,7 @@
+ 	closed   bool
+ 	drained  chan struct{}
+ 	readErr  error
 +	serial   sync.Mutex
- 	sessions map[string]*session
- 	ready    []*session
- 	quiet    int
+ }
+ 
+ // New creates a writer; zero QuietOpen and RequestTimeout use one and the client's own limit.
 @@ -191,7 +192,9 @@
- 	if covered, ok := coveredResult(req, standing); ok {
- 		result = covered
- 	} else {
-+		w.serial.Lock()
- 		result, known, at, observed = w.write(req, seq, storedAt)
-+		w.serial.Unlock()
- 	}
+ 
+ func (w *Writer) run(s *session, quiet bool, req request, pos position) {
+ 	pos.read = pos.read.upTo(req)
++	w.serial.Lock()
+ 	result, pos := w.write(req, pos)
++	w.serial.Unlock()
+ 	pos.read = pos.read.pruned()
  	w.mu.Lock()
- 	s.seq, s.at = known, at
+ 	s.position = pos

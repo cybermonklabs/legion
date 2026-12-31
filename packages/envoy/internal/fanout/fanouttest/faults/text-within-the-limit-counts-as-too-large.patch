@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
-@@ -640,7 +640,7 @@
+@@ -645,7 +645,7 @@
  				kind = native.SessionMailCopyKindTooLarge
  			}
  			switch {

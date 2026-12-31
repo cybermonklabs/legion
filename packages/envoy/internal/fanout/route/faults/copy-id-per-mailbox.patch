@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -97,13 +97,16 @@
+@@ -100,13 +100,16 @@
  	if b.err != nil {
  		return Copy{}, false
  	}

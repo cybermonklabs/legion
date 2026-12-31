@@ -1,25 +1,35 @@
 package fanouttest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func ledBy(t *testing.T, ahead time.Duration, leaders ...string) *Rig {
-	t.Helper()
+func streamsLedBy(leaders ...string) string {
 	var streams []string
 	for i, stream := range rigStreams {
 		streams = append(streams, fmt.Sprintf(`{"name":%q,"cluster":{"leader":%q,"leader_since":"2026-12-30T12:00:0%dZ"},"consumer_detail":[{"name":"c%d","created":"2026-12-30T12:01:00Z"}]}`, stream, leaders[i], i, i))
 	}
-	says := map[string]string{"/jsz": `{"account_details":[{"stream_detail":[` + strings.Join(streams, ",") + `]}]}`}
+	return `{"account_details":[{"stream_detail":[` + strings.Join(streams, ",") + `]}]}`
+}
+
+func ledBy(t *testing.T, ahead time.Duration, leaders ...string) *Rig {
+	t.Helper()
+	says := map[string]string{"/jsz": streamsLedBy(leaders...)}
 	r := monitors(t, says, says, says)
 	r.client = &http.Client{}
 	for range r.Monitors {
@@ -47,6 +57,36 @@ func TestNoPlayStartsWithoutItsLeads(t *testing.T) {
 	}
 	if _, err := ledBy(t, 0, "", "n2", "n2").Ready(t.Context(), "n2", time.Minute, nil); err == nil || !strings.Contains(err.Error(), "nobody leads "+rigStreams[0]) {
 		t.Errorf("a stream without a leader: %v, want an error that says so", err)
+	}
+}
+
+func TestALeadThatMovedWithoutAnAnswerIsSeen(t *testing.T) {
+	server, _ := testnats.StartOptions(t, &natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true})
+	conn, err := nats.Connect(server.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	var moved atomic.Bool
+	if _, err := conn.Subscribe("$JS.API.STREAM.LEADER.STEPDOWN.>", func(*nats.Msg) { moved.Store(true) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		last := "n1"
+		if moved.Load() {
+			last = "n2"
+		}
+		fmt.Fprint(w, streamsLedBy("n2", "n2", last))
+	}))
+	t.Cleanup(monitor.Close)
+	r := &Rig{URLs: []string{server.ClientURL()}, Monitors: []string{monitor.URL, monitor.URL, monitor.URL}}
+	ctx, stop := context.WithTimeout(t.Context(), 5*leadWithin)
+	defer stop()
+	if leads, err := r.MoveLeads(ctx, "n2"); err != nil || leads.NotLed("n2") != "" || !moved.Load() {
+		t.Fatalf("a lead that moved without an answer is not seen: %+v, %v", leads, err)
 	}
 }
 

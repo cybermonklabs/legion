@@ -31,7 +31,7 @@ go_test(
         "assembly_test.go",
         "bench_test.go",
         "id_test.go",
-        "private_list_test.go",
+        "no_nats_test.go",
         "route_test.go",
     ],
     embed = [":route"],
@@ -41,6 +41,7 @@ go_test(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
     ],
 )
 
@@ -76,6 +77,10 @@ _CONTROLS = [(
     ("uncut-body-stored", "TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject", "the copy of a session without PRIV holds PRIV's text:"),
     ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds"),
     ("github-body-kept", "TestGitHubsBodyDoesNotCountInTheSize", "bytes alone became [too_large], want one message"),
+    ("github-body-by-its-plain-name", "TestTheCopyBodyLeavesGitHubsBodyOut", "the copy of a message with the field \"github\\u005fbody\" holds"),
+    ("mention-keys-of-the-uncut-text", "TestACopyHoldsNothingThatItsReadersCutTookOut/message", "the message copy of ses_a holds \"ses_b\", which its cut takes out"),
+    ("word-of-the-uncut-text", "TestACopyHoldsNothingThatItsReadersCutTookOut/too_large", "the too_large copy of ses_a holds \"ses_hidden\", which its cut takes out"),
+    ("daemon-called-forged", "TestForgedMessagesGetNoCopy", "Forged = \"forged_source\", want \"\""),
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
     ("direct-lane-dropped-notice", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "notice lane, under the older list: got [], want [ses_a in ctx-older]"),
     ("direct-lane-dropped-merge-state", "TestTheOtherSessionLanesGoOnceToTheNamedSessionByTheListThatCounts", "merge-state lane, under the older list: got [], want [ses_a in ctx-older]"),

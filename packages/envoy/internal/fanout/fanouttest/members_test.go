@@ -3,11 +3,57 @@ package fanouttest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+func TestAWatchGoesOnWhereTheContainerShowsNoCPU(t *testing.T) {
+	const bound, took = "200000 100000\n", "usage_usec 7000000\nuser_usec 1\n"
+	for _, c := range []struct {
+		name            string
+		files           map[string]string
+		noTime, minutes bool
+	}{
+		{"both figures", map[string]string{"cpu.max": bound, "cpu.stat": took}, false, true},
+		{"no bound", map[string]string{"cpu.stat": took}, false, false},
+		{"no time", map[string]string{"cpu.max": bound}, true, false},
+		{"neither", nil, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, text := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			use, err := newMachineUse(dir)
+			if err != nil {
+				t.Fatalf("the watch does not start: %v", err)
+			}
+			for range 2 {
+				if err := use.take(0); err != nil {
+					t.Fatalf("the watch ends: %v", err)
+				}
+			}
+			from := use.Marks[0].At
+			use.Marks[1].At = from.Add(time.Second)
+			minutes := use.Minutes(from, from.Add(time.Second))
+			if use.CPUMax != strings.TrimSpace(c.files["cpu.max"]) || use.NoTime != c.noTime || len(minutes) > 0 != c.minutes || use.NodeCores == 0 {
+				t.Fatalf("the watch holds %+v and the minutes %+v; want no time %v and minutes %v", use, minutes, c.noTime, c.minutes)
+			}
+		})
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "cpu.max"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newMachineUse(dir); err == nil {
+		t.Fatal("a bound that is there and cannot be read starts the watch")
+	}
+}
 
 func TestAllowedCoresReadsTheProcessesCPUList(t *testing.T) {
 	dir := t.TempDir()
@@ -23,8 +69,8 @@ func TestAllowedCoresReadsTheProcessesCPUList(t *testing.T) {
 	if err != nil || got != "0-3,6" {
 		t.Fatalf("AllowedCores: %q, %v; want 0-3,6", got, err)
 	}
-	if got, err := AllowedCores(filepath.Join(dir, "empty")); err == nil {
-		t.Fatalf("AllowedCores of a status without Cpus_allowed_list: %q, want an error", got)
+	if got, err := AllowedCores(filepath.Join(dir, "empty")); err != nil || got != "" {
+		t.Fatalf("AllowedCores of a status without Cpus_allowed_list: %q, %v; want none", got, err)
 	}
 }
 

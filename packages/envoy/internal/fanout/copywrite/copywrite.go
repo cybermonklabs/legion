@@ -2,10 +2,10 @@
 package copywrite
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,13 +20,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Outcome says whether the server stored, refused or did not settle a write.
+// Outcome says whether the server stored or refused a write. Its zero value says that nothing settled it.
 type Outcome int
 
 const (
-	Stored Outcome = iota
+	Unknown Outcome = iota
+	Stored
 	Refused
-	Unknown
 )
 
 // Answer holds a stored sequence or the sequence a refusal named.
@@ -34,6 +34,8 @@ type Answer struct {
 	Outcome Outcome
 	Seq     uint64
 }
+
+var errLaterStay = errors.New("copywrite: a copy of a later stay stands in the mailbox; recovery is required")
 
 // Config sets the mailbox identity, brake and the limit of each request.
 type Config struct {
@@ -63,12 +65,28 @@ type request struct {
 }
 
 type session struct {
-	name          string
-	seq           uint64
-	at            int64
+	name string
+	position
 	queue         []request
 	busy, blocked bool
-	floors        map[string]*Result
+}
+
+type position struct {
+	seq    uint64
+	at     int64
+	known  uint64
+	met    uint64
+	unread uint64
+	looked bool
+	read   entries
+}
+
+// overtaken says whether another owner may have written something later of req's stay already. A gap does
+// not say where in the log it belongs, and the words of two projects can share a number.
+func (p *position) overtaken(req request) bool {
+	return slices.ContainsFunc(p.read, func(e Result) bool {
+		return e.Answer.Seq > p.known && e.Answer.Seq <= p.met && e.stay() == req.stay() && (e.isGap() || e.isRemoval() && e.number() == req.message.Seq)
+	})
 }
 
 // Writer serializes each session while writing independent sessions concurrently.
@@ -106,7 +124,7 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 	return &Writer{js: js, reads: reads, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
 }
 
-// Known sets startup or recovered knowledge for an idle session and releases its hold.
+// Known sets startup or recovered knowledge for an idle or held session and releases its hold.
 func (w *Writer) Known(name string, seq uint64, at int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -115,18 +133,13 @@ func (w *Writer) Known(name string, seq uint64, at int64) {
 		s = &session{name: name}
 		w.sessions[name] = s
 	}
-	if s.busy {
+	if s.busy && !s.blocked {
 		return
 	}
-	s.seq, s.at = seq, at
-	for logID, floor := range s.floors {
-		if seq >= floor.Answer.Seq {
-			delete(s.floors, logID)
-		}
-	}
+	s.position = position{seq: seq, at: at, known: seq, unread: seq}
 	if s.blocked {
 		s.blocked = false
-		if len(s.queue) > 0 {
+		if len(s.queue) > 0 && !s.busy {
 			w.ready = append(w.ready, s)
 		}
 	}
@@ -170,47 +183,24 @@ func (w *Writer) startLocked() {
 		if quiet {
 			w.quiet++
 		}
-		go w.run(s, quiet, s.queue[0], s.seq, s.at)
+		go w.run(s, quiet, s.queue[0], s.position)
 	}
 	clear(w.ready[len(kept):])
 	w.ready = kept
 }
 
-func (w *Writer) run(s *session, quiet bool, req request, seq uint64, storedAt int64) {
-	var result Result
-	known, at := seq, storedAt
-	var observed *Result
-	if req.copy.Kind != native.SessionLiveGap {
-		for logID, floor := range s.floors {
-			if floor.Header.Change != req.copy.Change {
-				delete(s.floors, logID)
-			}
-		}
-	}
-	standing := s.floors[req.message.LogID]
-	if covered, ok := coveredResult(req, standing); ok {
-		result = covered
-	} else {
-		result, known, at, observed = w.write(req, seq, storedAt)
-	}
+func (w *Writer) run(s *session, quiet bool, req request, pos position) {
+	pos.read = pos.read.upTo(req)
+	result, pos := w.write(req, pos)
+	pos.read = pos.read.pruned()
 	w.mu.Lock()
-	s.seq, s.at = known, at
-	if observed != nil {
-		if s.floors == nil {
-			s.floors = make(map[string]*Result)
-		}
-		logID := observed.Header.LogID
-		previous := s.floors[logID]
-		if previous == nil || observed.Header.Change != previous.Header.Change || floorLogSeq(observed) > floorLogSeq(previous) || (floorLogSeq(observed) == floorLogSeq(previous) && observed.Answer.Seq > previous.Answer.Seq) {
-			s.floors[logID] = observed
-		}
-	}
+	s.position = pos
 	s.queue[0] = request{}
 	s.queue = s.queue[1:]
 	if len(s.queue) == 0 {
 		s.queue = nil
 	}
-	s.blocked = result.Answer.Outcome == Unknown
+	s.blocked = result.Answer.Outcome != Stored
 	w.mu.Unlock()
 	req.done(result)
 	w.mu.Lock()
@@ -229,20 +219,78 @@ func (w *Writer) run(s *session, quiet bool, req request, seq uint64, storedAt i
 	w.mu.Unlock()
 }
 
-func coveredResult(req request, standing *Result) (Result, bool) {
-	if standing == nil || req.copy.Kind == native.SessionLiveGap || standing.Header.LogID != req.message.LogID || floorLogSeq(standing) < req.message.Seq {
+type entries []Result
+
+type stay struct {
+	logID  string
+	change uint64
+}
+
+func (r *Result) stay() stay { return stay{logID: r.Header.LogID, change: r.Header.Change} }
+
+func (req request) stay() stay { return stay{logID: req.message.LogID, change: req.copy.Change} }
+
+func (r *Result) isGap() bool { return r.Header.Kind == native.SessionLiveGap }
+
+func (r *Result) isRemoval() bool { return r.Header.Kind == native.SessionMailCopyKindProjectRemoved }
+
+func (r *Result) number() uint64 {
+	if r.isGap() {
+		return r.Gap.LastLostLogSeq
+	}
+	return r.Header.LogSeq
+}
+
+func (r *Result) proves(req request) bool {
+	own, removal := r.Header.MessageID == req.copy.MessageID, req.copy.Kind == native.SessionMailCopyKindProjectRemoved
+	switch {
+	case removal && r.isRemoval() && own:
+		return true
+	case r.stay() != req.stay():
+		return false
+	case req.copy.Kind == native.SessionLiveGap:
+		return r.isGap() && own
+	case removal:
+		return r.number() > req.message.Seq
+	}
+	return r.number() >= req.message.Seq
+}
+
+func (r *Result) laterStay(req request) bool {
+	return r.Header.LogID == req.message.LogID && r.Header.Change > req.copy.Change
+}
+
+func (e entries) covering(req request) (Result, bool) {
+	var nearest *Result
+	for i := range e {
+		if e[i].proves(req) && (nearest == nil || e[i].number() < nearest.number()) {
+			nearest = &e[i]
+		}
+	}
+	if nearest == nil {
 		return Result{}, false
 	}
-	result := *standing
+	result := *nearest
 	result.Copy = req.copy
 	return result, true
 }
 
-func floorLogSeq(r *Result) uint64 {
-	if r.Header.Kind == native.SessionLiveGap {
-		return r.Gap.LastLostLogSeq
+func (e entries) upTo(req request) entries {
+	if req.copy.Kind == native.SessionLiveGap {
+		return e
 	}
-	return r.Header.LogSeq
+	return slices.DeleteFunc(e, func(r Result) bool { return r.Header.Change != req.copy.Change && !r.laterStay(req) && !r.isRemoval() })
+}
+
+func (e entries) pruned() entries {
+	if len(e) == 0 {
+		return nil
+	}
+	newest := map[stay]uint64{}
+	for i := range e {
+		newest[e[i].stay()] = max(newest[e[i].stay()], e[i].number())
+	}
+	return slices.DeleteFunc(e, func(r Result) bool { return !r.isGap() && !r.isRemoval() && r.number() < newest[r.stay()] })
 }
 
 func storedResult(raw *nats.RawStreamMsg) (Result, error) {
@@ -257,116 +305,129 @@ func storedResult(raw *nats.RawStreamMsg) (Result, error) {
 	return r, err
 }
 
-func (w *Writer) write(req request, known uint64, at int64) (Result, uint64, int64, *Result) {
-	r := Result{Copy: req.copy, Answer: Answer{Outcome: Unknown}, Before: known}
-	var standing *Result
+func (w *Writer) write(req request, pos position) (Result, position) {
+	r := Result{Copy: req.copy, Before: pos.seq}
 	subject, err := native.SessionMailboxSubject(req.copy.Session, req.copy.Context)
 	if err != nil {
 		r.Err = err
-		return r, known, at, standing
+		return r, pos
 	}
 	if w.readErr != nil {
 		r.Err = w.readErr
-		return r, known, at, standing
+		return r, pos
 	}
 	if req.copy.Kind == native.SessionLiveGap {
 		r.Gap, err = native.DecodeFanoutGap(req.copy.Body)
 		if err != nil {
 			r.Err = err
-			return r, known, at, standing
+			return r, pos
 		}
 	}
-	pattern := native.SessionMailboxPrefix + req.copy.Session + ".*"
 	wait := unanswered.Wait{What: "copy"}
 	if w.cfg.Noted != nil {
 		wait.Note = func(n unanswered.Note) { w.cfg.Noted(req.copy.Session, n) }
 	}
 	defer wait.End()
+	var failed error
 	for {
-		r.Before = known
-		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
+		if covered, ok := pos.read.covering(req); ok {
+			return covered, pos
+		}
+		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
+		toTheEnd := later || pos.overtaken(req)
+		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (toTheEnd || !pos.looked) {
+			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
+			if err != nil {
+				r.Err = err
+				return r, pos
+			}
+			pos.unread, pos.looked, pos.read = 0, true, append(pos.read, read...)
+			if len(read) > 0 {
+				pos.unread = read[len(read)-1].Before
+			}
+			continue
+		}
+		if later {
+			r.Err = errors.Join(w.owned(req.copy.Session), errLaterStay)
+			return r, pos
+		}
+		if failed != nil {
+			if r.Answer.Outcome, r.Err = w.again(&wait, req.copy.Session, failed); r.Err != nil {
+				return r, pos
+			}
+		}
+		r.Before = pos.seq
+		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
 		if req.copy.Kind == native.SessionLiveGap {
-			r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: known, LogID: req.message.LogID, MessageID: req.copy.MessageID, Change: req.copy.Change, Kind: native.SessionLiveGap}
+			r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, MessageID: req.copy.MessageID, Change: req.copy.Change, Kind: native.SessionLiveGap}
 		}
 		lines, err := r.Header.Encode()
 		if err != nil {
 			r.Err = err
-			return r, known, at, standing
+			return r, pos
 		}
 		msg := &nats.Msg{Subject: subject, Header: nats.Header(lines), Data: req.copy.Body}
-		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(known, 10))
-		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, pattern)
+		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(pos.seq, 10))
+		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
 		sent := time.Now()
 		r.At = sent.UnixNano()
 		ack, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
 			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
 		})
-		answer := classify(ack, err)
-		if answer.Outcome == Stored {
-			r.Answer = answer
-			return r, answer.Seq, r.At, standing
+		if err == nil {
+			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
+			pos.seq, pos.at = ack.Sequence, r.At
+			if r.isRemoval() {
+				own := r
+				own.Copy = route.Copy{}
+				pos.read = append(pos.read, own)
+			}
+			return r, pos
 		}
-		silent := answer.Outcome == Unknown && unanswered.Is(err)
-		if silent {
+		if unanswered.Is(err) {
 			wait.Missed(sent, err)
 		}
-		sent = time.Now()
-		found, newest, fallback, settledErr := w.settle(msg, r.Header, pattern, req.message, known, answer, numberedRefusal(err))
-		for unanswered.Is(settledErr) {
-			wait.Missed(sent, settledErr)
-			if r.Err = w.pause(&wait, req.copy.Session); r.Err != nil {
-				return r, known, at, standing
-			}
-			sent = time.Now()
-			found, newest, fallback, settledErr = w.settle(msg, r.Header, pattern, req.message, known, answer, numberedRefusal(err))
+		failed = err
+		read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.settle(req.copy.Session, pos.seq, failed) })
+		if err != nil {
+			r.Err = errors.Join(failed, err)
+			return r, pos
 		}
-		if settledErr != nil {
-			r.Err = errors.Join(err, settledErr)
-			return r, known, at, standing
+		if len(read) > 0 {
+			pos.seq, pos.at, pos.met = read[0].Answer.Seq, read[0].At, read[0].Answer.Seq
 		}
-		if newest != nil {
-			known, at = newest.Sequence, newest.Time.UnixNano()
-			if answer.Outcome == Refused {
-				observed, parseErr := storedResult(newest)
-				if parseErr != nil {
-					r.Err = parseErr
-					return r, known, at, standing
-				}
-				if observed.Header.Kind == native.SessionLiveGap && observed.Gap.LastLostLogSeq == 0 && observed.Header.Change == req.copy.Change && observed.Header.LogID == req.message.LogID && fallback != nil {
-					observed, parseErr = storedResult(fallback)
-					if parseErr != nil {
-						r.Err = parseErr
-						return r, known, at, standing
-					}
-				}
-				if observed.Header.Change == req.copy.Change && floorLogSeq(&observed) != 0 {
-					standing = &observed
-					if covered, ok := coveredResult(req, standing); ok {
-						return covered, known, at, standing
-					}
-				}
-			}
-		}
-		if found != nil {
-			stored, parseErr := storedResult(found)
-			if parseErr != nil {
-				r.Err = parseErr
-				return r, known, at, standing
-			}
-			stored.Copy = req.copy
-			return stored, known, at, standing
-		}
-		if silent {
-			if r.Err = w.pause(&wait, req.copy.Session); r.Err != nil {
-				return r, known, at, standing
-			}
-			continue
-		}
+		pos.read = append(pos.read, read...)
+	}
+}
+
+func (w *Writer) again(wait *unanswered.Wait, session string, failed error) (Outcome, error) {
+	var refusal *jetstream.APIError
+	switch {
+	case unanswered.Is(failed):
+		return Unknown, w.pause(wait, session)
+	case wrongLast(failed):
 		select {
 		case <-w.ctx.Done():
-			r.Err = w.ctx.Err()
-			return r, known, at, standing
+			return Unknown, w.ctx.Err()
 		case <-time.After(10 * time.Millisecond):
+			return Unknown, nil
+		}
+	case errors.As(failed, &refusal):
+		return Refused, failed
+	}
+	return Unknown, failed
+}
+
+func answered(w *Writer, wait *unanswered.Wait, session string, read func() (entries, error)) (entries, error) {
+	for {
+		sent := time.Now()
+		found, err := read()
+		if !unanswered.Is(err) {
+			return found, err
+		}
+		wait.Missed(sent, err)
+		if err := w.pause(wait, session); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -375,82 +436,111 @@ func (w *Writer) pause(wait *unanswered.Wait, session string) error {
 	if err := wait.Pause(w.ctx); err != nil {
 		return err
 	}
+	return w.owned(session)
+}
+
+func (w *Writer) owned(session string) error {
 	if w.cfg.Owned == nil {
 		return nil
 	}
 	return w.cfg.Owned(session)
 }
 
-func classify(ack *jetstream.PubAck, err error) Answer {
-	if err == nil && ack != nil {
-		return Answer{Outcome: Stored, Seq: ack.Sequence}
-	}
+func wrongLast(err error) bool {
 	var api *jetstream.APIError
-	if errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
-		seq, _ := strconv.ParseUint(strings.TrimPrefix(api.Description, "wrong last sequence: "), 10, 64)
-		return Answer{Outcome: Refused, Seq: seq}
-	}
-	return Answer{Outcome: Unknown}
+	return errors.As(err, &api) && (api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }
 
-func numberedRefusal(err error) bool {
+func refusedAt(err error) (uint64, bool) {
 	var api *jetstream.APIError
-	return errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && strings.HasPrefix(api.Description, "wrong last sequence: ")
+	if !errors.As(err, &api) || api.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
+		return 0, false
+	}
+	text, numbered := strings.CutPrefix(api.Description, "wrong last sequence: ")
+	seq, _ := strconv.ParseUint(text, 10, 64)
+	return seq, numbered
 }
 
-func (w *Writer) settle(msg *nats.Msg, expected native.CopyHeader, pattern string, source route.Message, known uint64, answer Answer, numbered bool) (*nats.RawStreamMsg, *nats.RawStreamMsg, *nats.RawStreamMsg, error) {
-	if numbered && answer.Seq < known {
-		return nil, nil, nil, fmt.Errorf("copywrite: refused number %d is below known copy %d; recovery is required", answer.Seq, known)
+func mailbox(session string) string { return native.SessionMailboxPrefix + session + "." }
+
+func (w *Writer) settle(session string, known uint64, failed error) (entries, error) {
+	at, numbered := refusedAt(failed)
+	if numbered && at < known {
+		return nil, fmt.Errorf("copywrite: refused number %d is below known copy %d; recovery is required", at, known)
+	}
+	if numbered && at == 0 {
+		return nil, nil
 	}
 	var newest *nats.RawStreamMsg
 	var err error
 	if numbered {
-		if answer.Seq == 0 {
-			return nil, nil, nil, nil
-		}
-		newest, err = w.stored(answer.Seq)
+		newest, err = w.stored(at)
 	} else {
 		newest, err = unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-			return w.reads.GetLastMsg(w.cfg.Stream, pattern, nats.Context(ctx))
+			return w.reads.GetLastMsg(w.cfg.Stream, mailbox(session)+"*", nats.Context(ctx))
 		})
 		if errors.Is(err, nats.ErrMsgNotFound) && known == 0 {
-			return nil, nil, nil, nil
+			return nil, nil
 		}
 	}
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("copywrite: newest copy is unreadable; recovery is required: %w", err)
+		return nil, fmt.Errorf("copywrite: newest copy is unreadable; recovery is required: %w", err)
 	}
 	if newest.Sequence < known {
-		return nil, nil, nil, fmt.Errorf("copywrite: newest copy %d is below known copy %d; recovery is required", newest.Sequence, known)
+		return nil, fmt.Errorf("copywrite: newest copy %d is below known copy %d; recovery is required", newest.Sequence, known)
 	}
-	prefix := strings.TrimSuffix(pattern, "*")
-	var found, fallback *nats.RawStreamMsg
-	for raw := newest; raw.Sequence > known; {
-		if !strings.HasPrefix(raw.Subject, prefix) || strings.Contains(raw.Subject[len(prefix):], ".") {
-			return nil, nil, nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
+	return w.down(session, newest, func(e *Result) (bool, error) {
+		if e.Answer.Seq == known || e.Before == known {
+			return false, nil
 		}
-		header, err := native.ParseCopyHeader(raw.Header)
+		if e.Before < known {
+			return false, errors.New("copywrite: mailbox chain does not reach the known copy; recovery is required")
+		}
+		return true, nil
+	})
+}
+
+func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {
+	newest, err := w.stored(from)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("copywrite: known copy is unreadable; recovery is required: %w", err)
+	}
+	read, err := w.down(req.copy.Session, newest, func(e *Result) (bool, error) {
+		word := e.isRemoval() && (e.Header.LogID != req.message.LogID || e.number() >= req.message.Seq)
+		return e.Before != 0 && !e.proves(req) && (toTheEnd || e.isGap() || word), nil
+	})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		err = nil
+	}
+	return read, err
+}
+
+func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
+	var read entries
+	for raw := from; ; {
+		if context, ok := strings.CutPrefix(raw.Subject, mailbox(session)); !ok || strings.Contains(context, ".") {
+			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
+		}
+		entry, err := storedResult(raw)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		if fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
-			fallback = raw
+		read = append(read, entry)
+		further, err := on(&entry)
+		if err != nil || !further {
+			return read, err
 		}
-		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.SessionLiveGap && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {
-			found = raw
+		if entry.Before >= entry.Answer.Seq {
+			return nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
 		}
-		if header.MailboxBefore == known {
-			return found, newest, fallback, nil
-		}
-		if header.MailboxBefore < known || header.MailboxBefore >= raw.Sequence {
-			return nil, nil, nil, errors.New("copywrite: mailbox chain does not reach the known copy; recovery is required")
-		}
-		raw, err = w.stored(header.MailboxBefore)
+		raw, err = w.stored(entry.Before)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("copywrite: mailbox chain is unreadable; recovery is required: %w", err)
+			return read, fmt.Errorf("copywrite: mailbox chain is unreadable; recovery is required: %w", err)
 		}
 	}
-	return found, newest, fallback, nil
 }
 
 func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {

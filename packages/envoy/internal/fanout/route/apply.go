@@ -21,12 +21,8 @@ func (s *State) route(m Message) (Verdict, error) {
 		verdict.Forged = reason
 		return verdict, nil
 	}
-	if reason := copyrules.PrivateListRefusal(m.Subject, m.HeaderBlock, m.Data); reason != "" {
-		verdict.Forged = reason
-		return verdict, nil
-	}
 	msg := &mail{Message: m}
-	if s.checkSources && msg.load() == nil {
+	if s.checkSources && msg.load() == nil && !msg.fromTheDaemon() {
 		if reason := copyrules.SourceRefusal(msg.envelope.Source, m.Subject); reason != "" {
 			verdict.Forged = reason
 			return verdict, nil

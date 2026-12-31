@@ -3,6 +3,7 @@ package copyrules
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,41 +54,27 @@ func PrivateListRefusal(subject string, headerBlock, body []byte) string {
 	return ""
 }
 
-func privateListHeaders(block []byte) (string, string) {
+func privateListHeaders(block []byte) (operation, refusal string) {
 	if len(block) == 0 {
 		return "", ""
 	}
-	first, rest, ok := bytes.Cut(block, []byte("\r\n"))
-	if !ok || !bytes.Equal(first, []byte("NATS/1.0")) {
+	lines, whole := HeaderLines(block)
+	if !whole {
 		return "", LaneRefusedHeaderBlock
 	}
-	operation := ""
-	for {
-		line, next, ok := bytes.Cut(rest, []byte("\r\n"))
-		if !ok || bytes.ContainsAny(line, "\r\n") {
+	for _, line := range lines {
+		if len(line.Name) == 0 {
 			return "", LaneRefusedHeaderBlock
 		}
-		rest = next
-		if len(line) == 0 {
-			if len(rest) != 0 {
-				return "", LaneRefusedHeaderBlock
-			}
-			return operation, ""
+		if slices.ContainsFunc(directGetHeaders[:], func(name string) bool { return bytes.EqualFold(line.Name, []byte(name)) }) {
+			return "", LaneRefusedDirectGet
 		}
-		name, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok || len(name) == 0 {
-			return "", LaneRefusedHeaderBlock
-		}
-		for _, header := range directGetHeaders {
-			if bytes.EqualFold(name, []byte(header)) {
-				return "", LaneRefusedDirectGet
-			}
-		}
-		if bytes.EqualFold(name, []byte("KV-Operation")) {
-			if operation != "" || !bytes.Equal(bytes.TrimLeft(value, " "), []byte("DEL")) {
+		if bytes.EqualFold(line.Name, []byte("KV-Operation")) {
+			if operation != "" || !bytes.Equal(bytes.TrimLeft(line.Value, " "), []byte("DEL")) {
 				return "", PrivateListRefusedForm
 			}
 			operation = "DEL"
 		}
 	}
+	return operation, ""
 }
