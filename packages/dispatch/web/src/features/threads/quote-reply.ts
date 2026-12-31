@@ -69,7 +69,6 @@ export function useQuotePlacement(
   const [, handOver] = useState(0);
   const lands = useRef(true);
   const pending = useRef<Quoted | null>(null);
-  const grew = useRef(false);
   useLayoutEffect(() => {
     const element = field.current;
     if (handed.current.length > 0) {
@@ -97,18 +96,10 @@ export function useQuotePlacement(
       if (landing !== undefined) lands.current = landing;
     }
     if (element === null) return;
-    if (text === "" && grew.current) {
-      element.style.height = "";
-      grew.current = false;
-    }
     const quoted = pending.current;
     if (quoted === null || quoted.text !== text) return;
     pending.current = null;
     if (!lands.current) return;
-    grew.current = true;
-    const frame = element.offsetHeight - element.clientHeight;
-    element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight + frame, Math.round(window.innerHeight / 2))}px`;
     element.focus({ preventScroll: true });
     element.setSelectionRange(quoted.caret, quoted.caret);
     const form = element.form;
