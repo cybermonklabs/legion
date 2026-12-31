@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -68,10 +69,12 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 }
 
 // The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
-// each names the bucket in the two leader reads and in nothing else, and no entry of its publish,
-// less its denies, reaches a write of a record, a direct get or a call on a consumer of the stream.
-// The move tool's set writes the records. No other set that natsgrant builds names the bucket,
-// Host's among them, although it is built on the grant the listeners' sets are built on.
+// each names the bucket in the two leader reads and in nothing else. The move tool's set writes the
+// records. No other set that natsgrant builds names the bucket, Host's among them, although it is
+// built on the grant the listeners' sets are built on. No entry of any set's publish, less its
+// denies, reaches a write of a record, a direct get or another call on the stream, with a wildcard
+// either, but for two: the sets that may ask for every stream's info can list the bucket's keys,
+// and the operator that holds the writers can delete the stream.
 // The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
 // the edge listener and the move tool, each with an inbox of its own, and every other set do not.
 func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
@@ -90,6 +93,11 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	require.Contains(t, grants, "Host(m)")
+	listsEveryStream := []string{"JSRead()", "Measure()"}
+	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
+		require.Contains(t, grants, name)
+	}
 	for name, grant := range grants {
 		var named []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -105,9 +113,10 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 			return meets
 		})
 		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
-	}
-	for name := range want {
-		require.Contains(t, grants, name)
+		require.Equal(t, want[name] != nil || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, want[name] != nil, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
+		require.Equal(t, name == "SessionMove()", allowsSomeOf(grant, records), "%s writes the records of moves", name)
+		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
 		for _, call := range []string{
 			"$JS.API.DIRECT.GET.KV_envoy_transfers",
 			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
@@ -116,11 +125,9 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
 			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
-			"$JS.API.STREAM.DELETE.KV_envoy_transfers",
 		} {
-			require.False(t, allowsSomeOf(grants[name], call), "%s publishes a subject of %s", name, call)
+			require.False(t, allowsSomeOf(grant, call), "%s publishes a subject of %s", name, call)
 		}
-		require.Equal(t, name == "SessionMove()", allowsSomeOf(grants[name], records), "%s writes the records of moves", name)
 	}
 }
 
