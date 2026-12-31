@@ -189,6 +189,10 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 		err := o.refuse
 		o.refuse = nil
 		if refused := (notify.ErrMessageRefused{}); errors.As(err, &refused) {
+			if slices.ContainsFunc(o.heard, func(h *j2Heard) bool { return h.row == o.running }) {
+				o.note("    Envoy does not refuse the message of row %d, which it took before", o.running)
+				return errors.New("envoy does not answer")
+			}
 			o.note("    Envoy refuses the message of row %d for good", o.running)
 			for _, own := range o.own {
 				if own.agent == to && strings.Contains(msg.Text, own.words) {
@@ -303,8 +307,11 @@ func (o *j2Orders) confirm(id int64) {
 	if _, _, held := rowUnder(o.t, o.pool, id); held {
 		return
 	}
-	for _, h := range o.heard {
-		h.confirmed = h.confirmed || h.row == id && !h.lost
+	for _, h := range slices.Backward(o.heard) {
+		if h.row == id {
+			h.confirmed = !h.lost
+			return
+		}
 	}
 }
 
@@ -642,6 +649,9 @@ func (o *j2Orders) check(before map[*j2Agent]j2Before, mayStart bool) {
 	}
 	for _, a := range o.agents {
 		c, _, found := o.claimOf(a)
+		if found && c.State == supervise.StateFailed {
+			o.noLook[a] = true
+		}
 		var waiting, starts []string
 		for _, row := range rows {
 			if o.tokenOf(row) != a.token {
@@ -802,15 +812,29 @@ func (o *j2Orders) drain() {
 	if !o.gateOpen() {
 		o.approveLatest()
 	}
-	if len(o.noLook) > 0 {
-		o.note("the next boot looks at the owed news")
-		o.looksAtBoot()
+	o.rests()
+	for _, waitsForTheBoot := range o.noLook {
+		if waitsForTheBoot {
+			o.note("the next boot looks at the owed news")
+			o.looksAtBoot()
+			o.rests()
+			break
+		}
 	}
+}
+
+func (o *j2Orders) rests() {
+	o.t.Helper()
 	for range 30 {
 		moved := false
 		for _, a := range o.agents {
 			if c, _, found := o.claimOf(a); found && (c.StopHolds() || c.State == supervise.StateFailed) {
 				o.event(func() bool { o.personRetries(a); return true })
+				moved = true
+			}
+			if c, _, found := o.claimOf(a); found && c.Locator == nil && c.State != supervise.StateQueued && c.State != supervise.StateFailed {
+				o.note("the %s is %s and has no process", a.name, c.State)
+				o.event(func() bool { o.personStops(a); o.personRetries(a); return true })
 				moved = true
 			}
 			o.event(func() bool { moved = o.answers(a) || moved; return true })
