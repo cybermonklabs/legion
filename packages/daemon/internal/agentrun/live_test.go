@@ -167,7 +167,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		"write exactly that output into the file %s with one call of exec_command with yield_time_ms 30000, and then end your turn. ", command, file)
 	runs := func() bool { return seen.command(command) || tc.job.name != "a command" && seen.subagent() }
 	if tc.ends == afterStop || tc.ends == byStop {
-		turn := r.liveTurn(t, ask+"Then call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
+		turn := r.liveTurn(t, ask+"Now, right after that one call and before you end this turn, call exec_command with the cmd `sleep 300` and with yield_time_ms 30000.")
 		eventually(t, time.Minute, "the model did not start the job and `sleep 300`",
 			func() bool { return runs() && seen.command("sleep 300") })
 		answer := send(r, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn},
