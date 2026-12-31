@@ -264,7 +264,8 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		run.Count(passNamed, "an answer that names its caller")
 	}
 	if credential.resolves {
-		switch _, inTable := callerRuleTable[rule.Kind]; {
+		_, inTable := callerRuleTable[rule.Kind]
+		switch {
 		case !inTable:
 			run.Fail(passRuleTable, "%s: callerRuleTable states no rule of the kind %s", where, api.CallerKindNameForTest(rule.Kind))
 		case credential.unasked != nil:
@@ -273,6 +274,14 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.Fail(passRuleTable, "%s: callerRuleTable says the %s rule %s, and the head's rule %s", where, api.CallerKindNameForTest(rule.Kind), credential.admission, credential.ruleAdmission)
 		default:
 			run.Count(passRuleTable, api.CallerKindNameForTest(rule.Kind)+" "+credential.admission.String())
+		}
+		if inTable && credential.admission != callerAdmits {
+			if _, ran, _ := probe(); ran != 0 {
+				run.Fail(passGate, "%s: callerRuleTable says the %s rule %s, and the route's own chain ran the handler %d times before it answered %s",
+					where, api.CallerKindNameForTest(rule.Kind), credential.admission, ran, want)
+			} else {
+				run.Count(passGate, "a caller callerRuleTable refuses never reaches the handler, "+api.CallerKindNameForTest(rule.Kind))
+			}
 		}
 	}
 	if credential.hidden && credential.admission != callerAdmits && strings.Contains(mount.pattern, "{id}") {
@@ -283,11 +292,11 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		switch reply := w.Send(t, mount, request); {
 		case reply != want:
-			run.Fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want.withCaller(), missing.target, reply.withCaller())
+			run.Fail(passGate, "%s: on a row the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want.withCaller(), missing.target, reply.withCaller())
 		case core.KeyedMethodForTest(mount.route) && !w.keyless(t, reply, key):
-			run.Fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
+			run.Fail(passGate, "%s: on a row nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
 		default:
-			run.Count(passGate, "a hidden ask answered as a missing one, "+api.CallerKindNameForTest(rule.Kind))
+			run.Count(passGate, "a hidden row answered as a missing one, "+api.CallerKindNameForTest(rule.Kind))
 		}
 	}
 	refused := want.status == http.StatusUnauthorized || want.status == http.StatusForbidden ||

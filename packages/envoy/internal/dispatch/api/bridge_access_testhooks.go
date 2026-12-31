@@ -17,22 +17,15 @@ import (
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const AnswerEndedQueryForTest = answerEndedQuery
 
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-var MountedPolicyForTest = mountedPolicy
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var ReplayedBrokerBodyForTest = replayedBrokerBody
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
