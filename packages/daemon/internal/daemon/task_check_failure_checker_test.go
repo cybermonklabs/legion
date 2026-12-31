@@ -154,6 +154,9 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(true)}, onPull: reloadFailurePull},
 			{definition: dispatch.WorkflowTask{ID: "m-other", Role: "implementer"}, onPull: reloadFailurePull},
 			{definition: dispatch.WorkflowTask{ID: "z-next", Role: "implementer", Needs: []string{"a-fix"}}}}},
+		{name: "a joiner that reported the head before its released source", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
+			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(true)}},
+			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},

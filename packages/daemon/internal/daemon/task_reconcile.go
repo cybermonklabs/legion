@@ -2225,8 +2225,8 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 }
 
 // taskCheckFailureRecipient chooses who hears of a CI failure at the pull request's head, among the tasks whose work
-// can be on it. An implementer whose work can be the head hears first, a producer that carries another's input before
-// that input. Work that only checking tasks that attest it merge has no implementer of its own, so a checker that
+// can be on it. An implementer whose work can be the head hears first, in the order taskHeadHolders gives. Work that
+// only checking tasks that attest it merge has no implementer of its own, so a checker that
 // merges it hears next; a merging task of another role, such as an acceptance, hears through its launch, and the
 // architect until it launches. Then any tester, any reviewer, and last the architect.
 func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) (claim.Role, []dispatch.WorkflowTaskSlot) {
@@ -2253,15 +2253,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		held[role] = append(held[role], slot)
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
-		// Work that merges separately is its own head: a task that needs it waits for its merge and carries none of it.
-		carried := func(slot dispatch.WorkflowTaskSlot) bool {
-			return !taskSeparatelyMerges(snapshot, definitions[slot.ID]) && slices.ContainsFunc(implementers, func(other dispatch.WorkflowTaskSlot) bool {
-				carrier := definitions[other.ID]
-				return other.ID != slot.ID && (taskNeedsTask(snapshot, carrier, slot.ID) || slices.Contains(carrier.Attests, slot.ID))
-			})
-		}
-		inputs := slices.DeleteFunc(slices.Clone(implementers), func(slot dispatch.WorkflowTaskSlot) bool { return !carried(slot) })
-		return claim.RoleImplementer, append(slices.DeleteFunc(slices.Clone(implementers), carried), inputs...)
+		return claim.RoleImplementer, taskHeadHolders(snapshot, definitions, implementers)
 	}
 	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
@@ -2288,6 +2280,33 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 	}
 	return claim.RoleArchitect, nil
+}
+
+// taskHeadHolders orders the implementers whose work can be the failing head by the evidence that it is: those whose
+// attempt reported the head, then those whose attempt still runs, then those with no attempt, such as a task not yet
+// started or one whose custody was released. Among those that reported the head, a producer that carries another's
+// input comes before that input. The plan's order holds otherwise.
+func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
+	var reported, running, unheld []dispatch.WorkflowTaskSlot
+	for _, slot := range implementers {
+		at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
+		switch {
+		case slot.Attempt == "" || at < 0:
+			unheld = append(unheld, slot)
+		case snapshot.Attempts[at].Report == nil || snapshot.Attempts[at].Report.Commit == "":
+			running = append(running, slot)
+		default:
+			reported = append(reported, slot)
+		}
+	}
+	carried := func(slot dispatch.WorkflowTaskSlot) bool {
+		return slices.ContainsFunc(reported, func(other dispatch.WorkflowTaskSlot) bool {
+			carrier := definitions[other.ID]
+			return other.ID != slot.ID && (taskNeedsTask(snapshot, carrier, slot.ID) || slices.Contains(carrier.Attests, slot.ID))
+		})
+	}
+	inputs := slices.DeleteFunc(slices.Clone(reported), func(slot dispatch.WorkflowTaskSlot) bool { return !carried(slot) })
+	return slices.Concat(slices.DeleteFunc(slices.Clone(reported), carried), inputs, running, unheld)
 }
 
 // taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that attest it and
