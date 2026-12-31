@@ -57,6 +57,8 @@ export function StateChip({
 }: StateChipProps) {
   const palette = usePaletteMark();
   const tooltips = useTooltipsOn();
+  const words = value === undefined ? label : `${label} ${value}`;
+  const whole = tooltips && !wrap && title === undefined ? words : undefined;
   const look = chosen === undefined ? TONE[tone] : chosen ? CHOSEN : OPEN_CHOICE;
   return (
     <button
@@ -71,7 +73,7 @@ export function StateChip({
       title={tooltips ? title : undefined}
       type="button"
     >
-      <span className={wrap ? "min-w-0" : "truncate"}>
+      <span className={wrap ? "min-w-0" : "truncate"} title={whole}>
         {value === undefined ? (
           label
         ) : (

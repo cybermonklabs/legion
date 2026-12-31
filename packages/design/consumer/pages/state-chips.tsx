@@ -55,6 +55,7 @@ function Chips({ onPress, name }: { onPress: (label: string) => void; name: stri
           title={`Remove ${LONG_NAME}`}
           tone="danger"
         />
+        <StateChip label="Parent" onClick={() => onPress("Parent")} value={LONG_NAME} />
       </div>
     </div>
   );
