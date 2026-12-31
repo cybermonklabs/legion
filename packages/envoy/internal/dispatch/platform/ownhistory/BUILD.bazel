@@ -8,5 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -463,7 +465,104 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 	}
 }
 
-func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
+type myAnswersV2Read struct {
+	Items []displaymodel.MyAnswerItem
+	Total int
+}
+
+func (f answerFilterFixture) requireV2(t *testing.T, query string, indices ...int) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", query, response.Code, response.Body)
+	}
+	page := apitest.DecodeBody[myAnswersV2Read](t, response)
+	got, want := []string{}, []string{}
+	for _, item := range page.Items {
+		got = append(got, item.AskID)
+	}
+	for _, index := range indices {
+		want = append(want, f.asks[index].ID)
+	}
+	if !slices.Equal(got, want) || page.Total != len(want) {
+		t.Fatalf("%s: asks %v of %d, want %v and that total", query, got, page.Total, want)
+	}
+}
+
+func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFilterFixture(t)
+	for _, narrowed := range []struct {
+		query   string
+		indices []int
+	}{
+		{"", []int{4, 3, 2, 1, 0}},
+		{"?project=TEST", []int{2, 1, 0}},
+		{"?project=OTHER", []int{4, 3}},
+		{"?project=TEST&project=OTHER", []int{4, 3, 2, 1, 0}},
+		{"?project=NONE", nil},
+		{"?root=" + f.root, []int{2, 1, 0}},
+		{"?root=" + f.child, []int{2, 1}},
+		{"?root=TEST-999999", nil},
+		{"?through_token=true", []int{3, 1}},
+		{"?through_token=false", []int{4, 2, 0}},
+		{"?token_name=decision-reader", []int{3, 1}},
+		{"?token_name=decision", nil},
+		{"?token_name=decision-reader&through_token=false", nil},
+		{"?from=2026-01-03T12:00:00Z", []int{4, 3, 2}},
+		{"?from=2026-01-03T12:00:00.000000001Z", []int{4, 3}},
+		{"?to=2026-01-03T12:00:00Z", []int{1, 0}},
+		{"?to=2026-01-03T12:00:00.000000001Z", []int{2, 1, 0}},
+		{"?from=2026-01-02T12:00:00Z&to=2026-01-03T12:00:00Z", []int{1}},
+		{"?from=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z", nil},
+		{"?project=TEST&root=" + f.child + "&through_token=true&token_name=decision-reader&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z", []int{1}},
+	} {
+		f.requireV2(t, narrowed.query, narrowed.indices...)
+	}
+
+	for query, held := range map[string]int{"?project=TEST&limit=1&offset=1": 1, "?project=TEST&offset=50": 0} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		page := apitest.DecodeBody[myAnswersV2Read](t, response)
+		if page.Total != 3 || len(page.Items) != held || held == 1 && page.Items[0].AskID != f.asks[1].ID {
+			t.Errorf("%s: %s, want %d of the 3 answers in TEST", query, response.Body, held)
+		}
+	}
+	for _, query := range []string{
+		"?from=yesterday", "?to=tomorrow", "?from=2026-01-03T12:00:00Z&to=2026-01-02T12:00:00Z",
+		"?from=2026-01-03T12:00:00Z&from=2026-01-03T12:00:00Z", "?to=2026-01-03T12:00:00Z&to=2026-01-03T12:00:00Z",
+		"?through_token=yes", "?project=", "?project=TEST&project=%20",
+	} {
+		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
+		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
+		}
+	}
+}
+
+func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Tokens named as a filter's words", "A spec")
+	f := answerFilterFixture{handler: handler}
+	names := []string{"yes", "no", "true", "false"}
+	for _, name := range names {
+		token := apitest.MintPersonalToken(t, handler, "alice", name, []string{model.ScopePerson})
+		ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Answered through "+name)
+		if answered := apitest.AnswerAsToken(t, handler, ask.ID, token.Token, "", map[string]any{"text": "An answer"}); answered.Code != http.StatusOK {
+			t.Fatalf("answer through the token %s: %d %s", name, answered.Code, answered.Body)
+		}
+		f.asks = append(f.asks, ask)
+	}
+	for index, name := range names {
+		f.requireV2(t, "?token_name="+name, index)
+		f.requireV2(t, "?through_token=true&token_name="+name, index)
+	}
+	f.requireV2(t, "?token_name=Yes")
+	f.require(t, "?through_token=yes", 3, 2, 1, 0)
+	f.require(t, "?through_token=no")
+}
+
+func TestMyAnswersV2ItemsHoldWhatTheRowsOfV1Hold(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
 	f.require(t, "", 4, 3, 2, 1, 0)
@@ -472,35 +571,20 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
 		t.Fatalf("unfiltered answers: v1=%d %s v2=%d %s", v1.Code, v1.Body, v2.Code, v2.Body)
 	}
-	var old struct {
-		Items []map[string]any `json:"items"`
-		Total int              `json:"total"`
+	old := apitest.DecodeBody[struct {
+		Rows  []map[string]any
+		Total int
+	}](t, v1)
+	current := apitest.DecodeBody[struct {
+		Items []map[string]any
+		Total int
+	}](t, v2)
+	for _, row := range old.Rows {
+		row["answer_event_id"] = row["event_id"]
+		delete(row, "event_id")
 	}
-	var current struct {
-		Rows  []map[string]any `json:"rows"`
-		Total int              `json:"total"`
-	}
-	if err := json.Unmarshal(v1.Body.Bytes(), &current); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(v2.Body.Bytes(), &old); err != nil {
-		t.Fatal(err)
-	}
-	v1Only := []string{"project", "root", "event_id", "through_token", "waiting_on_person"}
-	for _, row := range old.Items {
-		for _, property := range v1Only {
-			if _, exists := row[property]; exists {
-				t.Fatalf("frozen v2 answer carries v1-only %s: %s", property, v2.Body)
-			}
-		}
-	}
-	for _, row := range current.Rows {
-		for _, property := range v1Only {
-			delete(row, property)
-		}
-	}
-	if !reflect.DeepEqual(current.Rows, old.Items) || current.Total != old.Total {
-		t.Fatalf("v1's existing properties differ from the frozen v2 row: v1=%s v2=%s", v1.Body, v2.Body)
+	if !reflect.DeepEqual(current.Items, old.Rows) || current.Total != old.Total {
+		t.Fatalf("v2's items differ from v1's rows with event_id named answer_event_id: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
 	var read struct {

@@ -28,17 +28,17 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
-	reflect.TypeOf(core.IssueSummary{}):                    "IssueReferenceSummary",
-	reflect.TypeOf(askroutes.OpenAskOwner{}):               "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerItem{}):            "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
-	reflect.TypeOf(issues.Actor{}):                         "IssueStateActor",
-	reflect.TypeOf(issues.ActorAct{}):                      "IssueStateActorAct",
-	reflect.TypeOf(issues.ActorOrigin{}):                   "IssueStateActorOrigin",
-	reflect.TypeOf(issues.StateInput{}):                    "IssueStateInput",
-	reflect.TypeOf(invocations.Response{}):                 "InvocationRead",
-	reflect.TypeOf(invocations.Step{}):                     "InvocationStep",
-	reflect.TypeOf(issueWorkflowRead{}):                    "IssueWorkflowSnapshot",
+	reflect.TypeOf(core.IssueSummary{}):                  "IssueReferenceSummary",
+	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
+	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",
+	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                       "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                    "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                 "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                  "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):               "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                   "InvocationStep",
+	reflect.TypeOf(issueWorkflowRead{}):                  "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",

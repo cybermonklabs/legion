@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/answers` takes the filters of `GET /api/v1/me/answers`: `project` (repeatable), `root`, `through_token` (`true` or `false`), `token_name` (the exact name of the token), and `from` and `to` (RFC3339). `from` is inclusive and `to` is exclusive. The filters combine before the page and its exact `total` are read.
+
+  Its items also carry `project`, `root`, `answer_event_id`, `through_token` and `waiting_on_person`, each where the item has one. `answer_event_id` is the `event_id` of the `/api/v1` row.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-10469

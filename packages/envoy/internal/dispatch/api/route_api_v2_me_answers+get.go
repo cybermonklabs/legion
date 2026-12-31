@@ -4,26 +4,34 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/answers", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/me/answers"),
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
+		Read:       core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
-			"one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to " +
-			"200 (default 50) and offset; {items, total, limit, offset}.",
+			"one) or a reply, with the ask's question, kind, state, owner and deep link. Needs the person scope. An answer " +
+			"comes from an ask.answered event whose actor is the user named in the answer, and restoring an answered block " +
+			"adds no item. An answer carries answer_event_id, the id of that event, and through_token where the person's " +
+			"agent gave it: its session, the token's name and its scopes. waiting_on_person is the person whom the ask " +
+			"waits on. An item of an issue carries project and root, the root of the issue's whole tree also where the " +
+			"root filter names an intermediate issue, and no root where the caller may not read that issue. What stands in " +
+			"a project that the caller may not read is in neither items nor total, and root= of an issue there answers as " +
+			"for an issue that does not exist. " + ownhistory.V2QueryDescription + " limit 1 to 200 (default 50) and " +
+			"offset; {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
-			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
+			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[ownhistory.V2Query](r))
 		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:       askroutes.MyAnswersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerItem]{}},
+		Query:       ownhistory.V2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerV2]{}},
 		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals:    core.ListRefusals(),
 		RefusalForm: core.RefusalProblem,

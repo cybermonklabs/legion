@@ -1145,3 +1145,74 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 		})
 	}
 }
+
+type ownAnswers struct{ seen, hidden string }
+
+func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownAnswers {
+	t.Helper()
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+	child := apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key
+	answer := func(issue string) string {
+		asked := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+		apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
+		ask := apitest.DecodeBody[model.Ask](t, asked).ID
+		apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "This way."}, login), http.StatusOK)
+		return ask
+	}
+	answers := ownAnswers{seen: answer(child), hidden: answer(f.Hidden.Issue)}
+	f.WalkMarkers = append(f.WalkMarkers, answers.hidden)
+	return answers
+}
+
+func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	answers := map[string]ownAnswers{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			answers[login] = seedOwnAnswers(t, f, login)
+		}
+	})
+	type page struct {
+		Items []struct {
+			AskID string `json:"ask_id"`
+			Root  string `json:"root"`
+		}
+		Total int
+	}
+	read := func(login, query string) (page, string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[page](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.AskID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: asks %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := answers[apitest.SightOutsider], answers[apitest.SightControl]
+	require(apitest.SightOutsider, "", 1, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=1", 1)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightControl, "", 2, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=2", 2)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 2, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for login, root := range map[string]string{apitest.SightOutsider: "", apitest.SightControl: f.Hidden.Issue} {
+		if listed, body := read(login, "?project="+apitest.SightSeen); len(listed.Items) != 1 || listed.Items[0].Root != root {
+			t.Errorf("SEEN's answer as %s: %s, want the root %q", login, body, root)
+		}
+	}
+}
