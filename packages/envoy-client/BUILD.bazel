@@ -683,3 +683,227 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_batch_alone_0",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'is an unfollow by itself'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "batch-alone"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_batch_order_1",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'that a kill cuts in two'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "batch-order"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_second_writes_2",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'ends no follow that was saved since'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "second-writes"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_second_forgets_3",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'ends no follow that was saved since'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "second-forgets"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_second_keeps_4",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'still ends the follow that the records say is out'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "second-keeps"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_any_topic_5",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'ends only follows of Dispatch.s topics'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "any-topic"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_not_found_6",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'404 to an unfollow confirms nothing'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "not-found"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_late_turn_7",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'where the session was left before its turn'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "late-turn"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_before_turn_8",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'asks at its turn which topics'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "before-turn"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_late_answer_9",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'was left before Dispatch.s answer came'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "late-answer"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_late_save_10",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'was left before the save came'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "late-save"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_taken_first_11",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'asks the listener only once its save stands'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "taken-first"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_gate_12",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'waits until the start has brought the follows back'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "gate"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_gate_asked_13",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'waits until the start has brought the follows back'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "gate-asked"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_gate_question_14",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'waits until the start has brought the follows back'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "gate-question"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_not_widened_15",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'and is reported once the listener confirmed'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "not-widened"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

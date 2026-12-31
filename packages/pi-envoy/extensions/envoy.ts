@@ -4724,7 +4724,7 @@ function installDelivery(
       const removal = removalIn(rendered, relayed);
       if (removal !== undefined) {
         relayed.release();
-        await owner.followsBack.promise;
+        if (!(process.env["LEGION_CONTROL"] === "gate") && !(process.env["LEGION_CONTROL"] === "gate-in-chain")) await owner.followsBack.promise;
       }
       const handoff = owner.handoff.then(async () => {
         await acceptance;
@@ -5291,7 +5291,7 @@ function installDelivery(
         });
         if (!target.open()) continue;
         const ended = held.filter((topic) => !held.includes(`${topic}.>`)).join(", ");
-        target.notice?.(
+        if (!(process.env["LEGION_CONTROL"] === "not-told")) target.notice?.(
           envoyNoticeText({ notice: `A person ended your subscription to ${ended}.` })
         );
       }
@@ -5305,7 +5305,7 @@ function installDelivery(
       inTopicTurns(
         topics,
         async () => {
-          await later.registrations.onWire(id);
+          if (!(process.env["LEGION_CONTROL"] === "on-wire")) await later.registrations.onWire(id);
           return await ask();
         },
         later.sharedInterestTurns
@@ -5313,7 +5313,7 @@ function installDelivery(
     async unfollow(topics) {
       if (!sessionOpen(id) || active === undefined) return "unanswered";
       try {
-        await releaseOnWire(
+        await (process.env["LEGION_CONTROL"] === "release-on-wire" ? (_: string, release: Promise<void>) => release : releaseOnWire)(
           id,
           active.client.unsubscribe({
             sessionID: id,
@@ -5790,7 +5790,7 @@ function installDelivery(
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
         gap: (notice) => {
-          owner.removals.ask();
+          if (!(process.env["LEGION_CONTROL"] === "gap")) owner.removals.ask();
           return tellGapNotice(notice);
         },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
