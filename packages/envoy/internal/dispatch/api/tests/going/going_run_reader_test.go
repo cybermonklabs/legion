@@ -80,9 +80,9 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			tool, arguments, path string
 			status                int
 		}{
-			{"dispatch_whoami", `{}`, "/api/v1/whoami", http.StatusOK},
-			{"dispatch_limits", `{}`, "/api/v1/limits", http.StatusOK},
-			{"dispatch_priorities", `{}`, "/api/v2/priorities", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/me"}`, "/api/v2/me", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/limit-set"}`, "/api/v2/limit-set", http.StatusOK},
+			{agentwire.ToolDispatch, `{"method":"GET","path":"/api/v2/priorities"}`, "/api/v2/priorities", http.StatusOK},
 			{agentwire.ReadProgress, ofIssue, "/api/v2/issues/" + issue, reader.private},
 			{agentwire.ReadProgress, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/issues", reader.private},
 			{agentwire.ReadArchitecture, ofProject, "/api/v2/projects/" + apitest.PrivateTestProject + "/architecture", reader.private},
