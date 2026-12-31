@@ -121,7 +121,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 		if err != nil {
 			return err
 		}
-		guarded, err := cuts.guarded()
+		guarded, err := cuts.guarded(ctx)
 		if err != nil {
 			return err
 		}
@@ -511,7 +511,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	guarded, err := cuts.guarded()
+	guarded, err := cuts.guarded(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -31,41 +31,49 @@ var errNoStoredText = errors.New("the stored updates hold no document text")
 func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source := RebuildSource{Refused: errNoStoredText}
 	_, _, err := p.loadStored(ctx, room, passUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		source, err = readRebuildSource(ctx, updates, p.maxPendingItems)
-		if err != nil || source.Doc == nil {
-			return err
-		}
-		guarded, err := cuts.guarded()
-		refused := make(map[crdt.ClientID]uint64)
-		var unknown error
-		source.Doc.OnGuardedRefused(func(items []crdt.ID, cause error) {
-			lowerRefusedClocks(refused, items)
-			unknown = cmp.Or(unknown, unknownElementIn(cause))
-		})
-		defer source.Doc.OnGuardedRefused(nil)
-		if err == nil {
-			err = restoreGuardedScratch(source.Doc, guarded)
-		}
-		if err != nil {
-			logTo(p.logger).Warn("dispatch: a rebuild leaves out the guarded part of a document's stored updates", "room", room, "error", LoggedError(err))
-		}
-		if unknown != nil {
-			return newerContent(unknown)
-		}
-		if err == nil {
-			source.waiting = waitingContentIn(source.Doc, guarded, refused)
-		}
-		if source.Refused != nil {
-			_, unread := treeOf(source.Doc)
-			source.Doc = nil
-			if errors.Is(unread, ErrDocNewerContent) {
-				return unread
-			}
-		}
-		return nil
+		source, err = p.rebuildSourceFrom(ctx, room, updates, cuts)
+		return err
 	})
 	if err != nil {
 		return RebuildSource{}, err
+	}
+	return source, nil
+}
+
+func (p *PgVersioned) rebuildSourceFrom(ctx context.Context, room string, updates updateSource, cuts *guardedCuts) (RebuildSource, error) {
+	source, err := readRebuildSource(ctx, updates, p.maxPendingItems)
+	if err != nil || source.Doc == nil {
+		return source, err
+	}
+	guarded, err := cuts.guarded(ctx)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return RebuildSource{}, err
+	}
+	refused := make(map[crdt.ClientID]uint64)
+	var unknown error
+	source.Doc.OnGuardedRefused(func(items []crdt.ID, cause error) {
+		lowerRefusedClocks(refused, items)
+		unknown = cmp.Or(unknown, unknownElementIn(cause))
+	})
+	defer source.Doc.OnGuardedRefused(nil)
+	if err == nil {
+		err = restoreGuardedScratch(source.Doc, guarded)
+	}
+	if err != nil {
+		logTo(p.logger).Warn("dispatch: a rebuild leaves out the guarded part of a document's stored updates", "room", room, "error", LoggedError(err))
+	}
+	if unknown != nil {
+		return RebuildSource{}, newerContent(unknown)
+	}
+	if err == nil {
+		source.waiting = waitingContentIn(source.Doc, guarded, refused)
+	}
+	if source.Refused != nil {
+		_, unread := treeOf(source.Doc)
+		source.Doc = nil
+		if errors.Is(unread, ErrDocNewerContent) {
+			return RebuildSource{}, unread
+		}
 	}
 	return source, nil
 }
