@@ -497,6 +497,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const shown = readShows(line, edit, row);
     if (shown === "over") return true;
     if (shown === "stored") {
+      if (!unsaved(line)) return true;
       storedByRead(line.key, edit, row);
       return false;
     }

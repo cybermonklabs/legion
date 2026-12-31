@@ -1324,6 +1324,25 @@ const CASES: readonly {
     ],
     what: "words typed after an outright refusal that followed a clash go out, also when they are the page's old copy of the row",
   },
+  {
+    kind: "requirement",
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
+    ],
+    steps: [
+      "type:Other 2",
+      "leave",
+      "reopen",
+      "type:",
+      "leave",
+      "others",
+      "lose",
+      "lose",
+      "remountCached",
+    ],
+    what: "an edit emptied back to the saved words whose sends were stopped while somebody else stored the same words is tried again under its own key, and the saved words do not go over theirs",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
