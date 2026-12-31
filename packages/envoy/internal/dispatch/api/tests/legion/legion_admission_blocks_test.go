@@ -78,7 +78,7 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 // TestLegionAdmissionBlocksFilterProjectsAndIssueReferences gives two projects' daemons the same admission, with a P0 issue of each
 // in a slot and one that is not P0, and the P0 issue of each in every list that a block has. The owner of both gets both as they are
 // stored, and so does every member while both projects are public. A reader outside one gets the other's alone, without the hidden
-// issue in any list or reason, with one P0 holder among two, and without the time at which it was stored.
+// issue in any list or reason, with one P0 holder among two, and without the time at which it was stored. A block's holds are answered to nobody.
 func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -110,8 +110,8 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 		t.Errorf("once one project is private its owner gets %s, want %s as before", inside.Body, open.Body)
 	}
 	inBlock := func(field string) string { return "projects[].admission." + field }
-	wantFields := []string{inBlock("active[]"), inBlock("blocked[].blockedBy[]"), inBlock("blocked[].issue"), inBlock("held[].issue"),
-		inBlock("rank.order[]"), inBlock("rank.unread.reason"), inBlock("trees[]"), inBlock("waiting[]")}
+	wantFields := []string{inBlock("active[]"), inBlock("blocked[].blockedBy[]"), inBlock("blocked[].issue"), inBlock("rank.order[]"),
+		inBlock("rank.unread.reason"), inBlock("trees[]"), inBlock("waiting[]")}
 	if fields := apitest.LeakedFields(inside.Body.String(), []string{hidden}, apitest.SightCall{}); !slices.Equal(fields, wantFields) {
 		t.Fatalf("the owner finds %s in %q, want it in %q: %s", hidden, fields, wantFields, inside.Body)
 	}
@@ -136,7 +136,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	}
 	seen := held[0].Admission
 	if !slices.Equal(seen.Active, []string{visible, unhurried}) || !slices.Equal(seen.Waiting, []string{visible}) || !slices.Equal(seen.Trees, []string{visible}) ||
-		!slices.Equal(seen.Held, []legion.HeldIssue{{Issue: visible, Reason: "escalated"}}) || !slices.Equal(seen.Rank.Order, []string{visible}) ||
+		!slices.Equal(seen.Rank.Order, []string{visible}) ||
 		len(seen.Blocked) != 1 || seen.Blocked[0].Issue != visible || !slices.Equal(seen.Blocked[0].BlockedBy, []string{unhurried}) {
 		t.Errorf("the reader's block lacks a visible issue or a list of it: %s", outside.Body)
 	}
