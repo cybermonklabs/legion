@@ -153,6 +153,15 @@ func (c *stateCell) waitingForItsReply(t *testing.T, ctx context.Context) <-chan
 	return answers
 }
 
+func (c *stateCell) waitingForItsFlush(t *testing.T, ctx context.Context) <-chan stateAnswer {
+	t.Helper()
+	c.rig.hold.Hold(c.subject())
+	flush := c.rig.hold.HoldFlush(c.subject())
+	answers := c.ask(ctx, c.rig.at)
+	awaitBefore(t, answers, flush.Withheld(), "the hold to withhold the PONG of the request's flush")
+	return answers
+}
+
 func (c *stateCell) awaitReplyWait(t *testing.T, answers <-chan stateAnswer) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, "the request's goroutine to wait for the reply in nats.go", "the request", answers, func() (string, bool) {
