@@ -480,15 +480,19 @@ function hookEvents(
   return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
 }
 
+const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]
+const PROMPT_OPENINGS = [
+  "<model_switch>\nThe user was previously using a different model.",
+  "<personality_spec> The user has requested a new communication style.",
+]
+
 function holdsPrompt(role: "developer" | "user", words: string, kind: string | undefined): boolean {
-  const start = words.trimStart()
+  const openings = kind === "unknown" ? PROMPT_OPENINGS : PROMPT_TAGS
   return (
     kind === "model.base_instructions" ||
     kind === "model_switch.instructions" ||
     kind === "personality.spec_instructions" ||
-    (role === "developer" &&
-      kind !== "unknown" &&
-      (start.startsWith("<model_switch>") || start.startsWith("<personality_spec>")))
+    (role === "developer" && openings.some((opening) => words.trimStart().startsWith(opening)))
   )
 }
 

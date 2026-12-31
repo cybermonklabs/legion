@@ -763,14 +763,21 @@ describe("the sender of a row this plugin delivered", () => {
   })
 
   test.each([
-    ["model_switch", "model_switch.instructions"],
-    ["personality_spec", "personality.spec_instructions"],
+    [
+      "model_switch.instructions",
+      "<model_switch>",
+      "\nThe user was previously using a different model. Please continue the conversation according to the following instructions:\n\nSYSTEM_PROMPT_PRIVATE\n</model_switch>",
+    ],
+    [
+      "personality.spec_instructions",
+      "<personality_spec>",
+      " The user has requested a new communication style. Future messages should adhere to the following personality: \nSYSTEM_PROMPT_PRIVATE </personality_spec>",
+    ],
   ])(
-    "developer text that opens with <%s> keeps its words where Codex marks it unknown",
-    (tag, kind) => {
-      const words = `<${tag}>These words stay in view.</${tag}>`
+    "a prompt of kind %s that a fork took from an older Codex and marked unknown stays a notice without words, and other text that opens with %s keeps its words",
+    (kind, tag, prompt) => {
       const read = transcriptReader(inboxDeliveries(inboxes()))
-      expect(read(hookLine(words, kind))).toEqual([
+      const changed = [
         {
           at,
           eventKind: "notice",
@@ -778,7 +785,10 @@ describe("the sender of a row this plugin delivered", () => {
           kind: "event",
           origin: "Codex instructions changed",
         },
-      ])
+      ]
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, kind))).toEqual(changed)
+      expect<unknown>(read(hookLine(`${tag}${prompt}`, "unknown"))).toEqual(changed)
+      const words = `${tag}These words stay in view.`
       expect(read(hookLine(words, "unknown"))).toEqual([
         {
           at,
