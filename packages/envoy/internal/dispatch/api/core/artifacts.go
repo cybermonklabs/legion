@@ -615,7 +615,22 @@ func (s *Server) storeArtifact(
 	}
 	newDocument := uuid.NewString()
 	var destination uploadDestination
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	oldWay := func(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+		pool, err := s.ReadyPool()
+		if err != nil {
+			return nil, err
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := opening(ctx, tx); err != nil {
+			tx.Rollback(ctx)
+			return nil, err
+		}
+		return tx, nil
+	}
+	tx, err := oldWay(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if destination, err = s.lockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
 			return err
 		}
