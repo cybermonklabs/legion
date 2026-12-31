@@ -23,6 +23,7 @@ use crate::say;
 use crate::store::{LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
+    highest,
 };
 use crate::views::ViewNo;
 use crate::world::{self, At, Kind, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write, path_of};
@@ -977,6 +978,7 @@ impl<'a> Engine<'a> {
         self.told_old.clear();
         self.later.clear();
         self.once_more.clear();
+        self.lists.begin_run();
         self.struck.clear();
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
@@ -1967,23 +1969,43 @@ impl<'a> Engine<'a> {
     /// the plug-in does not say on what it rests. Neither the order of the units counts such an answer, nor
     /// [`Engine::sees_another`]. So the plug-in is asked now, once for all of these. An answer that says on what it rests is
     /// known to both from then on, and is not asked for again. But where that is no path, as an output by its name or all that
-    /// this run made, neither sees that it changed, so it counts as one without. What a unit saw in part is compared here too.
+    /// this run made, neither sees that it changed. Such an answer is asked for where a unit with one of those outputs got its
+    /// end after this one was decided, since what an output holds is known by that end. All that this run made counts as that
+    /// always. What a unit saw in part is compared here too.
+    ///
+    /// Each of these units comes with how many units had an end when it was decided, and `settled` says of a unit how many had
+    /// one when it got its own. One of which that says nothing can have ended at any time.
     ///
     /// Of a unit that ran, only questions of the plug-in's own count: whether it may be kept, and what it would ask, is for the
     /// next run. What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
     /// `is_asked`, what [`Engine::flush`] just asked for serves, since only the store was written after that.
-    pub fn answered_otherwise(&mut self, units: &[Unit], is_asked: bool) -> Result<BTreeMap<String, Why>> {
+    pub fn answered_otherwise(
+        &mut self,
+        units: &[(Unit, usize)],
+        settled: impl Fn(&str) -> Option<usize>,
+        is_asked: bool,
+    ) -> Result<BTreeMap<String, Why>> {
         let facts = &self.store.facts;
-        let askers = units.iter().map(|unit| unit.asker.as_deref().map(|asker| self.today.asker(asker)));
+        let askers = units.iter().map(|(unit, _)| unit.asker.as_deref().map(|asker| self.today.asker(asker)));
         let askers: Vec<Option<AskerNo>> = askers.collect();
-        let has_no_path = |question| {
-            matches!(facts.questions.get(question), Question::Output(..) | Question::View(_) | Question::Made(()))
+        // When the last output of which a question tells got what it holds now.
+        let of_output = |question| match facts.questions.get(question) {
+            Question::Output(unit, _) => settled(unit).unwrap_or(usize::MAX),
+            _ => 0,
+        };
+        let is_list = |question| matches!(facts.questions.get(question), Question::View(_));
+        let mut of_lists: Map<QuestionNo, usize> = Map::default();
+        let mut last_of = |question| match facts.questions.get(question) {
+            Question::View(_) => self.lists.highest(question, &mut of_lists, of_output, is_list),
+            Question::Made(()) => usize::MAX,
+            _ => of_output(question),
         };
         let mut open = Vec::new();
         let (mut lists, mut by_list) = (BTreeMap::<ViewNo, Vec<NoteNo>>::new(), Vec::new());
-        let mut of_askers: Map<Option<AskerNo>, Grounds> = Map::default();
-        for (unit, asker) in units.iter().zip(askers) {
-            let grounds = of_askers.entry(asker).or_insert_with(|| self.today.layered_grounds(facts, asker));
+        let mut of_askers: Map<Option<AskerNo>, (Grounds, Map<QuestionNo, usize>)> = Map::default();
+        for ((unit, decided), asker) in units.iter().zip(askers) {
+            let (grounds, known) =
+                of_askers.entry(asker).or_insert_with(|| (self.today.layered_grounds(facts, asker), Map::default()));
             let of_run = self.ran_in_this(&unit.unit).map(|(_, record)| record);
             let used = self.used(&unit.unit).filter(|_| of_run.is_none());
             let is_used = used.is_some();
@@ -2007,7 +2029,9 @@ impl<'a> Engine<'a> {
                 };
                 is_asked
                     && *answer != Answer::Unknown
-                    && (!self.today.is_grounded(asker, *question) || grounds.have(*question, has_no_path))
+                    && (!self.today.is_grounded(asker, *question)
+                        || self.today.is_another(asker, *question, answer)
+                        || highest(*question, known, &mut last_of, |one, below| grounds.of(one, below)) > *decided)
             };
             let notes = record.notes.iter().flat_map(|list| list.iter()).filter(|note| is_open(note));
             open.extend(notes.map(|note| (unit, asker, stands, *note)));

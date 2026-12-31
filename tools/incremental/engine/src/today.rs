@@ -58,6 +58,34 @@ pub struct Grounds<'t> {
     without: Set<QuestionNo>,
 }
 
+/// The highest number that `own` gives for this question or for one to which `below` leads from it. `known` keeps what each question
+/// came to, for the next call with the same two. One that leads to itself comes to the highest number that there is.
+pub fn highest(
+    first: QuestionNo,
+    known: &mut Map<QuestionNo, usize>,
+    mut own: impl FnMut(QuestionNo) -> usize,
+    below: impl Fn(QuestionNo, &mut Vec<QuestionNo>),
+) -> usize {
+    let (mut open, mut under) = (vec![(first, false)], Vec::new());
+    while let Some((question, has_all_below)) = open.pop() {
+        if !has_all_below && known.contains_key(&question) {
+            continue;
+        }
+        under.clear();
+        below(question, &mut under);
+        if has_all_below {
+            let highest = under.iter().filter_map(|one| known.get(one).copied()).chain([own(question)]).max();
+            known.insert(question, highest.unwrap_or(usize::MAX));
+        } else {
+            // Until it has its own number.
+            known.insert(question, usize::MAX);
+            open.push((question, true));
+            open.extend(under.iter().map(|one| (*one, false)));
+        }
+    }
+    known.get(&first).copied().unwrap_or(usize::MAX)
+}
+
 impl Grounds<'_> {
     /// Whether `is` holds of this question or of one on which its answer rests. It has to be the same thing in each call.
     pub fn have(&mut self, question: QuestionNo, mut is: impl FnMut(QuestionNo) -> bool) -> bool {
@@ -586,6 +614,11 @@ impl Today {
     pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
         self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
             || self.unlayered.contains_key(&(asker, question)) && !self.partly.contains(&(asker, question))
+    }
+
+    /// Whether an answer that is known now for this asker, whoever else asks, is another one than this.
+    pub fn is_another(&self, asker: Option<AskerNo>, question: QuestionNo, answer: &Answer) -> bool {
+        self.layers_of(asker, question).any(|layer| !layer.found.by_asker && layer.found.answer != *answer)
     }
 
     /// The answer for this asker. What nobody found is not known.
@@ -1117,5 +1150,30 @@ mod tests {
         assert_eq!(have, [true, true, true, true, false, false, false]);
         let of_none = looked.borrow().iter().filter(|question| **question > 4).count();
         assert_eq!(of_none, 2, "{looked:?}");
+    }
+
+    /// `1` leads to `2` and `3`, and both to `4`; `5` leads to itself by way of `6`, and `7` to `5` and `4`. The way below each is gone
+    /// once, however many lead to it. What leads to itself has the highest number that there is, and all that lead to it.
+    #[test]
+    fn the_highest_number_below_a_question_is_found_once_for_all_that_lead_to_it() {
+        let below = |question: QuestionNo, to: &mut Vec<QuestionNo>| match question {
+            1 => to.extend([2, 3]),
+            2 | 3 => to.push(4),
+            5 => to.push(6),
+            6 => to.push(5),
+            7 => to.extend([5, 4]),
+            _ => {}
+        };
+        let asked = RefCell::new(Vec::new());
+        let own = |question: QuestionNo| {
+            asked.borrow_mut().push(question);
+            [0, 10, 20, 30, 40, 1, 1, 1, 80][question as usize]
+        };
+        let mut known = Map::default();
+        let all = [4, 1, 2, 3, 8, 7, 5, 6, 1].map(|question| highest(question, &mut known, own, below));
+        let most = usize::MAX;
+        assert_eq!(all, [40, 40, 40, 40, 80, most, most, most, 40]);
+        asked.borrow_mut().sort_unstable();
+        assert_eq!(*asked.borrow(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

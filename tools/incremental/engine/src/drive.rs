@@ -744,9 +744,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             let itself = usize::from(one.did.is_some_and(|did| did > one.decided));
             one.end.is_good() && after > itself
         };
-        let open = self.settled.iter().filter(is_open).filter_map(|(unit, _)| self.plan.unit(unit).cloned());
-        let open: Vec<Unit> = open.collect();
-        self.engine.answered_otherwise(&open, is_asked)
+        let open = self.settled.iter().filter(is_open);
+        let open = open.filter_map(|(unit, one)| Some((self.plan.unit(unit)?.clone(), one.decided)));
+        let open: Vec<(Unit, usize)> = open.collect();
+        let settled = |unit: &str| self.settled.get(unit).map(|one| one.settled);
+        self.engine.answered_otherwise(&open, settled, is_asked)
     }
 
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing

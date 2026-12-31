@@ -906,6 +906,62 @@ fn the_plug_in_is_asked_at_the_end_once_for_each_answer_without_all_its_grounds(
     }
 }
 
+/// The answer by which `use` is kept rests on a list of outputs, and `other` runs after that. The plug-in is asked for the answer
+/// at the end only where the list, or one in it, has an output of a unit that got its end after `use` was decided, or something
+/// that can have another answer at each decision. Where all outputs in it are of units that ended before, nobody asks again.
+#[test]
+fn an_answer_on_a_list_is_asked_for_at_the_end_only_where_an_output_in_it_came_after_the_decision() {
+    let text = |unit: &str| Seen::Asked(Question::Output(unit.to_owned(), "text".to_owned()));
+    let list = |name: &str| Seen::Asked(Question::View(name.to_owned()));
+    let lists = [
+        ("of first", vec![text("first")], 0),
+        ("of other", vec![text("other")], 1),
+        ("of a list of first", vec![list("of first"), text("first")], 0),
+        ("of a list of other", vec![list("of first"), list("of other")], 1),
+        ("with a file", vec![text("first"), Seen::Asked(file("aside"))], 1),
+        ("of two lists of lists", vec![list("of a list of first"), list("of first")], 0),
+    ];
+    for (ground, _, more) in &lists {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        scratch.write("aside", "1");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => layer("the same", &[Question::View((*ground).to_owned())]),
+            Question::MayKeep(_) => layer("yes", &[]),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let asked = match name {
+                "use" => vec![got(own("param", ""), "the same")],
+                "other" => vec![Asked::Alone(file("in"))],
+                _ => vec![],
+            };
+            let to = format!("{name}.txt");
+            scratch.write(&to, name);
+            with_path(done(name, asked), "text", &to)
+        };
+        let mut user = needs("use", &["first"]);
+        user.views = lists.iter().map(|(name, list, _)| ((*name).to_owned(), list.clone())).collect();
+        let mut plugin = Closures::new(vec![unit("first"), user, needs("other", &["first"])], answer, run);
+        // So `use` is decided while `other` runs.
+        (plugin.takes, plugin.slowest) = (2, Some("other".to_owned()));
+        (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+        let mut count = |starts: &[&str]| {
+            plugin.asked.borrow_mut().clear();
+            plugin.started.borrow_mut().clear();
+            assert!(scratch.drive(&mut plugin).values().all(End::is_good));
+            let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
+            assert_eq!(started, starts, "{ground}");
+            plugin.asked.borrow().iter().filter(|(_, asked)| *asked == own("param", "")).count()
+        };
+        let nothing_ran = count(&[]);
+        scratch.write("in", "2");
+        let one_ran = count(&["other"]);
+        println!("{ground}: {nothing_ran} and {one_ran}, wanted {more} more");
+        assert_eq!(one_ran - nothing_ran, *more, "{ground}: {nothing_ran}, {one_ran}");
+    }
+}
+
 /// `make` writes another `made.txt` after `use` was kept, and then it fails, or the run ends with an error there, as it does where
 /// a host is interrupted. After a unit that failed the plug-in is asked as after each other one, and `use` runs in that run. An
 /// error ends the run at once: the plug-in is asked nothing more, the run says nothing of `use`, and the next one runs it.
