@@ -214,12 +214,6 @@ select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
 select 'delivery-session-groups', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/docs/conditional_edit_queue.go:32,47,176
-begin;
-select pg_advisory_xact_lock(0x51554555, hashtext(:'artifact')) \g /dev/null
-select 'conditional-edit-queue', 'exclusive', 'transaction', 'artifact=' || :'artifact', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/docs/copied_asks.go:238,250,300
 begin;
 select pg_advisory_xact_lock(0x434F5059, hashtext(:'project')) \g /dev/null

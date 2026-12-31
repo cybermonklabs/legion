@@ -148,7 +148,7 @@ func recordedAsks(facts session.ExpiryAccessFacts) func(*privateReader) frameVer
 		if asks == nil {
 			asks = &session.ExpiryAsks{Results: []string{""}}
 		}
-		if verdict := reader.undeliveredVerdict(asks.Undelivered); verdict.action != framePass {
+		if verdict := reader.undeliveredVerdict(asks.Undelivered, reader.seesResult); verdict.action != framePass {
 			return verdict
 		}
 		if facts.ReferencesUnread != "" {

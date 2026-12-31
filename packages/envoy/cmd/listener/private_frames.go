@@ -105,6 +105,41 @@ func privateNamedVerdict(held mailAccess, current func() (private []string, read
 	if scope.refusal != "" {
 		return frameDrops(scope.refusal)
 	}
+	return privateCutVerdict(held, current, scope, func(reader *privateReader) frameprojects.Reader {
+		return reader.readerOf(scope.reader)
+	})
+}
+
+// handOffVerdict judges a message that a Legion daemon would get whole: it passes unless it holds
+// something of a private project. What a cut hides from every session but one, such as the other
+// session that a comment names, keeps nothing from the daemon.
+func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
+	if verdict, record := privateRecordVerdict(scope, nil); record {
+		return verdict
+	}
+	current := func() ([]string, bool) { return nil, false }
+	if p != nil {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.present); verdict.action != framePass {
+			return verdict
+		}
+		current = p.current
+	}
+	verdict := privateCutVerdict(mailAccess{known: true}, current, scope, func(reader *privateReader) frameprojects.Reader {
+		return frameprojects.Reader{
+			Sees: reader.sees, SeesUnplaced: func() bool { return true },
+			SeesUnknownQuote: reader.seesUnknownQuote, SeesCutReferences: reader.seesEveryProject,
+		}
+	})
+	if verdict.projected != nil {
+		return frameDrops(withheldPrivateProject)
+	}
+	return verdict
+}
+
+func privateCutVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope, readerOf func(*privateReader) frameprojects.Reader) frameVerdict {
 	named, text, err := privateFrameProjects(scope)
 	unread := ""
 	if err != nil {
@@ -114,7 +149,7 @@ func privateNamedVerdict(held mailAccess, current func() (private []string, read
 		return privateAccessVerdict(held, current, named, unread, nil)
 	}
 	return privateAccessVerdict(held, current, named, unread, func(reader *privateReader) frameVerdict {
-		return reader.cut(scope.reader, text)
+		return reader.cutAs(text, readerOf(reader))
 	})
 }
 
@@ -181,6 +216,14 @@ func privateProjectsVerdict(private []string, readable bool, held mailAccess, na
 	return framePasses()
 }
 
+func privateRecordVerdict(scope copyScope, projects []string) (frameVerdict, bool) {
+	project, verdict, record := privateRecordFrame(scope)
+	if record && verdict.action == framePass && !slices.Contains(projects, project) {
+		verdict = frameDrops(withheldPrivateProject)
+	}
+	return verdict, record
+}
+
 func privateSubject(subject, origin string) string {
 	for _, named := range [...]string{subject, origin} {
 		if strings.HasPrefix(named, contracts.PrivatePrefix) {
@@ -227,14 +270,26 @@ type privateReader struct {
 }
 
 func (r *privateReader) cut(sessionID string, text frameprojects.Text) frameVerdict {
-	r.owner = text.Owner
-	if verdict := r.undeliveredVerdict(undeliveredProjects(text)); verdict.action != framePass {
-		return verdict
-	}
-	return r.settled(cutFrame(text, frameprojects.Reader{
+	return r.cutAs(text, r.readerOf(sessionID))
+}
+
+func (r *privateReader) readerOf(sessionID string) frameprojects.Reader {
+	return frameprojects.Reader{
 		Session: sessionID, Sees: r.sees, SeesResult: r.seesResult,
 		SeesUnplaced: r.seesUnplaced, SeesUnknownQuote: r.seesUnknownQuote, SeesCutReferences: r.seesEveryProject,
-	}))
+	}
+}
+
+func (r *privateReader) cutAs(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	r.owner = text.Owner
+	sees := reader.SeesResult
+	if sees == nil {
+		sees = func(project string) bool { return reader.Sees(project) || project == "" && r.seesResult(project) }
+	}
+	if verdict := r.undeliveredVerdict(undeliveredProjects(text), sees); verdict.action != framePass {
+		return verdict
+	}
+	return r.settled(cutFrame(text, reader))
 }
 
 func (r *privateReader) sees(project string) bool {
@@ -287,9 +342,9 @@ func (r *privateReader) seesEveryProject() bool {
 	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
 }
 
-func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
+func (r *privateReader) undeliveredVerdict(projects []string, sees func(project string) bool) frameVerdict {
 	switch {
-	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
+	case !slices.ContainsFunc(projects, func(project string) bool { return !sees(project) }):
 		return framePasses()
 	case r.pending:
 		return frameGivesBack()
