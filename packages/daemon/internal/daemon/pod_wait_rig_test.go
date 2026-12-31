@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -40,11 +41,22 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.restart()
 }
 
+// defineCheckerOverAStoppedRole gives issue the plan that names the checker and leaves its role stopped over the pod
+// the role ran in. An operator's stop holds across the restart that defineChecker makes: it writes the claim's stop
+// mark (supervise/end.go:191-194), and while that mark holds the boot starts no process for the claim
+// (supervise/end.go:237-247; daemon/task_launch.go:448-453; spec R36, "No older queued start, wait or retry starts
+// stopped work"), as TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart checks: no start after the
+// restart, and a start after the operator's retry. So the operator retries the role, which lifts the mark, and the rig
+// waits until the role runs before it stops the role again.
 func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
 	r.t.Helper()
 	r.defineChecker(issue)
-	idleRigEventually(r.t, "the restarted daemon's boot to start the stopped role of "+issue.key+" again", func() bool {
-		return idleRigWorking(r.api.claim(r.token(issue)))
+	token := r.token(issue)
+	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status/100 != 2 {
+		r.t.Fatalf("the operator's retry of %s after the restart = %d %s", token, status, body)
+	}
+	idleRigEventually(r.t, "the operator's retry to start the stopped role of "+issue.key+" again after the restart", func() bool {
+		return idleRigWorking(r.api.claim(token))
 	})
 	r.stopRole(issue)
 }
