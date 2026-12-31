@@ -506,7 +506,7 @@ func TestATaskProcessThatExitsBeforeItIsReadySpendsALaunchFailure(t *testing.T) 
 		if err != nil || !found {
 			t.Fatalf("read the task claim %s: found %t, %v", launch.Claim, found, err)
 		}
-		if c.State == supervise.StateFailed {
+		if c.State == supervise.StateExhausted {
 			break
 		}
 		if c.State != supervise.StateLaunching || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
@@ -525,9 +525,9 @@ func TestATaskProcessThatExitsBeforeItIsReadySpendsALaunchFailure(t *testing.T) 
 		}
 	}
 	spawns := len(r.rt.CallsOf("Spawn"))
-	if c.State != supervise.StateFailed || c.Budgets.LaunchFailures != limit || spawns != limit {
+	if c.State != supervise.StateExhausted || c.Budgets.LaunchFailures != limit || spawns != limit {
 		t.Fatalf("a task process that exits before it is ready started %d times and its claim stands %s with %d of %d launch failures; "+
-			"want each exit charged as a launch failure, so the claim fails after %d starts", spawns, c.State, c.Budgets.LaunchFailures, limit, limit)
+			"want each exit charged as a launch failure, so the claim ends exhausted after %d starts", spawns, c.State, c.Budgets.LaunchFailures, limit, limit)
 	}
 }
 
