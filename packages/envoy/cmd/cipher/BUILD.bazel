@@ -64,6 +64,8 @@ go_library(
     name = "cipher_lib",
     srcs = [
         "airlock.go",
+        "airlock_session_other.go",
+        "airlock_session_unix.go",
         "answer_words.go",
         "backoff_test_hook.go",
         "chain.go",
