@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -33,23 +34,41 @@ func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxA
 	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
 }
 
-// expiryReceiptSubject is the subject of the receipt behind frame where frame is the reference of a CI copy, and empty
-// for any other message. The reference is also stored under a repository's former name, and the receipt under its current
-// name alone.
-func (m *sessionRelays) expiryReceiptSubject(frame copyrules.StoredFrame) string {
+// expiryReceipt is the receipt before frame, by its subject and its place, where frame is the reference of a CI copy at
+// sequence, and empty for any other message.
+func (m *sessionRelays) expiryReceipt(frame copyrules.StoredFrame, sequence uint64) bus.StoredMessage {
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(frame.Subject())
 	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
-		return ""
+		return bus.StoredMessage{}
 	}
 	envelope, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil || envelope.Topic != frame.Subject() {
-		return ""
+		return bus.StoredMessage{}
 	}
 	envelope.Topic = canonical
-	if _, reference := contracts.DecodeGitHubCICopyReference(canonical, envelope); !reference {
-		return ""
+	reference, ok := contracts.DecodeGitHubCICopyReference(canonical, envelope)
+	if !ok {
+		return bus.StoredMessage{}
 	}
-	return contracts.GitHubCICopyReceiptSubject(canonical)
+	return ciReceiptOf(canonical, reference, sequence)
+}
+
+// ciReceiptOf is the receipt of the CI copy whose reference is on canonical at sequence. A reference of an older webhook
+// names no place, and its receipt counts as the message right before it. The reference is also stored under a
+// repository's former name, and the receipt under its current name, canonical's, alone.
+func ciReceiptOf(canonical string, reference contracts.GitHubCIReceipt, sequence uint64) bus.StoredMessage {
+	return bus.StoredMessage{Subject: contracts.GitHubCICopyReceiptSubject(canonical), Sequence: cmp.Or(reference.ReceiptSequence, sequence-1)}
+}
+
+func (m *sessionRelays) oldestOwed(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error) {
+	expiry, err := m.cfg.known.ReadExpiry(ctx, sessionID)
+	if errors.Is(err, session.ErrKnownSessionsUnavailable) || errors.Is(err, kvchunk.ErrDamaged) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return expiry.OldestOwed(streamID, from), nil
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage, frame copyrules.StoredFrame) session.ExpiryCandidate {
@@ -77,7 +96,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if m.expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
 		return true, nil
 	}
-	receipt := m.expiryReceiptSubject(frame)
+	receipt := m.expiryReceipt(frame, c.next.Sequence)
 	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next, frame)
 	if err != nil {
 		return false, err
@@ -88,12 +107,18 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	reaches := func(recipient expiryRecipient) bool {
 		return expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
 	}
+	var beaten []error
 	owe := func(owed []expiryRecipient) (bool, error) {
 		for i, recipient := range owed {
 			if i > 0 && c.spent(m) {
-				return false, nil
+				return false, errors.Join(beaten...)
 			}
-			if err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed); err != nil {
+			err := m.recordOwed(ctx, recipient.record.SessionID, recipient.owed)
+			if errors.Is(err, session.ErrRecordWrittenSince) {
+				beaten = append(beaten, err)
+				continue
+			}
+			if err != nil {
 				return false, err
 			}
 		}
@@ -109,7 +134,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	}
 	for window := range slices.Chunk(unread, expiryWalkReadAhead) {
 		if c.spent(m) {
-			return false, nil
+			return false, errors.Join(beaten...)
 		}
 		if err := m.readExpiryFloors(ctx, c.next.Sequence, window); err != nil {
 			return false, err
@@ -130,16 +155,21 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		return m.expiry.floors[recipient.record.SessionID].order < c.nextOrder
 	})
 	if len(unproven) == 0 {
-		return true, nil
+		return len(beaten) == 0, errors.Join(beaten...)
 	}
 	if c.spent(m) {
-		return false, nil
+		return false, errors.Join(beaten...)
 	}
 	exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
-	if err != nil || exists {
-		return exists, err
+	if err != nil {
+		return false, err
 	}
-	return owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) }))
+	if !exists {
+		if done, err := owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) })); !done {
+			return false, err
+		}
+	}
+	return len(beaten) == 0, errors.Join(beaten...)
 }
 
 func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
@@ -167,6 +197,9 @@ func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, r
 		reads[i].floor = floor
 		reads[i].order = m.expiry.order.Load()
 	})
+	if refused := slices.DeleteFunc(slices.Clone(errs), func(err error) bool { return !consumerGrantRefused(err) }); len(refused) > 0 {
+		return fmt.Errorf("%w: %d for the message at %d: %w", errExpiryPlaceRefused, len(refused), sequence, refused[0])
+	}
 	for i, recipient := range recipients {
 		if errs[i] != nil {
 			return fmt.Errorf("read the position of %s for the message at %d: %w", recipient.record.SessionID, sequence, errs[i])
@@ -176,12 +209,13 @@ func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, r
 	return nil
 }
 
-// expiryFloor is 0 for a session whose position cannot be read, so that its mail counts as unread. A read that was held
-// or got no answer is an error instead: it says nothing of the session, and the next cycle asks again.
+// expiryFloor is 0 for a session whose position cannot be read, so that its mail counts as unread. A read that was held,
+// got no answer, or is refused for a missing right is an error instead: it says nothing of the session, and the next
+// cycle asks again. A walk that stays at one place does not renew its lease, so another listener can take it.
 func (m *sessionRelays) expiryFloor(ctx context.Context, sessionID string) (uint64, error) {
 	floor, err := m.readExpiryPlace(ctx, sessionID)
 	noAnswer := errors.Is(err, bus.ErrStoredReadsHeld) || errors.Is(err, bus.ErrStoredReadUnanswered)
-	if err != nil && ctx.Err() == nil && lostConnection(err) == nil && !noAnswer {
+	if err != nil && ctx.Err() == nil && lostConnection(err) == nil && !noAnswer && !consumerGrantRefused(err) {
 		return 0, nil
 	}
 	return floor, err
@@ -199,6 +233,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 	known := m.cfg.known
 	var recipients []expiryRecipient
 	add := func(record session.KnownSession, owed session.ExpiryCandidate) {
+		owed.Noted = true
 		if !record.Expiry.Covers(owed) {
 			recipients = append(recipients, expiryRecipient{record: record, owed: owed})
 		}
@@ -258,16 +293,15 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
-// owes is takes, except for the reference of a CI copy whose receipt, on the subject receipt, stands for it.
-func (r expiryReach) owes(streamID string, stored bus.StoredMessage, receipt string) bool {
-	return r.takes(streamID, stored) && !r.receiptStands(streamID, receipt, stored.Sequence)
+// owes is takes, except for the reference of a CI copy whose receipt stands for it.
+func (r expiryReach) owes(streamID string, stored, receipt bus.StoredMessage) bool {
+	return r.takes(streamID, stored) && !r.receiptStands(streamID, receipt)
 }
 
-// receiptStands reports whether the session takes the receipt, on the subject receipt, that the stream holds right behind
-// the CI copy's reference at sequence. A follow of the receipt that is newer than the reference does not count, since the
-// walk would not owe the session that receipt.
-func (r expiryReach) receiptStands(streamID, receipt string, sequence uint64) bool {
-	return receipt != "" && r.takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: sequence})
+// receiptStands reports whether the session takes receipt, the one of a CI copy. A follow that is newer than the receipt
+// does not count, since the walk would not owe the session that receipt.
+func (r expiryReach) receiptStands(streamID string, receipt bus.StoredMessage) bool {
+	return receipt.Subject != "" && r.takes(streamID, receipt)
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
@@ -283,8 +317,127 @@ func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next s
 	return nil
 }
 
+// oweShown records in one write the mail of frames that the session could lose without a word, before the relay shows
+// any of them: each message that is due a mark, and any other that losesSilently, except one that the session has
+// answered here. Other mail costs no write. A store that is not open can stay so for long, and the mail does not wait
+// for it: the relay shows it, and its marks are late.
+func (m *sessionRelays) oweShown(ctx context.Context, run *relayRun, streamID string, frames []readyFrame) error {
+	record, held := m.cfg.known.Get(run.sessionID)
+	var mail []shownMail
+	for _, frame := range frames {
+		if frame.mail.due || held && m.losesSilently(record.Expiry, frame.mail.ExpiryCandidate) {
+			mail = append(mail, frame.mail)
+		}
+	}
+	if len(mail) > 0 {
+		answered := m.answeredExpiry(run.sessionID, streamID)
+		mail = slices.DeleteFunc(mail, func(shown shownMail) bool { return answered(shown.ExpiryCandidate) })
+	}
+	if len(mail) == 0 {
+		return nil
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	defer cancel()
+	if err := m.updateExpiry(ctx, run.sessionID, func(record *session.KnownSession, _ uint64) error {
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: streamID}
+		}
+		for _, shown := range mail {
+			if !shown.due {
+				passed := shown.ExpiryCandidate
+				passed.Shown = nil
+				record.Expiry.Pass(passed)
+			}
+			if shown.Shown != nil {
+				record.Expiry.Show(shown.ExpiryCandidate)
+			}
+		}
+		return nil
+	}); errors.Is(err, session.ErrKnownSessionsUnavailable) {
+		m.expiryMarked(run, streamID, mail, session.ExpiryMarkLate)
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("record that %s is owed the messages that it is about to be shown, %d of them: %w", run.sessionID, len(mail), err)
+	}
+	m.expiryMarked(run, streamID, mail, session.ExpiryMarkWritten)
+	return nil
+}
+
+// oweLate writes the late marks of the relays here once the store is open, and takes off each session's record what it
+// still owes of the answers that this listener keeps: the session can have left since, and then no relay writes them.
+// Both go the way of the session's answers, so an answer to a message is written after its mark.
+func (m *sessionRelays) oweLate(ctx context.Context) {
+	if !m.cfg.known.Opened() {
+		return
+	}
+	writes := map[*answerWrite]struct{}{}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	for record := range m.records {
+		if record.ended {
+			continue
+		}
+		for _, shown := range record.expiry.progress.Late() {
+			writes[m.queueAnswerLocked(record.sessionID, owedAnswer{key: shown.Key(), shown: &shown})] = struct{}{}
+		}
+	}
+	for sessionID, left := range m.leftAnswers {
+		record, _ := m.cfg.known.Get(sessionID)
+		for _, key := range answeredOwed(record.Expiry, func(owed session.ExpiryCandidate) bool { return left[owed.StreamID].contains(owed.Sequence) }) {
+			writes[m.queueAnswerLocked(sessionID, owedAnswer{key: key, left: true})] = struct{}{}
+		}
+	}
+	m.framesMu.Unlock()
+	for write := range writes {
+		if !closedWithin(ctx, write.ended) {
+			return
+		}
+	}
+}
+
+// losesSilently reports whether shown could be lost without a word though no mark is due: the expiry walk has passed it
+// and nothing on the record would tell its loss, or the record owes it and an earlier consumer can have handed it out.
+func (m *sessionRelays) losesSilently(expiry *session.KnownExpiry, shown session.ExpiryCandidate) bool {
+	if expiry.Owes(shown.Key()) {
+		return shown.Shown != nil
+	}
+	walk, placed := m.expiryWalkOf(shown.StreamID)
+	return placed && shown.Sequence <= walk.Through && !expiryTells(expiry, shown)
+}
+
+func expiryTells(expiry *session.KnownExpiry, shown session.ExpiryCandidate) bool {
+	return expiry.Covers(shown) || expiry != nil && slices.ContainsFunc(expiry.Open, func(set session.ExpiryOpenSet) bool {
+		return set.StreamID == shown.StreamID && set.Sequence < shown.Sequence && set.AccessFacts.Equal(shown.AccessFacts)
+	})
+}
+
+const (
+	expiryWriteWait    = 10 * time.Millisecond
+	expiryWriteWaitMax = 160 * time.Millisecond
+	// expiryStoredFromWait is short, since the write of a session's record waits for that read.
+	expiryStoredFromWait = time.Second
+)
+
+// updateExpiry writes what change makes of sessionID's record. The session's answers, its judgements and the walk all
+// write that record, here and in other listeners, so one of them can lose all the tries of UpdateExpiry. It then tries
+// again until its time is over, since a notice or an answer that it gave up could reach the session a second time. That
+// time is one record's own, so that a walk still comes to the other sessions.
 func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, change func(record *session.KnownSession, revision uint64) error) error {
+	last := m.clk().Now().Add(relayRestartCallBudget())
 	err := m.cfg.known.UpdateExpiry(ctx, sessionID, change)
+	for wait := expiryWriteWait; errors.Is(err, session.ErrRecordWrittenSince) && m.clk().Now().Before(last); wait = min(2*wait, expiryWriteWaitMax) {
+		if m.clk().Sleep(ctx, wait/2+rand.N(wait/2)) != nil {
+			break
+		}
+		again := m.cfg.known.UpdateExpiry(ctx, sessionID, change)
+		if again != nil && ctx.Err() != nil {
+			break
+		}
+		err = again
+	}
 	if errors.Is(err, kvchunk.ErrDamaged) {
 		m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -293,8 +446,22 @@ func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, chan
 	return err
 }
 
-func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, term expiryTerm) error {
-	running := slices.DeleteFunc(m.cfg.known.UnsettledSessions(), func(sessionID string) bool {
+// sessionsWaitingOnGone lists the sessions whose relay here waits for the answer to a message that has left the stream.
+func (m *sessionRelays) sessionsWaitingOnGone(stream bus.ExpiryStreamState) (sessionIDs []string) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.records {
+		if !record.ended && record.expiry.progress != nil && record.expiry.streamID == stream.StreamID && record.expiry.progress.WaitsBefore(stream.First) {
+			sessionIDs = append(sessionIDs, record.sessionID)
+		}
+	}
+	return sessionIDs
+}
+
+func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, stream bus.ExpiryStreamState, term expiryTerm) error {
+	judged := append(m.cfg.known.UnsettledSessions(), m.sessionsWaitingOnGone(stream)...)
+	slices.Sort(judged)
+	running := slices.DeleteFunc(slices.Compact(judged), func(sessionID string) bool {
 		entry, state := m.sessions.Lookup(sessionID)
 		return state != session.Live || entry.MachineID != m.machineID || m.expiryStarting(sessionID)
 	})
@@ -329,12 +496,12 @@ func (m *sessionRelays) reconcileTogether(ctx context.Context, streamID string, 
 }
 
 // reconcileExpiry judges sessionID's record by read.
-func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, read session.ExpiryRead) error {
+func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, read relayRead) error {
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
-		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
+		record.Expiry.Reconcile(m.writtenExpiry(ctx, sessionID, read))
 		return nil
 	})
 	if err != nil {
@@ -343,21 +510,23 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, r
 	return m.expiryJudged(ctx, sessionID, read)
 }
 
-// expiryJudged follows the write of a judgement by read. A message that the session answered after read was taken was
-// not owed yet, so its answer wrote nothing, and the judgement then recorded it as owed.
-func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read session.ExpiryRead) error {
+// expiryJudged follows the write of a judgement by read. A message that was answered or withheld while that write was on
+// its way was not owed yet, so its answer wrote nothing, and the judgement then recorded it as owed. No delivery is
+// named, so a message that a relay has marked as shown again stays owed.
+func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read relayRead) error {
 	m.expiryGone(sessionID, read)
 	record, _ := m.cfg.known.Get(sessionID)
 	answered := m.answeredExpiry(sessionID, read.StreamID)
 	since := slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
-		return !answered(message.Sequence) || !record.Expiry.Owes(message.Key())
+		return message.Sequence < read.First || !record.Expiry.Owes(message.Key()) ||
+			!answered(message) && m.expiryWaits(sessionID, message.Key(), read.relay)
 	})
 	if len(since) == 0 {
 		return nil
 	}
 	return m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		for _, message := range since {
-			record.Expiry.Withhold(message.Key())
+			record.Expiry.Withhold(message.Key(), session.ExpiryDelivery{})
 		}
 		return nil
 	})
@@ -372,31 +541,36 @@ func (m *sessionRelays) judgeExpiry(ctx context.Context, sessionID string) error
 	return m.reconcileExpiry(ctx, sessionID, m.expiryReadOf(sessionID, look))
 }
 
-func (m *sessionRelays) settleWithheld(sessionID, streamID string, sequence uint64) {
-	key := session.ExpiryKey{StreamID: streamID, Sequence: sequence}
-	m.expirySettled(sessionID, key)
-	record, held := m.cfg.known.Get(sessionID)
-	if !held || !record.Expiry.Owes(key) {
-		return
+// settleWithheld records that the listener does not show sessionID the delivery msg, and reports whether the consumer
+// may hear so. It may not where the message has been shown again since: the server takes an acknowledgement of any
+// delivery for the message itself. Of a message that can have been handed out before, the bucket's leader is asked: the
+// copy of the record here can still be without the mark of the listener that showed it.
+func (m *sessionRelays) settleWithheld(sessionID, streamID string, msg bus.SessionMessage) bool {
+	key := session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq}
+	handedOut := m.handedOutBefore(sessionID, key, msg.StoredAt)
+	delivery, last := m.expiryWithheld(sessionID, key, msg.ConsumerSeq)
+	if !last {
+		return false
+	}
+	record, _ := m.cfg.known.Get(sessionID)
+	if m.cfg.known == nil || !handedOut && !record.Expiry.Owes(key) {
+		return true
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
 	defer cancel()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		record.Expiry.Withhold(key)
+		record.Expiry.Withhold(key, delivery)
 		return nil
 	}); err != nil {
 		m.warnUnsettled(sessionID, key, err)
 	}
+	record, _ = m.cfg.known.Get(sessionID)
+	return !record.Expiry.ShownAfter(key, delivery)
 }
 
 func (m *sessionRelays) warnUnsettled(sessionID string, key session.ExpiryKey, err error) {
 	m.logger.Warn("session relay could not record a settled message; if it expires, the session can be told that messages may be missing",
 		slog.String("session_id", sessionID), slog.Uint64("stream_seq", key.Sequence), slog.String("error", err.Error()))
-}
-
-func (m *sessionRelays) expiryAnswerMarked(sessionID string) bool {
-	record, held := m.cfg.known.Get(sessionID)
-	return held && record.Expiry != nil && record.Expiry.Told
 }
 
 // expiryAnswerCounts reports whether the session's answer to the message under key changes its record, or is the last
@@ -406,50 +580,105 @@ func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryK
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }
 
-type answerBatch struct {
-	keys  []session.ExpiryKey
-	write sync.Once
-	err   error
+// answerWrite takes each answer that comes before it begins. err may be read once ended is closed.
+type answerWrite struct {
+	answers []owedAnswer
+	ended   chan struct{}
+	err     error
 }
 
-func (m *sessionRelays) settleAnswered(sessionID string, key session.ExpiryKey) error {
-	m.framesMu.Lock()
-	batch := m.waitingAnswers[sessionID]
-	if batch == nil {
-		if m.waitingAnswers == nil {
-			m.waitingAnswers = map[string]*answerBatch{}
+// owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
+// session was not shown that delivery. owed is whether the record held the message when that word came. The walk can
+// record it while the write is on its way, and another listener can have shown it before that, with no mark. Where shown
+// is set, the host has that message, and the record has to owe it: a socket had withheld it, or its mark is late. left
+// says that the answer waited here for a store that could not take it. The session can have been told a loss since, so
+// such an answer does not end the wait for the next notice.
+type owedAnswer struct {
+	key      session.ExpiryKey
+	withheld *session.ExpiryDelivery
+	owed     bool
+	shown    *session.ExpiryCandidate
+	left     bool
+}
+
+func (a owedAnswer) record(record *session.KnownSession) {
+	switch {
+	case a.shown != nil:
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: a.key.StreamID}
 		}
-		batch = &answerBatch{}
-		m.waitingAnswers[sessionID] = batch
+		record.Expiry.Show(*a.shown)
+	case a.withheld != nil:
+		record.Expiry.Answer(session.ExpiryKey{})
+		if a.owed || record.Expiry.ShownAgain(a.key) {
+			record.Expiry.Withhold(a.key, *a.withheld)
+		}
+	case a.left:
+		if record.Expiry != nil {
+			record.Expiry.TakeAnswered(a.key)
+		}
+	default:
+		record.Expiry.Answer(a.key)
 	}
-	batch.keys = append(batch.keys, key)
-	m.framesMu.Unlock()
-	batch.write.Do(func() { batch.err = m.writeAnswers(sessionID, batch) })
-	return batch.err
 }
 
-func (m *sessionRelays) writeAnswers(sessionID string, batch *answerBatch) error {
+func (m *sessionRelays) writeAnswerLocked(sessionID string, key session.ExpiryKey, withheld *session.ExpiryDelivery) *answerWrite {
+	record, _ := m.cfg.known.Get(sessionID)
+	return m.queueAnswerLocked(sessionID, owedAnswer{key: key, withheld: withheld, owed: record.Expiry.Owes(key)})
+}
+
+func (m *sessionRelays) queueAnswerLocked(sessionID string, answer owedAnswer) *answerWrite {
+	write := m.waitingAnswers[sessionID]
+	if write == nil {
+		if m.waitingAnswers == nil {
+			m.waitingAnswers = map[string]*answerWrite{}
+		}
+		write = &answerWrite{ended: make(chan struct{})}
+		m.waitingAnswers[sessionID] = write
+		m.lines.Go(func() { m.writeAnswers(sessionID, write) })
+	}
+	write.answers = append(write.answers, answer)
+	return write
+}
+
+func (m *sessionRelays) writeAnswers(sessionID string, write *answerWrite) {
+	defer close(write.ended)
 	unlock := m.answerWrites.lock(sessionID)
 	defer unlock()
 	m.framesMu.Lock()
 	delete(m.waitingAnswers, sessionID)
-	last := slices.ContainsFunc(batch.keys, func(key session.ExpiryKey) bool { return m.lastOldAnswerLocked(sessionID, key) })
+	last := slices.ContainsFunc(write.answers, func(answer owedAnswer) bool { return m.lastOldAnswerLocked(sessionID, answer.key) })
 	m.framesMu.Unlock()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
 	defer cancel()
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		for _, key := range batch.keys {
-			record.Expiry.Answer(key)
+	write.err = m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+		for _, answer := range write.answers {
+			answer.record(record)
 		}
 		return nil
-	}); err != nil {
-		for _, key := range batch.keys {
-			m.warnUnsettled(sessionID, key, err)
+	})
+	if write.err != nil {
+		for _, answer := range write.answers {
+			if answer.shown == nil {
+				m.warnUnsettled(sessionID, answer.key, write.err)
+				continue
+			}
+			m.logger.Warn("session relay could not record as owed a message that the host has; if it expires with no answer, the session can be left untold",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", answer.key.Sequence), slog.String("error", write.err.Error()))
 		}
-		return err
+		return
 	}
 	if last {
 		m.judgeAfterAnswer(sessionID)
 	}
-	return nil
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for _, answer := range write.answers {
+		if answer.shown != nil {
+			m.lateMarkWrittenLocked(sessionID, answer.key)
+		}
+	}
+	for _, held := range m.heldAnswers[sessionID] {
+		held.waitsUntil = time.Time{}
+	}
 }
