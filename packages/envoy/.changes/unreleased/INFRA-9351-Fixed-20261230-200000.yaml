@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Reading a session's stored path at a sign-in at the NATS hub, and the secrets broker's deletes of expired tokens, grants,
+  paths and lists of projects, no longer get slow after many programs sign in at once to tables that were nearly empty before.
+  PostgreSQL could keep a plan from that earlier time. Then each sign-in at the NATS hub read all stored paths, 7 to 9 ms
+  instead of 0.2 ms with 20,000 of them, and deleting 1,000 expired rows took 6 to 10 seconds instead of less than 0.1 seconds.
+  Copies of the broker that share a database no longer wait for each other's rows while they delete expired tokens, grants,
+  paths and lists of projects. That delete no longer waits for a row that a sign-in holds either, and a later one deletes it.
+  A pooler in front of the login's tables gets the new startup parameter `enable_seqscan`. PgBouncer refuses it, and then
+  no session signs in at the hub, until its `ignore_startup_parameters` names it.
+time: 2026-12-30T20:00:00Z
+custom:
+    Issue: INFRA-9351

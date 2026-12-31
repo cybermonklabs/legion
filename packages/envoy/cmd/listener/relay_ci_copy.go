@@ -41,6 +41,14 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
 	})
 	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		proof := m.cfg.client.ReadSequencePresence(call, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
+			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
+		if proof.Presence != bus.SequenceAbsent && !errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
+			return msg, false, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
+				reference.RawSequence, errors.Join(err, proof.Err))
+		}
+	}
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return msg, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
 	}
