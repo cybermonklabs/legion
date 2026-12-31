@@ -186,8 +186,9 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 	}
 }
 
-func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
+	requireEagerUser(t, hiddenRowsBaseUsers)
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -201,9 +202,9 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
+func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	base := hiddenRowsBaseFilled(t)
+	requireEagerUser(t, hiddenRowsVectorUsers)
 	return storetest.Filled{
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
@@ -216,7 +217,7 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 	}
 }
 
-func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
+func writeHiddenRowsBase(t testing.TB, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	apitest.CreateSearchIssue(t, handler, "HOME", hiddenRowsIssueTitle, "")
@@ -350,7 +351,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
-		filled = hiddenRowsVectorBaseFilled(t)
+		filled = hiddenRowsVectorBaseFilled(t, filled)
 	}
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }

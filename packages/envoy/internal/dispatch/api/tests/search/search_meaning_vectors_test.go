@@ -60,7 +60,7 @@ func buildVectorArmWorld(t *testing.T, project string, options testserver.TestSe
 	return w
 }
 
-func graphs(t *testing.T, database *store.Store) {
+func graphs(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {

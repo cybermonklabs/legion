@@ -56,12 +56,13 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
+// RunTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
-// first makes each filled template that a test this run selects opens (first), and afterwards
-// waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server). Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
+// first makes each filled template that a test this run selects opens (first), and the issue-list
+// corpora, before them (storetest.RunEagerFrom), and afterwards waits for their databases to drop
+// and drops the templates the binary made for itself (Open's, the server's, stays on the server).
+// Each merge-window harness's origin is a copy of the one built for the binary
+// (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
 // (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
@@ -77,6 +78,19 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+	return runTests(m, storetest.RunEagerFrom, first...)
+}
+
+// RunTestsBeside is RunTests, except that it also makes the templates beside names beside the
+// package's parallel tests, from the first test that asks for one of them
+// (storetest.RunBesideFrom).
+func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, beside())
+	}, first)
+}
+
+func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -101,7 +115,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		for _, templates := range first {
 			filled = append(filled, templates()...)
 		}
-		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+		return storeRun(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
