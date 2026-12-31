@@ -236,7 +236,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	rig := newReleaseDeliveryRig(t)
 	rig.runner.taskStore = rig.st
 	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214", "LEGION-215",
-		"LEGION-216", "LEGION-217"}
+		"LEGION-216", "LEGION-217", "LEGION-218"}
 	board := releaseBootDispatch{
 		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
 		work:              map[string]dispatch.WorkflowSnapshot{},
@@ -259,7 +259,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		board.shown[key] = dispatch.Issue{Key: key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, key, claim.RoleArchitect), key, key
-		if i >= 7 {
+		if 7 <= i && i <= 9 {
 			// A person stopped the architect after its last start: the roster relaunches its task no more until an
 			// asked retry, a reopen or a new task lifts the stop.
 			owner.LastStartRow, owner.StoppedStartRow = 3, 7
@@ -330,6 +330,15 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 						}
 					}
 					attempts = []dispatch.WorkflowAttempt{native}
+				case 10:
+					// The slot reopened with two newest attempts, neither linked to the other, one on the architect and
+					// one on a fresh worker: only Dispatch can tell which of them the attempt it opens links to.
+					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
+					native.Current, native.Launches[0].Retired = false, true
+					other := dispatch.WorkflowAttempt{ID: "a1b2c3d4-e5f6-4071-8293-a4b5c6d7e8f9", TaskKey: slot.Key, TeamIssue: key,
+						TeamRun: team, PlanID: "plan", Definition: task,
+						Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "task-0f1e2d3c4b5a69788796a5b4", Retired: true}}}
+					attempts = []dispatch.WorkflowAttempt{native, other}
 				}
 				board.work[key] = dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{task}},
 					Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: attempts}
@@ -340,10 +349,9 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		}
 	}
 	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false, keys[5]: true,
-		keys[6]: false, keys[7]: false, keys[8]: false, keys[9]: true}
-	// The forecast resolves each ready task's worker from the attempt Dispatch opens, so no line says the start is not
-	// known.
-	unknown := ""
+		keys[6]: false, keys[7]: false, keys[8]: false, keys[9]: true, keys[10]: false}
+	// Only Dispatch can tell the worker of keys[10]'s ready task, so its line says the next boot's start is not known.
+	unknown := keys[10]
 
 	checkForecast := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
@@ -356,8 +364,8 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			if !expected || seen[line.Issue] || line.Ended != api.ReleasedClaimStopped || line.BootStarts != want {
 				t.Errorf("forecast for %s is %+v, want a stopped architect with BootStarts=%t", line.Issue, line, want)
 			}
-			if told := strings.Contains(line.Detail, "is not known"); told != (line.Issue == unknown) {
-				t.Errorf("forecast for %s says %q, want it to say the start is not known: %t", line.Issue, line.Detail, line.Issue == unknown)
+			if line.BootStartUnknown != (line.Issue == unknown) || line.BootStartUnknown && line.Detail == "" {
+				t.Errorf("forecast for %s is %+v, want BootStartUnknown=%t, with the reason in its detail", line.Issue, line, line.Issue == unknown)
 			}
 			seen[line.Issue] = true
 		}
@@ -439,7 +447,7 @@ func TestProjectReleaseKeepsTheRecordedEndWhenTheForecastFails(t *testing.T) {
 	if got.Token != owner.Token || got.Session != owner.Session || got.Ended != api.ReleasedClaimStopped {
 		t.Errorf("release lost the recorded end of %s in session %s after a forecast failure: %+v", owner.Token, owner.Session, got)
 	}
-	if got.BootStarts || !strings.Contains(got.Detail, fault) {
+	if got.BootStarts || !got.BootStartUnknown || !strings.Contains(got.Detail, fault) {
 		t.Errorf("release did not report the unread forecast separately: %+v", got)
 	}
 }
