@@ -3,13 +3,11 @@
 package delivery_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-func endRelayGeneration(relay *core.EventStreamRelayForTest) {
-	core.EventStreamRelayMuForTest(relay).Lock()
-	defer core.EventStreamRelayMuForTest(relay).Unlock()
-	if core.EventStreamRelayGenerationForTest(relay) != nil {
-		core.EventStreamRelayEndLockedForTest(relay, core.EventStreamRelayGenerationForTest(relay))
-	}
+func endRelayGeneration(relay *events.EventStreamRelay) {
+	letGo := relay.HoldForTest()
+	defer letGo()
+	relay.EndHeldForTest()
 }

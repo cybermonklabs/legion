@@ -39,6 +39,10 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
+The file viewer's real sign-out rows require loopback Dispatch and a harness-owned database.
+If file storage is configured, it must also belong to the harness.
+An external `DATABASE_URL` or `PLAYWRIGHT_BASE_URL` skips both rows.
+
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
@@ -47,6 +51,9 @@ Their assignments are in `browser-groups.bzl`; standalone targets such as
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
 `//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
+`e2e/rewrite-instructions-pictures.e2e.ts` is on demand: it compares each screen of Rewrite with instructions with the approved preview's single file (#10360), which no target holds, and each row skips without `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`.
+Run it as `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW=<preview file> bun run e2e -- e2e/rewrite-instructions-pictures.e2e.ts --project=visual`.
+The checks of its walk that read the build and not the preview run in the full browser lane: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
@@ -113,7 +120,7 @@ DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- --config=e2e/main-bund
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use scenario fixtures or recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
 
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the

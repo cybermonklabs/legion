@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -145,7 +146,7 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 
 func fixedPersonalToken(name string) string {
 	random := sha256.Sum256([]byte("capability credential class " + name))
-	return api.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
+	return apiMoveAccess.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
 }
 
 var (
@@ -163,7 +164,7 @@ func WriteCredentialClassRows(ctx context.Context, database *store.Store) error 
 	}{{"agent_read_tokens", readOnlyPersonalToken, []string{model.ScopeRead}}, {"agent_tokens", WritingPersonalToken, []string{model.ScopePerson}}} {
 		hash := sha256.Sum256([]byte(token.plaintext))
 		if _, err := database.Pool.Exec(ctx, `insert into `+token.table+` (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
-			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(api.PersonalAgentTokenPrefix):len(api.PersonalAgentTokenPrefix)+api.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
+			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiMoveAccess.PersonalAgentTokenPrefix):len(apiMoveAccess.PersonalAgentTokenPrefix)+apiMoveAccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
 			return fmt.Errorf("write a personal token: %w", err)
 		}
 	}
@@ -295,6 +296,11 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 	return apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 }
 
+func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
+	t.Helper()
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+}
+
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
@@ -304,6 +310,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
+	rig.recordFirstUse(t, class)
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -355,6 +362,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
+	caller.markSessionUse(statements, sentStatements)
 	caller.markSessionTie(statements, sentStatements)
 	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {

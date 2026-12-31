@@ -296,7 +296,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
     const linked = anchor.querySelector(LINKED_PICTURE);
-    if (reference !== null && linked === null) {
+    if (reference !== null && linked === null && anchor.hasAttribute("href")) {
       writer.append(reference, ctx);
       return;
     }

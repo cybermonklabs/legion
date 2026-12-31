@@ -131,7 +131,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 					}
 				}
 			}
-			reads.Fail(bustest.NextRead, subject, -1)
+			reads.Fail(bustest.SequenceRead, "", -1)
 			unread, unreadErr := socket.noticeVerdict(msg, subject)
 			reads.Heal()
 			if unread.action != frameHold || unread.reason != withheldNoticeUnread || unreadErr == nil {

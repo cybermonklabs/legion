@@ -14,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -510,7 +510,12 @@ func (h *handedOut) sentAgain(t *testing.T) {
 	}
 }
 
-func (h *handedOut) deliveredAgain() { h.relays.takeExpiry(h.run(), h.stream, h.msg) }
+func (h *handedOut) deliveredAgain() { takeStoredExpiry(h.relays, h.run(), h.stream, h.msg) }
+
+func takeStoredExpiry(relays *sessionRelays, run *relayRun, stream string, msg bus.SessionMessage) {
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	relays.takeExpiry(run, stream, msg, checked, refusal)
+}
 
 func (h *handedOut) run() *relayRun {
 	return &relayRun{sessionID: h.sessionID, relay: h.relay, outstanding: map[string]*relayFrame{}}
@@ -576,7 +581,7 @@ func repliesAndIsRepeated(withheld bool) settling {
 		h.relay = h.relayStarts(t)
 		h.take(t, h.relay, h.msg.StreamSeq, waiting)
 		run := h.run()
-		h.relays.takeExpiry(run, h.stream, h.msg)
+		takeStoredExpiry(h.relays, run, h.stream, h.msg)
 		if !h.relays.answersRepeat(run, h.stream, h.msg) {
 			t.Fatal("UNKNOWN: the new relay did not answer the message from memory")
 		}
@@ -637,24 +642,21 @@ func TestADeliveryEndsAWithholdingAndNoAnswer(t *testing.T) {
 
 func withheldByTheListener(_ *testing.T, h *handedOut, _ uint64) {
 	h.refusingRecordWrites(func() {
-		h.relays.refuse(h.run(), h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, withheldProjectNotHeld))
+		h.relays.refuse(h.run(), h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops(withheldProjectNotHeld)))
 	})
 }
 
 func aCopyOfCIThatIsGone(_ *testing.T, h *handedOut, _ uint64) {
-	h.refusingRecordWrites(func() { h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, "ci_copy_absent") })
+	h.refusingRecordWrites(func() { h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops("ci_copy_absent")) })
 }
 
 func takenToItsRolesLane(t *testing.T, h *handedOut, _ uint64) {
 	msg := h.msg
 	msg.Data = marshalListenerEnvelope(t, contracts.Envelope{EventID: "expiry-stop-role", Topic: contracts.RoleTopicPrefix + "expiry-stop-role", Role: "expiry-stop-role",
 		PayloadSummary: "for a role that no session holds"})
-	frame, err := roleframe.Read(msg.Data)
-	if err != nil {
-		t.Fatalf("UNKNOWN: read the role of the message to take over: %v", err)
-	}
+	frame := checkedStoredFrame(t, msg.Subject, msg.Data)
 	h.refusingRecordWrites(func() {
-		if taken := h.relays.takeOverFrame(testwait.Context(t), h.sessionID, h.stream, msg, frame, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
+		if taken := h.relays.takeOverCheckedFrame(testwait.Context(t), h.sessionID, h.stream, msg, frame, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
 			t.Fatalf("UNKNOWN: the takeover ended with %+v, want the message taken to its role's lane", taken)
 		}
 	})
@@ -824,11 +826,11 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 		if err != nil || msg.StreamSeq != sequence {
 			t.Fatalf("pulled message %d: %v, want %d", msg.StreamSeq, err, sequence)
 		}
-		r.relays.takeExpiry(run, start.StreamID, msg)
+		takeStoredExpiry(r.relays, run, start.StreamID, msg)
 		return msg
 	}
 	withhold := func(msg bus.SessionMessage) {
-		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, withheldProjectNotHeld))
+		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, frameDrops(withheldProjectNotHeld)))
 	}
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge)
