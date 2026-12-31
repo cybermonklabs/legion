@@ -37,7 +37,7 @@ func TestAWriteThatRepeatsKeepsItsPlaceInLine(t *testing.T) {
 					t.Fatalf("roll the attempt back: %v", err)
 				}
 			}
-			process.awaitCounts("the attempt's place and the writer behind it", turnCounts{inMemory: 2})
+			process.awaitCounts("the attempt's place and the writer behind it", turnCounts{inMemory: 1, kept: 1})
 			repeat := process.begin(ctx, "the repeat", issues[0])
 			process.awaitCounts("the repeat at work before the writer behind it", turnCounts{inMemory: 1, working: 1})
 			select {
@@ -69,7 +69,7 @@ func TestAnEditThatRepeatsKeepsItsPlaceAndLoadsAgain(t *testing.T) {
 	if err := attempt.Rollback(ctx); err != nil {
 		t.Fatalf("roll the attempt back: %v", err)
 	}
-	process.awaitCounts("the attempt's place and the next edit", turnCounts{inMemory: 2})
+	process.awaitCounts("the attempt's place and the next edit", turnCounts{inMemory: 1, kept: 1})
 	repeat := process.granted(process.startLoading(ctx, "the repeat", first.TurnLoad, lockEach(issues[0])), "the repeat")
 	process.awaitCounts("the repeat at work before the next edit", turnCounts{inMemory: 1, working: 1})
 	first.requireLoads(t, "the edit, over its attempt and its repeat,", 2)
@@ -104,7 +104,7 @@ func TestAStepThatRepeatsNoMoreLeavesItsPlace(t *testing.T) {
 				t.Fatalf("roll the attempt back: %v", err)
 			}
 			if step.again {
-				process.awaitCounts("the attempt's place and the writer behind it", turnCounts{inMemory: 2})
+				process.awaitCounts("the attempt's place and the writer behind it", turnCounts{inMemory: 1, kept: 1})
 				release()
 			}
 			requireTurnCommit(t, process.granted(waiter, "the writer behind it"))
