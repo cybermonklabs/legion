@@ -8,6 +8,9 @@
 -- Appends wait from there to the commit. The fill reads session_projects once, by except: a
 -- subquery for each row would read the rows that the fill itself adds, again for every row.
 --
+-- The row's time is this file's own, not that of the run: the baseline's proof wants two databases
+-- migrated from empty to hold the same row. schema_migrations has the time of the run.
+--
 -- The way back is an image rollback alone: the release before writes neither table.
 set local lock_timeout = '500ms';
 lock table public.events, public.issue_sessions in share row exclusive mode nowait;
@@ -60,5 +63,5 @@ select worked.session_id, project.key
 except
 select session_id, project_key from public.session_projects;
 
-insert into public.session_projects_filled
-select where not exists (select from public.session_projects_filled);
+insert into public.session_projects_filled (filled_at)
+select '2026-12-31 02:09:37+00' where not exists (select from public.session_projects_filled);
