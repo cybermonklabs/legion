@@ -133,26 +133,47 @@ func (s *searchCacheTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	if traced, _ := ctx.Value(searchCacheTraceKey{}).(bool); !traced {
 		return ctx
 	}
-	statement := searchCacheStatement{sql: data.SQL}
-	untraced := context.WithValue(ctx, searchCacheTraceKey{}, false)
-	if err := conn.QueryRow(untraced, `select current_setting('pg_textsearch.memtable_cache_enabled')`).Scan(&statement.cache); err != nil {
-		statement.cache = err.Error()
-	}
-	s.sent = append(s.sent, statement)
+	s.sent = append(s.sent, searchCacheStatement{sql: data.SQL, cache: searchCacheNow(ctx, conn)})
 	return ctx
 }
 
 func (s *searchCacheTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (s *searchCacheTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if traced, _ := ctx.Value(searchCacheTraceKey{}).(bool); !traced {
+		return ctx
+	}
+	cache := searchCacheNow(ctx, conn)
+	for _, queued := range data.Batch.QueuedQueries {
+		s.sent = append(s.sent, searchCacheStatement{sql: queued.SQL, cache: cache})
+		if strings.Contains(queued.SQL, "memtable_cache_enabled") {
+			cache = "set in its own batch"
+		}
+	}
+	return ctx
+}
+
+func (s *searchCacheTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (s *searchCacheTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func searchCacheNow(ctx context.Context, conn *pgx.Conn) string {
+	untraced := context.WithValue(ctx, searchCacheTraceKey{}, false)
+	var cache string
+	if err := conn.QueryRow(untraced, `select current_setting('pg_textsearch.memtable_cache_enabled')`).Scan(&cache); err != nil {
+		return err.Error()
+	}
+	return cache
+}
+
 // A search of the present turns pg_textsearch's shared cache of an index's new rows off for its
 // whole transaction: a search that finds a row which the cache lacks waits there for every other
 // search that reads the index. The connection then has the server's own value again. A search at a
-// past time reads no bm25 index and sends each setting in a round trip of its own, so it leaves the
-// setting out.
+// past time reads no bm25 index, so it leaves the setting out.
 //
 // It runs a search by keywords and a full search by meaning, of the present and at a past time, on
-// one connection. As each statement starts, the tracer asks the server for the value on that
-// connection, so the page statement, which each search sends last, tells whether the setting
+// one connection. As each statement or batch starts, the tracer asks the server for the value on
+// that connection, so the page statement, which each search sends last, tells whether the setting
 // outlives the bm25 read and its reset.
 func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
 	t.Parallel()
