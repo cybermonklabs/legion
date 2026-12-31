@@ -97,23 +97,22 @@ func (p *pacedLaunchRig) supervises() bool {
 	return held
 }
 
-func (p *pacedLaunchRig) theRoundsEndReachesTheClaims() {
+func (p *pacedLaunchRig) sweep(s *supervision) {
 	p.t.Helper()
-	testwait.Eventually(p.t, "the end of the round to reach the claims of the issue", func() bool {
-		return !slices.ContainsFunc(p.w.outbox.claimsOfIssue(p.issue), func(m *supervise.Machine) bool {
-			awaited, _ := m.AwaitsPod()
-			return awaited != nil || m.View().Claim.UpdateRound != ""
-		})
-	})
+	s.sweepOnce(p.ctx)
+	for _, m := range s.supervisor.supervised() {
+		decided := make(chan struct{})
+		s.supervisor.drained(m.View().Token, decided)
+		testwait.Receive(p.t, "the claim to decide what the sweep posted to it", decided)
+	}
 }
 
 func (p *pacedLaunchRig) runsAfterTheRound(s *supervision) {
 	p.t.Helper()
 	testwait.Eventually(p.t, "the sweeps to replace the pod the retro waits on", func() bool {
-		s.sweepOnce(p.ctx)
+		p.sweep(s)
 		return p.replacements() == 1
 	})
-	p.theRoundsEndReachesTheClaims()
 	p.nextPacedRead(p.dispatch.asked())
 	launch := p.launch()
 	worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
@@ -267,7 +266,7 @@ func (p *pacedLaunchRig) bothRunAfterOneRound(s *supervision) {
 		}
 	}
 	for range 3 {
-		s.sweepOnce(p.ctx)
+		p.sweep(s)
 	}
 	if n := p.replacements(); n != 1 {
 		p.t.Errorf("the sweeps replaced the closed issue's pod %d times, want one round for both retros", n)
@@ -296,10 +295,9 @@ func TestTwoRetrosOfAClosedIssueStartInThePodOfOneRound(t *testing.T) {
 					}
 				}
 				testwait.Eventually(t, "the sweeps to replace the pod both retros wait on", func() bool {
-					s.sweepOnce(p.ctx)
+					p.sweep(s)
 					return p.replacements() == 1
 				})
-				p.theRoundsEndReachesTheClaims()
 				p.nextPacedRead(p.dispatch.asked())
 				p.bothRunAfterOneRound(s)
 			})
@@ -323,11 +321,10 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 			p.takeTheClose(verifiedClose)
 			p.runTheClosesStops()
 			testwait.Eventually(t, "the round to replace the pod at its bound", func() bool {
-				s.sweepOnce(p.ctx)
+				p.sweep(s)
 				s.plan.clock.(*heldClock).advance(podUpdateGrace)
 				return p.replacements() == 1
 			})
-			p.theRoundsEndReachesTheClaims()
 			working, held := p.sup.Machine(p.launch().Claim)
 			if !held {
 				t.Fatal("the round let the machine of the retro at work go")
@@ -354,8 +351,8 @@ func TestAWorkerThatIsNoRetroWaitsForNoRoundOnceItsIssueCloses(t *testing.T) {
 	p.takeTheClose(personsClose)
 	p.runTheClosesStops()
 	testwait.Until(t, "the supervisor to let the closed issue's worker go", func() (struct{}, bool) { return struct{}{}, !p.supervises() })
-	s.sweepOnce(p.ctx)
-	s.sweepOnce(p.ctx)
+	p.sweep(s)
+	p.sweep(s)
 	if n := p.replacements(); n != 0 {
 		t.Fatalf("the sweeps replaced the closed issue's pod %d times for a worker that starts no more, want never", n)
 	}
@@ -394,8 +391,8 @@ func TestARetroThatWaitsForItsPodsRoundLetsItsMachineGoOnceItIsLost(t *testing.T
 				}
 				p.firePacedRead(p.dispatch.asked())
 				testwait.Until(t, "the supervisor to let the lost retro's machine go", func() (struct{}, bool) { return struct{}{}, !p.supervises() })
-				s.sweepOnce(p.ctx)
-				s.sweepOnce(p.ctx)
+				p.sweep(s)
+				p.sweep(s)
 				if n := p.replacements(); n != 0 || p.w.taskIssues.owesRetry() {
 					t.Fatalf("after the retro was lost its pod was replaced %d times and a paced read is owed: %t; want neither", n, p.w.taskIssues.owesRetry())
 				}
