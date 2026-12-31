@@ -6,7 +6,7 @@ They do not replace Oh My Pi, its packed plugin or the listener's decisions.
 `PiModelDoor(model, evidence, hostname)` stands before the scripted Messages backend and listens on that address alone.
 It supplies explicitly requested offered tools.
 `counted(mark)` gives the words that ask the agent for one `bash` call, which adds one to the count of that mark.
-The door makes the call only when the message does not say that it may be a repeat.
+The door makes the call only when the message does not say that it may be a repeat, as an agent does that checks first.
 `requests` gives the provider's calls that hold a marker, and `command` and `ran` give the `!` command of the [scripted model](host-records-model.md) and its count.
 
 `PiHttpGate(target, evidence)` is a loopback proxy before the listener or Dispatch, used by the local role-claim and picture schedules.
