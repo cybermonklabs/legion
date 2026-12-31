@@ -217,6 +217,28 @@ func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {
 	}
 }
 
+func TestTheSweepPassesOverARowThatAnotherTransactionHasLocked(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	locked, free := write(t, s, "path", link), write(t, s, "path", link)
+	exec(t, s, `update nats_cuts set found_at = clock_timestamp() - interval '2 days', finished_at = clock_timestamp() - interval '2 days'`)
+	holder, err := s.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(t.Context(), `select from nats_cuts where number = $1 for update`, locked)
+	require.NoError(t, err)
+	left := func() []int64 {
+		t.Helper()
+		return value[[]int64](t, s, `select coalesce(array_agg(number), '{}') from nats_cuts`)
+	}
+	require.NoError(t, s.Sweep(testwait.Context(t)), "the sweep waited for the locked row")
+	require.Equal(t, []int64{locked}, left(), "the rows after a sweep that could delete %d alone", free)
+
+	require.NoError(t, holder.Rollback(t.Context()))
+	require.NoError(t, s.Sweep(t.Context()))
+	require.Empty(t, left(), "the rows after the next sweep")
+}
+
 func TestAnEndedPodIsRefusedForEverAndAnAccountUntilItHasANewerToken(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
