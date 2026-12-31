@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -88,6 +89,41 @@ func TestAReplacementsFirstTryStandsUnderItsOwnNameUntilItsSwap(t *testing.T) {
 	if standing, ran := stood["commit"]; !ran || standing {
 		t.Errorf("right after the swap's commit the replacement's first try stands: %t (hook ran: %t); want it deleted with the swap", standing, ran)
 	}
+}
+
+// TestAReplacementBuiltAgainCountsFromTheDropOfTheLastOne: a finished replacement of another definition
+// than the one a pass wants has no first try, since it stands built. The pass drops it, and the build
+// that takes its place has a row from then on, which its swap deletes.
+func TestAReplacementBuiltAgainCountsFromTheDropOfTheLastOne(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	withTheEarlierWordIndex(t, database)
+	next := searchIndexNext(wordIndex)
+	otherTaskExec(t, database, "create index "+next+" on search_items (written_at)")
+	var started time.Time
+	if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	release, _ := holdSnapshot(t, database)
+	answered := make(chan searchBuildAnswer, 1)
+	go func() {
+		built, err := database.BuildSearchIndexes(ctx)
+		answered <- searchBuildAnswer{built, err}
+	}()
+	awaitIndexBuildPhase(t, database, next, "waiting for old snapshots")
+	if row := firstTryRow(t, database, next); row.version != 0 || row.table != "search_items" || row.since.Before(started) {
+		t.Errorf("the new replacement's first try = %+v, want version 0 on search_items since %s or later", row, started)
+	}
+	requireNoFirstTry(t, database, wordIndex)
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if answer := testwait.Receive(t, "the pass that builds the replacement again", answered); answer.err != nil {
+		t.Fatalf("the pass = %+v, want the replacement built and swapped in", answer)
+	}
+	requireWordIndexReady(t, database, readWordIndex(t, database), "after the pass")
+	requireNoFirstTry(t, database, next)
 }
 
 func TestAReplacementNoLongerNeededLosesItsFirstTry(t *testing.T) {

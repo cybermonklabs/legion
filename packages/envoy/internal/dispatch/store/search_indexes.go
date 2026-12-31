@@ -320,6 +320,10 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			if err := deleteFirstTry(ctx, conn, "public", searchIndexNext(index.Name)); err != nil {
 				return built, err
 			}
+		} else if !keepNext {
+			if err := recordSearchFirstTries(ctx, conn, searchIndexNext(index.Name)); err != nil {
+				return built, err
+			}
 		}
 		if catalog.current == searchIndexValid && catalog.currentDefined {
 			continue

@@ -36,7 +36,11 @@ func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) err
 	if err != nil {
 		return err
 	}
-	_, err = s.Pool.Exec(ctx, `insert into public.index_build_declarations
+	return recordSearchFirstTries(ctx, s.Pool, names...)
+}
+
+func recordSearchFirstTries(ctx context.Context, session sqlExecer, names ...string) error {
+	_, err := session.Exec(ctx, `insert into public.index_build_declarations
 		(version, schema, table_name, index_name, unique_build, owed_since)
 		select 0, 'public', 'search_items', name, false, now() from unnest($1::text[]) name
 		where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
@@ -168,9 +172,11 @@ func recordMeaningGraphFirstTry(ctx context.Context, tx pgx.Tx, project, partiti
 	return true, deleteFirstTry(ctx, tx, "public", meaningGraphQueueIndex)
 }
 
-func deleteFirstTry(ctx context.Context, session interface {
+type sqlExecer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}, schema, index string) error {
+}
+
+func deleteFirstTry(ctx context.Context, session sqlExecer, schema, index string) error {
 	_, err := session.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = $1 and index_name = $2`, schema, index)
 	return err
 }
