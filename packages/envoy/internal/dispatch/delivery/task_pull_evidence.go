@@ -72,15 +72,17 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	return attributed.complete && !attributed.keptForID && attributed.issueKey != nil && *attributed.issueKey == issue, nil
 }
 
-// RecordObservedTaskPullHead stores provider facts within the plan selection transaction.
-func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+// RecordObservedTaskPullHead stores provider facts within the plan selection transaction. Where they
+// show another pull request than the one that the row credits to an issue, the row loses that issue
+// and broker appends the loss, so the transaction holds the owner of the row's issue.
+func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) error {
 	head.IssueKey = nil
 	head.AttributionSource = string(sourceNone)
 	head.AttributionReason = ""
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	_, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
+	_, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 	return err
 }
 

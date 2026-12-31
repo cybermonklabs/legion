@@ -190,8 +190,10 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []strin
 	return visible, nil
 }
 
+const parentNotFoundText = "parent issue %s not found"
+
 func parentNotFound(parent string) error {
-	return Errorf(apicode.ParentInput, "parent issue %s not found", parent)
+	return Errorf(apicode.ParentInput, parentNotFoundText, parent)
 }
 
 func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
@@ -511,9 +513,7 @@ func deliveriesOf(issues []string) []workflowstore.DependencyNode {
 	return nodes
 }
 
-// WalkBlockers is the walk of a write that makes an issue wait on targets: it reads what
-// assertBlockersLeaveNoWaitPath reads.
-func WalkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
+func walkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
 	return func(ctx context.Context, tx pgx.Tx, holder treelocks.Holder) error {
 		return workflowstore.NewDependencyGraph(tx, holder).ReadAll(ctx, deliveriesOf(targets), ParentDepthCap)
 	}

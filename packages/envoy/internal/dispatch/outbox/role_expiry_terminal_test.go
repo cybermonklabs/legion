@@ -100,11 +100,11 @@ type refusingCopiesWindow struct {
 	key string
 }
 
-func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
 		return answered(envoybustest.ErrRefused)
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
@@ -280,7 +280,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	owed := make(chan int, 1)
-	outbox.afterServeWait = func() {
+	setBeforeServeWait(t, outbox, func() {
 		var count int
 		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_role_copy_expiries where settled_at is null`).Scan(&count); err != nil {
 			t.Errorf("count the expiries still owed: %v", err)
@@ -290,7 +290,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 		default:
 		}
 		stop()
-	}
+	})
 
 	outbox.serve(ctx, hold, nil)
 

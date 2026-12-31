@@ -12,7 +12,7 @@ var relatedCheckStatsWindowRefusal = apicode.Refusal{Condition: apicode.RelatedC
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/related-checks"),
 		Description: "Count the related-item checks recorded when an issue, an ask or a new decision block was " +
 			"written: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY " +
@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"write_suggestions over the same window and filters, and zero for a source kind no such row carries; the two " +
 			"records are written at different moments and only the check's own row is retried, so near a window's " +
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +
-			"could not be recorded is not counted.",
+			"could not be recorded is not counted. Every count takes in only the projects the caller sees.",
 		Handler:  (&server{Server: s}).getRelatedCheckStatsV2,
 		Resource: "related-check-stats", Kind: core.KindReportForAPI,
 		TimeFields: []string{"created_at"}, CrossProject: true,
