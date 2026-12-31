@@ -557,7 +557,7 @@ func (s *editServer) measured(t *testing.T, shape editShape) editedDocument {
 
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
 	t.Helper()
-	return storetest.Filled{Key: "edit time: " + shape.name, Fill: func(_ context.Context, database *store.Store) error {
+	return storetest.Filled{Key: "edit time: " + shape.name + os.Getenv("EDIT_TIME_FILLED_KEYS"), Fill: func(_ context.Context, database *store.Store) error {
 		start := time.Now()
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
@@ -576,7 +576,11 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server.replaceStored(t, document, server.stored(t, document))
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
-		emptyKeyColumns(t, database)
+		if os.Getenv("EDIT_TIME_FILLED_KEYS") == "" {
+			emptyKeyColumns(t, database)
+		} else if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+			t.Fatalf("vacuum the shape with filled key columns: %v", err)
+		}
 		if shape.bare {
 			dropStatistics(t, database)
 		}
