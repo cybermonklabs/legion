@@ -67,7 +67,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 
 				readmitRoot(t, pool, admission)
 
-				assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
+				assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, "primary document", tc.approved, tc.latest)
 				inTx(t, pool, func(tx pgx.Tx) {
 					approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT")
 					if err != nil || approved != tc.approved || latest != tc.latest {
