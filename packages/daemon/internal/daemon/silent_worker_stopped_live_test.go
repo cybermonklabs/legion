@@ -118,6 +118,11 @@ func newSilentProof(t *testing.T) *silentProof {
 		configure:   p.configure,
 		Clock:       supervise.RealClock{},
 		launchTools: p.launchTools,
+		// Each row's implementer reports its task before the row starts (silentProofRow.begin), and a plan with no
+		// unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which would
+		// stop the claim the row works on. So its task merges, as a merger's does in a real plan: a merging task stays
+		// unfinished from its report until Dispatch shows its merge delivered (task_reconcile.go:2525-2529).
+		MergingRole: claim.RoleImplementer,
 		BeforeBoot:  p.beforeBoot,
 	}, nil, silentProofRetire, silentProofAnswer, silentProofTaskTurn, silentProofOwnTurn)
 	cfg := p.rig.cfg
@@ -481,6 +486,9 @@ func (p *silentProof) row(name string, body func(*silentProofRow)) {
 
 func (r *silentProofRow) begin() {
 	r.t.Helper()
+	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
+	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task.
+	r.rig.reportTask(r.t, r.issue)
 	held := r.settle("before the row")
 	r.arrivals = r.control.script(r.issue.key, r.role, true)
 	processes := r.control.processesOf(r.issue.key, r.role)
