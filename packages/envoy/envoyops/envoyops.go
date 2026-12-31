@@ -607,23 +607,51 @@ type BroadcastInput struct {
 // BroadcastPreview is what a broadcast's preview shows: Query, the selectors of the send's GET
 // /v1/sessions, and Sessions, the whole matching set the preview read, which is nil under
 // Config.PreviewWithoutRead. SocketSessionExcluded says that the send also leaves out the session
-// that the agent socket names, which a preview without a read cannot name in Query.
+// that the agent socket names, which a preview without a read cannot name in Query. Its JSON is
+// {"query"}, each query key the send gives the listener with its value, with "items" and "total"
+// when Sessions is set and "socket_session_excluded": true when SocketSessionExcluded is.
 type BroadcastPreview struct {
 	Query                 listenerwire.SessionsQuery
 	Sessions              *listenerclient.SessionsList
 	SocketSessionExcluded bool
 }
 
-// MarshalJSON encodes the preview.
+// MarshalJSON encodes the preview as its type's comment says.
 func (p BroadcastPreview) MarshalJSON() ([]byte, error) {
-	return json.Marshal(p.Sessions)
+	query := map[string]string{}
+	for key, values := range p.Query.Values() {
+		query[key] = strings.Join(values, ",")
+	}
+	if p.Sessions != nil {
+		return json.Marshal(struct {
+			Query map[string]string          `json:"query"`
+			Items []listenerwire.SessionInfo `json:"items"`
+			Total int                        `json:"total"`
+		}{query, p.Sessions.Items, p.Sessions.Total})
+	}
+	return json.Marshal(struct {
+		Query                 map[string]string `json:"query"`
+		SocketSessionExcluded bool              `json:"socket_session_excluded,omitempty"`
+	}{query, p.SocketSessionExcluded})
 }
 
-// PreviewBroadcast reads the broadcast's recipients and writes nothing. In an agent session of
-// unknown identity it fails with UNKNOWN_IDENTITY, since it cannot leave out the caller.
+// PreviewBroadcast shows the broadcast's recipients and writes nothing (spec R15). Under R15's
+// yes it reads the whole matching set from the listener once, as the send will. Under
+// Config.PreviewWithoutRead it makes no connection, to the listener or to the socket, and returns
+// only Query: without a socket Query leaves out the detected session; with one, the session comes
+// from the socket's GET /session, which the preview does not read, so Query cannot name it and
+// SocketSessionExcluded is true. In an agent session of unknown identity it fails with
+// UNKNOWN_IDENTITY, since it cannot leave out the caller.
 func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (BroadcastPreview, error) {
 	if o.unknownIdentity() {
 		return BroadcastPreview{}, o.identityRefusal()
+	}
+	if o.config.PreviewWithoutRead {
+		query, err := o.broadcastQuery(resolved{detection: o.detection}, in)
+		if err != nil {
+			return BroadcastPreview{}, err
+		}
+		return BroadcastPreview{Query: query, SocketSessionExcluded: o.socket != nil}, nil
 	}
 	r, client, err := o.reader(ctx)
 	if err != nil {
