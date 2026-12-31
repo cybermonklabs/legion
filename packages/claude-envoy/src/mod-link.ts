@@ -41,6 +41,8 @@ import {
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
 const MOD_PROBE_TIMEOUT_MS = 1_000
@@ -376,7 +378,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
 
   const leaveOthers = (): void => {
     for (const [path, server] of places) {
-      if (path === present) continue
+      if (path === present || takesOut("older-kept")) continue
       places.delete(path)
       void unbind(server, path).catch(() => undefined)
     }
@@ -393,19 +395,25 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       try {
         await bind(server, path)
       } catch (error) {
-        if (refused?.path !== path) {
+        if (refused?.path !== path || takesOut("told-each-try")) {
           warn(
             `the link to Claude Code stays at ${present}, the socket of an earlier session — ${messageFor(error)}`,
           )
         }
         refused = { path, retryAt: Date.now() + MOD_POLL_HOLD_MS }
+        if (takesOut("given-up-unfound")) {
+          for (const [each, left] of places) {
+            places.delete(each)
+            void unbind(left, each).catch(() => undefined)
+          }
+        }
         return
       }
       places.set(path, server)
     }
     refused = undefined
     present = path
-    if (!isConnected()) leaveOthers()
+    if ((!isConnected() && !takesOut("gone-kept")) || takesOut("left-at-once")) leaveOthers()
     else if (held.size > 0 && told !== path) {
       told = path
       answerHeld()

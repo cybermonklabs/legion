@@ -879,3 +879,168 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_link_own_forgotten",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a second terminal whose mod was refused gets the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "own-forgotten"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_older_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a second terminal whose mod was refused gets the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "older-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_polls_at_once",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'that is being posted while the server leaves the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "polls-at-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_left_at_once",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'its notices through the change of sockets'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-at-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_given_up_unfound",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'keeps its server, says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "given-up-unfound"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_told_each_try",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'keeps its server, says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "told-each-try"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_own_first",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod back in an older session ends on its own server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "own-first"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_gone_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server whose mod is gone gives the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "gone-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refusal_counts",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'leaves the next server there to another mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refusal-counts"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_tries_once",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server that finds its mod socket in use says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "tries-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_said_each_try",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server that finds its mod socket in use says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "said-each-try"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

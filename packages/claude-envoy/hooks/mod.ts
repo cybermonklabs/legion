@@ -73,6 +73,8 @@ function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
 
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const AWAY_PROBE_MS = 5_000
 
 const STEP_SNAPSHOT_MS = 100
@@ -434,8 +436,9 @@ function createLink(): SessionLink {
     for (const path of sockets) {
       const server = await probe(path)
       if (server === undefined) continue
-      if (path === ownSocket) found = path
+      if (path === ownSocket && !takesOut("own-first")) found = path
       else if (server.sessionId === currentSessionId) return path
+      else if (path === ownSocket) found = path
     }
     return found
   }
@@ -476,7 +479,7 @@ function createLink(): SessionLink {
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
       const isTold = await tellsSession(path)
-      if (!sockets.has(path)) seen = undefined
+      if (!sockets.has(path) && !takesOut("refusal-counts")) seen = undefined
       if (!isTold || sessionId !== currentSessionId) return false
       socketPath = path
       connected = true
@@ -496,7 +499,7 @@ function createLink(): SessionLink {
       isAway = true
       let isCutOff = false
       while (!connected && isSearching()) {
-        if (ownSocket !== undefined) sockets.add(ownSocket)
+        if (ownSocket !== undefined && !takesOut("own-forgotten")) sockets.add(ownSocket)
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
         if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
@@ -885,7 +888,7 @@ function createLink(): SessionLink {
       for (const request of requests) void answer(request).catch(() => undefined)
       if (moved !== undefined && sockets.has(moved)) {
         socketPath = moved
-        await Promise.allSettled(running)
+        if (!takesOut("polls-at-once")) await Promise.allSettled(running)
         continue
       }
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {

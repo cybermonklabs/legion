@@ -363,6 +363,8 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 interface ChannelNotificationOf<Block> {
   readonly content: string
   readonly eventId?: string
@@ -5480,8 +5482,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
             `envoy-channel: no link to this session's Claude Code mod — ${messageFor(error)}; the session runs on without one and tries again at each heartbeat\n`,
           )
         }
-        isRefused = true
+        isRefused = !takesOut("said-each-try")
       }
+      if (takesOut("tries-once")) return
       await delay(envoy.heartbeatMs, undefined, { signal: booting.signal }).catch(() => undefined)
       sessionId = (await readSessionHandoff(handoffFile).catch(() => undefined)) ?? sessionId
     }
