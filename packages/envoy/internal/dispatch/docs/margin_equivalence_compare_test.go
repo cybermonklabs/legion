@@ -161,13 +161,17 @@ func observeWrite(write *liveWrite) *observedWrite {
 	if write == nil {
 		return nil
 	}
+	var stored renderedTree
+	if write.rendered != nil {
+		stored = write.storedRendering()
+	}
 	observed := &observedWrite{
 		Cold:              write.cold,
 		Appended:          len(write.versions),
-		Markdown:          write.markdown,
-		Offsets:           write.offsets,
+		Markdown:          stored.markdown,
+		Offsets:           stored.offsets,
 		AnchorsTree:       write.anchorsTree != nil,
-		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == write.tree,
+		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == stored.tree,
 		Credits:           write.credits,
 		CreditedBy:        write.creditedBy,
 		Actor:             write.actor,
@@ -176,9 +180,9 @@ func observeWrite(write *liveWrite) *observedWrite {
 		Renamed:           write.renamedAskBlockIDs,
 		Carried:           write.carriedAskAuthors,
 	}
-	if write.tree != nil {
+	if stored.tree != nil {
 		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(stored.tree); err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}

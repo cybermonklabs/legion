@@ -24,7 +24,7 @@ func TestMovingTheLeadingMarkKeepsEveryBlockAndLeavesTheInputAlone(t *testing.T)
 			t.Fatal(err)
 		}
 		before := cloneNode(doc)
-		out, err := valid.MoveBlock(doc.Children[moved].ID(), idRange(t, doc, doc.Children[anchor].ID()), after)
+		out, err := valid.MoveBlock(doc.Children[moved].ID(), idRange(t, doc, doc.Children[anchor].ID()), after, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

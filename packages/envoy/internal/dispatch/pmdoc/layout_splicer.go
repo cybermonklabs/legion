@@ -10,6 +10,7 @@ type splicer struct {
 	markdown   string
 	offsets    []BlockOffset
 	read       func(int) (*Node, error)
+	was        func(int) (*Node, error)
 	r          *renderer
 	next       *Layout
 	markers    listMarkers
@@ -145,8 +146,17 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if s.census.held {
 		r.beginCarryBlock()
 	}
+	r.rowLines, r.copied = nil, 0
+	if old >= 0 && s.was != nil && node.Type == "table" {
+		before, err := s.was(old)
+		if err != nil || before == nil {
+			return false
+		}
+		r.rowLines = unchangedRowLines(before, node, written, s.markdown[s.l.start(old):s.l.ends[old]])
+	}
+	start := r.b.Len()
 	r.block(written, "")
-	countBlockWork(r.b.Len() - start)
+	countBlockWork(r.b.Len() - start - r.copied)
 	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
 		return false
 	}
