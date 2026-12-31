@@ -36,7 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
 			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
-			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
+			"while embedding has status canceled, no answer and fallback_reason embed_cancelled, or meaning_timeout where " +
+			"the ranking of its words had ended at that bound before. degraded is the " +
 			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
 			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
@@ -73,7 +74,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
-			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
 			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
