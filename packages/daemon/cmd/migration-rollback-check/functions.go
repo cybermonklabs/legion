@@ -186,7 +186,7 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 			c.columns[tableColumn{id, rename.GetNewname()}] = true
 		case rename != nil && (rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABLE || rename.GetRenameType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
 			from := tableOf(rename.GetRelation())
-			c.move(from, relation{schema: from.schema, table: rename.GetNewname()})
+			_ = from
 		case move != nil && (move.GetObjectType() == pgquery.ObjectType_OBJECT_TABLE || move.GetObjectType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
 			from := tableOf(move.GetRelation())
 			c.move(from, relation{schema: move.GetNewschema(), table: from.table})
