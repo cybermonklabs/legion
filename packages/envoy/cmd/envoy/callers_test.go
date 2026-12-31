@@ -625,11 +625,20 @@ func TestTheFormCheckReadsTheMigrationTable(t *testing.T) {
 }
 
 // TestTheFormCheckSaysUnknownWhenItReadsNothing runs the check over an empty list, a tracked path it
-// cannot read, and files with no envoy text.
+// cannot read, files with no envoy text, and a YAML file with envoy that the YAML parser refuses.
 func TestTheFormCheckSaysUnknownWhenItReadsNothing(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Example\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for path, text := range map[string]string{
+		"README.md":                "# Example\n",
+		".github/workflows/c.yaml": "a: [\njobs:\n  a:\n    steps:\n      - run: envoy ps\n",
+	} {
+		at := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, tc := range []struct {
 		tracked []string
@@ -638,6 +647,7 @@ func TestTheFormCheckSaysUnknownWhenItReadsNothing(t *testing.T) {
 		{nil, "UNKNOWN: the list of tracked files is empty"},
 		{[]string{"README.md", "docs/gone.md"}, "UNKNOWN: the check could not read 1 tracked files"},
 		{[]string{"README.md"}, "UNKNOWN: the check read 1 files and no envoy text"},
+		{[]string{"README.md", ".github/workflows/c.yaml"}, "UNKNOWN: the YAML parser refused 1 tracked files that hold envoy: .github/workflows/c.yaml"},
 	} {
 		if _, err := newFormCheck(migration).tree(root, tc.tracked); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 			t.Errorf("the check of %v returned %v, want %s", tc.tracked, err, tc.want)
