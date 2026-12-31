@@ -874,7 +874,7 @@ fn later_of(errors: &str) -> BTreeSet<String> {
 #[test]
 fn the_units_that_a_run_gives_to_the_next_one_are_read_from_its_words() {
     let errors = "load: the units are decided again: u3 made out/u3.txt anew after the load of the project had read it\n\
-        u4: it had two starts in this run and gets no third one: the next run starts it, because {\"own\":[\"param\",\"u4\"]} changed\n\
+        u4: it started 2 times in this run and gets no further start, so its result is out of date: the next run starts it, because {\"own\":[\"param\",\"u4\"]} changed\n\
         u0: {\"own\":[\"param\",\"u0\"]} changed after it had run, and nothing starts twice in one run for that: the next run starts it\n\
         u0.i: out/u1.txt changed after it had run, and nothing starts twice in one run for that: the next run puts back what an \
         earlier run made\n\

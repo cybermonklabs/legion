@@ -44,16 +44,22 @@ pub fn because(why: &Why) -> String {
     }
 }
 
-/// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `is_last` says that it had its
-/// second start.
-pub fn later(later: &Later, is_last: bool) -> Option<String> {
+/// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `last` is for one that gets
+/// no further start in this run: how often it started, and whether it has a result. A reader has to know then that this one is
+/// out of date.
+pub fn later(later: &Later, last: Option<(usize, bool)>) -> Option<String> {
     let next = if later.starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
     let once = "and nothing starts twice in one run for that";
     Some(match &later.news {
         News::Nothing => return None,
-        _ if is_last => {
+        _ if let Some((starts, has_result)) = last => {
+            let holds = match &later.why {
+                _ if !has_result => "",
+                Why::Changed { .. } | Why::Used { .. } => ", so its result is out of date",
+                _ => ", so its result is not used again",
+            };
             let why = because(&later.why);
-            format!("it had two starts in this run and gets no third one: {next}, because {why}")
+            format!("it started {starts} times in this run and gets no further start{holds}: {next}, because {why}")
         }
         News::Meanwhile { question } => format!("{} changed while it ran: {next}", name(question)),
         News::After { question } => format!("{} changed after it had run, {once}: {next}", name(question)),

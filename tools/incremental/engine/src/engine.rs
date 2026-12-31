@@ -224,8 +224,6 @@ pub struct Engine<'a> {
     /// How often each unit was started in this run: the one count, whatever sent the unit back and however it ended. What was
     /// asked for and did not run is no start ([`STARTS`]).
     starts: HashMap<String, usize>,
-    /// The results that each unit made in this run and that may not be used.
-    withdrawn: HashMap<String, BTreeSet<String>>,
     /// The units that stay failed in this run, whatever is decided about them ([`Engine::stays_failed_now`]).
     stay: BTreeSet<String>,
     /// The units of which this run said that the next one decides them, since something changed after all had been decided once
@@ -282,12 +280,12 @@ struct AsOf {
 /// and the run says that the next one starts it.
 const STARTS: usize = 2;
 
-/// How many more starts a unit can have in one run because its result of this run can't be used: it was withdrawn, no result may
-/// be used at all, it can't be put back, or the load on which its other results rest does not hold. Each of these comes from
-/// outside of the unit and can come again, so where a unit is started only the number counts, whatever the reason is. The number
-/// is a margin and no measured one: with results that may be used no unit of 5,000 random projects had such a start, and
-/// where none may be used the most was four. Without it a run could go on for ever.
-const WITHDRAWN: usize = 16;
+/// How often a unit can start in one run at all. It starts more often than [`STARTS`] where its result of this run can't be used: it
+/// was withdrawn, no result may be used, it can't be put back, or the load on which its other results rest does not hold. Each of
+/// these comes from outside of the unit and can come again, so only the number counts, whatever the reason is. Without a limit a run
+/// could go on for ever. This is three times the most that was seen in random projects, which was six. Nobody proved that it is
+/// enough for each run that would come to rest.
+const MOST_STARTS: usize = 18;
 
 /// A unit about which a decision was made.
 struct Held {
@@ -633,7 +631,6 @@ impl<'a> Engine<'a> {
             wrote_first: None,
             stay_failed: BTreeSet::new(),
             starts: HashMap::new(),
-            withdrawn: HashMap::new(),
             stay: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
@@ -838,7 +835,6 @@ impl<'a> Engine<'a> {
         self.ended_by.clear();
         self.starts.clear();
         self.made_in_run.clear();
-        self.withdrawn.clear();
         self.stay.clear();
         self.told_old.clear();
         self.later.clear();
@@ -869,7 +865,9 @@ impl<'a> Engine<'a> {
             _ => false,
         };
         for (unit, later) in self.later.iter().filter(|(_, later)| !(later.starts && is_told)) {
-            if let Some(line) = crate::say::later(later, self.had_all_starts(unit)) {
+            let starts = self.starts.get(unit).filter(|_| self.had_all_starts(unit));
+            let last = starts.map(|starts| (*starts, !self.stay_failed.contains(unit)));
+            if let Some(line) = crate::say::later(later, last) {
                 crate::aside::tell(&format!("{unit}: {line}"));
             }
         }
@@ -959,7 +957,6 @@ impl<'a> Engine<'a> {
         let (_, record) = self.ran_in_this(unit)?;
         if self.forbidden(&record, withdrawn).is_some() {
             // Somebody took back what it made, or no result may be used at all, which is no fault of this run.
-            self.withdrawn.entry(unit.to_owned()).or_default().insert(record.first().to_owned());
             return None;
         }
         let facts = &self.store.facts;
@@ -1922,16 +1919,14 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether the run can start this unit, about which it is decided that it runs. A unit whose result may be used does not come
-    /// here a third time ([`Engine::had_all_starts`]), so this is only the end of a run that would have none ([`WITHDRAWN`]).
+    /// here a third time ([`Engine::had_all_starts`]), so this is only the end of a run that would have none ([`MOST_STARTS`]).
     pub(crate) fn can_start(&self, unit: &str) -> bool {
-        self.starts.get(unit).is_none_or(|starts| *starts < STARTS + WITHDRAWN)
+        self.starts.get(unit).is_none_or(|starts| *starts < MOST_STARTS)
     }
 
-    /// Whether this unit had as many starts in this run as one can have whose result may be used ([`STARTS`]). Those whose result
-    /// was withdrawn do not count.
+    /// Whether this unit had as many starts in this run as one can have whose result may be used ([`STARTS`]).
     fn had_all_starts(&self, unit: &str) -> bool {
-        let withdrawn = self.withdrawn.get(unit).map_or(0, BTreeSet::len).min(WITHDRAWN);
-        self.starts.get(unit).is_some_and(|starts| *starts >= STARTS + withdrawn)
+        self.starts.get(unit).is_some_and(|starts| *starts >= STARTS)
     }
 
     /// Takes back one start of each of these units, which were asked for and did not run.
@@ -2277,22 +2272,26 @@ impl<'a> Engine<'a> {
                 let on_load = on_load && record.is_some();
                 // The record of one that ran here says itself whether it is good, and the next run asks anew what rests on the load.
                 let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load && !is_own);
+                let has_all_starts = candidate.own.is_some() && self.had_all_starts(candidate.unit);
                 let refused = refused.map(|why| {
-                    let what = "it rests on the load of the project, which does not hold in this run";
+                    let one = if has_all_starts { "an older result of it fits, and" } else { "it" };
+                    let what = format!("{one} rests on the load of the project, which does not hold in this run");
                     Why::Excluded(Excluded::new(NotUsed::Load, format!("{what}: {why}")))
                 });
                 let mut waits = None;
                 match (refused, &candidate.own) {
-                    (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
-                    (None, Some(own)) if self.had_all_starts(candidate.unit) => {
+                    // Also where an older result would fit and may not be used: from the third start on that is one of this run,
+                    // so each start would be the reason for the next one.
+                    (refused, Some(own)) if has_all_starts => {
                         let is_good = own.ended == Ended::Done && !self.stay.contains(candidate.unit);
                         let gives = if is_good { self.in_place(own) } else { failed() };
                         waits = match std::mem::replace(&mut verdict, gives) {
                             Verdict::Run(why) => Some(why),
-                            _ => None,
+                            _ => refused,
                         };
                         record = Some(own.clone());
                     }
+                    (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
                     _ => {}
                 }
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
@@ -2401,9 +2400,10 @@ impl<'a> Engine<'a> {
                 Why::Changed { question, then, now, .. } | Why::Used { question, then, now, .. }
                     if *then != Answer::Unknown && *now != Answer::Unknown =>
                 {
-                    // No time says since when the plug-in answers something else.
+                    // No time says since when the plug-in answers something else. One that gets no further start in this run is
+                    // out of date by its end, whoever changed that, and nobody else would say so.
                     if is_now && World::answers(question) {
-                        News::Nothing
+                        if self.had_all_starts(alone.unit) { News::Why } else { News::Nothing }
                     } else {
                         News::After { question: question.clone() }
                     }
@@ -4238,10 +4238,11 @@ impl<'a> Engine<'a> {
         self.struck.remove(&unit);
         // It can have written anything, also what it does not name as an output.
         self.ended_by.insert(unit.clone(), SystemTime::now());
-        let is_again = self.had_all_starts(&unit) && self.wrote_first.is_some();
-        if is_again && ran.ended == Ended::Failed {
+        if self.had_all_starts(&unit) && self.wrote_first.is_some() && ran.ended == Ended::Failed {
+            let starts = self.starts.get(&unit).copied().unwrap_or_default();
+            let which = if starts == 2 { "its second start".to_owned() } else { format!("start {starts} of it") };
             let word = ran.word.unwrap_or_default();
-            ran.word = Some(format!("{word}; it had run in this run already, and this was its second start"));
+            ran.word = Some(format!("{word}; it had run in this run already, and this was {which}"));
         }
         // What a unit makes that starts twice in one run can rest on what its first start left, and no other build has that.
         if let Some(path) = self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit))
@@ -4445,11 +4446,18 @@ impl<'a> Engine<'a> {
         self.raced.get(unit).into_iter().flatten().map(String::as_str)
     }
 
-    /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]), and with those that ran
-    /// while somebody changed what they had read ([`Engine::changed_meanwhile`]). Nothing else has them decided once more.
+    /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]), with those that ran
+    /// while somebody changed what they had read ([`Engine::changed_meanwhile`]), and with those that ended well and get no further
+    /// start, of which nothing is said so far. Nothing else has them decided once more.
     pub(crate) fn note_struck(&mut self) -> Result<()> {
         let mut noted = self.struck.clone();
         noted.extend(self.changed_meanwhile());
+        let is_good = |unit: &str| {
+            !self.stays_failed(unit) && self.of_own_run(unit).is_some_and(|record| record.ended == Ended::Done)
+        };
+        let is_told = |unit: &str| self.told_old.contains(unit) || self.later.contains_key(unit);
+        let of_last = self.starts.keys().filter(|unit| self.had_all_starts(unit) && !is_told(unit) && is_good(unit));
+        noted.extend(of_last.cloned());
         if noted.is_empty() {
             return Ok(());
         }
