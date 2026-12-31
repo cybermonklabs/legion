@@ -1,0 +1,8 @@
+["TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries"]	300
+["TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize"]	300
+["TestAFileVersionIsAnsweredUnderNoScriptType"]	300
+["TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt"]	300
+["TestArtifactIDRoutesValidateBeforeDatabaseUse"]	300
+["TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII"]	300
+["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300
+["TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion"]	300

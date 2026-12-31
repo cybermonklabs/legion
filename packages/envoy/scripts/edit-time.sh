@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 readonly built_in_shapes='table blocks prose'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
-readonly edit_tests='internal/dispatch/api/tests/documents'
+readonly edit_tests='internal/dispatch/api/tests/documentedits'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
 readonly out='/work/out'
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/documentstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -984,8 +985,8 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
-			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
-			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
+			answers[i] = documentstest.ReaderTimePattern.ReplaceAllString(answers[i], "<time>")
+			answers[i] = documentstest.ReaderEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
 
 			stored := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
 			apitest.RequireTaken(t, "read the saved version", stored, http.StatusOK)

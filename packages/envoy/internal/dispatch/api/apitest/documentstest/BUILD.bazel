@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "documentstest",
+    testonly = True,  # keep
+    srcs = [
+        "approval_reader_fixtures.go",
+        "deleted_document_reads.go",
+        "doc.go",
+        "schema_repair.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/documentstest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

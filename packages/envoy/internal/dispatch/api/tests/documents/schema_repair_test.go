@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/documentstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -55,20 +55,9 @@ func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifac
 	}, "alice")
 }
 
-var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
-	{Name: "a tree one level past the depth bound", Corrupt: apitest.AppendDeepChain(pmdoc.MaxTreeDepth + 1),
-		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
-	{Name: "a mark nested past the bound on text at the depth bound", Corrupt: func(ctx context.Context, database *store.Store, artifactID string) error {
-		if err := apitest.AppendDeepChain(pmdoc.MaxTreeDepth)(ctx, database, artifactID); err != nil {
-			return err
-		}
-		return docs.AppendNestedLinkForTest(ctx, database, artifactID)
-	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
-})
-
 func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	t.Parallel()
-	for _, test := range outsideSchemaCorruptions {
+	for _, test := range documentstest.OutsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
@@ -154,7 +143,7 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 
 func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 	t.Parallel()
-	for _, test := range outsideSchemaCorruptions {
+	for _, test := range documentstest.OutsideSchemaCorruptions {
 		t.Run(test.Name, func(t *testing.T) {
 			t.Parallel()
 			registry := metrics.New()
