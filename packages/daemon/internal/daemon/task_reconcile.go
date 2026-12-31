@@ -1561,8 +1561,7 @@ func (q *taskIssueQueue) mayResumeOnAskedTodo(ctx context.Context, fact intake.D
 			return false, err
 		}
 		newest := askers[len(askers)-1]
-		controllerOfChild := newest.Requester == claim.RoleController && !claim.IsTreeRoot(issue.Key, issue.Tree)
-		return newest.Status == "todo" && (newest.Person != "" || controllerOfChild), nil
+		return newest.Person != "" && newest.Status == "todo", nil
 	})
 }
 
