@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/nodes", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs. person=<login> names the person and is required " +

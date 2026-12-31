@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -113,7 +114,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			held := newHeldCreate(t)
 			cache := newWindowCache(path.read)
 			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
+			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
 			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, options...)
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
@@ -181,7 +182,7 @@ func TestARecreatedReadKeepsAWriteThroughAHandleCapturedBeforeIt(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -227,7 +228,7 @@ func TestARecreatedReadRestoresARowADelayedDeleteOfTheOldBucketRemoved(t *testin
 	}
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -275,7 +276,7 @@ func TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(3)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -336,7 +337,7 @@ func TestTwoRecreationsInARowKeepTheLaterBucketsWindowWrite(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(3)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -440,7 +441,7 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			held := newHeldCreate(t)
 			cache := newWindowCache(2)
 			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
+			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
 			w := kvwatch.New("test cache", path.handle(kv, gen1, held), cache, options...)
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
