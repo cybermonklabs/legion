@@ -934,6 +934,77 @@ describe("what a Pi session follows, at the listener and across a restart", () =
   );
 });
 
+describe("a follow in a second process of the session, after the first process left the topic", () => {
+  const TOPIC = "notifications.dispatch.issue.INFRA.INFRA-80";
+  const followChanges = (entries: readonly unknown[]): number =>
+    JSON.stringify(entries).split('"follow-change"').length - 1;
+
+  test("it is saved with its own time, so the next start keeps the topic and an older removal does not end it", async () => {
+    const sessionID = "ses_rows_second_process";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 161 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const saved = { sessionID, entries };
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    const follow = (host: PiHost) => host.tool("envoy_subscribe", { topics: [TOPIC] });
+    await acted(scheduler, first, "follow", () => follow(first));
+    const second = await opened(processes, processes.start("p2", { offset: 1_000 }), saved);
+    await scheduler.advance(60_000);
+    await acted(scheduler, first, "unfollow", () =>
+      first.tool("envoy_unsubscribe", { topics: [TOPIC] })
+    );
+    await scheduler.advance(60_000);
+    const removalAt = second.process.now();
+    await scheduler.advance(60_000);
+    await acted(scheduler, second, "follow-again", () => follow(second));
+    await scheduler.settle();
+    await scheduler.settled("p1's shutdown", first.shutdown());
+    processes.kill(second.process);
+    const third = await opened(processes, processes.start("p3", { offset: 1_000 }), saved);
+    const isFollowed = async () =>
+      (await scheduler.settled("p3's followed topics", third.followed())).includes(TOPIC);
+    try {
+      const atStart = { followed: await isFollowed(), row: registered(listener, sessionID, TOPIC) };
+      await scheduler.inject("p3:removal", () =>
+        dispatchRemoval(third, "rows-second-process", 9, removalAt, [TOPIC])
+      );
+      await takeEveryFrame(scheduler, third);
+      await scheduler.settle();
+
+      expect({
+        atStart,
+        afterRemoval: { followed: await isFollowed(), row: registered(listener, sessionID, TOPIC) },
+      }).toEqual({
+        atStart: { followed: true, row: true },
+        afterRemoval: { followed: true, row: true },
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
+    }
+  });
+
+  test("a repeated follow of a topic that the records hold writes no follow", async () => {
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 162 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID: "ses_rows_held_follow",
+      entries,
+    });
+    const follow = () => host.tool("envoy_subscribe", { topics: [TOPIC] });
+    try {
+      await acted(scheduler, host, "follow", follow);
+      const before = followChanges(entries);
+      await acted(scheduler, host, "follow-again", follow);
+      expect(followChanges(entries)).toBe(before);
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
+
 describe("a role that a Pi session holds", () => {
   const ROLE = "reviewer";
   const ROLE_TOPIC = `notifications.role.${ROLE}`;

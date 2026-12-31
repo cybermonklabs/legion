@@ -5315,6 +5315,29 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (refusal !== undefined) throw new Error(refusal)
   }
 
+  const followAgain = async (
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number,
+  ): Promise<boolean> => {
+    const { relay, stateWriter } = vars
+    try {
+      const saving = stateWriter?.followAgain?.(topics, named)
+      const left = await Promise.race([
+        saving,
+        vars.sessionLeft.promise.then((): readonly string[] => []),
+      ])
+      const renewed = (left ?? []).filter((topic) => userTopics.has(topic))
+      if (renewed.length === 0 || relay === undefined || vars.relay !== relay) return true
+      relay.delivery.unfollow(renewed)
+      relay.delivery.adoptFollows(renewed, askedAt)
+      return true
+    } catch (error) {
+      sessionStderr(`envoy-channel: a repeated follow was not saved — ${messageFor(error)}\n`)
+      return false
+    }
+  }
+
   const channel: ChannelSession = {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
@@ -5346,6 +5369,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         const asked = topicTurns.wait(fresh, askedAt)
         asked.end()
+        const again = requested.filter(
+          (topic) => followedBefore.has(topic) && userTopics.has(topic),
+        )
+        const isSavedAgain = again.length === 0 || (await followAgain(again, topics, askedAt))
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
@@ -5374,7 +5401,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           requested: stays ? requested : [],
           followedBefore,
           refused,
-          warnings: isSaved ? warnings : [...warnings, FOLLOW_NOT_SAVED],
+          warnings: isSaved && isSavedAgain ? warnings : [...warnings, FOLLOW_NOT_SAVED],
           error,
         })
       }),

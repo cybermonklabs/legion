@@ -831,3 +831,69 @@ describe("a follow after a move to another session and back", () => {
     },
   )
 })
+
+describe("a follow in a second process of the session, after the first process left the topic", () => {
+  const topic = "notifications.dispatch.issue.INFRA.INFRA-80"
+  const followChanges = (records: readonly unknown[]): number =>
+    JSON.stringify(records).split('"follow-change"').length - 1
+
+  test("it is saved with its own time, so the next start keeps the topic and an older removal does not end it", async () => {
+    const sessionID = "ses_rows_second_process"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 161, product })
+    const first = start("p1", { offset: 1_000 })
+    const one = await started(scheduler, first, stateDirectory, sessionID)
+    await acted(scheduler, first, "follow", () => one.follow([topic]))
+    const second = start("p2", { offset: 1_000 })
+    const two = await started(scheduler, second, stateDirectory, sessionID)
+    const setup = two.topics().includes(topic)
+    await scheduler.advance(60_000)
+    await acted(scheduler, first, "unfollow", () => one.unfollow([topic]))
+    await scheduler.advance(60_000)
+    const removalAt = second.process.now()
+    await scheduler.advance(60_000)
+    await acted(scheduler, second, "follow-again", () => two.follow([topic]))
+    await scheduler.settle()
+    await stopped(scheduler, first, one)
+    kill(second)
+    const third = start("p3", { offset: 1_000 })
+    const three = await started(scheduler, third, stateDirectory, sessionID)
+    const seen = () => ({
+      followed: three.topics().includes(topic),
+      row: listener.row(sessionID)?.topics.includes(topic),
+    })
+    try {
+      const atStart = seen()
+      dispatchRemoval(third, sessionID, "rows-second-process", removalAt, [topic], 9)
+      await takeFrame(scheduler, third)
+      await scheduler.settle()
+
+      expect({ setup, atStart, afterRemoval: seen() }).toEqual({
+        setup: true,
+        atStart: { followed: true, row: true },
+        afterRemoval: { followed: true, row: true },
+      })
+    } finally {
+      await stopped(scheduler, third, three)
+    }
+  })
+
+  test("a repeated follow of a topic that the records hold writes no follow", async () => {
+    const sessionID = "ses_rows_held_follow"
+    const { scheduler, start, records } = scheduledClaude(createListenerModel(), {
+      seed: 162,
+      product,
+    })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      const before = followChanges(records(sessionID))
+      await acted(scheduler, claude, "follow-again", () => session.follow([topic]))
+      expect(followChanges(records(sessionID))).toBe(before)
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+})
