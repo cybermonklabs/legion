@@ -1016,7 +1016,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.startMu.Lock()
 		replaced := m.replacedRun(m.startWrote)
 		m.startMu.Unlock()
-		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, endCut, replaced); err != nil {
+		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, m.claim.LastStartRow, endCut, replaced); err != nil {
 			m.log.Info("supervise: this end was decided on a run the claim no longer holds; it ends nothing", "error", err)
 			return err
 		}
@@ -3001,7 +3001,7 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
 		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
 		return false, nil
 	}
-	if err := endOutdated("end", run, "", m.startTree, m.startRun(), false, m.replacedRun(m.startRun())); err != nil {
+	if err := endOutdated("end", run, "", m.startTree, m.startRun(), m.cancelRow, false, m.replacedRun(m.startRun())); err != nil {
 		m.log.Info("supervise: this end was decided on a run other than the start in flight, so that start goes on", "why", why,
 			"error", err)
 		return false, err

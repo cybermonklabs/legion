@@ -3754,13 +3754,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
 			if errors.Is(err, supervise.ErrEndOutdated) {
-				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
+				return r.outdatedTreeClose(row, payload, machine, err)
 			}
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
-		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+		// The team's tasks go only after the close ended the claim: a claim the close leaves alone keeps both.
 		if r.releaseOutsideForTeam != nil {
 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return err
@@ -4030,11 +4030,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	}
 	left := false
 	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
 			if !errors.Is(err, supervise.ErrEndOutdated) {
 				return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 			}
-			if err := r.treeCloseOfAClaimThatLeft(row, payload, machine, err); err != nil {
+			if err := r.outdatedTreeClose(row, payload, machine, err); err != nil {
 				return true, err
 			}
 			left = true
@@ -4044,7 +4044,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return true, err
 	}
 	if !left {
-		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+		// The team's tasks go only after the close ended the claim: a claim the close leaves alone keeps both.
 		if r.releaseOutsideForTeam != nil {
 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return true, err
@@ -4063,12 +4063,18 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	return true, nil
 }
 
-// treeCloseOfAClaimThatLeft answers a tree close the claim's machine refused because the claim is in another tree
-// (supervise.ErrEndOutdated): the claim moved out of the closed tree, and nothing it runs is the close's to end, so
-// the close finishes without acting on it. A claim the machine's view still shows in the tree waits for the row to run
-// again and decide on where the claim is then.
-func (r *outbox) treeCloseOfAClaimThatLeft(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
+// outdatedTreeClose answers a tree close the claim's machine refused (supervise.ErrEndOutdated). A claim that moved out
+// of the closed tree, or that a start written after the close's row started again, runs nothing that is the close's to
+// end, so the close finishes without acting on it: a later start's run has its own end, as a retro after a close does.
+// A claim the machine's view still shows in the tree at no later start waits for the row to run again and decide on
+// where the claim is then.
+func (r *outbox) outdatedTreeClose(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
 	c := machine.View().Claim
+	if c.Tree == payload.Tree && row.ID > 0 && c.LastStartRow > row.ID {
+		r.log.Info("outbox tree close of a claim a later start started again; it leaves that run alone", "row", row.ID, "issue", row.Issue,
+			"tree", payload.Tree, "claim", c.Token, "startRow", c.LastStartRow)
+		return nil
+	}
 	if c.Tree == payload.Tree {
 		return wait.Routine(wait.Errorf("close the tree %s of claim %s: the row runs again and decides on where the claim is then: %w",
 			payload.Tree, c.Token, refused))
