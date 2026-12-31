@@ -570,10 +570,11 @@ storeTest(
       `(${quote(project)},${quote(issue)},${quote(deployment)},${quote(`${deployment}-state`)},${quote(run)},${quote(kind)},${ts(at)},${seq},${quote(JSON.stringify({ admission: { waiting } }))})`;
     const rows = [
       row("", "d1", "r1", "admission", 7 * hours, 1, []),
-      // Three candidates for the predecessor at one (at, seq): an unmerged duplicate pair and a tie in
-      // another deployment, which the larger key wins every time.
+      // Four candidates for the predecessor at one (at, seq): an unmerged duplicate pair in each of
+      // two deployments. The larger key wins every time, and its two copies give one row.
       row("", "d1", "r1", "admission", 8 * hours, 2, ["EXA-1"]),
       row("", "d1", "r1", "admission", 8 * hours, 2, ["EXA-1"]),
+      row("", "d2", "r9", "admission", 8 * hours, 2, ["EXA-2"]),
       row("", "d2", "r9", "admission", 8 * hours, 2, ["EXA-2"]),
       row("", "d1", "r1", "admission", since, 3, ["EXA-3"]),
       // A new run starts its seq again; its key is not merged yet, so both copies are window rows.
@@ -604,22 +605,24 @@ storeTest(
         { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
         { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
         { at_ms: 8 * hours, seq: 2, prior: 1, waiting: ["EXA-2"] },
-        { at_ms: 9 * hours, seq: 7, prior: 2, waiting: ["EXA-1"] },
+        { at_ms: 9 * hours, seq: 7, prior: 2, waiting: [] },
       ]);
-    // No predecessor: the check then reads every snapshot that names an issue before the end.
+    // No predecessor: the check then reads every snapshot that names an issue before the end. A
+    // check row says only that such a snapshot exists; the answer that holds it is refused.
     expect(await read(6 * hours, rows)).toEqual([
       { at_ms: 7 * hours, seq: 1, prior: 0, waiting: [] },
       { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-1"] },
       { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-1"] },
       { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-2"] },
+      { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-2"] },
       { at_ms: 10 * hours, seq: 3, prior: 0, waiting: ["EXA-3"] },
       { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
       { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
-      { at_ms: 7.5 * hours, seq: 8, prior: 2, waiting: ["EXA-1"] },
-      { at_ms: 9 * hours, seq: 7, prior: 2, waiting: ["EXA-1"] },
+      { at_ms: 7.5 * hours, seq: 8, prior: 2, waiting: [] },
+      { at_ms: 9 * hours, seq: 7, prior: 2, waiting: [] },
     ]);
     // An empty window keeps its predecessor alone.
-    expect(await read(14 * hours, rows.slice(0, 4))).toEqual([
+    expect(await read(14 * hours, rows.slice(0, 5))).toEqual([
       { at_ms: 8 * hours, seq: 2, prior: 1, waiting: ["EXA-2"] },
     ]);
   },

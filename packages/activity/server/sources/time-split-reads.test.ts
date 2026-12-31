@@ -146,8 +146,10 @@ test("admission and PR statements bind their independent predecessor and lifecyc
     fromNs: 300_000_000n,
     toNs: 1_000_000_000n,
   });
+  // The predecessor's key pass is bounded by the last older snapshot's time and breaks a tie on
+  // (at, seq) by the rest of the key.
   expect(admission).toContain(
-    "at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')\n      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)"
+    "AND at = (SELECT max(at) FROM events.legion_state_events_public WHERE project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at < fromUnixTimestamp64Milli(toInt64(250), 'UTC'))\n      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)"
   );
   const prs = timeSplitSql.pullRequestSpans(
     "acme/widgets",
@@ -178,7 +180,7 @@ test("the admission answer reads name the empty issue, and only the check reads 
     "issue_key = ''",
     "issue_key = ''",
     "issue_key = ''",
-    "issue_key != ''",
+    "issue_key = ''",
     "issue_key = ''",
     "issue_key != ''",
     "issue_key = ''",
@@ -194,7 +196,8 @@ test("the admission read names a snapshot body only where its sort key bounds th
   const key = "project, issue_key, deployment, state_id, run, seq";
   const branches = admission.split("\nUNION ALL\n");
   expect(branches).toHaveLength(3);
-  for (const branch of branches) {
+  const [windowRows, predecessor, check] = branches as [string, string, string];
+  for (const branch of [windowRows, predecessor]) {
     // The one body read is the selected field; the key pass that bounds it names no body.
     expect(branch.match(/\bevent\b/g)).toEqual(["event"]);
     expect(branch).toContain("JSONExtract(event, 'admission', 'waiting', 'Array(String)')");
@@ -206,6 +209,9 @@ test("the admission read names a snapshot body only where its sort key bounds th
       )
     );
   }
+  // The check only says that such a snapshot exists, so it reads no body at all.
+  expect(check).not.toMatch(/\bevent\b/);
+  expect(check).toContain("CAST([], 'Array(String)') AS waiting, toUInt8(2) AS prior");
 });
 
 const setColumns =
