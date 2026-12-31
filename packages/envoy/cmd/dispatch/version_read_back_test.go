@@ -282,7 +282,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 			return fmt.Sprintf("it carries the header %s %q, which the manifest's answer does not", name, otherHeader[name]), nil
 		}
 	}
-	if !strings.HasPrefix(base.header.Get("Content-Type"), "application/json") {
+	if !holdsJSON(base) {
 		if !bytes.Equal(base.body, other.body) {
 			return fmt.Sprintf("its %d bytes %s are not the manifest's %d bytes %s",
 				len(other.body), abbreviatedBody(other.body), len(base.body), abbreviatedBody(base.body)), nil
@@ -315,6 +315,11 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	}
 	difference, members := versionJSONDifference(baseDoc, otherDoc, builds)
 	return difference, append(additions, members...)
+}
+
+func holdsJSON(answer versionAnswer) bool {
+	mediaType, _, _ := strings.Cut(answer.header.Get("Content-Type"), ";")
+	return mediaType == "application/json" || mediaType == "application/problem+json"
 }
 
 const answerCompressedFrom = 1024
@@ -419,8 +424,10 @@ func declaredKeysAdded(base, other any) (string, []string) {
 		return fmt.Sprintf("/declared holds %s of the keys the manifest's answer declares, %s",
 			abbreviatedValue(kept), abbreviatedValue(baseKeys)), nil
 	}
-	if message, isText := otherRefusal["error"].(string); isText {
-		otherRefusal["error"] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+	for _, member := range []string{"error", "detail"} {
+		if message, isText := otherRefusal[member].(string); isText {
+			otherRefusal[member] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+		}
 	}
 	otherRefusal["declared"] = baseRefusal["declared"]
 	return "", additions
@@ -1389,5 +1396,41 @@ func TestAV2RefusalAnsweredAsAProblemReadsAsThePreviousReleasesRefusal(t *testin
 		if len(lines) != 1 || !strings.HasPrefix(lines[0], change.read.subject+", "+change.read.String()+": ") {
 			t.Errorf("%s compares with the lines %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
 		}
+	}
+}
+
+func TestAProblemThatDeclaresOneMoreQueryKeyReadsAsThePreviousReleasesProblem(t *testing.T) {
+	t.Parallel()
+	read := versionRead{subject: "the issue's decisions at the cut", route: "GET /api/v2/issues/{key}/decisions", target: "/api/v2/issues/RBK-1/decisions?as_of=2026-12-04T05%3A00%3A00Z"}
+	problem := func(verb, key string, declared ...string) versionAnswer {
+		message := fmt.Sprintf("this route %s the query key %q; it declares %s", verb, key, strings.Join(declared, ", "))
+		body, err := json.Marshal(map[string]any{
+			"type": "https://example.com/problems/#query_key_unknown", "title": "Bad Request", "status": http.StatusBadRequest,
+			"code": queryKeyUnknownCode, "error": message, "detail": message, "key": key, "declared": declared,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return versionAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/problem+json"}}, body: body}
+	}
+	previous := problem("does not declare", "as_of", "include", "limit", "offset")
+	for _, row := range []struct {
+		name          string
+		current       versionAnswer
+		wantAdditions []string
+		differs       bool
+	}{
+		{"one more key", problem("does not declare", "as_of", "include", "limit", "offset", "session"), []string{"member /declared/3"}, false},
+		{"one key fewer", problem("does not declare", "as_of", "include", "limit"), nil, true},
+		{"one more key and other words beside it", problem("never declares", "as_of", "include", "limit", "offset", "session"), nil, true},
+		{"one more key and another key refused", problem("does not declare", "as_at", "include", "limit", "offset", "session"), nil, true},
+	} {
+		difference, additions := answerDifference(read, previous, row.current, acrossBuilds)
+		if (difference != "") != row.differs || !row.differs && !slices.Equal(additions, row.wantAdditions) {
+			t.Errorf("%s: the comparison says %q and names the additions %q; want a difference: %t, and the additions %q", row.name, difference, additions, row.differs, row.wantAdditions)
+		}
+	}
+	if difference, _ := answerDifference(read, previous, problem("does not declare", "as_of", "include", "limit", "offset", "session"), oneBuild); difference == "" {
+		t.Error("within one build, a declared key that only the later answer holds is no difference")
 	}
 }
