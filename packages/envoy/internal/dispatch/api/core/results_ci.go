@@ -98,10 +98,13 @@ type CiGate struct {
 	Reader        string          `json:"-" dispatch:"private"`
 }
 
+// MergeGateReader is the merge gate's Reader.
+const MergeGateReader = "merge gate"
+
 // LogName is the reader a log line of the read names: Reader, or "merge gate" where it is empty.
 func (g *CiGate) LogName() string {
 	if g.Reader == "" {
-		return "merge gate"
+		return MergeGateReader
 	}
 	return g.Reader
 }

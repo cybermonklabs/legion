@@ -1321,3 +1321,15 @@ func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
 		}
 	}
 }
+
+// A reader of the CI record that leaves Reader out logs under no reader's name, so its lines are not
+// taken for the merge gate's.
+func TestACIGateWithoutAReaderDoesNotLogAsTheMergeGate(t *testing.T) {
+	t.Parallel()
+	if got := (&core.CiGateForTest{}).LogName(); got == core.MergeGateReader || got == "" {
+		t.Fatalf("a gate without a Reader logs as %q; want a name that is neither empty nor the merge gate's", got)
+	}
+	if got := (&core.CiGateForTest{Reader: core.MergeGateReader}).LogName(); got != "merge gate" {
+		t.Fatalf("the merge gate logs as %q; want %q", got, "merge gate")
+	}
+}
