@@ -448,9 +448,9 @@ const inputsLockTimeout = 80 * time.Second
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
 // the activation over, and no process embeds queued items until an activation has ended.
 //
-// fillCounts is the counts fill of an activation of search upkeep. It locks the tables of
-// upkeepInputTables before its first read, because that read takes the one snapshot of the whole
-// fill. Keep that order. With the read first, the fill would miss what another session commits
+// fillCounts is the counts fill of an activation of search upkeep. It locks its tables with
+// LockInputs before its first read, because that read takes the one snapshot of the whole fill.
+// Keep that order. With the read first, the fill would miss what another session commits
 // between the snapshot and the lock, and a table that the session truncates, or rewrites with
 // alter table, would read as empty.
 const WholeInputTimeout = 30 * time.Minute
