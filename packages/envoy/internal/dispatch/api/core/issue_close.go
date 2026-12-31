@@ -104,10 +104,11 @@ func legacyCloseDeliveryReason(reason string) string {
 	return base + "." + CloseJoinWait(hidden) + afterWait
 }
 
-func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord, sees func(string) bool) (IssueCloseRecord, error) {
+func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord) (IssueCloseRecord, error) {
 	if record.Code == nil {
 		return record, nil
 	}
+	sees := CloseSight(ctx)
 	switch *record.Code {
 	case apicode.CloseChildOpen.Name():
 		record.Reason, _ = CloseChildReason(record.Issue, record.ReasonDetails, sees)
@@ -133,6 +134,7 @@ func ReaderCloseRecord(ctx context.Context, q Queryer, record IssueCloseRecord, 
 }
 
 func defectsOfOlderRefusal(ctx context.Context, q Queryer, record IssueCloseRecord) ([]closeReasonDetail, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `
 		select listed.id::text, coalesce(result.issue_key, $2)
 		from unnest($1::uuid[]) with ordinality listed(id, place)
@@ -161,7 +163,7 @@ func (c *issueCloseRequest) readHeld(ctx context.Context, q Queryer, issue strin
 	if err != nil {
 		return IssueCloseRecord{}, false, fmt.Errorf("read close request %s of %s: %w", c.requestID, issue, err)
 	}
-	record, err = ReaderCloseRecord(ctx, q, record, c.sees)
+	record, err = ReaderCloseRecord(ctx, q, record)
 	return record, err == nil, err
 }
 

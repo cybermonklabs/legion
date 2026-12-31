@@ -135,9 +135,9 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	var err error
 	switch {
 	case notThere, route.JudgesStoredSuccess(held):
-	case refused && ofResult:
+	case ofResult && (refused || names == keptDryRun):
 		err = s.refuseRefusedResult(r)
-	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
+	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated):
 	default:
 		err = s.refuseKept(r, names, held)
 	}
@@ -224,7 +224,7 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 }
 
 // The code of a refused result alone tells what kind of check its request named, and that check can stand on a parent
-// that the caller doesn't see.
+// that the caller doesn't see. The line of a dry run holds that check's words, and not whose it is.
 func (s *server) refuseRefusedResult(r *http.Request) error {
 	misses, err := core.CallerMissesProject(r.Context(), s.Deps.Store.Pool)
 	if misses {

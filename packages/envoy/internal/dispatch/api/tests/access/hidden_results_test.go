@@ -341,6 +341,43 @@ func TestASupersessionAnswersAHiddenEarlierResultAsAMissingOne(t *testing.T) {
 		apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPut, path, body(hidden.ID), apitest.SightControl), http.StatusOK)
 }
 
+func TestTheRepeatOfASupersessionIsRefusedOnceItsCallerLostTheEarlierResult(t *testing.T) {
+	t.Parallel()
+	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	results := newHiddenResults(t, options)
+	github.Carry("main", apitest.FormerA)
+	testserver.SetDefaultRepository(t, results.Rig.Handler, apitest.SightSeen, hiddenResultsRepo)
+	hidden := results.record(t, results.child, "both", shownResultRun)
+	results.HiddenNoLonger(t)
+	const key = "explained-while-public"
+	explain := map[string]func(earlier, key string) *httptest.ResponseRecorder{}
+	first := map[string]string{}
+	for _, reviewer := range []string{apitest.SightControl, apitest.SightOutsider} {
+		path := "/api/v2/results/" + results.record(t, results.parent, "both", shownResultRun).ID + "/supersession"
+		explain[reviewer] = func(earlier, key string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, results.Rig.Handler, http.MethodPut, path,
+				apitest.SupersessionBody(earlier, "The second run repeats the check on a repaired gateway."), reviewer, key)
+		}
+		answer := explain[reviewer](hidden.ID, key)
+		apitest.RequireTaken(t, "explain the later result as "+reviewer, answer, http.StatusOK)
+		if first[reviewer] = answer.Body.String(); !strings.Contains(first[reviewer], hidden.ID) {
+			t.Fatalf("while HIDDEN is public, the explanation by %s answers %s, want it to name %s", reviewer, first[reviewer], hidden.ID)
+		}
+	}
+	if again := explain[apitest.SightOutsider](hidden.ID, key); !apitest.Replayed(again) || again.Body.String() != first[apitest.SightOutsider] {
+		t.Errorf("while HIDDEN is public, the outsider repeats: %d %s, want the first answer %s", again.Code, again.Body, first[apitest.SightOutsider])
+	}
+	apitest.SeedExec(t, results.Rig.Database, "make HIDDEN private again", `update projects set visibility = 'private' where key = $1`, apitest.SightHidden)
+	if again := explain[apitest.SightControl](hidden.ID, key); !apitest.Replayed(again) || again.Body.String() != first[apitest.SightControl] {
+		t.Errorf("a member of HIDDEN repeats: %d %s, want the first answer %s", again.Code, again.Body, first[apitest.SightControl])
+	}
+	again, missing := explain[apitest.SightOutsider](hidden.ID, key), explain[apitest.SightOutsider](uuid.NewString(), uuid.NewString())
+	apitest.RequireRefusal(t, "the outsider names a result that nobody has", missing, "RESULT_SUPERSESSION_INPUT", "")
+	if again.Code != missing.Code || again.Body.String() != missing.Body.String() {
+		t.Errorf("the outsider repeats: %d %s, want the answer to a result that nobody has: %d %s", again.Code, again.Body, missing.Code, missing.Body)
+	}
+}
+
 func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
