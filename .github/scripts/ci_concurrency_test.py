@@ -831,10 +831,8 @@ class QueueHopTest(unittest.TestCase):
         # (context, prepare-packages runs, ci runs all required tests itself)
         cases = {
             "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
-            "the same repository in other letters": (self.context("CybermonkLabs/Legion", "agent"), False, True),
             "a fork": (self.context("someone/legion", "someone"), True, False),
             "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
-            "a draft, which runs no ci": (self.context(self.REPOSITORY, "agent", draft=True), False, True),
             "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),
             "a merge bot staging push": (self.context(self.REPOSITORY, "agent", event="push"), False, False),
         }

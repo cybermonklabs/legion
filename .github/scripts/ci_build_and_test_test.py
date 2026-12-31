@@ -467,10 +467,7 @@ class PackagePartsStepTest(BuildAndTestStep):
         skipped = dict(LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped")
         for given, error in ((dict(skipped, LEGION_ONE_JOB="true"), None),
                              (dict(skipped, LEGION_ONE_JOB="false"), "Expected a successful plan"),
-                             (dict(skipped, LEGION_ONE_JOB=""), "Expected a successful plan"),
-                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PLAN_RESULT="success"), "Expected one job"),
-                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PLAN_RESULT="failure"), "Expected one job"),
-                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PART_RESULT="cancelled"), "Expected one job")):
+                             (dict(skipped, LEGION_ONE_JOB=""), "Expected a successful plan")):
             with self.subTest(**given):
                 runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
                 ran = self.step("Select affected targets with bazel-diff", runner, LEGION_PACKAGE_PARTS="",

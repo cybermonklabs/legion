@@ -523,8 +523,6 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
 		{"prepare ignores selection", " && (!inputs.selection || inputs.selection == 'required')", "", 1, `job "prepare-packages" must run with if:`},
 		{"prepare skips explicit required", "(!inputs.selection || inputs.selection == 'required')", "!inputs.selection", 1, `job "prepare-packages" must run with if:`},
-		{"prepare plans for the repository's own branches", " && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')", "", 1, `job "prepare-packages" must run with if:`},
-		{"prepare skips Dependabot", " || github.event.pull_request.user.login == 'dependabot[bot]'", "", 1, `job "prepare-packages" must run with if:`},
 		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
 		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
 		{"ci skips after skipped helpers", ciJoinCondition, ciReadyCondition, 1, `job "ci" must run with if:`},

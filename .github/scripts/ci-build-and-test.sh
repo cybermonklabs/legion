@@ -24,10 +24,6 @@ ci_bazel_prepare() {
   ((status == 0)) || return "$status"
   ci_bazel_remote=()
   if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
-  # ci.yaml's LEGION_ONE_JOB: this job runs every required test, which prepare-packages no longer divides.
-  if [[ ${LEGION_ONE_JOB:-} == true && -z $remote ]]; then
-    echo '::warning::This job runs every required test of the pull request on this runner, without the build service. A large selection can pass the time limit. Restore the BUILD_SERVICE secret, or let prepare-packages divide the tests again.' >&2
-  fi
 }
 
 ci_bazel_said() {

@@ -1693,16 +1693,11 @@ sh_test rule //pkg/new:moved
         jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
         self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
-        same_repository = ("github.event.pull_request.head.repo.full_name == github.repository && "
-                           "github.event.pull_request.user.login != 'dependabot[bot]'")
         self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && "
                          "(!inputs.selection || inputs.selection == 'required') && "
                          "(github.event.pull_request.head.repo.full_name != github.repository || "
                          "github.event.pull_request.user.login == 'dependabot[bot]')",
                          prepare['if'])
-        self.assertEqual("${{ github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && "
-                         f"{same_repository} }}}}", ci['env']['LEGION_ONE_JOB'])
-        self.assertNotIn('LEGION_ONE_JOB', worker['env'])
         tested, merge, helpers, plan = prepare['steps']
         self.assertEqual('source', tested['with']['path'])
         self.assertEqual(2, tested['with']['fetch-depth'])

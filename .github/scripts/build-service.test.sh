@@ -215,13 +215,6 @@ env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/ba
   BUILD_SERVICE="$secret" "${oidc[@]}" FAKE_CURL_FAIL=generateIdToken \
   bash -c 'set -e; source "$1"; ci_bazel_prepare 60; echo prepared' step "$script_dir/ci-build-and-test.sh" > "$work/bazel-5.out" 2>&1 || failed=$?
 check "a failed sign-in stops the step" "$(is "$failed:$(grep -c prepared "$work/bazel-5.out" || true)" 1:0)"
-one_job() {
-  env -u BUILD_SERVICE PATH="$work/bin:$PATH" RUNNER_TEMP="$work/$1" BEP_DIR="$work/$1/bazel-bep" FAKE_CURL_LOG=/dev/null "${@:2}" \
-    bash -c 'source "$1"; ci_bazel_prepare 60' step "$script_dir/ci-build-and-test.sh" 2>&1 | grep -c '::warning::This job runs every required test' || :
-}
-check "one job without the secret warns that its tests run on the runner" "$(is "$(one_job one-job-1 LEGION_ONE_JOB=true)" 1)"
-check "one job that signs in does not warn" "$(is "$(one_job one-job-2 LEGION_ONE_JOB=true BUILD_SERVICE="$secret" "${oidc[@]}")" 0)"
-check "a planned job without the secret does not warn" "$(is "$(one_job one-job-3 LEGION_ONE_JOB=false)" 0)"
 
 real_zstd=$(command -v zstd)
 real_mkdir=$(type -P mkdir)

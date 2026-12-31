@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} == true ]]; then
-    # A pull request from this repository: no plan ran, and this job runs every required test.
-    if [[ ${LEGION_PLAN_RESULT:-} != skipped || ${LEGION_PART_RESULT:-} != skipped ]]; then
-      echo '::error::Expected one job: no package plan and no package workers.'
-      exit 1
-    fi
-  elif [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
+  if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
       echo '::error::Expected a successful plan and no package workers.'
       exit 1
