@@ -8,7 +8,11 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
-import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
+import {
+  type CommentActionFailure,
+  LOST_ACCEPT_WORDS,
+  useCommentActionQueue,
+} from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
 
@@ -152,7 +156,12 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const lost = { id: "gone", kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false };
+  const lost: CommentActionFailure = {
+    id: "gone",
+    kind: "accept",
+    message: LOST_ACCEPT_WORDS,
+    retryable: false,
+  };
   const notices = () => [...hook.result.current.actionFailures.values()];
   try {
     await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
@@ -198,7 +207,7 @@ test("two Accepts pressed one after the other that both lose their text each kee
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const lost = (id: string) => ({
+  const lost = (id: string): CommentActionFailure => ({
     id,
     kind: "accept",
     message: LOST_ACCEPT_WORDS,
