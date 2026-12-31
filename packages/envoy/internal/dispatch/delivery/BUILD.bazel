@@ -15,6 +15,9 @@ CALLS_AT_TEN_TIMES = {
 }
 
 # keep
+READINESS_CENSUS = ["TestGitHubReadinessCensusesFitSeparateBudgets"]
+
+# keep
 SWEEP_TURNS = {
     "five_pages": "TestASweepWithFivePagesOfChecksTakesEachPullRequestInTurn",
     "largest_load": "TestASweepTakesEachPullRequestInTurn",
@@ -419,7 +422,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + CALLS_AT_TEN_TIMES.values() + SWEEP_TURNS.values()),
+        anchored(WINDOW_UNREAD + READINESS_CENSUS + CALLS_AT_TEN_TIMES.values() + SWEEP_TURNS.values()),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
@@ -525,6 +528,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(WINDOW_UNREAD),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_readiness_census_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(READINESS_CENSUS),
     ],
     deadline = 60,
     shared = True,

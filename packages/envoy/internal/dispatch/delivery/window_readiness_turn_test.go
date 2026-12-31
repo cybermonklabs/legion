@@ -309,27 +309,25 @@ func (c *sweepClock) pass(d time.Duration) {
 
 func (c *sweepClock) repairBeside(t *testing.T, r *WindowReconcile) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
 	c.resume, c.waits, c.repairAt = make(chan struct{}), make(chan time.Time), c.Now()
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
 		<-c.resume
-		for edge := c.Now(); ctx.Err() == nil; {
+		for edge := c.Now(); t.Context().Err() == nil; {
 			began, query := c.Now(), windowReadinessWokenDue
 			if !began.Before(edge) {
 				query, edge = windowReadinessDue, began.Truncate(windowReadinessRepairInterval).Add(windowReadinessRepairInterval)
 			}
-			if err := r.repairGitHubReadiness(ctx, query); err != nil && !readinessOnlyIncomplete(err) && ctx.Err() == nil {
+			if err := r.repairGitHubReadiness(context.WithoutCancel(t.Context()), query); err != nil && !readinessOnlyIncomplete(err) {
 				t.Errorf("the repair beside the sweep: %v", err)
 			}
-			if err := c.Sleep(ctx, windowWakeGap-c.Now().Sub(began)); err != nil {
+			if err := c.Sleep(t.Context(), windowWakeGap-c.Now().Sub(began)); err != nil {
 				return
 			}
 		}
 	}()
 	t.Cleanup(func() {
-		cancel()
 		c.repairing = true
 		for {
 			select {
