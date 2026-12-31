@@ -206,6 +206,17 @@ fn files_below(dir: &Path, all: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+/// Whether a line names this path, as the engine shows it, below the root of the project, or as it is. Only a path below `out/`
+/// counts: the name of `out` or of the root is in many lines.
+fn is_named(scratch: &Scratch, told: &[String], path: &Path) -> bool {
+    let out = scratch.path("out");
+    let Ok(shown) = path.strip_prefix(scratch.path("")) else { return false };
+    let names = [shown.display().to_string(), path.display().to_string()];
+    path.starts_with(&out)
+        && path != out
+        && told.iter().any(|line| names.iter().any(|name| line.contains(name.as_str())))
+}
+
 /// Runs the units once more with `says`, with `then` armed at `at`, and checks that what `then` wrote is still somewhere: at its
 /// place, or at a path that a line names, or one below it. Gives the ends and where it is.
 fn person_stays(scratch: &Scratch, says: &str, armed: Armed, person: &str) -> (BTreeMap<String, End>, PathBuf) {
@@ -229,9 +240,8 @@ fn person_stays(scratch: &Scratch, says: &str, armed: Armed, person: &str) -> (B
             words(&ends)
         );
     };
-    let is_named = |path: &Path| told.iter().any(|line| line.contains(&path.display().to_string()));
     assert!(
-        found.starts_with(&place) || found.ancestors().any(is_named),
+        found.starts_with(&place) || found.ancestors().any(|path| is_named(scratch, &told, path)),
         "--> LOST FILE in silence: what somebody wrote at {at} lies at {}, and no line names it; calls: {calls:?}; told: {told:?}",
         found.display()
     );
@@ -330,9 +340,8 @@ fn a_link_put_right_before_a_directory_output_comes_back_in_its_place_stays() {
             words(&ends)
         );
     };
-    let is_named = told.iter().any(|line| line.contains(&found.display().to_string()));
     assert!(
-        found == scratch.path("out/d") || is_named,
+        found == scratch.path("out/d") || is_named(&scratch, &told, &found),
         "--> LOST FILE in silence: the link lies at {}, and no line names it; told: {told:?}",
         found.display()
     );
@@ -461,9 +470,8 @@ fn a_file_written_into_the_directory_of_a_gone_unit_right_before_it_goes_stays()
             "--> LOST FILE: what somebody wrote into out/g right before it went is gone; went: {went}; calls: {calls:?}"
         );
     };
-    let is_named = |path: &Path| told.iter().any(|line| line.contains(&path.display().to_string()));
     assert!(
-        found.starts_with(scratch.path("out/g")) || found.ancestors().any(is_named),
+        found.starts_with(scratch.path("out/g")) || found.ancestors().any(|path| is_named(&scratch, &told, path)),
         "--> LOST FILE in silence: it lies at {}, and no line names it; told: {told:?}",
         found.display()
     );
