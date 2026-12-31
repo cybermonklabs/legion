@@ -434,7 +434,12 @@ By default it also holds the file's row of `search_items`, as a server with `DIS
 For a copy of a production that stays at `off`, give the multiply `-file-search off`, and it writes none; a schema whose server cannot search files gets none either.
 *copy.json* records `all` or `off` as `file_search`, a resumed multiply with the other value is refused, and `-check-complete` refuses a text file without its row only in a copy that records `all`.
 PostgreSQL can refuse to index a file's text (an error of class 54), and the server then writes no row for that file either. The multiply and `copy-fills` leave such a file out, log its id with the error's code, and record it. `-check-complete` accepts exactly the recorded files, and prints how many they are, how many files hold a text and how many still wait for theirs.
-Run each server of a copy that records `all` with `DISPATCH_FILE_SEARCH=all`, or with `uploads`: with `off`, its default, a server deletes the row of each file that is changed, renamed or moved.
+Run each server of a copy that records `all` with `DISPATCH_FILE_SEARCH=all`: with `off`, its default, a server deletes the row of each file that is changed, renamed or moved.
+`cluster.sh` refuses such a copy where the run's servers would have another value or none, `uploads` among them: `tenfold --reuse-copy`, `shape`, `failover` and a `run-job` of these before they create anything, and `start`, `redeploy`, `rollout` and `replay-mix` before they start or stop a server.
+Each of them also refuses a record that is not one JSON object, as it cannot tell what the copy needs.
+Give the setting with `--dispatch-env`, or with `--production-env` for a build that may not have it.
+`copy`, `tenfold` and `prepare` set it themselves on the servers they start on the copy they made, where the build lists it, and refuse another value.
+`loadgen campaign` refuses at its start a table with a shape whose `dispatch_env` does not set it to `all`, and names the shapes.
 Run each server of a copy that records `off` with `off`: with `all` it writes the missing rows in the background for days.
 A server built before cybermonklabs/legion#17938 has no such setting and searches files always, so it fills a copy that records `off` by itself: make a copy for it with `all`.
 
