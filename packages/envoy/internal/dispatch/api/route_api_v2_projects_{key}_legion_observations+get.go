@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -27,5 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:      legionObservationsQuery{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[legionObservationItem]{}},
 		OfINFRA979: true,
+		Refusals: []apicode.Refusal{
+			pathProjectMalformedRefusal, core.ProjectMissingRefusal, core.LimitRefusal, core.OffsetRefusal,
+			{Condition: apicode.LegionObservationWindowInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

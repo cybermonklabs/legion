@@ -29,19 +29,26 @@ var (
 	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
+// RefusedError is the far side's refusal of a command. Frame is the type of the frame that carried
+// it, and is empty where the daemon itself judged the answer a refusal.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
+	Frame   string
 	Reason  string
 	Outcome runtime.Outcome
 }
 
 func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
+	refused := &RefusedError{Claim: c.claim, Command: command, Frame: shimwire.TypeResponse, Reason: paneuser.CutText(reason)}
 	if command == shimwire.TypePrompt {
 		refused.Outcome = c.promptRefusal(refused.Reason, code)
 	}
 	return refused
+}
+
+func (c *Conn) resultRefusal(result shimwire.Frame, command, reason string) *RefusedError {
+	return &RefusedError{Claim: c.claim, Command: command, Frame: result.FrameType(), Reason: paneuser.CutText(reason)}
 }
 
 func (e *RefusedError) Error() string {
@@ -52,6 +59,8 @@ func (e *RefusedError) Error() string {
 }
 
 func (e *RefusedError) RefusalReason() string { return e.Reason }
+
+func (e *RefusedError) RefusalFrame() string { return e.Frame }
 
 func (e *RefusedError) RefusalOutcome() runtime.Outcome { return e.Outcome }
 
@@ -338,7 +347,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+			return runtime.WorkspaceWork{}, c.resultRefusal(answer, shimwire.TypeWorkspaceWork, refused)
 		}
 		return work, nil
 	case shimwire.Response:
@@ -396,7 +405,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
+		return c.resultRefusal(answer, shimwire.TypeAgentSecretsEnrollment, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
@@ -416,7 +425,7 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
+		return "", c.resultRefusal(answer, shimwire.TypeAgentSecretsToken, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
@@ -440,7 +449,7 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{Generation: c.generation}, c.resultRefusal(answer, shimwire.TypeModelTotals, answer.Error)
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
