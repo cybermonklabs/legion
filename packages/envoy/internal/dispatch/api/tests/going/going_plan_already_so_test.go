@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -40,7 +41,11 @@ func TestAWriteThatFindsItsChangeAlreadyMadeIsMadeWithNoChangeAndNoUndo(t *testi
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-			path := w.CarryOutAll(t, "make the same change twice", tc.change(t, issue), tc.change(t, issue))
+			path, _ := w.Propose(t, "make the same change twice", tc.change(t, issue), tc.change(t, issue))
+			ticks := []apitest.CommandTick{{Row: 0, Tick: true}, {Row: 1, Tick: true}}
+			apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, w.ReadPlan(t, path), ticks...), http.StatusOK)
+			w.PlannerCarriesOut(t, time.Hour)
+			w.Reaches(t, path, "done")
 			res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 			apitest.RequireCommandStatus(t, "read the plan", res, http.StatusOK)
 			rows := apitest.DecodeBody[struct {

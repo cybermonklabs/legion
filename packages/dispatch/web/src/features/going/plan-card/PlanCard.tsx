@@ -99,6 +99,7 @@ import {
 import {
   APPROVAL_KEPT,
   hiddenUndoneWords,
+  madeChange,
   madeCounts,
   notMadeSentence,
   READING_AGAIN,
@@ -1116,7 +1117,7 @@ function PlanRowItem({
 }
 
 function undoSentence(rows: readonly PlanRow[]): string {
-  const made = rows.filter((row) => row.state === "done");
+  const made = rows.filter(madeChange);
   const undoes = made.filter((row) => !cannotUndo(row)).length;
   const what = `${made.length === 1 ? "change that was" : "changes that were"} made, newest first.`;
   return undoes === made.length
