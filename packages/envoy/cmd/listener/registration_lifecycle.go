@@ -109,7 +109,11 @@ func (l *registrationLifecycle) answerRefusal(refusal *deliveryRefusal) {
 	}
 	l.logger.Warn("listener refused a registration it can give no session consumer",
 		slog.String("session_id", l.sessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
-	l.d.registrationRefusals.writeJSON(l.w, l.r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
+	answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)}
+	if refusal.status == http.StatusServiceUnavailable {
+		answer.Code = string(refusal.Reason)
+	}
+	l.d.registrationRefusals.writeJSON(l.w, l.r, refusal.Reason, refusal.status, answer)
 }
 
 func (l *registrationLifecycle) admit(principal string, beforeClear func(session.Admission) error) error {
@@ -373,7 +377,8 @@ func (l *registrationLifecycle) wins(registered *registeredSession) bool {
 		l.logger.Warn("listener could not clear the principal of the session's known-session record, which names another, after the registration's write won; the registration is answered 503",
 			slog.String("session_id", l.sessionID), slog.String("error", err.Error()))
 		l.w.Header().Set("Retry-After", "1")
-		l.d.registrationRefusals.writeError(l.w, l.r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+		l.d.registrationRefusals.writeJSON(l.w, l.r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable,
+			listenerwire.APIError{Code: listenerwire.CodeKnownRecordUnreadable, Error: err.Error()})
 		return false
 	}
 	l.known = cleared

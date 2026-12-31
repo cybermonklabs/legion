@@ -45,22 +45,22 @@ const (
 	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
 	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
-	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
+	refusedKnownRecordUnreadable     registrationRefusal = listenerwire.CodeKnownRecordUnreadable
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
-	refusedEdgeReleaseFailed         registrationRefusal = "edge_release_failed"
+	refusedEdgeReleaseFailed         registrationRefusal = listenerwire.CodeEdgeReleaseFailed
 	refusedRegistrationRepairFailed  registrationRefusal = registrationRepairFailed
 	refusedNotRequested              registrationRefusal = "not_requested"
 	refusedInvalidSessionID          registrationRefusal = "invalid_session_id"
-	refusedConsumerError             registrationRefusal = "consumer_error"
-	refusedNoGrant                   registrationRefusal = "no_grant"
+	refusedConsumerError             registrationRefusal = listenerwire.CodeConsumerError
+	refusedNoGrant                   registrationRefusal = listenerwire.CodeNoGrant
 	refusedTooLarge                  registrationRefusal = "too_large"
-	refusedConsumerLimit             registrationRefusal = "consumer_limit"
+	refusedConsumerLimit             registrationRefusal = listenerwire.CodeConsumerLimit
 
 	refusedRegistryUnavailable     registrationRefusal = "registry_unavailable"
 	refusedStoreUnavailable        registrationRefusal = "store_unavailable"
 	refusedInterestPlanConflict    registrationRefusal = "interest_plan_conflict"
 	refusedInterestOrderSuperseded registrationRefusal = listenerwire.InterestOrderSuperseded
-	refusedAnswerUnrecorded        registrationRefusal = "answer_unrecorded"
+	refusedAnswerUnrecorded        registrationRefusal = listenerwire.CodeAnswerUnrecorded
 	refusedAnswerStoreError        registrationRefusal = "answer_store_error"
 )
 
