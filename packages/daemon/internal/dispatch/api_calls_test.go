@@ -829,7 +829,7 @@ func (n *namedExceptions) check(t *testing.T) {
 	}
 	for _, at := range slices.Sorted(maps.Keys(rawValues)) {
 		if !n.raw[at] {
-			t.Errorf("rawValues names %s, which no call meets: delete it", at)
+			t.Errorf("rawValues names %s, which no call decodes raw: delete it", at)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(n.owned)) {
