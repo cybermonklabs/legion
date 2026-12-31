@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch decides faster which agents of a long list a person or an agent may see, because it compares the agents' ids by their bytes. The answers do not change.
+time: 2026-12-31T14:41:00Z
+custom:
+  Issue: INFRA-7293
