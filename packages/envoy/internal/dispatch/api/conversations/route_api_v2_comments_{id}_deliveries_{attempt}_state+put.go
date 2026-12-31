@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
-			"accepted": reflect.TypeFor[commentTakeInput](),
+			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
 		Shape:          core.RouteShape{Status: http.StatusOK, Response: core.AcceptedCommentDelivery{}},
 		Scope:          core.ScopeSessionForAPI,

@@ -134,6 +134,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "ArtifactV2.markdown",
   "AskCreatedV2.question",
   "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
   "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",

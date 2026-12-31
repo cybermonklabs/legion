@@ -23,7 +23,7 @@ import (
 )
 
 var openAPIMembersOfOtherSets = map[string]string{
-	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
+	"AcceptDeliveryStateInput.state":  "the state that a write asks for a post's delivery",
 	"AcceptedCommentDelivery.state":   "a delivery attempt's state",
 	"AcceptedMessageDelivery.state":   "a delivery attempt's state",
 	"Agent.state":                     "an agent session's state",
@@ -38,7 +38,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"BlockPinRead.state":              "how a pinned block stands now",
 	"CommentDelivery.state":           "a delivery attempt's state",
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
-	"CommentTakeInput.state":          "the state that a write asks for a comment's delivery",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":           "how a definition's agent stands",
 	"DefinitionAnswerRead.state":      "how a definition's agent stands",

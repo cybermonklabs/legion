@@ -300,7 +300,7 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 			if got := apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, answered); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 				t.Errorf("the writer's answer = %+v, want the definition answered with it", got)
 			}
-			if kept := apitest.DecodeBody[core.DefinitionReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")); kept.Agent.Answer != apitest.AgentAnswer {
+			if kept := apitest.DecodeBody[core.DefinitionReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, "alice")); kept.Agent.Answer != apitest.AgentAnswer {
 				t.Errorf("the definition keeps %+v, want the writer's answer", kept.Agent)
 			}
 			if rows := apitest.CountRows(t, rig.Database, `

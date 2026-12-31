@@ -52,7 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
 			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.TargetMissingRefusal,
-			core.QuoteAmbiguousRefusal, core.ActingSessionMismatchRefusal, definitionAnswerLateRefusal,
+			core.QuoteAmbiguousRefusal, core.ActingSessionMismatchRefusal, definitionLateRefusal,
 			{Condition: apicode.DirectReplyToAnOwnedComment, Code: apicode.CommentNotDirect},
 		},
 		RefusalForm: core.RefusalProblem,

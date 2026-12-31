@@ -242,7 +242,7 @@ func TestAKeyedDefineWhoseIdleSessionWasEndedRunsAgain(t *testing.T) {
 	stalling := http.NewServeMux()
 	testserver.RegisterJoined(t, stalling, deps)
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-idle")
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-idle")
 	}
 	if stalled := send(stalling); !reached() || stalled.Code < 500 || apitest.Replayed(stalled) {
 		t.Fatalf("the Define whose session was ended (%t): status=%d body=%s, want a 5xx", reached(), stalled.Code, stalled.Body.String())

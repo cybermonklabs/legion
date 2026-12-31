@@ -29,7 +29,7 @@ var messageThreadPageQuery = `
   from comments c
   where c.issue_key = $1 and c.reply_to is null and c.ask_id is null and c.anchor is null
    and ` + core.MessageListedSQL("c") + `
-   and ($6 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $7))
+   and ($9 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $10))
  ), entries as (
   select id as root_id, author, created_at from roots
   union all
@@ -41,9 +41,9 @@ var messageThreadPageQuery = `
   having $2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `)
  ), threads as (
   select a.id, a.last_activity_at from activity a join roots r on r.id = a.id
-  where $6 = ''
-   or ($6 = 'in' and (a.has_person or not r.targeted))
-   or ($6 = 'none' and not a.has_person and r.targeted)
+  where $9 = ''
+   or ($9 = 'in' and (a.has_person or not r.targeted))
+   or ($9 = 'none' and not a.has_person and r.targeted)
  )` + threadpage.Select
 
 func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
@@ -52,7 +52,8 @@ func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	result := messageThreadPage{Threads: make([]messageThreadRow, 0, len(selected.Positions)), Before: selected.Before, Remaining: selected.Remaining}
+	result := messageThreadPage{Threads: make([]messageThreadRow, 0, len(selected.Positions))}
+	result.Before, result.Remaining = selected.Older()
 	if len(selected.Positions) == 0 {
 		return result, nil
 	}

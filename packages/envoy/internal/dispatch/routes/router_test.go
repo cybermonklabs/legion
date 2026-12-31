@@ -2815,6 +2815,8 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodGet, "/api/v1/agents/s-alpha/comments", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodPost, "/api/v1/agents/s-alpha/comments", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodPut, "/api/v1/comments/" + post + "/deliveries/1/state", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodPut, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 	}
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cases = append(cases,

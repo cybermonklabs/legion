@@ -1060,12 +1060,12 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
+	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var plan commentReplyPlan
-	if input.Body != nil {
+	if input.Body != nil && comment.DeletedAt == nil {
 		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1139,7 +1139,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if followUp && input.Body != nil {
-			posted, resent, err := s.followUpOf(r.Context(), tx, actor, reply, input)
+			posted, resent, err := s.followUpOf(r.Context(), tx, actor, comment, reply, input)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -1354,7 +1354,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Server) followUpOf(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input CommentReplyInput,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, comment, answer model.Comment, input CommentReplyInput,
 ) (model.Comment, bool, error) {
 	if err := FollowUpRefusal(actor, answer, input); err != nil {
 		var refusal *apicode.Refused
@@ -1363,10 +1363,34 @@ func (s *Server) followUpOf(
 		}
 		return model.Comment{}, false, err
 	}
-	return ResentFollowUp(ctx, tx, answer, *input.Body, actor)
+	return ResentFollowUp(ctx, tx, comment, answer, *input.Body, actor)
 }
 
-func ResentFollowUp(ctx context.Context, q core.Queryer, answer model.Comment, body string, actor model.Actor) (model.Comment, bool, error) {
+// DeletedPostReplyRefusal refuses an answer or an error report to a deleted post, but for one its
+// attempt already holds, which is answered as stored.
+func DeletedPostReplyRefusal(ctx context.Context, q core.Queryer, comment model.Comment, input CommentReplyInput) error {
+	if comment.DeletedAt == nil {
+		return nil
+	}
+	var stored bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select from comment_deliveries
+			where comment_id = $1 and target = coalesce($2, target) and attempt = $3::bigint
+			  and (reply_id is not null or state = 'failed' and error = $4)
+		)
+	`, comment.ID, input.Target, input.Attempt, input.Error).Scan(&stored); err != nil {
+		return err
+	}
+	if !stored {
+		return core.DeletedPostError(refs.ItemComment)
+	}
+	return nil
+}
+
+// ResentFollowUp is the follow-up under answer, the first reply to comment, that already holds body,
+// and whether there is one (DeletedFollowUpRefusal refuses new text under a deleted post).
+func ResentFollowUp(ctx context.Context, q core.Queryer, comment, answer model.Comment, body string, actor model.Actor) (model.Comment, bool, error) {
 	posted, err := core.ScanComment(q.QueryRow(ctx, `
 		select `+inboxsql.CommentColumns+`
 		from comments
@@ -1375,9 +1399,18 @@ func ResentFollowUp(ctx context.Context, q core.Queryer, answer model.Comment, b
 		order by created_at desc limit 1
 	`, answer.ID, body, actor.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Comment{}, false, nil
+		return model.Comment{}, false, DeletedFollowUpRefusal(comment, answer)
 	}
 	return posted, err == nil, err
+}
+
+// DeletedFollowUpRefusal refuses new text as a follow-up once comment, or answer, the first reply to
+// it, is deleted.
+func DeletedFollowUpRefusal(comment, answer model.Comment) error {
+	if comment.DeletedAt != nil || answer.DeletedAt != nil {
+		return core.DeletedPostError(refs.ItemComment)
+	}
+	return nil
 }
 
 func FollowUpRefusal(actor model.Actor, answer model.Comment, input CommentReplyInput) error {
@@ -1387,8 +1420,6 @@ func FollowUpRefusal(actor model.Actor, answer model.Comment, input CommentReply
 			"a follow-up is filed under the session's first reply, so it names no block of comment %s", answer.ID)
 	case input.CommandOutcome != nil && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID):
 		return core.Errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
-	case answer.DeletedAt != nil:
-		return core.DeletedPostError(refs.ItemComment)
 	}
 	return nil
 }

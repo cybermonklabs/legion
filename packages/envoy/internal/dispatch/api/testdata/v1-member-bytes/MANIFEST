@@ -58,10 +58,6 @@ read-my-replies	200	GET /api/v1/me/replies
 read-my-replies-trees	200	GET /api/v1/me/replies
 read-person-nodes	200	GET /api/v1/people/{login}/nodes
 read-person-nodes-trees	200	GET /api/v1/people/{login}/nodes
-read-reference-rows-details	200	GET /api/v1/reference-rows
-read-reference-rows-details-trees	200	GET /api/v1/reference-rows
-read-reference-rows-header	200	GET /api/v1/reference-rows
-read-reference-rows-header-trees	200	GET /api/v1/reference-rows
 read-references	200	GET /api/v1/references
 read-references-block-parent	200	GET /api/v1/references
 read-references-block-parent-trees	200	GET /api/v1/references

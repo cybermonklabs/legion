@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var (
@@ -69,7 +68,7 @@ func (s *server) judgeCommentReply(
 		return nil, err
 	}
 	actor, body := writer.Actor, input.Body != nil || !step.MemberSent("body")
-	input.Body = core.LineFeedsOf(input.Body)
+	input.Body, input.Error = core.LineFeedsOf(input.Body), core.LineFeedsOf(input.Error)
 	if err := conversations.CommentReplyRefusal(actor, input, body); err != nil {
 		return nil, err
 	}
@@ -77,11 +76,11 @@ func (s *server) judgeCommentReply(
 	if err != nil {
 		return nil, err
 	}
-	if comment.DeletedAt != nil {
-		return nil, core.DeletedPostError(refs.ItemComment)
+	if err := conversations.DeletedPostReplyRefusal(ctx, q, comment, input); err != nil {
+		return nil, err
 	}
 	var planned error
-	if input.Body != nil {
+	if input.Body != nil && comment.DeletedAt == nil {
 		if planned, err = s.plannedReplyRefusal(ctx, q, actor, comment, input); err != nil {
 			return nil, err
 		}
@@ -118,10 +117,14 @@ func (s *server) judgeCommentReply(
 		if err != nil {
 			return nil, err
 		}
-		if err := conversations.FollowUpRefusal(actor, answer, input); err != nil || planned == nil {
+		if err := conversations.FollowUpRefusal(actor, answer, input); err != nil {
 			return nil, err
 		}
-		if _, resent, err := conversations.ResentFollowUp(ctx, q, answer, *input.Body, actor); err != nil || resent {
+		if input.Body == nil {
+			if err := conversations.DeletedFollowUpRefusal(comment, answer); err != nil {
+				return nil, err
+			}
+		} else if _, resent, err := conversations.ResentFollowUp(ctx, q, comment, answer, *input.Body, actor); err != nil || resent {
 			return nil, err
 		}
 		return nil, planned

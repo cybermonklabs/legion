@@ -434,7 +434,7 @@ func SideQuestionWriter(ctx context.Context, q Queryer, id string, viewer model.
 		return "", false, nil
 	}
 	err = q.QueryRow(ctx, `
-		select coalesce(writer, '') from definitions where id = $1 and `+DefinitionSourceVisible("definitions", "$2"),
+		select case when coalesce(agent_question, '') = '' then '' else coalesce(writer, '') end from definitions where id = $1 and `+DefinitionSourceVisible("definitions", "$2"),
 		whole, access.VisibilityArgument(viewer)).Scan(&writer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil

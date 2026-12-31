@@ -19,7 +19,10 @@ import (
 const definitionAnswerDescription = "The id of a definition whose side question the session was asked takes its answer the same way: " +
 	"202 with the definition's id, state and stored answer, to a repeat too, and while it waits for one also to an error, which stores nothing. " +
 	"Once the question's wait has ended with no answer, either is 409 DEFINITION_ANSWER_LATE. " +
-	"To a caller that does not see what the definition is about, the id reads as one no comment has."
+	"To a caller that does not see what the definition is about, the id reads as one no comment has. " +
+	"To another session than the one asked, it does at /api/v2, and /api/v1 answers 403 REPLY_FORBIDDEN."
+
+var definitionLateRefusal = apicode.Refusal{Condition: apicode.DefinitionAnsweredLate, Code: apicode.DefinitionAnswerLate}
 
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
@@ -27,7 +30,32 @@ type definitionAnswerRead struct {
 	Body  string `json:"body"`
 }
 
-const notTheSideQuestionsWriter = "only the session a definition's side question went to answers it"
+const notTheDefinitionsWriter = "only the session a definition's side question went to answers it"
+
+// requireAskedSession refuses an answer to the definition whose side question went to writer from any
+// other caller: at /api/v2 as one to an id that names nothing, at /api/v1 with 403 REPLY_FORBIDDEN.
+func (s *Server) requireAskedSession(w http.ResponseWriter, r *http.Request, route core.ApiRoute, writer string, supplied *model.Actor) bool {
+	caller, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return false
+	}
+	actor, err := s.RecordedActor(r, caller, human, supplied)
+	if err == nil {
+		if actor.ID == writer {
+			return true
+		}
+		err = core.Errorf(apicode.ReplyForbidden, notTheDefinitionsWriter)
+	}
+	var refused *apicode.Refused
+	if core.RequestAPIVersion(r) == core.ApiV2 && errors.As(err, &refused) {
+		id := r.PathValue("id")
+		if err = missingCommentV2(id); route.ProjectOf == core.ProjectPathMessageForAPI {
+			err = core.MissingMessageV2(id)
+		}
+	}
+	s.WriteHandlerError(w, r, err)
+	return false
+}
 
 func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, body *string) bool {
 	if s.Deps.Store == nil {
@@ -55,7 +83,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	switch {
 	case question == "" || writer != actor.ID:
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
+		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	case answer != "":
 		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: answer})
@@ -87,7 +115,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	if kept == "" {
-		core.WriteError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
+		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -2,7 +2,6 @@ package conversations
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,14 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-type commentTakeInput struct {
-	State                   string          `json:"state"`
-	Actor                   *model.Actor    `json:"actor"`
-	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
-	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
-	FirstHandling           string          `json:"first_handling,omitempty"`
-}
 
 // DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
 // listener's records of it. It is exported because a test whose server runs on a held clock moves
@@ -67,15 +58,15 @@ const acceptCommentByAuthor = `coalesce(
 	false)`
 
 func (s *Server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	s.takeCommentDeliveryOf(w, r, core.V2Body[commentTakeInput](r))
+	s.takeCommentDeliveryOf(w, r, core.V2Body[AcceptDeliveryStateInput](r))
 }
 
-func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, input commentTakeInput) {
+func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, input AcceptDeliveryStateInput) {
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	storedAt, elapsedMs := (&AcceptDeliveryInput{EnvoyStoredAt: input.EnvoyStoredAt, PluginReceiptToAcceptMS: input.PluginReceiptToAcceptMS}).logTiming()
+	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
 	id := r.PathValue("id")
 	missing := func() {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") {

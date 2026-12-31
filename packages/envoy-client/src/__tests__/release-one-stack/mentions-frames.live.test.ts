@@ -180,7 +180,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(wrote(mark, `/api/v1/comments/${question}/direct-replies`)).toHaveLength(1);
 
       const definition = Created.parse(
-        await live.asPerson("POST", "/api/v1/definitions", {
+        await live.asPerson("POST", "/api/v2/definitions", {
           ask_id: ask.id,
           words: [DEFINED_WORD],
         })
@@ -211,7 +211,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       });
       const Read = z.object({ agent: z.object({ state: z.string() }) });
       await until("the answer kept with the definition", async () =>
-        Read.parse(await live.asPerson("GET", `/api/v1/definitions/${definition.id}`)).agent
+        Read.parse(await live.asPerson("GET", `/api/v2/definitions/${definition.id}`)).agent
           .state === "answered"
           ? true
           : undefined

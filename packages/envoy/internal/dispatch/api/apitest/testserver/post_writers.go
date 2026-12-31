@@ -276,7 +276,7 @@ var PostWriters = []postWriter{
 	}},
 	{"", "the Define side question", func(t *testing.T, rig *ReleaseOneRig) {
 		ask := rig.writerAsk(t, apitest.RewriteQuestion+" The store holds it.")
-		defined := apitest.DecodeBody[core.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v1/definitions",
+		defined := apitest.DecodeBody[core.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v2/definitions",
 			map[string]any{"ask_id": ask, "words": []string{"store"}})))
 		rig.waitFrameOf(t, defined.ID)
 		rig.keep(apitest.FrameDefineQuestion, defined.ID)

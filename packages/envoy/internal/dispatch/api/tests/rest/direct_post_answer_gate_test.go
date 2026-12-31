@@ -58,7 +58,8 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // S's request is taken. To W, the successor, T and the shared agent token naming S the post, answered
 // or not, reads as an id nobody holds: the same status and the same words, whatever they send.
 //
-// In both, a Define side question is answered by its writer alone, and in (a) a post of an issue sent
+// In both, a Define side question is answered by its writer alone (any other session is told at
+// /api/v2 that nothing has the id, and at /api/v1 403), and in (a) a post of an issue sent
 // to a role is answered by the role's holder and refused to T. In (b) a side question about an ask or
 // a document of the private project, deleted or not, is answered by a token of its writer that lists
 // the project. By the writer's other token, and by the shared agent token naming the writer, it reads
@@ -196,40 +197,36 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			for _, other := range []struct{ name, token string }{{"T", stranger}, {"the successor", successor}} {
 				keys := rig.KeyRows(t)
 				refused := send(other.token, key, body)
-				apitest.RequireDirectRefusal(t, other.name+"'s "+what, refused, http.StatusForbidden, "REPLY_FORBIDDEN", answer)
+				if strings.HasPrefix(route.Pattern, "/api/v2/") {
+					apitest.RequireDirectRefusal(t, other.name+"'s "+what, refused, http.StatusNotFound, route.NotFound, answer)
+				} else {
+					apitest.RequireDirectRefusal(t, other.name+"'s "+what, refused, http.StatusForbidden, "REPLY_FORBIDDEN", answer)
+				}
 				if after := rig.KeyRows(t); after != keys {
 					t.Errorf("%s's %s left %d request keys, want the %d before it", other.name, what, after, keys)
 				}
 			}
 		}
-		want := http.StatusAccepted
-		if route.Pattern == "/api/v2/messages/{id}/replies" {
-			want = http.StatusNotFound
-		}
 		body, failed := route.BodyMethod("body", answer, 1), route.BodyMethod("error", "failed", 1)
 		stop("answer", key, body)
-		if taken := send(s, key, body); taken.Code != want {
-			t.Fatalf("the writer's answer: status=%d body=%s, want %d", taken.Code, taken.Body.String(), want)
+		if taken := send(s, key, body); taken.Code != http.StatusAccepted {
+			t.Fatalf("the writer's answer: status=%d body=%s, want 202", taken.Code, taken.Body.String())
 		}
 		stop("repeat of the writer's answer", key, body)
 		errorKey := uuid.NewString()
 		reported := send(s, errorKey, failed)
-		if reported.Code != want || want == http.StatusAccepted && !strings.Contains(reported.Body.String(), answer) {
-			t.Errorf("the writer's error report after its answer: status=%d body=%s, want %d with the answer", reported.Code, reported.Body.String(), want)
+		if reported.Code != http.StatusAccepted || !strings.Contains(reported.Body.String(), answer) {
+			t.Errorf("the writer's error report after its answer: status=%d body=%s, want 202 with the answer", reported.Code, reported.Body.String())
 		}
 		stop("repeat of the writer's error report", errorKey, failed)
 		late := rig.SendGated(t, route, s, rig.DefinitionFor(t, apitest.DirectSession, false), 1, uuid.NewString(), body)
-		switch declared := slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.DefinitionAnswerLate }); {
-		case want == http.StatusNotFound:
-			apitest.RequireDirectRefusal(t, "the writer's answer past the wait", late, http.StatusNotFound, route.NotFound, answer)
-		default:
-			apitest.RequireDirectRefusal(t, "the writer's answer past the wait", late, http.StatusConflict, "DEFINITION_ANSWER_LATE", answer)
-			if route.Refusals != nil && !declared {
-				t.Errorf("%s does not declare DEFINITION_ANSWER_LATE", route.Name())
-			}
+		apitest.RequireDirectRefusal(t, "the writer's answer past the wait", late, http.StatusConflict, "DEFINITION_ANSWER_LATE", answer)
+		declared := func(refusal apicode.Refusal) bool { return refusal.Code == apicode.DefinitionAnswerLate }
+		if route.Refusals != nil && !slices.ContainsFunc(route.Refusals, declared) {
+			t.Errorf("%s does not declare DEFINITION_ANSWER_LATE", route.Name())
 		}
-		if shared := apitest.BearerRequest(t, rig.Handler, route.Method, route.Path(question, 1), withMember(body, "actor", apitest.SessionActorOf(apitest.DirectSession))); shared.Code != want {
-			t.Errorf("the shared agent token naming the writer: status=%d body=%s, want %d", shared.Code, shared.Body.String(), want)
+		if shared := apitest.BearerRequest(t, rig.Handler, route.Method, route.Path(question, 1), withMember(body, "actor", apitest.SessionActorOf(apitest.DirectSession))); shared.Code != http.StatusAccepted {
+			t.Errorf("the shared agent token naming the writer: status=%d body=%s, want 202", shared.Code, shared.Body.String())
 		}
 	}
 	for _, route := range routes {
@@ -375,14 +372,10 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 					}
 				}
 				unseen("before the answer")
-				want := http.StatusAccepted
-				if route.Pattern == "/api/v2/messages/{id}/replies" {
-					want = http.StatusNotFound
-				}
 				for _, request := range []string{"answer", "repeat"} {
 					taken := rig.SendGated(t, route, seesSource, question, 1, key, body(answer))
-					if taken.Code != want || want == http.StatusAccepted && !strings.Contains(taken.Body.String(), answer) {
-						t.Fatalf("the %s of the writer, who sees the source: status=%d body=%s, want %d with its answer", request, taken.Code, taken.Body.String(), want)
+					if taken.Code != http.StatusAccepted || !strings.Contains(taken.Body.String(), answer) {
+						t.Fatalf("the %s of the writer, who sees the source: status=%d body=%s, want 202 with its answer", request, taken.Code, taken.Body.String())
 					}
 				}
 				unseen("after the answer, under its key")

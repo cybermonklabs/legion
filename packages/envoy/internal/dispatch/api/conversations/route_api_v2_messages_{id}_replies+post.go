@@ -1,7 +1,9 @@
 package conversations
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,8 +30,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. An answer to a direct " +
 			"message goes to its conversation alone: one that names mentions is 400 MESSAGE_INPUT and stores nothing. " +
-			"404 MESSAGE_NOT_FOUND " +
-			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
+			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
+			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +
+			fmt.Sprintf("%d seconds ", core.WholeDurationUnits(core.SideQuestionWait, time.Second)) +
+			"of the definition's creation is kept with the definition, and it and every call after it answer state " +
+			"answered and that kept body. An error in that time, with no body kept, keeps nothing and answers state waiting " +
+			"and an empty body. Once that time has passed with no body kept, a body or an error is 409 " +
+			"DEFINITION_ANSWER_LATE. 404 MESSAGE_NOT_FOUND " +
+			"for an id that names neither a message nor a definition whose side question went to the session, or an " +
+			"attempt of 1 or more the message does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).replyMessageV2,
 		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
@@ -40,6 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Also: []core.RouteAnswer{
 				{Status: http.StatusOK, Body: core.ReplyRead{}},
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
+				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
 		},
 		Scope: core.ScopeSessionForAPI,
@@ -50,7 +60,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
 			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
-			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
+			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
 		RefusalForm: core.RefusalProblem,
 	}

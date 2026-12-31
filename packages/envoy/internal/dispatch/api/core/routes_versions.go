@@ -32,6 +32,7 @@ type Successor struct {
 	Path    map[string]string
 	Deleted bool
 	None    string
+	Threads string
 }
 
 func SuccessorIs(method, target string, bindings ...string) Successor {
@@ -55,6 +56,12 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
+	return next
+}
+
+// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
+func (next Successor) ThreadsAt(pattern string) Successor {
+	next.Threads = pattern
 	return next
 }
 

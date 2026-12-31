@@ -204,7 +204,6 @@ class FakeDispatch {
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     const routes: [RegExp, (id: string, second: string) => Response][] = [
-      [/^PUT \/api\/v1\/projects\/[^/]+\/default-repository$/, () => json({})],
       [
         /^POST \/api\/v1\/projects$/,
         () => {
@@ -213,8 +212,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/projects\/([^/]+)\/default-assignee$/,
-        (key) => (key === this.project ? json(body) : json({ code: "PROJECT_NOT_FOUND" }, 404)),
+        /^PATCH \/api\/v2\/projects\/([^/]+)$/,
+        (key) =>
+          key === this.project || body?.default_assignee === undefined
+            ? json({ key, ...body })
+            : json({ code: "PROJECT_NOT_FOUND" }, 404),
       ],
       [
         /^GET \/api\/v1\/issues$/,
@@ -1850,10 +1852,10 @@ describe("controller-p0 seed", () => {
         body: { key: project, name: expect.any(String) },
       },
       {
-        method: "PUT",
-        path: `/api/v1/projects/${project}/default-assignee`,
+        method: "PATCH",
+        path: `/api/v2/projects/${project}`,
         who: "alice",
-        body: { assignee: "alice" },
+        body: { default_assignee: "alice" },
       },
     ]);
     const consolidation = writes.find(

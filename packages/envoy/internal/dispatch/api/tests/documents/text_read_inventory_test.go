@@ -143,7 +143,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 	case "search", "search/results", "search-results",
 		"references", "issues/{key}/references", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
-	case "asks", "asks/{id}", "issues/{key}/asks", "artifacts/{id}/asks",
+	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
 	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
@@ -440,6 +440,8 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
 		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issueV2("/asks?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
+		{route: "/api/v2/issues/{key}/ask-threads", form: "with threads", kinds: askAndComment,
+			target: issueV2("/ask-threads?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,
 			target: item("/api/v2/asks/", "aS", ""), texts: scopedAskThreadV2, expect: scopedNames("aS")},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec with its thread", kinds: askAndComment,

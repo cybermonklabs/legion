@@ -247,6 +247,16 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	}
 }
 
+func unreadSuccessorsNamingNoRecipient(t *testing.T, what string, response *httptest.ResponseRecorder, recipient string) {
+	t.Helper()
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
+		t.Fatalf("%s: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), recipient) {
+		t.Errorf("%s names the delivery's recipient to a session that nothing has placed in its thread: %s", what, response.Body.String())
+	}
+}
+
 // A person's direct message to session A, and a mention of A, go to A. A claim that named A as the
 // session it replaces has the listener copy what A had not read to the claimant, B, each copy
 // keeping A's attempt, so B answers that attempt: its reply and its error callback are accepted
@@ -325,12 +335,12 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		rig.Listener.Silence()
 
 		for what, response := range map[string]*httptest.ResponseRecorder{
-			"the direct message": rig.ReplyMessage(t, message, successor, map[string]any{"body": "Warm."}, false),
-			"the mention":        rig.ReplyComment(t, mention, successor, map[string]any{"body": "Drained."}),
+			"the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Warm."}, false),
+			"the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Drained."}),
+			"the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Warm."}),
+			"the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Drained."}),
 		} {
-			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-				t.Fatalf("the successor's reply to %s with the read unanswered: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", what, response.Code, response.Body.String())
-			}
+			unreadSuccessorsNamingNoRecipient(t, "the successor's reply to "+what+" with the read unanswered", response, replaced)
 		}
 		if answered := rig.ReplyMessage(t, message, replaced, map[string]any{"body": "Warm, says A."}, false); answered.Code != http.StatusCreated {
 			t.Fatalf("the attempt's own session's reply with the read unanswered: status=%d body=%s, want 201", answered.Code, answered.Body.String())
@@ -340,6 +350,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 	t.Run("(d) a successor read the listener answers as pending is asked again", func(t *testing.T) {
 		rig := testserver.NewRoleRouteReplies(t)
 		message := rig.Direct(t, replaced, "Is the index rebuilt?")
+		mention := rig.MentionOf(t, "session:"+replaced, replaced, "Is the backfill done?")
 		rig.Listener.Replace(replaced, successor)
 		rig.Listener.Hold()
 
@@ -347,12 +358,15 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			return apitest.BearerRequest(t, rig.Handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
-			"the successor's reply to the direct message": rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
-			"the successor's read of the direct thread":   read(),
+			"the successor's reply to the direct message":           rig.ReplyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
+			"the successor's reply to the mention":                  rig.ReplyComment(t, mention, successor, map[string]any{"body": "Done."}),
+			"the successor's reply to the direct message on api/v2": rig.ReplyMessageV2(t, message, successor, map[string]any{"body": "Rebuilt."}),
+			"the successor's reply to the mention on api/v2":        rig.ReplyCommentV2(t, mention, successor, map[string]any{"body": "Done."}),
+			"the successor's read of the direct thread":             read(),
+			"the successor's read of the direct thread on api/v2": apitest.BearerRequest(t, rig.Handler, http.MethodGet,
+				"/api/v2/messages/"+message.ID+"?session="+successor, nil),
 		} {
-			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
-				t.Fatalf("%s with the successor read pending: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
-			}
+			unreadSuccessorsNamingNoRecipient(t, what+" with the successor read pending", response, replaced)
 		}
 		if _, state, replyID := rig.MessageAttempt(t, message); state != "sent" || replyID != nil {
 			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)

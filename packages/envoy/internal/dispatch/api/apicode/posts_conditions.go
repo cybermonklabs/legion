@@ -87,9 +87,6 @@ var (
 	// DirectReplyToAnOwnedComment is an answer at the direct-reply route to a comment an issue or a
 	// document owns.
 	DirectReplyToAnOwnedComment = Condition{"direct reply to a comment an issue or a document owns"}
-	// DefinitionAnswerPastItsWait is a session's answer to a Define side question once the wait for it
-	// has ended.
-	DefinitionAnswerPastItsWait = Condition{"answer to a definition's question past its wait"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT

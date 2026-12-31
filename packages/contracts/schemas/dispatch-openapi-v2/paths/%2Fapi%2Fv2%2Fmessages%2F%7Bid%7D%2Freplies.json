@@ -142,6 +142,30 @@
           }
         }
       },
+      "202": {
+        "description": "Accepted",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DefinitionAnswerRead"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
       "400": {
         "description": "Bad Request",
         "headers": {
@@ -209,6 +233,7 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "DECISION_BLOCK_IN_BODY": 400,
+      "DEFINITION_ANSWER_LATE": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "EDIT_QUEUE_FULL": 429,

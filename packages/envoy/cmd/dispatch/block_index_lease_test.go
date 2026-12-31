@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 		err = waitForMemory(ctx, testName, "the "+lease+" lease", func() (string, bool, error) {
 			var took bool
 			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				duty.LeaseNamespace, lease).Scan(&took); err != nil {
+				advisorystore.LeaseNamespace, lease).Scan(&took); err != nil {
 				return "", false, fmt.Errorf("take the %s lease: %w", lease, err)
 			}
 			return "a tick of the block-index loop still holds the " + lease + " lease", took, nil
@@ -58,13 +59,13 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 	if err != nil {
 		if len(held) == 0 {
 			conn.Release()
-		} else if freeErr := duty.FreeSessionLock(conn, freeBlockIndexLoopLeases, duty.LeaseNamespace, held); freeErr != nil {
+		} else if freeErr := duty.FreeSessionLock(conn, freeBlockIndexLoopLeases, advisorystore.LeaseNamespace, held); freeErr != nil {
 			err = errors.Join(err, fmt.Errorf("give back the leases %q taken before it: %w", held, freeErr))
 		}
 		return nil, fmt.Errorf("%w; the server's output ends:\n%s", err, output())
 	}
 	return func() error {
-		if err := duty.FreeSessionLock(conn, freeBlockIndexLoopLeases, duty.LeaseNamespace, held); err != nil {
+		if err := duty.FreeSessionLock(conn, freeBlockIndexLoopLeases, advisorystore.LeaseNamespace, held); err != nil {
 			return fmt.Errorf("give the block-index loop's leases back: %w", err)
 		}
 		return nil

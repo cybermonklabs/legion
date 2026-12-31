@@ -35,8 +35,7 @@ type directReplyRow struct {
 // session - and refuses with each code its section of the spec lists, at each version; an answer
 // after the attempt's answer is answered the first reply, marked a duplicate, or posted as a
 // follow-up; an error report fails the attempt; a definition's id is answered as the definition
-// keeps its answer (rows red until the definition's answer is served there). Each refusal stores
-// nothing. A route that took a credential of another session's, or refused none of these, fails a
+// keeps its answer. Each refusal stores nothing. A route that took a credential of another session's, or refused none of these, fails a
 // row.
 func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testing.T) {
 	t.Parallel()
@@ -618,7 +617,7 @@ func decodeBodyLoose(response *httptest.ResponseRecorder) apitest.ApiErrorBody {
 // T's, under a credential that names no project (the shared agent token) and under a broker token
 // that names one: the project check never reads a post that has no project. A successor's body is
 // taken and its command outcome refused; a broadcast copy's answer is kept; a definition's id is
-// answered as the definition keeps its answer (rows red until it is served there). A route that
+// answered as the definition keeps its answer. A route that
 // ran the project check on a direct post refuses the broker token's S; one that took any session
 // takes T's.
 func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {

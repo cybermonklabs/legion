@@ -308,16 +308,14 @@ func (s *Server) GateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		actor, ok := s.RequireActor(w, r, answer.Actor)
-		if !ok {
+		if asked {
+			if s.requireAskedSession(w, r, route, writer, answer.Actor) {
+				next(w, r)
+			}
 			return
 		}
-		if asked {
-			if actor.ID != writer {
-				core.WriteError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
-				return
-			}
-			next(w, r)
+		actor, ok := s.RequireActor(w, r, answer.Actor)
+		if !ok {
 			return
 		}
 		in, _, err := s.InDirectConversation(r, owner, head, actor.ID)

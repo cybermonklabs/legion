@@ -3,6 +3,7 @@ package conversations
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,10 +35,9 @@ var (
 )
 
 var (
-	deleteRacedSendRefusal      = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	replyNotRecipientRefusal    = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
-	definitionAnswerLateRefusal = apicode.Refusal{Condition: apicode.DefinitionAnswerPastItsWait, Code: apicode.DefinitionAnswerLate}
-	correctionOfDirectRefusal   = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
+	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
+	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
 
 var (
@@ -130,10 +130,12 @@ type postCorrectionsV2 struct {
 	core.Page[postCorrectionV2] `dispatch:"private"`
 }
 
-type acceptDeliveryStateInput struct {
-	State         string       `json:"state"`
-	Actor         *model.Actor `json:"actor"`
-	FirstHandling string       `json:"first_handling,omitempty"`
+type AcceptDeliveryStateInput struct {
+	State                   string          `json:"state"`
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 type MessageRepliesV2Query struct {
@@ -361,11 +363,11 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	s.retryCommentMention(w, r, actor, input)
 }
 
+const answeredHeldSQL = `select exists (select 1 from comments where id = $1) or exists (select 1 from definitions where id = $1)`
+
 func (s *Server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.RequireHeldV2(w, r, id, "comment",
-		`select exists (select 1 from comments where id = $1) or exists (select 1 from definitions where id = $1)`,
-		core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)) {
+	if !s.RequireHeldV2(w, r, id, "comment", answeredHeldSQL, missingCommentV2(id)) {
 		return
 	}
 	s.answerCommentDelivery(w, r, core.V2Body[CommentReplyInput](r), core.V2Query[commentRepliesV2Query](r).FollowUp, nil)
@@ -623,12 +625,12 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	body := core.V2Body[acceptDeliveryStateInput](r)
-	s.takeCommentDeliveryOf(w, r, commentTakeInput{State: body.State, Actor: body.Actor, FirstHandling: body.FirstHandling})
+	s.takeCommentDeliveryOf(w, r, core.V2Body[AcceptDeliveryStateInput](r))
 }
 
 func (s *Server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireMessageV2(w, r, r.PathValue("id")) {
+	id := r.PathValue("id")
+	if !s.RequireHeldV2(w, r, id, "message", answeredHeldSQL, core.MissingMessageV2(id)) {
 		return
 	}
 	s.answerMessageDelivery(w, r, core.V2Body[MessageReplyInput](r), core.V2Query[MessageRepliesV2Query](r).FollowUp, nil)

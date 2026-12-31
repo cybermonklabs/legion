@@ -35,17 +35,17 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
-	reflect.TypeOf(core.IssueSummary{}):                    "IssueReferenceSummary",
-	reflect.TypeOf(askroutes.OpenAskOwner{}):               "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerItem{}):            "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
-	reflect.TypeOf(issues.Actor{}):                         "IssueStateActor",
-	reflect.TypeOf(issues.ActorAct{}):                      "IssueStateActorAct",
-	reflect.TypeOf(issues.ActorOrigin{}):                   "IssueStateActorOrigin",
-	reflect.TypeOf(issues.StateInput{}):                    "IssueStateInput",
-	reflect.TypeOf(invocations.Response{}):                 "InvocationRead",
-	reflect.TypeOf(invocations.Step{}):                     "InvocationStep",
-	reflect.TypeOf(apilegion.IssueWorkflowRead{}):          "IssueWorkflowSnapshot",
+	reflect.TypeOf(core.IssueSummary{}):                  "IssueReferenceSummary",
+	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
+	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",
+	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                       "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                    "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                 "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                  "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):               "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                   "InvocationStep",
+	reflect.TypeOf(apilegion.IssueWorkflowRead{}):        "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",
@@ -162,16 +162,22 @@ type rawField struct {
 	Nullable bool
 }
 
+var openAPIPluginReceiptToAccept = map[string]any{
+	"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
+	"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+}
+
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
-	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
-	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
-		"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
-		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
-	}},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}:                  rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}:      rawField{Fragment: openAPIPluginReceiptToAccept},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "envoy_stored_at"}:             rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: openAPIPluginReceiptToAccept},
+
 	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:            rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(core.CreateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:    rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
 	{reflect.TypeOf(core.CreateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},

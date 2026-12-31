@@ -757,7 +757,7 @@ func releaseOneRewrite(t *testing.T, p *dispatchProcess, ask string) {
 
 func releaseOneDefine(t *testing.T, p *dispatchProcess, ask string) string {
 	t.Helper()
-	answer := releaseOneCall(t, p, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"store"}}, asReleaseOnePerson())
+	answer := releaseOneCall(t, p, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"store"}}, asReleaseOnePerson())
 	if answer.status < 200 || answer.status > 299 {
 		t.Fatalf("alice's Define of %s: %s, want a 2xx", ask, answer)
 	}
