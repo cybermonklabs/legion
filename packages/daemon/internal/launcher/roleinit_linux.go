@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -64,7 +65,9 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	exits := make(chan os.Signal, 1)
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
-	syscall.CloseOnExec(cfg.StatusFD)
+	if err := unix.CloseRange(uint(cfg.StatusFD), math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		return fmt.Errorf("role-init: pass the role no descriptor but its own: %w", err)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}

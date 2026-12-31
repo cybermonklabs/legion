@@ -169,7 +169,12 @@ func newHomeRig(t *testing.T, form, program string) *homeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := process.start(); err != nil {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process.cmd.ExtraFiles = append(process.cmd.ExtraFiles, null)
+	if err := errors.Join(process.start(), null.Close()); err != nil {
 		t.Fatal(err)
 	}
 	r.process = process
