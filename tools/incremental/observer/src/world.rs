@@ -3479,7 +3479,8 @@ impl World {
         }
         if target != SHARED {
             self.raced(&state, target, &parts, &mut seen);
-            seen.changed_at = state.owned.changed_at(&|by| state.spans.is_own(by, target));
+            let state = &mut *state;
+            seen.changed_at = state.owned.changed_at(target, &|by| state.spans.is_own(by, target));
         }
         for (Gap { kind, at, what }, times) in gaps {
             let name = state.owned.place(&at, true).name;
