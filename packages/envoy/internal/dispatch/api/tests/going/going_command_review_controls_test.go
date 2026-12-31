@@ -1332,8 +1332,8 @@ func TestTheUndoOfACallRowWritesNothingOnceTheSignInEndsBeforeItsCall(t *testing
 	if !reached {
 		t.Fatalf("the Undo answered HTTP %d %s before it read whether its comment's mentions were sent", ended.Code, ended.Body)
 	}
-	if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusConflict || code != apicode.GoingPlanChanged.Name() {
-		t.Errorf("an Undo whose sign-in ended before its call's write answered HTTP %d %s, want 409 %s", ended.Code, ended.Body, apicode.GoingPlanChanged.Name())
+	if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusUnauthorized || code != apicode.NoIdentity.Name() {
+		t.Errorf("an Undo whose sign-in ended before its call's write answered HTTP %d %s, want 401 %s", ended.Code, ended.Body, apicode.NoIdentity.Name())
 	}
 	if comment, reversed := landed(); reversed {
 		t.Errorf("an Undo whose sign-in ended before its call's write deleted the comment %s or kept a reversal", comment)

@@ -131,7 +131,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err != nil {
 		return line, false, err
 	}
-	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+	if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
 	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
@@ -235,7 +235,7 @@ func (s *Server) keepCallReversal(ctx context.Context, id, login string, signIn 
 	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
 		return err
 	}
-	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

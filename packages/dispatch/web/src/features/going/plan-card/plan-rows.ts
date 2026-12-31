@@ -221,6 +221,47 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
+
+function isMessage(row: PlanRow): boolean {
+  if (row.class === "send") return true;
+  const { method, path } = valuesOf(row.arguments);
+  return (
+    row.class === "call" && method === "POST" && typeof path === "string" && MESSAGE_PATH.test(path)
+  );
+}
+
+function isMove(row: PlanRow): boolean {
+  return row.class === "field" && row.fields?.length === 1 && row.fields[0] === "parent";
+}
+
+function changedPart(rows: readonly PlanRow[], filed: boolean): string {
+  const verb = rows.every(isMove) ? "move" : "change";
+  const targets = rows.map((row) => row.issue ?? row.item);
+  const keys = new Set(targets);
+  if (!targets.every((target) => target !== undefined && ISSUE_KEY.test(target))) {
+    return `make ${plural(rows.length, "change")}`;
+  }
+  const [only] = keys;
+  if (keys.size === 1 && only !== undefined) return `${verb} ${only}`;
+  return filed ? `${verb} ${keys.size}` : `${verb} ${plural(keys.size, "issue")}`;
+}
+
+export function planTitle(rows: readonly PlanRow[]): string {
+  const filed = rows.filter((row) => row.class === "create_plain").length;
+  const sent = rows.filter(isMessage).length;
+  const changed = rows.filter((row) => row.class !== "create_plain" && !isMessage(row));
+  const parts = [
+    ...(filed === 0 ? [] : [`file ${plural(filed, "issue")}`]),
+    ...(changed.length === 0 ? [] : [changedPart(changed, filed > 0)]),
+    ...(sent === 0 ? [] : [`send ${plural(sent, "message")}`]),
+  ];
+  const last = parts.pop();
+  if (last === undefined) return "Plan";
+  const said = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
+}
+
 function inheritedLevel(
   before: Values
 ): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
