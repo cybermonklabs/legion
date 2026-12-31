@@ -304,5 +304,5 @@ go test -count=1 -v -run '^TestTheSizeAnswerFixturesCannotStandInForEachOther$' 
 and, for `403-reserved-key`, this from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -race -v -run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$' ./cmd/listener/
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -race -v -run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$' ./cmd/listener/
 ```

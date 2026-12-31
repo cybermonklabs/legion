@@ -173,16 +173,20 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 	if !ok {
 		return model.Actor{}, false
 	}
-	isPerson, asker := caller.Credential.IsPerson(), model.Actor{}
-	if CloserActsAsPerson(writer, isPerson, asker) {
-		if asker, ok = author(); !ok {
+	isPerson := caller.Credential.IsPerson()
+	if CloserActsAsPerson(writer, isPerson, model.Actor{}) {
+		asker, ok := author()
+		if !ok {
 			return model.Actor{}, false
 		}
+		if CloserActsAsPerson(writer, isPerson, asker) {
+			return h.personWithAgent(w, r, supplied)
+		}
 	}
-	if CloserActsAsPerson(writer, isPerson, asker) {
-		return h.personWithAgent(w, r, supplied)
+	if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
 	}
-	h.Kit.ChargeWriter(r, session, supplied)
 	return writer, true
 }
 

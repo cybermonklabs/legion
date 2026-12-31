@@ -176,7 +176,7 @@ A message that ends the listener's process at each try has no last try: it comes
 A stop's hand-back is no try: it gives such a message to the next holder too.
 A listener without a lease keeps its term across a reconnect in place, so a message whose deliveries a cut link spent gets one try there.
 
-The listener needs nats-server v2.15.0 or later, and the production hubs run v2.15.4 (the deployment's `nats:2.15.4-alpine`, and the clustered hub's chart).
+The listener needs nats-server v2.15.0 or later.
 This build's durable has no `MaxDeliver`, but a rollback can bring back a build that sets it, and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
 the server counts the write undelivered (`server/stream.go` `internalLoop`, `consumer.didNotDeliver`) and takes one off the message's delivery count, which underflows a first delivery's count, having none, to 2^64-1 (`decDeliveryCount`, v2.10.29 `server/consumer.go:3533-3538`);
 `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
@@ -448,7 +448,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"degraded","missing_buckets":[…]}`:
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
-  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing and no route answers `503` for it (`session.KnownSessions.RecordWithin`), but a registration is answered `200` with a warning that its principal is not recorded, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -723,7 +723,7 @@ To run the same suite locally with `go test`:
 
 ```bash
 cd packages/envoy
-go test -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
+go test $(scripts/nats-server-stamp.sh) -tags multiprocess -count=1 -timeout 20m -v -run '^Test(TwoPods|TwoBuilds)' ./cmd/listener
 ```
 
 `TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage` skips if `ENVOY_LISTENER_OLD_BINARY` is unset or empty.
@@ -738,7 +738,7 @@ To watch both processes until 60 seconds after their first refusal or unavailabl
 
 ```bash
 cd packages/envoy
-go test -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
+go test $(scripts/nats-server-stamp.sh) -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
 ```
 
 Both observations require the process to stay alive, `/healthz` to answer 503 and `/livez` to answer 204.

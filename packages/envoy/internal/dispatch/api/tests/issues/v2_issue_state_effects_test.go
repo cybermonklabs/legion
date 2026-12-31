@@ -71,7 +71,7 @@ func TestIssueStateParkStopsTheDescendantsItLeavesBeneathTheIssue(t *testing.T) 
 func TestIssueStateTellsTheIssuesThatABlockerHolds(t *testing.T) {
 	t.Parallel()
 	const waitingProject = "WAITS"
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, waitingProject)
 	parent := rig.File(t, "Parent", "in_progress", "")
 	blocker := rig.File(t, "Blocker", "in_progress", parent)
@@ -111,7 +111,7 @@ func TestIssueStateTellsTheIssuesThatABlockerHolds(t *testing.T) {
 
 func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent", "in_progress", "")
 	blocker := rig.File(t, "Blocker", "in_progress", parent)
 	waits := func(on string) string {
@@ -156,7 +156,7 @@ func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) 
 
 func TestIssueStatePublishesOneRankOrderChangeOfAProject(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent", "todo", "")
 	rig.File(t, "First child", "todo", parent)
 	rig.File(t, "Second child", "todo", parent)

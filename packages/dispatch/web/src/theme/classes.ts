@@ -650,6 +650,7 @@ export const PAGE_COLORS = {
   "page-question": pair(P.PAGE_QUESTION, P.BLUE_400),
   "page-question-tint": pair(P.PAGE_QUESTION_TINT, P.BLUE_950),
   "page-quiet": pair(P.PAGE_QUIET, P.SLATE_400),
+  "page-selected": pair(P.PAGE_SELECTED, P.SLATE_900),
   "page-statement": pair(P.PAGE_STATEMENT, P.TEAL_400),
   "page-statement-tint": pair(P.PAGE_STATEMENT_TINT, P.TEAL_950),
   "page-step": pair(P.PAGE_STEP, P.AMBER_400),
@@ -784,7 +785,7 @@ export const pageRowOption =
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
-export const pageMenuItem = "cursor-default! rounded-[7px]! py-[7px]! font-medium max-md:min-h-11";
+export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
 /** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
  *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
@@ -818,6 +819,20 @@ registerText("page-paper text on page-ink", pageColor("page-paper"), pageColor("
 registerText("page-ink text on page-mark", pageColor("page-ink"), pageColor("page-mark"));
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-quiet twisty on page-mark", pageColor("page-quiet"), pageColor("page-mark"), 3);
+for (const ink of [
+  "page-ink",
+  "page-words",
+  "page-muted",
+  "page-quiet",
+  "page-check",
+  "page-decision",
+  "page-failed",
+  "page-question",
+  "page-statement",
+  "page-waiting-text",
+] as const) {
+  registerText(`${ink} text on page-selected`, pageColor(ink), pageColor("page-selected"));
+}
 for (const kind of [
   "page-agent",
   "page-check",
