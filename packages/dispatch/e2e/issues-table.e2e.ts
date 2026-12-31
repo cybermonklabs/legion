@@ -2400,3 +2400,85 @@ test("a group's fold arrow, Epic actions and the chosen row of a priority list d
     ).toEqual([]);
   });
 });
+
+function tickOnRow(chosen: Locator) {
+  return chosen.evaluate((row) => {
+    const tick = row.querySelector('svg[data-icon="check"]');
+    const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (tick === null) throw new Error("the chosen row draws no tick");
+    if (pixel === null) throw new Error("the browser draws no canvas to read a colour with");
+    const painted = (colours: readonly string[]) => {
+      pixel.clearRect(0, 0, 1, 1);
+      for (const colour of colours) {
+        pixel.fillStyle = colour;
+        pixel.fillRect(0, 0, 1, 1);
+      }
+      const [red = 0, green = 0, blue = 0, alpha] = pixel.getImageData(0, 0, 1, 1).data;
+      if (alpha !== 255) throw new Error("nothing opaque stands behind the chosen row");
+      return [red, green, blue] as const;
+    };
+    const luminance = (colour: readonly [number, number, number]) => {
+      const [red, green, blue] = colour.map((part) => {
+        const value = part / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * (red ?? 0) + 0.7152 * (green ?? 0) + 0.0722 * (blue ?? 0);
+    };
+    const behind: string[] = [];
+    for (let at: Element | null = row; at !== null; at = at.parentElement) {
+      behind.unshift(getComputedStyle(at).backgroundColor);
+    }
+    const ground = painted(behind);
+    const ink = painted([...behind, getComputedStyle(tick).color]);
+    const [a, b] = [luminance(ground), luminance(ink)];
+    return {
+      contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+      ground: `rgb(${ground.join(" ")})`,
+      ink: `rgb(${ink.join(" ")})`,
+      marked: row.hasAttribute("data-active"),
+      pointed: row.matches(":hover"),
+    };
+  });
+}
+
+// SLOW(>=2s): two page loads, with the list opened on each in both schemes.
+test("the tick of a list's chosen row stands out from the row at rest, under the keys' mark and under the pointer, in the table and on the issue's page, in light and dark", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ticked priority" });
+  await patchIssue(issue.key, { priority: 2 });
+  for (const path of ["/projects/CORE", `/issues/${issue.key}`]) {
+    await page.goto(path);
+    const trigger = listTrigger(page, `Priority of ${issue.key}`).first();
+    await expect(trigger).toBeVisible();
+    await page.addStyleTag({ content: "* { transition: none !important; }" });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.mouse.move(0, 0);
+      await trigger.press("ArrowDown");
+      const chosen = listOf(trigger).getByRole("option", { selected: true });
+      await expect(chosen).toHaveAccessibleName("P2");
+      const marked = await tickOnRow(chosen);
+      await page.keyboard.press("ArrowDown");
+      await expect(chosen).not.toHaveAttribute("data-active");
+      const atRest = await tickOnRow(chosen);
+      await chosen.hover();
+      const pointed = await tickOnRow(chosen);
+      expect(marked, "the list opens with the keys' mark on the chosen row").toMatchObject({
+        marked: true,
+        pointed: false,
+      });
+      expect(atRest).toMatchObject({ marked: false, pointed: false });
+      expect(pointed).toMatchObject({ marked: false, pointed: true });
+      const states = { atRest, marked, pointed };
+      for (const [state, { contrast, ground, ink }] of Object.entries(states)) {
+        expect
+          .soft(contrast, `${path} in ${colorScheme}, ${state}: the tick ${ink} on ${ground}`)
+          .toBeGreaterThanOrEqual(3);
+      }
+      await page.keyboard.press("Escape");
+      await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    }
+  }
+});
