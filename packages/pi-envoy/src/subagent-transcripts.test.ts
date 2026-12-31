@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
@@ -458,6 +459,136 @@ describe("a subagent's record in the session store", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe("a page's rows", () => {
+    function counted(sessions: StoredSessions, before?: (offset: number) => void) {
+      const ranges: (readonly [number, number | undefined])[] = [];
+      const store: HostSessionStorage = {
+        readText: sessions.readText,
+        readTextFrom: async (at, offset, maxBytes) => {
+          if (offset > 0) before?.(offset);
+          ranges.push([offset, maxBytes]);
+          return sessions.readTextFrom(at, offset, maxBytes);
+        },
+      };
+      return { ranges, store };
+    }
+
+    async function collected(): Promise<void> {
+      await setImmediate();
+      for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
+      await setImmediate();
+    }
+
+    test("keep no message of the record, so with the view open and the record held each body it read collects", async () => {
+      const long = "p".repeat(1_500_000);
+      const { key, sessions } = storedChild("Scout", [
+        entry("e0", null, "user", long),
+        ...Array.from({ length: 5 }, (_, index) =>
+          entry(`e${index + 1}`, `e${index}`, "assistant", long)
+        ),
+      ]);
+      const parse = JSON.parse;
+      const bodies: WeakRef<object>[] = [];
+      JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+        const value = parse(text, reviver);
+        const content = value?.message?.content;
+        if (Array.isArray(content) && content[0]?.text?.length === long.length) {
+          bodies.push(new WeakRef(content));
+        }
+        return value;
+      };
+      try {
+        const { children, cursor, transcripts } = reader(sessions);
+        const shown = words((await read(children, cursor(key))).frames);
+        expect(shown).toHaveLength(6);
+        expect(shown.every((each) => each.startsWith("ppp"))).toBe(true);
+        await collected();
+        expect(transcripts.kept()).toBe(1);
+        expect(children.kept()).toBe(1);
+        expect(bodies.length).toBeGreaterThanOrEqual(6);
+        expect(bodies.filter((each) => each.deref() !== undefined)).toHaveLength(0);
+      } finally {
+        JSON.parse = parse;
+      }
+    });
+
+    test("are each read again from their own line in the store, and a store of whole texts is read once for them", async () => {
+      const { key, sessions } = storedChild("Scout", rowsOf(3));
+      const { ranges, store } = counted(sessions);
+      const { children, cursor } = reader(store);
+      const every = ["Read the relay", "reply 1", "reply 2", "reply 3"];
+      expect(words((await read(children, cursor(key))).frames)).toEqual(every);
+      const text = Buffer.from(await sessions.readText(key), "utf8");
+      const places: (readonly [number, number])[] = [];
+      for (let at = text.indexOf("\n") + 1; at < text.length; ) {
+        const end = text.indexOf("\n", at);
+        places.push([at, end - at]);
+        at = end + 1;
+      }
+      expect(ranges[0]).toEqual([0, 8 * 1024 * 1024]);
+      expect(ranges.slice(1).sort(([left], [right]) => left - right)).toEqual(places);
+
+      let wholeReads = 0;
+      const whole = reader({
+        readText: async (at) => {
+          wholeReads += 1;
+          return sessions.readText(at);
+        },
+      });
+      expect(words((await read(whole.children, whole.cursor(key))).frames)).toEqual(every);
+      expect(wholeReads).toBe(2);
+    });
+
+    test("of a child that writes while the page reads them are the rows the page placed", async () => {
+      const { key, sessions } = storedChild("Scout", rowsOf(2));
+      let written = false;
+      const { store } = counted(sessions, () => {
+        if (written) return;
+        written = true;
+        sessions.append(key, lines([entry("e3", "e2", "assistant", "reply 3")]));
+      });
+      const { children, cursor } = reader(store);
+      const before = cursor(key);
+      expect(words((await read(children, before)).frames)).toEqual([
+        "Read the relay",
+        "reply 1",
+        "reply 2",
+      ]);
+      expect(written).toBe(true);
+      expect(words((await read(children, before)).frames).at(-1)).toBe("reply 3");
+    });
+
+    test("of a record written anew, changed before its last line or cut short while the page reads them get the page no answer, never other words, and the next read shows the record as it is", async () => {
+      const after = {
+        cut: [],
+        earlier: ["Read the relay", "new 1", "old 2"],
+        rewritten: ["Read the relay", "new 1", "new 2"],
+      };
+      for (const change of ["rewritten", "earlier", "cut"] as const) {
+        const { key, sessions } = storedChild("Scout", rowsOf(2, "old"));
+        const stored = await sessions.readText(key);
+        let changed = false;
+        const { store } = counted(sessions, () => {
+          if (changed) return;
+          changed = true;
+          sessions.write(
+            key,
+            change === "cut"
+              ? lines([header])
+              : change === "earlier"
+                ? stored.replace("old 1", "new 1")
+                : stored.replaceAll("old ", "new ")
+          );
+        });
+        const { children, cursor } = reader(store);
+        const before = cursor(key);
+        expect(await children.history(SESSION, before).catch(() => undefined)).toBeUndefined();
+        expect(changed).toBe(true);
+        expect(words((await read(children, before)).frames)).toEqual(after[change]);
+      }
+    });
   });
 });
 

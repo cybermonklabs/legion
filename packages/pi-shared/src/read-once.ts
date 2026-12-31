@@ -4,9 +4,9 @@ import type { z } from "zod";
 import { cardContentDigest, cardText } from "./card-content";
 
 export function readOnce<T extends {}>(
-  read: (value: object) => T | undefined
+  read: (value: object) => T | undefined,
+  known = new WeakMap<object, T | null>()
 ): (value: object) => T | undefined {
-  const known = new WeakMap<object, T | null>();
   return (value) => {
     const kept = known.get(value);
     if (kept !== undefined) return kept ?? undefined;
@@ -188,11 +188,17 @@ function readFacts(value: object): StoredFacts | undefined {
   };
 }
 
-const readFactsOnce = readOnce(readFacts);
+const knownFacts = new WeakMap<object, StoredFacts | null>();
+const readFactsOnce = readOnce(readFacts, knownFacts);
 
 export function storedFacts(value: object): StoredFacts {
   const source: unknown = Reflect.get(value, STORED_SOURCE);
   return readFactsOnce(typeof source === "object" && source !== null ? source : value) ?? NO_FACTS;
+}
+
+export function keepStoredFacts(value: object, from: object): void {
+  const facts = storedFacts(from);
+  knownFacts.set(value, facts === NO_FACTS ? null : facts);
 }
 
 export function storedTag(value: unknown): string | undefined {

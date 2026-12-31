@@ -274,11 +274,13 @@ claude-envoy is the same design for Claude Code.
   The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
   The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
   It is read from where the last read stopped, in windows of 8 MiB, or more for a longer line, and it follows the leaf Oh My Pi would load (`activeLeafId`).
-  Each window starts with the last line already read; when that line is no longer in place, the record was rewritten, and it is read again from its start.
+  Each window starts with the last line already read, which the record knows only by its length and hash; when that line is no longer in place, the record was rewritten, and it is read again from its start.
   One request does that at most three times; when the line is missing once more, it gets no answer.
   A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
   A record the store has in neither place (`ENOENT`) reads as empty when nothing of it was read before, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
-  At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
+  At most four subagents keep a record and a ready page index in memory, and none past a minute with no read.
+  A record keeps no message: for each entry it keeps the entry's id, parent and type and the facts its projection reads (a runtime note's placement and a message's fingerprint), and for each row only the fields that place the row and the place, length and hash of the row's line in the store (`keptTranscriptEntry` in `src/transcript-messages.ts`).
+  A page reads each row it shows again from that line, and reads a store that gives only whole texts once for all its rows; a line whose hash no longer matches, as after a rewrite, gets the page no answer, and the next request reads the record again from its start.
 
 - A page of a subagent's record says what the session says of itself, and what the record brings besides (`subagent` in `src/transcript-sources.ts`), since the page goes out as the session's.
   The record's header decides: a parent that is the session, or that the session names already, brings nothing, and any other parent is followed as a session's own is.

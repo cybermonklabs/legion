@@ -5,7 +5,13 @@ import {
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
-import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
+import {
+  keepStoredFacts,
+  readOnce,
+  STORED_SOURCE,
+  storedFacts,
+  storedTag,
+} from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
@@ -237,12 +243,13 @@ function messageFingerprint(
     JSON.stringify([role === "hookMessage" ? "custom" : role, timestamp, ...identity])
   ).toString(16);
 }
+const journalFingerprints = new WeakMap<object, string | null>();
 const journalFingerprint = readOnce((raw) => {
   const entry = fields(raw);
   if (entry?.type === "message") return nativeMessageFingerprint(entry.message);
   if (entry?.type !== "custom_message") return undefined;
   return messageFingerprint(entry, "custom", entryTime(entry));
-});
+}, journalFingerprints);
 
 export function journalMessageFingerprint(raw: unknown): string | undefined {
   const entry = fields(raw);
@@ -828,6 +835,48 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
   const projected = projectEntry(entry, message, legionOrigin);
   if (projected !== undefined) projections.set(entry, { origin: legionOrigin, message: projected });
   return projected;
+}
+
+const STUB_FIELDS = ["streamId", "toolCallId", "id", "origin", "customType", "display"] as const;
+
+function keyStub(projected: unknown): object | undefined {
+  const message = fields(projected);
+  if (message === undefined) return undefined;
+  const stub: Record<string, unknown> = { role: message.role, timestamp: message.timestamp };
+  for (const field of STUB_FIELDS) {
+    const value = message[field];
+    if (typeof value === "string" || typeof value === "boolean") stub[field] = value;
+  }
+  if (typeof message.tag === "string" && message.role !== "user" && message.role !== "custom") {
+    stub.tag = message.tag;
+  }
+  keepStoredFacts(stub, message);
+  return stub;
+}
+
+export interface KeptTranscriptEntry {
+  readonly entry: Record<string, unknown>;
+  readonly message: object | undefined;
+}
+
+export function keptTranscriptEntry(raw: Record<string, unknown>): KeptTranscriptEntry {
+  const { customType, id, parentId, type } = raw;
+  const named =
+    type === "custom" &&
+    (customType === DISPATCH_FIRST_ENTRY || customType === RUNTIME_CONTEXT_ENTRY);
+  const entry: Record<string, unknown> = {
+    id,
+    parentId,
+    type,
+    ...(named && { customType }),
+    ...(named && customType === DISPATCH_FIRST_ENTRY && { timestamp: raw.timestamp }),
+  };
+  const note = noteFact(raw);
+  if (note !== undefined) noteFacts.set(entry, note);
+  journalFingerprints.set(entry, journalFingerprint(raw) ?? null);
+  const message = keyStub(transcriptMessage(raw));
+  projections.set(entry, { origin: undefined, message });
+  return { entry, message };
 }
 
 function projectEntry(

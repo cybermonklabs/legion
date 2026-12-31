@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A subagent's history in the live view now keeps none of the subagent's messages in memory between pages: for each row it keeps only what places the row and where the row's line is in the session store, and a page reads the lines of the rows it shows again. A line that changed since it was read gets that page no answer, and the next page reads the subagent's record again from its start.
+  Before, each of the last four subagents whose history was paged kept its whole parsed record, every message included, for up to a minute after its last page.
+time: 2026-12-31T05:36:07Z
+custom:
+  Issue: INFRA-3530

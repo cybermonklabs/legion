@@ -4,7 +4,12 @@ import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import { transcriptHistoryStart } from "./transcript-branch";
-import { fields, keptBranchProjection } from "./transcript-messages";
+import {
+  fields,
+  keptBranchProjection,
+  keptTranscriptEntry,
+  transcriptMessage,
+} from "./transcript-messages";
 import { newSubagentSigns, noteSubagentLine, type SubagentSigns } from "./transcript-sources";
 
 const KEPT_RECORDS = 4;
@@ -25,6 +30,16 @@ interface RecordRead {
   readonly signs: SubagentSigns;
 }
 
+interface StoredLine {
+  readonly offset: number;
+  readonly bytes: number;
+  readonly hash: bigint | number;
+}
+
+interface BodyScope {
+  whole?: Promise<Buffer>;
+}
+
 const NO_ORIGIN = () => undefined;
 
 async function textFrom(
@@ -36,6 +51,19 @@ async function textFrom(
   if (storage.readTextFrom !== undefined) return storage.readTextFrom(key, offset, maxBytes);
   const bytes = Buffer.from(await storage.readText(key), "utf8");
   return { size: bytes.length, text: bytes.toString("utf8", Math.min(offset, bytes.length)) };
+}
+
+async function lineAt(
+  storage: HostSessionStorage,
+  key: string,
+  line: StoredLine,
+  scope: BodyScope
+): Promise<string> {
+  if (storage.readTextFrom !== undefined) {
+    return (await storage.readTextFrom(key, line.offset, line.bytes)).text;
+  }
+  scope.whole ??= storage.readText(key).then((text) => Buffer.from(text, "utf8"));
+  return (await scope.whole).toString("utf8", line.offset, line.offset + line.bytes);
 }
 
 function missing(error: unknown): boolean {
@@ -52,7 +80,12 @@ class SessionRecord {
   readonly #key: string;
   readonly #store: SessionStore;
   #read = 0;
-  #lastLine = "";
+  #tail:
+    | { readonly bytes: number; readonly chars: number; readonly hash: bigint | number }
+    | undefined;
+  #at: string | undefined;
+  #changed = false;
+  readonly #lines = new WeakMap<object, StoredLine>();
   #byId = new Map<string, Entry>();
   #branch: Entry[] = [];
   #leaf: string | null = null;
@@ -77,6 +110,10 @@ class SessionRecord {
   async #readNew(): Promise<RecordRead | undefined> {
     const storage = this.#store.storage();
     if (storage === undefined) return undefined;
+    if (this.#changed) {
+      this.#changed = false;
+      this.#restart();
+    }
     for (const key of this.#places()) {
       try {
         return await this.#readAt(storage, key);
@@ -95,23 +132,44 @@ class SessionRecord {
     return new Set([this.#key, path.join(folder, path.basename(this.#key))]);
   }
 
+  async body(message: unknown, scope: BodyScope): Promise<unknown> {
+    const line =
+      typeof message === "object" && message !== null ? this.#lines.get(message) : undefined;
+    const storage = this.#store.storage();
+    const key = this.#at;
+    if (line === undefined || storage === undefined || key === undefined) {
+      throw new Error("the record holds no line for that row");
+    }
+    const text = await lineAt(storage, key, line, scope);
+    if (Bun.hash(text) !== line.hash) {
+      this.#changed = true;
+      throw new Error("the record changed since it was read");
+    }
+    return transcriptMessage(fields(JSON.parse(text)));
+  }
+
   async #readAt(storage: HostSessionStorage, key: string): Promise<RecordRead> {
     const slice = new LoopSlice();
     let window = WINDOW_BYTES;
     let restarts = 0;
     for (;;) {
-      const held = this.#read > 0 ? `${this.#lastLine}\n` : "";
-      const overlap = Buffer.byteLength(held);
+      const tail = this.#tail;
+      const overlap = tail === undefined ? 0 : tail.bytes + 1;
       const found = await textFrom(storage, key, this.#read - overlap, overlap + window);
-      if (!found.text.startsWith(held)) {
+      if (
+        tail !== undefined &&
+        (found.text.charCodeAt(tail.chars) !== 10 ||
+          Bun.hash(found.text.slice(0, tail.chars)) !== tail.hash)
+      ) {
         this.#restart();
         if (restarts === RESTARTS) throw new Error("the record kept changing while it was read");
         restarts += 1;
         window = WINDOW_BYTES;
         continue;
       }
+      this.#at = key;
       const { size } = found;
-      const text = found.text.slice(held.length);
+      const text = found.text.slice(tail === undefined ? 0 : tail.chars + 1);
       const end = text.lastIndexOf("\n");
       if (end === -1) {
         if (this.#read + Buffer.byteLength(text) >= size) break;
@@ -120,9 +178,6 @@ class SessionRecord {
       }
       const complete = text.slice(0, end);
       await this.#take(complete, slice);
-      this.#read += Buffer.byteLength(complete) + 1;
-      this.#lastLine = complete.slice(complete.lastIndexOf("\n") + 1);
-      window = WINDOW_BYTES;
       if (this.#read >= size) break;
       if (slice.spent) await slice.next();
     }
@@ -140,7 +195,7 @@ class SessionRecord {
 
   #restart(): void {
     this.#read = 0;
-    this.#lastLine = "";
+    this.#tail = undefined;
     this.#byId = new Map();
     this.#branch = [];
     this.#leaf = null;
@@ -155,6 +210,11 @@ class SessionRecord {
       const end = text.indexOf("\n", start);
       const line = text.slice(start, end === -1 ? text.length : end);
       start = end === -1 ? text.length + 1 : end + 1;
+      const offset = this.#read;
+      const bytes = Buffer.byteLength(line);
+      const hash = Bun.hash(line);
+      this.#read += bytes + 1;
+      this.#tail = { bytes, chars: line.length, hash };
       let entry: Entry | undefined;
       try {
         entry = fields(JSON.parse(line));
@@ -164,12 +224,14 @@ class SessionRecord {
       noteSubagentLine(this.#signs, line, entry);
       const id = entry?.id;
       if (entry === undefined || entry.type === "session" || typeof id !== "string") continue;
-      this.#byId.set(id, entry);
+      const kept = keptTranscriptEntry(entry);
+      if (kept.message !== undefined) this.#lines.set(kept.message, { bytes, hash, offset });
+      this.#byId.set(id, kept.entry);
       const named = leafOf(entry, id);
       if (named === id) this.#lastSelf = id;
       const leaf = named === null || named === id || this.#byId.has(named) ? named : this.#lastSelf;
       if (leaf === this.#leaf) continue;
-      if (leaf === id && (entry.parentId ?? null) === this.#leaf) this.#branch.push(entry);
+      if (leaf === id && (entry.parentId ?? null) === this.#leaf) this.#branch.push(kept.entry);
       else this.#branch = leaf === null ? [] : this.#branchTo(leaf);
       this.#leaf = leaf;
     }
@@ -203,12 +265,16 @@ export class SubagentTranscripts {
   source(key: string): AgentStreamHistorySource<unknown> {
     return {
       read: async () => {
-        const read = await this.#record(key).read();
+        const record = this.#record(key);
+        const read = await record.read();
         if (read === undefined) return undefined;
         return {
           messages: read.messages,
           transcriptSources: await this.#store.sources(read.signs),
-          withMessageBodies: (use) => use(async (message) => message),
+          withMessageBodies: (use) => {
+            const scope: BodyScope = {};
+            return use((message) => record.body(message, scope));
+          },
         };
       },
     };
