@@ -32,7 +32,6 @@ type errorWatch struct {
 	errors     *heardErrors
 	conn       *nats.Conn
 	before     error
-	down       bool
 	reconnects uint64
 	behind     bool
 	from       time.Time
@@ -64,9 +63,11 @@ func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	at = h.nextLocked()
-	if errors.Is(err, nats.ErrPermissionViolation) {
-		h.handledLocked(conn, func(handled *handledErrors) { handled.refusal = err })
-	}
+	h.handledLocked(conn, func(handled *handledErrors) {
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			handled.refusal = err
+		}
+	})
 	for watch := range h.watches {
 		behind := watch.conn == conn && watch.behind
 		switch {
@@ -87,7 +88,7 @@ func (h *heardErrors) reconnected(conn *nats.Conn) {
 	defer h.mu.Unlock()
 	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = reconnects })
 	for watch := range h.watches {
-		if watch.conn == conn && watch.behind && watch.before == nil {
+		if watch.conn == conn && watch.behind && watch.before == nil && reconnects >= watch.reconnects {
 			watch.caughtUpLocked()
 		}
 	}
@@ -113,8 +114,11 @@ func (h *heardErrors) begin(conn *nats.Conn, keeps bool) *errorWatch {
 		seen := h.handled[conn].events
 		h.mu.Unlock()
 		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), keeps: keeps, more: make(chan struct{})}
-		watch.down = conn != nil && !conn.IsConnected()
-		watch.reconnects = reconnectsOf(conn)
+		reconnects := reconnectsOf(conn)
+		if conn != nil && !conn.IsConnected() {
+			reconnects++
+		}
+		watch.reconnects = max(reconnects, reconnectsOf(conn))
 		if h.open(watch, seen) {
 			return watch
 		}
@@ -131,7 +135,7 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 	watch.from = h.nextLocked()
 	switch {
 	case watch.before == nil:
-		watch.behind = watch.down || handled.reconnects != watch.reconnects
+		watch.behind = handled.reconnects < watch.reconnects
 	case errors.Is(watch.before, nats.ErrPermissionViolation):
 		watch.behind = !SameError(handled.refusal, watch.before)
 	}

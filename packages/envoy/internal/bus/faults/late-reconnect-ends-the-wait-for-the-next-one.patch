@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -88,7 +88,7 @@
+ 	defer h.mu.Unlock()
+ 	h.handledLocked(conn, func(handled *handledErrors) { handled.reconnects = reconnects })
+ 	for watch := range h.watches {
+-		if watch.conn == conn && watch.behind && watch.before == nil && reconnects >= watch.reconnects {
++		if watch.conn == conn && watch.behind && watch.before == nil {
+ 			watch.caughtUpLocked()
+ 		}
+ 	}

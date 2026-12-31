@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -979,7 +979,6 @@
+@@ -984,7 +984,6 @@
  		var subjects []string
  		denied := func(time.Time) error { return c.deniedSend(streamInfoSubject, place) }
  		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))

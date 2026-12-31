@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -634,9 +634,6 @@
+ 	if opts.notConnected != nil {
+ 		return nil, errKeeperNeedsDial
+ 	}
+-	if opts.refusedSubscriptions {
+-		return nil, errRefusalsNeedDial
+-	}
+ 	urls, err := checkedNATSURLs(configured)
+ 	if err != nil {
+ 		return nil, err

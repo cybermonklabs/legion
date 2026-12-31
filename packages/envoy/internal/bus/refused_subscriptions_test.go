@@ -38,3 +38,13 @@ func TestDialLogsEachOtherRefusalBesideThoseOfItsSubscriptions(t *testing.T) {
 	require.False(t, slices.ContainsFunc(logged, func(line string) bool { return line != logged[0] }), "%q", logged)
 	require.Contains(t, logged[0], `Publish to "refused.publish"`)
 }
+
+func TestAClientRefusesTheOptionThatHidesRefusedSubscriptions(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", nil, true)
+	client, err := Connect([]string{url}, WithRefusedSubscriptions())
+	if err == nil {
+		client.Close()
+	}
+	require.ErrorIs(t, err, errRefusalsNeedDial, "a client that connects so takes a refused subscription for a granted one")
+}

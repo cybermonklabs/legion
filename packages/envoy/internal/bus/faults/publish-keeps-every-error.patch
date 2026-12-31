@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -72,7 +72,7 @@
+@@ -73,7 +73,7 @@
  		switch {
  		case behind && watch.before != nil && SameError(err, watch.before):
  			watch.caughtUpLocked()
