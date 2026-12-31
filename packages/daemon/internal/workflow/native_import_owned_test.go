@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 
@@ -59,11 +60,13 @@ func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedT
 			key := f.issue.Key
 			stageNativeImport(t, f.pool, key, f.issue.Generation, tc.stage)
 
-			applyFacts(t, f.pool, f.engine)("renamed", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 2,
-				Type: "issue.updated", Status: "in_progress", Title: "the renamed root", Rank: "U"})
+			stored := issueOf(t, f.pool, f.engine, key)
+			applyFacts(t, f.pool, f.engine)("renamed", intake.DispatchIssue{Key: key, ResolvedRepo: stored.Repo, Seq: stored.LastDispatchSeq + 1,
+				Type: "issue.updated", Status: cmp.Or(stored.DispatchStatus, stored.Status), Title: "the renamed root", Rank: stored.Rank,
+				Priority: stored.Priority, Resolved: stored.Resolved, HandedOver: stored.HandedOver, TodoMoveSeq: stored.TodoMoveSeq})
 
-			if got := issueOf(t, f.pool, f.engine, key).Title; got != "the renamed root" {
-				t.Fatalf("the title of %s after the fact = %q, want the fact's: the fact wrote nothing, so no settle ran", key, got)
+			if got := issueOf(t, f.pool, f.engine, key); got.Title != "the renamed root" {
+				t.Fatalf("%s after the fact = %+v, want the fact's title: the fact wrote nothing, so no settle ran", key, got)
 			}
 			if tc.stage == noNativeImport {
 				assertRecoveredImplementationStart(t, f, attempt)
