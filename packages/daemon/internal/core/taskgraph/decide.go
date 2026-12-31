@@ -47,6 +47,10 @@ type Slot struct {
 	LaunchReady bool
 	Cancelled   bool
 	Releasing   bool
+	// Checking says the slot's claim is the worker of an open production check of the issue. A closed
+	// issue keeps such a slot, as it keeps a retro's, until the check closes: the checking session stays
+	// live and reachable between looks after its issue closes.
+	Checking bool
 }
 
 func Decide(issue Issue) []Action {
@@ -61,7 +65,8 @@ func Decide(issue Issue) []Action {
 		}
 		action := Action{Task: slot.Key, Attempt: slot.Attempt}
 		retroAfterClose := issue.Closed && slot.Role == "retro"
-		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose {
+		checkAfterClose := issue.Closed && slot.Checking
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose && !checkAfterClose {
 			if own {
 				action.Kind = Release
 				actions = append(actions, action)
