@@ -459,7 +459,6 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     primary_artifact_id: "artifact-1",
     verification_artifact_id: "",
     project: "CORE",
-    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,

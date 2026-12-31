@@ -974,8 +974,8 @@ function priorityWriteTargets(
     row !== null &&
     ((row as Pick<IssueSummary, "advances">).advances ?? []).some((entry) => entry.id === id);
   const when: RefreshCheck = (data) => {
-    const pages = (data as { pages?: readonly { issues?: unknown }[] } | undefined)?.pages;
-    if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.issues).some(advancesIt));
+    const pages = (data as { pages?: readonly { items?: unknown }[] } | undefined)?.pages;
+    if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.items).some(advancesIt));
     return Array.isArray(data) ? data.some(advancesIt) : advancesIt(data);
   };
   targets.push(

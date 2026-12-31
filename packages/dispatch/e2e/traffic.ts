@@ -120,8 +120,8 @@ export function watchTraffic(page: Page): Traffic {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
     gets.push(`${url.pathname}${url.search}`);
-    const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
-    if (issue !== undefined) {
+    const issue = /^\/api\/v2\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (issue !== undefined && url.searchParams.has("include")) {
       const key = decodeURIComponent(issue);
       issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
     }

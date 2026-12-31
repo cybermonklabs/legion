@@ -608,7 +608,7 @@ test("opening the board does not read the entire project to draw a collapsed Don
     expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent(
       "220"
     );
-    expect(whole.mock.calls.filter(([params]) => params?.project === "CORE")).toEqual([]);
+    expect(whole.mock.calls.filter(([params]) => params?.project?.includes("CORE"))).toEqual([]);
     expect(
       requests
         .filter((params) => params.get("status") === "done")
@@ -2694,11 +2694,11 @@ test("label chips send every selection to the API and retain only AND matches", 
     await openFilters();
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend"], project: ["CORE"] })
     );
     await pickOption("Labels", "docs");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["frontend", "docs"], project: ["CORE"] })
     );
     expect(await screen.findByText("Guidance")).toBeTruthy();
     expect(screen.queryByText("Navigation")).not.toBeInTheDocument();
@@ -2725,7 +2725,7 @@ test("restores every filter from the URL and writes changes back to it", async (
     await screen.findByText("Guidance");
     await openFilters();
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: ["CORE"] })
     );
     await user.click(screen.getByRole("button", { name: "Labels · 1" }));
     expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
@@ -2733,7 +2733,7 @@ test("restores every filter from the URL and writes changes back to it", async (
 
     await pickOption("Labels", "frontend");
     await waitFor(() =>
-      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: "CORE" })
+      expect(listIssues).toHaveBeenCalledWith({ label: ["docs", "frontend"], project: ["CORE"] })
     );
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs&label=frontend");
 

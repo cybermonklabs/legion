@@ -54,8 +54,8 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
   const page = first.data?.pages[0];
-  const complete = page !== undefined && (page.issues ?? []).length >= page.total;
-  const rows = whole.data ?? page?.issues ?? undefined;
+  const complete = page !== undefined && (page.items ?? []).length >= page.total;
+  const rows = whole.data ?? page?.items ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
   const { isError, refetch } = whole;

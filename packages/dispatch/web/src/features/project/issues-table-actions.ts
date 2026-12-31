@@ -150,7 +150,7 @@ export function useIssueTableActions({
   );
   const listAll = () =>
     "project" in listing
-      ? api.listIssues({ project: listing.project })
+      ? api.listIssues({ project: [listing.project] })
       : everyAdvancesIssue(listing);
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {

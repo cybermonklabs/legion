@@ -171,9 +171,6 @@ function page(
         advances === undefined ||
         (row.advances ?? []).some((relation) => advances.includes(relation.id))
     );
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
-    listed(options.advances)
-  );
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
     if (gate !== undefined && readsWhole(options)) await gate(options);
     return issuePageOf(listed(options.advances), options);
@@ -267,8 +264,7 @@ function page(
     view.unmount();
     opening?.release();
     client.clear();
-    for (const spy of [priorities, listing, pages, state, agents, viewer, patch, history])
-      spy.mockRestore();
+    for (const spy of [priorities, pages, state, agents, viewer, patch, history]) spy.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   });
@@ -297,7 +293,6 @@ function page(
     description,
     descriptionBuilt,
     editors,
-    listing,
     pages,
     patch,
     priorities,
@@ -535,7 +530,7 @@ test("one link out leaves the scope, naming the issues and why", async () => {
 });
 
 test("the work under the priority is the issues table, scoped, under its own prefix, drawing its first page while its whole read is out", async () => {
-  const { description, listing, pages } = page(
+  const { description, pages } = page(
     "rocq-lean",
     [issue("CORE-1", ["rocq-lean"]), issue("OPS-2")],
     true,
@@ -550,7 +545,6 @@ test("the work under the priority is the issues table, scoped, under its own pre
     first: [{ advances: ["rocq-lean"], open: true, limit: 200, offset: 0 }],
     whole: [{ advances: ["rocq-lean"], open: true, limit: 250, offset: 0 }],
   });
-  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toEqual([]);
   await description();
 });
 

@@ -232,7 +232,7 @@ test.describe("agents page", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held;
         return route.fallback();
       });
@@ -268,7 +268,7 @@ test.describe("agents page", () => {
     try {
       const page = await context.newPage();
       const { promise: held, resolve: release } = Promise.withResolvers<void>();
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held;
         return route.fallback();
       });
@@ -316,7 +316,7 @@ test.describe("agents page", () => {
       const page = await context.newPage();
       const sends = await lateLiveViewSend(page);
       const { promise: held, resolve: release } = Promise.withResolvers<void>();
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held;
         return route.fallback();
       });
@@ -486,7 +486,7 @@ test.describe("agents page", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held;
         return route.fallback();
       });
@@ -521,7 +521,7 @@ test.describe("agents page", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      await page.route("**/api/v1/issues?*", async (route) => {
+      await page.route("**/api/v2/issues?*", async (route) => {
         await held;
         return route.fulfill({
           body: JSON.stringify({ code: "INTERNAL", error: "issue store unavailable" }),

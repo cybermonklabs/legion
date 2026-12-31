@@ -2191,11 +2191,11 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
     advances: advances.map((id) => ({ id, inherited: false })),
     key,
   });
-  const pageOf = (...issues: ReturnType<typeof row>[]) => ({
-    issues,
+  const pageOf = (...items: ReturnType<typeof row>[]) => ({
+    items,
     limit: 200,
     offset: 0,
-    total: issues.length,
+    total: items.length,
   });
   const holds: QueryKey = listingFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
   const spares: QueryKey = listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;

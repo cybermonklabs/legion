@@ -187,7 +187,7 @@ function readingsRow(entry: Entry, pages: TaskFormPages): void {
         const current = await getIssue(issue.key, trees);
         const past = await getIssueAtCut(issue.key, cut, trees);
         record.reads.progress = { cut, current, past };
-        expect(current.progress.tasks).toEqual(countTasks(entry.pm_json));
+        expect(current.progress?.tasks).toEqual(countTasks(entry.pm_json));
         expect(past.progress.tasks).toEqual(countTasks(entry.pm_json));
       });
       if (stagedTypes.length === 0) {

@@ -389,7 +389,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     });
     const pinnedRead = (request: { method(): string; url(): string }) =>
       request.method() === "GET" &&
-      new URL(request.url()).pathname === "/api/v1/issues" &&
+      new URL(request.url()).pathname === "/api/v2/issues" &&
       new URL(request.url()).searchParams.get("pinned") === "true";
     const firstPinnedRead = page.waitForRequest(pinnedRead);
     const reloaded = page.reload();

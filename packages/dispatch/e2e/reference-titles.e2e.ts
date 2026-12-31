@@ -24,7 +24,7 @@ import {
   type Target,
   type TargetKind,
 } from "./reference-surfaces";
-import { readAnswered } from "./single-reads";
+import { issueSummaryRead, readAnswered } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -37,7 +37,7 @@ const MISSING_ASK = "00000000-0000-4000-8000-000000000000";
 interface Missing {
   readonly label: string;
   readonly address: string;
-  readonly path: string;
+  readonly read: (read: URL) => boolean;
 }
 
 interface Written {
@@ -67,12 +67,12 @@ async function seedTitles(): Promise<Seeded> {
     {
       address: `dispatch://${world.host.project}-999999`,
       label: "Missing issue",
-      path: `/api/v1/issues/${world.host.project}-999999/summary`,
+      read: issueSummaryRead(`${world.host.project}-999999`),
     },
     {
       address: `dispatch://${world.target.key}/ask/${MISSING_ASK}`,
       label: "Missing question",
-      path: `/api/v1/asks/${MISSING_ASK}`,
+      read: ({ pathname }) => pathname === `/api/v1/asks/${MISSING_ASK}`,
     },
   ];
   const lines = [
@@ -177,9 +177,7 @@ async function expectDrawnTitles(
 }
 
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
-  return Promise.all(
-    seeded.missing.map(({ path }) => readAnswered(page, (read) => read.pathname === path, 404))
-  );
+  return Promise.all(seeded.missing.map(({ read }) => readAnswered(page, read, 404)));
 }
 
 for (const kind of KINDS) {

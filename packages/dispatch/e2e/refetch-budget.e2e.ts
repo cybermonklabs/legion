@@ -96,8 +96,8 @@ function watchTraffic(page: Page): Traffic {
     const timedPoll =
       request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
     if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
-    const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
-    if (issue !== undefined) {
+    const issue = /^\/api\/v2\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (issue !== undefined && url.searchParams.has("include")) {
       const key = decodeURIComponent(issue);
       issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
     }
@@ -285,7 +285,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -331,7 +331,7 @@ async function seedCitations() {
 }
 
 function summaryReads(gets: readonly string[], issues: readonly { key: string }[]): string[] {
-  const paths = new Set(issues.map(({ key }) => `/api/v1/issues/${key}/summary`));
+  const paths = new Set(issues.map(({ key }) => `/api/v2/issues/${key}`));
   return gets.filter((get) => paths.has(get)).sort();
 }
 
@@ -370,7 +370,7 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`
     );
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
-      targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
+      targets.map(({ key }) => `/api/v2/issues/${key}`).sort()
     );
     expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
       FIRST_LOAD_GETS
@@ -471,7 +471,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     ).toHaveCount(1);
     await drainRefreshWindow(page, traffic);
     expect(summaryReads(traffic.gets, [fresh]), "summary reads of the newly cited issue").toEqual([
-      `/api/v1/issues/${fresh.key}/summary`,
+      `/api/v2/issues/${fresh.key}`,
     ]);
   } finally {
     await alice.close();
@@ -525,7 +525,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
     const traffic = watchTraffic(page);
     const reads = {
       pinned: (url: URL) =>
-        url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
+        url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
       waitingCount: isCountRead,
     };
@@ -596,7 +596,7 @@ test("pin: a pin from another tab shows in this tab's sidebar within 2 s with on
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        url.pathname === "/api/v1/issues" &&
+        url.pathname === "/api/v2/issues" &&
         url.searchParams.get("pinned") === "true"
       ) {
         pinnedReads += 1;
@@ -713,7 +713,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -768,7 +768,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = /^\/api\/v2\/issues\/([^/?]+)(\?|$)/.exec(get)?.[1];
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(
@@ -809,7 +809,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
 
 // The Board draws each column from `GET /api/v2/projects/{key}/issues`, one read for a cell's
 // page and one for its count (`web/src/api/board-reads.ts`). The project page's table reads
-// `GET /api/v1/issues?project=`, which no Board column sends, so a counter on that path counts
+// `GET /api/v2/issues?project=`, which no Board column sends, so a counter on that path counts
 // none of the Board's reads whatever the Board does. The floor below, not the ceiling, is what
 // keeps this row able to fail: the two controls under it move the counter off the Board's path
 // and take the Board off the page, and each must break that floor.
@@ -820,7 +820,7 @@ type CountedRead = (url: URL) => boolean;
 const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
 
 const projectTableRead: CountedRead = (url) =>
-  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+  url.pathname === "/api/v2/issues" && url.searchParams.get("project") === "CORE";
 
 async function projectBoard(
   browser: Browser,
@@ -982,7 +982,7 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       const url = new URL(request.url());
       if (request.method() !== "GET") return;
       if (projectTableRead(url)) listReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
+      if (/^\/api\/v2\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");

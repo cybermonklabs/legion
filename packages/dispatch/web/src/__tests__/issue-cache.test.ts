@@ -61,16 +61,13 @@ test("a PATCH that leaves the route alone keeps why it is unknown", () => {
   expect(cached.route_status_reason).toBe("refilling");
 });
 
-test("an issue read, of its documents or whole, asks for no count of what references the issue", async () => {
+test("an issue read, for today's page or the new one, names the issue alone", async () => {
   const queryClient = new QueryClient();
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(fixture);
   try {
     await queryClient.fetchQuery(issueQuery("CORE-1"));
     await queryClient.fetchQuery(issueQuery("CORE-1", true));
-    expect(getIssue.mock.calls).toEqual([
-      ["CORE-1", { artifacts: "documents", referenced_by_count: "none", versions: "latest" }],
-      ["CORE-1", { referenced_by_count: "none" }],
-    ]);
+    expect(getIssue.mock.calls).toEqual([["CORE-1"], ["CORE-1"]]);
   } finally {
     getIssue.mockRestore();
   }

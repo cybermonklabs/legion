@@ -172,7 +172,7 @@ test("a GET past the deadline fails with RequestTimeoutError", async () => {
     const error = await read;
 
     expect(error).toBeInstanceOf(RequestTimeoutError);
-    expect(error).toMatchObject({ path: "/api/v1/issues/CORE-1" });
+    expect(error).toMatchObject({ path: expect.stringContaining("/api/v2/issues/CORE-1?") });
     expect(apiErrorMessage(error, "fallback")).toBe("Dispatch did not answer within 30 seconds");
     expect(isRetryableQueryError(error)).toBe(true);
   });
@@ -1428,30 +1428,57 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(() => Response.json({ items: [], total: 0 }));
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
     pinned: true,
     open: true,
-    project: "CORE",
-    status: ["in progress"],
+    project: ["CORE"],
+    status: ["in_progress"],
     parent: "CORE-1",
-    updated_since: "2026-09-10T12:00:00Z",
+    updated_from: "2026-09-10T12:00:00Z",
     label: ["frontend", "docs"],
   });
   await api.getIssueEvents("CORE-1", { after: 3, limit: 20 });
-  await api.getIssueEvents("CORE-1", { before: 40, order: "desc" });
-  await api.getIssueEvents("CORE-1", { ids: "42,10" });
+  await api.getIssueEvents("CORE-1", { before: 40, sort: "-seq" });
+  await api.getIssueEvents("CORE-1", { ids: [42, 10] });
   await api.listComments("CORE-1", "spec");
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_since=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
-    "/api/v1/issues/CORE-1/events?after=3&limit=20",
-    "/api/v1/issues/CORE-1/events?before=40&order=desc",
-    "/api/v1/issues/CORE-1/events?ids=42%2C10",
+    "/api/v2/issues?pinned=true&open=true&project=CORE&status=in_progress&parent=CORE-1&updated_from=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs&limit=250&offset=0",
+    "/api/v2/issues/CORE-1/events?after=3&limit=20",
+    "/api/v2/issues/CORE-1/events?before=40&sort=-seq",
+    "/api/v2/issues/CORE-1/events?ids=42&ids=10",
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
+});
+
+test("an issue read carries its reach beside its own fields, and its summary each document's latest version", async () => {
+  const reach = {
+    holder_state: "live",
+    last_seen: null,
+    route_holder: "session-1",
+    route_status: "held",
+    route_status_reason: null,
+    takeable_at: null,
+  };
+  const head = { id: "artifact-1", kind: "doc", name: "spec.md", primary: true, slug: "spec" };
+  const named = { key: "CORE-1", project: "CORE", status: "todo", title: "Ship it" };
+  const issue = {
+    ...named,
+    artifacts: [{ ...head, latest_version: 3, version_count: 3 }],
+    conversation_nodes: true,
+    route: "role:sre",
+  };
+  const stub = stubFetch(() => Response.json({ ...issue, reach }));
+  const api = createApiClient(stub.fetch);
+
+  expect<unknown>(await api.getIssue("CORE-1")).toEqual({ ...issue, ...reach });
+  expect(await api.getIssueSummary("CORE-1")).toEqual({
+    ...named,
+    documents: [{ ...head, latest_version: 3 }],
+  });
 });
 
 const stoodTasks = (version: number | null, needs: string[] = []): StepTask[] =>
@@ -1606,7 +1633,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
-    ["GET", "/api/v1/issues/CORE-1/summary"],
+    ["GET", "/api/v2/issues/CORE-1"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
@@ -1925,6 +1952,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ) {
       return Response.json([]);
     }
+    if (request.path.startsWith("/api/v2/issues?")) return Response.json({ items: [], total: 0 });
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
         ask: {
@@ -2036,10 +2064,13 @@ test("API client reaches every remaining documented endpoint", async () => {
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
-    ["GET", "/api/v1/issues"],
+    ["GET", "/api/v2/issues?limit=250&offset=0"],
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v2/issues"],
-    ["GET", "/api/v1/issues/CORE-1"],
+    [
+      "GET",
+      "/api/v2/issues/CORE-1?include=approval_gate&include=children&include=conversation_nodes&include=open_asks&include=progress&include=pull_request&include=reach",
+    ],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
@@ -2496,8 +2527,8 @@ test("API client exposes the current state with a stale state-write conflict", a
 test("a read with trees false sends no tree header, and every other read sends one", async () => {
   const stub = stubFetch(() => Response.json({ key: "CORE-1", title: "Review the spec" }));
   const api = createApiClient(stub.fetch);
-  await api.get("/api/v1/issues/{key}", { key: "CORE-1" });
-  await api.get("/api/v1/issues/{key}", { key: "CORE-1" }, undefined, { trees: false });
+  await api.get("/api/v2/issues/{key}", { key: "CORE-1" });
+  await api.get("/api/v2/issues/{key}", { key: "CORE-1" }, undefined, { trees: false });
 
   const trees = stub.requests.map((request) =>
     new Headers(request.init?.headers).get("Dispatch-Trees")

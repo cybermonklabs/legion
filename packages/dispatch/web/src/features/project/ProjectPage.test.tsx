@@ -72,7 +72,6 @@ function renderPage(
   beforeMe?: () => void | Promise<void>
 ) {
   const { list: boardIssues } = answerBoardReads([]);
-  answerRequests(http.get("/api/v1/issues", () => Response.json([])));
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
   });
@@ -1556,7 +1555,7 @@ test("a move refused on one project's board leaves no refusal above the board th
     ]
   );
   page.boardIssues.mockImplementation(async ({ project } = {}) =>
-    project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
+    project?.[0] === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
   );
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(409, { code: "CONFLICT", error: "CORE-1 is blocked by CORE-2" })

@@ -75,7 +75,6 @@ const details: IssueDetails = {
   design_gates: [],
   open_asks: [],
   progress: { tasks: null, children: null },
-  referenced_by_count: null,
 };
 const summary: IssueSummary = {
   advances: [],

@@ -227,7 +227,7 @@ async function allEvents(key: string): Promise<DispatchEvent[]> {
   for (;;) {
     const page = await getIssueEvents(
       key,
-      before === undefined ? { limit: 200, order: "desc" } : { before, limit: 200 }
+      before === undefined ? { limit: 200, sort: "-seq" } : { before, limit: 200 }
     );
     all.push(...page);
     if (page.length < 200) return all;
@@ -1479,7 +1479,7 @@ test("the history leaves the comments of people out of its read of the log, so i
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (
-        url.pathname === `/api/v1/issues/${issue.key}/events` &&
+        url.pathname === `/api/v2/issues/${issue.key}/events` &&
         !url.searchParams.has("after") &&
         !isReadMarkRead(url, issue.key)
       ) {
@@ -1532,7 +1532,7 @@ async function seedRunAcrossPage(
     });
   for (let index = 0; index < 8; index += 1) await upload(index);
   await writeStatusMoves(key, between);
-  const [newestBetween] = await getIssueEvents(key, { limit: 1, order: "desc" });
+  const [newestBetween] = await getIssueEvents(key, { limit: 1, sort: "-seq" });
   if (newestBetween === undefined)
     throw new Error(`${key} holds no status move between the uploads`);
   for (let index = 8; index < 10; index += 1) await upload(index);
@@ -2082,10 +2082,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
     try {
       const page = await context.newPage();
       await page.setViewportSize(size);
-      for (const read of [
-        "**/api/v1/reference-targets?**",
-        `**/api/v1/issues/${seeded.cited}/summary`,
-      ]) {
+      for (const read of ["**/api/v1/reference-targets?**", `**/api/v2/issues/${seeded.cited}`]) {
         await page.route(read, async (route) => {
           await names.promise;
           await route.continue();
@@ -2379,7 +2376,7 @@ test("a link Show more focused that a live update draws again with its words kee
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
     const unfiledRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${FILED_LATER}/summary`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${FILED_LATER}`
     );
     await gotoIssue(page, `/issues/${issue.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
@@ -3410,7 +3407,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await focusRow(page, seeded.first);
       await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
-        `/api/v1/issues/${seeded.key}/events`,
+        `/api/v2/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
         "/api/v2/reference-rows",
@@ -3450,7 +3447,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       ).toHaveAttribute("aria-expanded", "false");
       await expect
         .poll(
-          () => read.includes(`/api/v1/issues/${seeded.key}/events`),
+          () => read.includes(`/api/v2/issues/${seeded.key}/events`),
           "Details drew the history and read no log"
         )
         .toBe(true);
@@ -3939,7 +3936,7 @@ async function afterTo(
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
-  await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
+  await page.route(new RegExp(`/api/v2/issues/${key}/events`), async (route) => {
     await held.log;
     await route.continue();
   });
@@ -4435,7 +4432,7 @@ async function holdInitialHistoryLog(page: Page, key: string) {
   let requested = false;
   await page.route(
     (url) =>
-      url.pathname === `/api/v1/issues/${key}/events` &&
+      url.pathname === `/api/v2/issues/${key}/events` &&
       url.searchParams.has("exclude_types") &&
       !url.searchParams.has("before"),
     async (route) => {
@@ -7988,7 +7985,7 @@ for (const address of ["collaborators", "activity"] as const) {
       },
       async (page, issue) => {
         await page.setViewportSize(PHONE);
-        const readPath = `/api/v1/issues/${issue.key}`;
+        const readPath = `/api/v2/issues/${issue.key}`;
         const { held: outlineIssueRead } = await holdFirstRequest(
           page,
           new RegExp(`${readPath}(?:\\?.*)?$`),

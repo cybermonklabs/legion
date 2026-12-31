@@ -677,7 +677,7 @@ test("the filter rides in the address: absent until set, and found again after a
 });
 
 test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
-  const referencedDocument: Artifact = {
+  const referencedDocument = {
     ...artifact,
     id: "artifact-notes",
     issue_key: null,
@@ -685,7 +685,7 @@ test("From an answer without links, References lists closure members with chip, 
     name: "Design notes",
     primary: false,
     slug: "design-notes",
-  };
+  } satisfies Artifact;
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
     members: [
       {
@@ -1226,7 +1226,7 @@ test("From an answer without links, References names the agent that owns a conve
       },
     ])
   );
-  const picture: Artifact = {
+  const picture = {
     ...artifact,
     id: "artifact-shot",
     issue_key: null,
@@ -1234,7 +1234,7 @@ test("From an answer without links, References names the agent that owns a conve
     project: "",
     session_id: "planner-session",
     slug: "shot-png",
-  };
+  } satisfies Artifact;
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
     members: [{ artifact: picture, depth: 1, via: { id: "comment-1", kind: "comment" } }],
     truncated: false,

@@ -89,7 +89,6 @@ const issue: IssueDetails = {
   resolved_priority: null,
   project: "OPS",
   rank: "U",
-  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,

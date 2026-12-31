@@ -69,7 +69,7 @@ test("the end on screen for a second writes the mark once, and nothing when it i
       )
     );
     await waitFor(() => expect(viewport.observed()).toContain(unread.mark));
-    expect(getIssueEvents).toHaveBeenCalledWith("CORE-1", { limit: 1, order: "desc" });
+    expect(getIssueEvents).toHaveBeenCalledWith("CORE-1", { limit: 1, sort: "-seq" });
     jest.useFakeTimers();
     try {
       await dwellOn(viewport, unread.mark, { height: 1 });

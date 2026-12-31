@@ -3627,18 +3627,20 @@ test("a priority's work table given no titles offers no Advances column", async 
 });
 
 test("a listing that names its statuses is read with them alone, never with every closed issue", async () => {
-  const { listing } = table([issue("CORE-1")], "?k.status=done", undefined, {
+  const { pages } = table([issue("CORE-1")], "?k.status=done", undefined, {
     listing: { advances: "any", statuses: ["backlog", "icebox"], moved: true },
     stateKey: "k",
   });
   await screen.findByRole("table", { name: "Priority issues table" });
-  expect(listing).toHaveBeenCalledWith({
+  expect(pages).toHaveBeenCalledWith({
     advances: ["any"],
     status: ["backlog", "icebox"],
     moved: true,
     open: true,
+    limit: 250,
+    offset: 0,
   });
-  expect(listing.mock.calls.every(([options]) => options?.status !== undefined)).toBe(true);
+  expect(pages.mock.calls.every(([options]) => options.status !== undefined)).toBe(true);
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 

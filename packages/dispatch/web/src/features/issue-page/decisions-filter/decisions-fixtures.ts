@@ -77,7 +77,6 @@ export function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: null,
     repo: null,
     resolved_repo: null,
     route: null,

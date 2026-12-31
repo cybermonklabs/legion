@@ -28,7 +28,7 @@ import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/cli
 import { prioritiesQuery } from "../../api/queries";
 import type { IssueSummary, PrioritiesV2, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
-import { issuePageOf } from "../project/issue-page-fixture";
+import { issuePageOf, pageRequests } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -123,7 +123,7 @@ afterEach(() => {
 });
 
 function answerListing(issues: readonly IssueSummary[]) {
-  return async (options: Parameters<typeof api.listIssues>[0] = {}) =>
+  return async (options: Parameters<typeof api.listIssuePage>[0]) =>
     issues
       .filter((row) => {
         const ids = (row.advances ?? []).map((relation) => relation.id);
@@ -163,7 +163,6 @@ function page(
   }: { at?: string; box?: number; history?: "memory" | "window" } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
-  const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
     issuePageOf(await answerListing(issues)(options), options)
   );
@@ -217,8 +216,7 @@ function page(
   restores.push(() => {
     view.unmount();
     client.clear();
-    for (const spy of [priorities, listing, pages, state, agents, viewer, create, patch])
-      spy.mockRestore();
+    for (const spy of [priorities, pages, state, agents, viewer, create, patch]) spy.mockRestore();
     rect?.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
@@ -236,7 +234,6 @@ function page(
     client,
     create,
     editors,
-    listing,
     pages,
     patch,
     priorities,
@@ -400,7 +397,7 @@ test("a click on the tab already chosen writes nothing to the address or the his
 
 test("each fault table asks the issue listing for its statuses, and the backlog-or-icebox one for the move", async () => {
   const user = userEvent.setup();
-  const { listing, pages } = page(
+  const { pages } = page(
     FIFTEEN,
     [
       issue("CORE-1"),
@@ -425,12 +422,14 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
     limit: 200,
     offset: 0,
   });
-  expect(
-    listing.mock.calls
-      .filter(([options]) => options?.advances?.includes("none"))
-      .map(([options]) => options)
-  ).toEqual([
-    { advances: ["none"], status: ["in_progress", "testing", "needs_review", "retro"], open: true },
+  expect(pageRequests(pages).whole.filter(({ advances }) => advances?.includes("none"))).toEqual([
+    {
+      advances: ["none"],
+      status: ["in_progress", "testing", "needs_review", "retro"],
+      open: true,
+      limit: 250,
+      offset: 0,
+    },
   ]);
 
   const cellsOf = async (table: HTMLElement, name: string) => {
@@ -490,12 +489,14 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   for (const name of ["Updated", ...OTHER_COLUMNS])
     expect(within(backlogMenu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
-  expect(listing).toHaveBeenCalledWith({
+  expect(pages).toHaveBeenCalledWith({
     advances: ["any"],
     own: true,
     status: ["backlog", "icebox"],
     moved: true,
     open: true,
+    limit: 250,
+    offset: 0,
   });
 
   const moved = await cellsOf(backlog, "CORE-9 Work CORE-9");
@@ -537,11 +538,11 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   expect(unrecorded("Moved there").textContent).toBe("");
   expect(within(unrecorded("Moved there")).queryByRole("time")).toBeNull();
 
-  const faultReads = listing.mock.calls.filter(([options]) =>
-    ["none", "any"].includes(options?.advances?.[0] ?? "")
+  const faultReads = pages.mock.calls.filter(([options]) =>
+    ["none", "any"].includes(options.advances?.[0] ?? "")
   );
   expect(faultReads.length).toBeGreaterThan(0);
-  expect(faultReads.every(([options]) => options?.status !== undefined)).toBe(true);
+  expect(faultReads.every(([options]) => options.status !== undefined)).toBe(true);
 });
 
 test("a Priority column shown on a fault list stays shown across a tab switch and the page drawn again", async () => {
