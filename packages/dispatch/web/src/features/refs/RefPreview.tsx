@@ -512,7 +512,8 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
   const issue = "key" in route ? route.key : undefined;
-  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
+  const post =
+    item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -544,7 +545,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const source =
     item === undefined
       ? documentSourceOf(artifact?.id, issue)
-      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
+      : textSourceOf(
+          item.kind,
+          item.id,
+          issue,
+          node.parent?.question_document,
+          node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+        );
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -644,7 +651,8 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
           "comment",
           comment.comment.id,
           comment.comment.issue_key,
-          comment.comment.question_document
+          comment.comment.question_document,
+          comment.comment.author.kind
         )}
         tree={comment.comment.body_tree}
         wholeText
@@ -670,7 +678,13 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(post)}
         markdown={post.body}
-        source={textSourceOf("comment", post.id, post.issue_key, post.question_document)}
+        source={textSourceOf(
+          "comment",
+          post.id,
+          post.issue_key,
+          post.question_document,
+          post.author.kind
+        )}
         tree={post.body_tree}
         wholeText
       />

@@ -97,7 +97,13 @@ export function RecordEntry({
             <div className={`text-sm ${pageInkText}`}>
               <RowText
                 markdown={post.body}
-                source={textSourceOf("comment", post.id, post.issue_key, post.question_document)}
+                source={textSourceOf(
+                  "comment",
+                  post.id,
+                  post.issue_key,
+                  post.question_document,
+                  post.author.kind
+                )}
                 tabStops
                 tree={post.body_tree}
               />

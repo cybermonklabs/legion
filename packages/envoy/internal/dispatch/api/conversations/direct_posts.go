@@ -57,19 +57,18 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), []string{session}, false)
+	seen, err := s.seesAgent(r.Context(), session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	unseen := !visibility.Seen[session]
-	if unseen {
+	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	direct := &core.DirectPost{
 		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
 		LiveView:      core.HasLiveViewMessageSource(r),
-		ReturnPending: unseen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
+		ReturnPending: !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
@@ -112,7 +111,7 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 	if comment, err = s.FreshComment(ctx, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
+	seen, err := s.seesAgent(ctx, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -129,11 +128,15 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor,
 			comment.ReplyBlock = nil
 		}
 	}
-	unseen = !visibility.Seen[session]
-	if unseen {
+	if !seen {
 		comment.Deliveries = directAttemptAsCommitted(comment.Deliveries)
 	}
-	return comment, unseen, nil
+	return comment, !seen, nil
+}
+
+func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
+	return visibility.Seen[session], err
 }
 
 func directAttemptAsCommitted(deliveries []model.CommentDelivery) []model.CommentDelivery {
@@ -195,7 +198,10 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		return "", false
 	}
 	if named := core.RequestSession(r); named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		if err := s.ActThroughSession(r, caller, named); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return "", false
+		}
 	}
 	if successor {
 		return owner, true

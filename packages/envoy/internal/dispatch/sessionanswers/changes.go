@@ -308,15 +308,15 @@ func reachStatement(reader readerFlags) string {
 		select 'answer' as kind, id from answer_ids
 		union all
 		select 'declined', id from decline_ids
-	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$7", false) + `
 	where ` + readablePost("$7", false) + `
 	union all
 	select ` + postKind(reader) + `, x.id
-	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$7", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false) + `
 	union all
 	select ` + postKind(reader) + `, s.id
-	from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", false) + `
+	from failed_receipt_ids s join comments c on c.id::text = s.id` + postOwnerJoins("c", "$7", false) + `
 	where c.author->>'kind' = 'user' and ` + readableComment("$7", false)
 }
 
@@ -351,6 +351,10 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 			return err
 		}
 		if change.Next, err = PositionAt(ctx, tx, upTo); err != nil {
+			return err
+		}
+		hidden, err := OutOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
 			return err
 		}
 		forms, err := readOtherForms(ctx, tx, session)

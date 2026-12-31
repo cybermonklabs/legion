@@ -614,6 +614,7 @@ test("Unfurl cards a reference that ends in the punctuation the grammar trims", 
   const address = renderUnfurl("dispatch://CORE-1.");
   const key = renderUnfurl("CORE-1,");
   const question = renderUnfurl("#q1.", {
+    authorKind: undefined,
     document: "artifact-1",
     id: "message-1",
     issue: "CORE-1",
@@ -662,6 +663,7 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
   );
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
   const view = renderUnfurl("#q1", {
+    authorKind: undefined,
     document: "artifact-1",
     id: "message-1",
     issue: "CORE-1",

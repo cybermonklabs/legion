@@ -153,7 +153,13 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf("comment", post.id, post.issue_key, post.question_document)}
+      source={textSourceOf(
+        "comment",
+        post.id,
+        post.issue_key,
+        post.question_document,
+        post.author.kind
+      )}
     />
   );
   return (
@@ -295,7 +301,13 @@ function AskThreadItem({
               <EntryView
                 entry={{ ...reply, tree: reply.body_tree }}
                 key={reply.id}
-                source={textSourceOf("comment", reply.id, reply.issue_key, reply.question_document)}
+                source={textSourceOf(
+                  "comment",
+                  reply.id,
+                  reply.issue_key,
+                  reply.question_document,
+                  reply.author.kind
+                )}
               />
             ))}
           </ol>

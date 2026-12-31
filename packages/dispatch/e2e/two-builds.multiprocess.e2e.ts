@@ -52,6 +52,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
@@ -460,6 +461,8 @@ const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js
 
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
 
+const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
 }
@@ -508,6 +511,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
+  const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -665,6 +669,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/spec`,
     },
     {
+      after: async (page) => {
+        if (!drawsDatePicker) return;
+        const field = commentField(page);
+        await field.pressSequentially("@date");
+        await refPicker(page).getByRole("option", { exact: true, name: "Date" }).click();
+        const dialog = page.getByRole("dialog", { exact: true, name: "Pick a date" });
+        await expect(dialog).toBeVisible();
+        await dialog.getByLabel("Date", { exact: true }).press("Escape");
+        await expect(dialog).toBeHidden();
+        await field.clear();
+      },
       loads: ["code-highlighting", "mermaid"],
       press: (page) =>
         page

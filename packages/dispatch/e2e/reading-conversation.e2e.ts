@@ -5,7 +5,14 @@
 import type { Locator } from "@playwright/test";
 
 import { issueProject } from "../web/src/lib/issue-key";
-import { answerAsk, createAsk, createComment, createHandoff, createIssueArtifact } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createHandoff,
+  createIssueArtifact,
+  getIssueEvents,
+} from "./api";
 import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
@@ -36,20 +43,46 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   page,
 }) => {
   const world = await seedReadingWorld();
-  await createComment(world.host.key, { body: readingText(world) }, readingAgent);
+  const agentComment = await createComment(
+    world.host.key,
+    { body: `The agent says 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    readingAgent
+  );
+  const humanComment = await createComment(world.host.key, {
+    body: "The human says 2026-03-08T06:30:00Z.",
+  });
+  const events = (await getIssueEvents(world.host.key)).filter(
+    (event) => event.type === "comment.created"
+  );
+  const agentEvent = events.find((event) => event.payload.id === agentComment.id);
+  const humanEvent = events.find((event) => event.payload.id === humanComment.id);
+  if (agentEvent === undefined || humanEvent === undefined) {
+    throw new Error("Activity did not return both stored comment events");
+  }
+  expect(agentEvent.actor).toMatchObject(readingAgent.actor);
+  expect(humanEvent.actor.kind).toBe("user");
 
   await page.goto(`/issues/${world.host.key}/activity`);
-  const row = page
-    .getByRole("list", { name: "Issue activity" })
-    .getByRole("listitem")
-    .filter({ hasText: "commented" });
-  await expect(row).toHaveCount(1);
+  const activity = page.getByRole("list", { name: "Issue activity" });
+  const row = activity.locator(`li[data-event-seq="${agentEvent.seq}"]`);
+  await expect(row).toContainText("commented");
   await row.getByRole("button", { name: "Pin" }).click();
   await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
   const margin = page.getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
 
   await expectReadsReferences(margin.locator("article").locator(RENDERED_BODY), world, "link");
+  const utc = 'time[datetime="2026-03-08T06:30:00Z"]';
+  const pinnedAgent = margin.locator("article").filter({ hasText: "The agent says" });
+  await expect(pinnedAgent.locator(utc)).toBeVisible();
+
+  await activity
+    .locator(`li[data-event-seq="${humanEvent.seq}"]`)
+    .getByRole("button", { name: "Pin" })
+    .click();
+  const pinnedHuman = margin.locator("article").filter({ hasText: "The human says" });
+  await expect(pinnedHuman).toContainText("2026-03-08T06:30:00Z");
+  await expect(pinnedHuman.locator(utc)).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;
@@ -179,14 +212,16 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   const world = await seedReadingWorld();
   const turn = await createComment(
     world.host.key,
-    { body: readingText(world) },
+    { body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     daemonOf(issueProject(world.host.key))
   );
 
   await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/activity`);
 
-  await expectReadsReferences(historyItem(page, turn.id).locator(RENDERED_BODY), world, "link");
+  const body = historyItem(page, turn.id).locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at `/activity`,

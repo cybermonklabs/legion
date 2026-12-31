@@ -254,7 +254,8 @@ function AgentExchangeReply({
                 "comment",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               to: postLink(parent, document),
             }
@@ -274,7 +275,13 @@ function AgentExchangeReply({
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
-            source={textSourceOf("comment", reply.id, reply.issue_key, reply.question_document)}
+            source={textSourceOf(
+              "comment",
+              reply.id,
+              reply.issue_key,
+              reply.question_document,
+              reply.author.kind
+            )}
             surface="agents-row-reply"
             tree={reply.body_tree}
             wholeText
@@ -332,7 +339,13 @@ function AgentTargetedMessage({
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read)}
                 markdown={read.body}
-                source={textSourceOf("comment", read.id, read.issue_key, read.question_document)}
+                source={textSourceOf(
+                  "comment",
+                  read.id,
+                  read.issue_key,
+                  read.question_document,
+                  read.author.kind
+                )}
                 surface="agents-row-message"
                 tree={read.body_tree}
                 wholeText
