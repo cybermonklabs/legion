@@ -43,13 +43,19 @@ type Admission struct {
 //
 // While it is closed no turn starts, no client's message goes in, and nothing is steered into the turn
 // that runs. Each input stays where it is, and goes in after OpenAdmission in the order that it has now.
-// A turn that runs at the close runs on, and the Admission says so. Each of the three returns the
-// Admission after its change. An error (ErrAdmissionUnknown) says only that a part of the Admission is
-// not known; the change is made all the same.
+// A turn that runs at the close runs on, and the Admission says so. CloseAdmission, OpenAdmission and
+// AdmissionStatus return the Admission after their change. An error (ErrAdmissionUnknown) says only that
+// a part of the Admission is not known; the change is made all the same.
+//
+// CheckAdmission is for the handler of input that would go into the conversation or run something in the
+// agent, such as a client's message, a side question or a person's command: it returns
+// ErrAdmissionClosed while admission is closed, and notes that input came, so the handler refuses the
+// input (a client with acphub.AdmissionClosed); it returns nil while admission is open.
 type TurnAdmission interface {
 	CloseAdmission() (Admission, error)
 	OpenAdmission() (Admission, error)
 	AdmissionStatus() (Admission, error)
+	CheckAdmission() error
 }
 
 // gate is the runner's turn admission, under r.mu. input says that something asked for a turn since the
@@ -75,6 +81,15 @@ func (r *runner) OpenAdmission() (Admission, error) {
 
 func (r *runner) AdmissionStatus() (Admission, error) {
 	return r.admission(func() {})
+}
+
+func (r *runner) CheckAdmission() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.admits() {
+		return ErrAdmissionClosed
+	}
+	return nil
 }
 
 func (r *runner) admission(change func()) (Admission, error) {

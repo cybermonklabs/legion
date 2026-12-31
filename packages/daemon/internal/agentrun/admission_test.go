@@ -335,6 +335,18 @@ func TestTheGateSaysWhatRunsAndWhatCame(t *testing.T) {
 		wantAdmission(t, got, err, agentrun.Admission{Closed: true, InputSinceClose: true})
 		got, err = gate.OpenAdmission()
 		wantAdmission(t, got, err, agentrun.Admission{})
+		if err := gate.CheckAdmission(); err != nil {
+			t.Fatalf("an open gate answers a handler's check with %v, want nil", err)
+		}
+		got, err = gate.CloseAdmission()
+		wantAdmission(t, got, err, agentrun.Admission{Closed: true})
+		if err := gate.CheckAdmission(); !errors.Is(err, agentrun.ErrAdmissionClosed) {
+			t.Fatalf("a closed gate answers a handler's check with %v, want %v", err, agentrun.ErrAdmissionClosed)
+		}
+		got, err = gate.AdmissionStatus()
+		wantAdmission(t, got, err, agentrun.Admission{Closed: true, InputSinceClose: true})
+		got, err = gate.OpenAdmission()
+		wantAdmission(t, got, err, agentrun.Admission{})
 
 		r.jobsRun("build")
 		synctest.Wait()

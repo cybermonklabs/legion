@@ -49,6 +49,13 @@ func (g *toldGate) AdmissionStatus() (agentrun.Admission, error) {
 	return g.note("status", func(*agentrun.Admission) {})
 }
 
+func (g *toldGate) CheckAdmission() error {
+	if g.status.Closed {
+		return agentrun.ErrAdmissionClosed
+	}
+	return nil
+}
+
 func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (bool, error) {
 	o.told = append(o.told, "cancel "+conversation+" "+turn)
 	return o.cancelled, o.err
