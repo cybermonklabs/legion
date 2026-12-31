@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,8 +52,11 @@ func (c *Comparisons) Start(ctx context.Context, q New, background func(run func
 	}
 	started := c.Clock.Now()
 	of := subject{session: q.Session, project: q.Project, issue: q.IssueKey, artifact: q.ArtifactID, askedOf: q.AskedOf}
-	inserted, err := c.insert(ctx, c.Pool, q.ID, of, nil, started, end)
-	if err != nil {
+	var inserted bool
+	if err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) (err error) {
+		inserted, err = c.insert(ctx, tx, q.ID, of, nil, started, end)
+		return err
+	}); err != nil {
 		return Started{}, err
 	}
 	if !inserted {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,12 +72,8 @@ const insertRow = `
 		nullif($10, ''), nullif($11, ''), $12, $13, $14, case when $10 <> '' then $2::timestamptz end)
 	on conflict (id) do nothing`
 
-type writer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-func (c *Comparisons) insert(ctx context.Context, w writer, id string, of subject, ask *string, at time.Time, end ending) (inserted bool, err error) {
-	tag, err := w.Exec(ctx, insertRow, id, at, of.session, of.project, of.issue, of.artifact, of.askedOf, c.Build, ask,
+func (c *Comparisons) insert(ctx context.Context, tx pgx.Tx, id string, of subject, ask *string, at time.Time, end ending) (inserted bool, err error) {
+	tag, err := tx.Exec(ctx, insertRow, id, at, of.session, of.project, of.issue, of.artifact, of.askedOf, c.Build, ask,
 		end.outcome, end.reason, end.question, end.refusal, end.refusalUnknown)
 	if err != nil {
 		return false, fmt.Errorf("write the ask comparison %s: %w", id, err)
