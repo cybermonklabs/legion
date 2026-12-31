@@ -1781,6 +1781,46 @@ test("a press beside a message to one session asks once, and Escape in its box t
   }
 });
 
+test.each([
+  { keep: "first", next: "Escape in the message" },
+  { keep: "first", next: "Cancel" },
+  { keep: "last", next: "Escape in the message" },
+] as const)(
+  "after Escape in a message to one session and Cancel, the $keep Keep answers the question, and $next asks again",
+  async ({ keep, next }) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    try {
+      const pane = within(screen.getByRole("dialog", { name: "New message" }));
+      await pickRecipients(user, ["Planner"]);
+      await write(user, "Comment", "Status, please.");
+      const box = pane.getByRole("textbox", { name: "Comment" });
+      const cancel = pane.getByRole("button", { name: "Cancel" });
+
+      await user.keyboard("{Escape}");
+      expect(pane.getAllByText("Discard draft?")).toHaveLength(1);
+      await user.click(cancel);
+      const keeps = pane.getAllByRole("button", { name: "Keep" });
+      const pressed = keep === "first" ? keeps[0] : keeps.at(-1);
+      if (pressed === undefined) throw new Error("no Keep is drawn");
+      await user.click(pressed);
+
+      if (next === "Cancel") {
+        await user.click(cancel);
+      } else {
+        act(() => box.focus());
+        await user.keyboard("{Escape}");
+      }
+      expect(dialog.onClose).not.toHaveBeenCalled();
+      expect(box).toHaveValue("Status, please.");
+      expect(pane.getAllByText("Discard draft?")).toHaveLength(1);
+      expect(keeps).toHaveLength(1);
+    } finally {
+      dialog.restore();
+    }
+  }
+);
+
 async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
   await user.click(pane.getByRole("button", { name: "Send" }));

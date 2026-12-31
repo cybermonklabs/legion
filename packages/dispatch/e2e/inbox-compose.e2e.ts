@@ -1415,6 +1415,44 @@ test("while New message is open a screen reader reaches only it, and Escape or a
   }
 });
 
+// SLOW(>=2s): the Inbox is drawn, and a message is written, asked about six times and kept.
+test("after Escape in a message to one agent and Cancel, Keep answers Discard draft?, and the next Escape or Cancel asks once and keeps the message @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await newMessage(page).click();
+    await pickRecipients(page, [builder.title]);
+    const dialog = composeDialog(page);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    const keep = dialog.getByRole("button", { exact: true, name: "Keep" });
+    const ask = dialog.getByText("Discard draft?");
+    await box.click();
+    await page.keyboard.type("Status, please.");
+
+    for (const next of ["Escape", "Cancel"] as const) {
+      await box.click();
+      await page.keyboard.press("Escape");
+      await expect(ask).toHaveCount(1);
+      await cancel.click();
+      await keep.first().click();
+      await box.click();
+      if (next === "Escape") await page.keyboard.press("Escape");
+      else await cancel.click();
+      await expect(box, `the message after Keep and ${next}`).toHaveValue("Status, please.");
+      await expect(ask).toHaveCount(1);
+      await keep.click();
+      await expect(ask).toHaveCount(0);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
 
 for (const script of ["has come", "is still to come"] as const) {
@@ -1529,15 +1567,17 @@ for (const script of [
       await page.goto("/", { waitUntil: "commit" });
       await expect(newMessage(page)).toBeVisible();
       const url = (await asked).url();
-      const untilEnded = () =>
-        page.evaluate(
+      const untilEnded = async () => {
+        const came = await page.evaluate(
           (from) =>
             import(from).then(
-              () => undefined,
-              () => undefined
+              () => true,
+              () => false
             ),
           url
         );
+        expect(came, "whether the panels' script came").toBe(!refused);
+      };
       if (ended) {
         await untilEnded();
         await frameAndTask(page);
