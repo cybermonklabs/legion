@@ -207,15 +207,22 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 	exec(t, s.db, `
 		insert into user_threads (login, thread_id, kind, project_key, issue_key, replied_at, read_through)
 		values ($1, gen_random_uuid(), 'comment', 'SECRET', $2, now(), now() - interval '1 day')`, alice, secretKey)
+	exec(t, s.db, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+		select 'message', m.id::text, 'message', 'project', 'live', m.created_at, m.author, 0, array['person:' || $2::text, m.target]
+		from messages m where m.id = $1::uuid`, s.agentRoot, alice)
+	exec(t, s.db, `insert into session_owners (session_id, login) values ('s1', $1)`, alice)
+	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('s1', 'CORE')`)
+	exec(t, s.db, `insert into session_projects_filled default values`)
 	for _, viewer := range []struct {
 		name       string
 		credential []byte
 		want       inbox.Counts
 	}{
-		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
-		// unread. SECRET adds one ask and one thread for a viewer that sees it.
+		// Two asks of CORE wait on alice, and her CORE thread is unread. A viewer that sees SECRET has
+		// one ask and one thread more, and alice's conversation with her own session, which can hold
+		// what she reads in SECRET.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
-			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
+			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 1, NeedsYou: 3, ByType: map[string]int{"question": 2, "thread": 1}}},
 		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
 			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
 	} {
