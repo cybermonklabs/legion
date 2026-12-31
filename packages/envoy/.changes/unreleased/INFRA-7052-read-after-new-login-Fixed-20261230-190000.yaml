@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A CI webhook that arrives while the listener renews its NATS login no longer gets HTTP 503 because the
+  new login ended its read of the CI records. The listener sends that read again at once, inside the same
+  four seconds. The note of a re-run job's attempt, kept until the commit has a record, is sent again too.
+  The write that makes the commit's record reads that note first. It now reads it again after a new login
+  too, so it no longer makes the record while the store lists the note and cannot read it.
+  A record whose create was stored when the new login ended the wait for its answer now takes that note in.
+  A write that read its record or its note before the new login now reads it again, so in a bucket that was
+  made anew it no longer replaces what another writer put at the same revision.
+  Where the new login shows that the bucket was made anew since the webhook began to read it, the answer is
+  still HTTP 503. The delivery then comes again, and its note goes into the new bucket.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-7052
