@@ -2,6 +2,8 @@
 
 CLUSTER_TEST_PARTS_SHAPES = [
     "scratch-sql",
+    "restore-accept-dump",
+    "restore-dump-claim",
     "restore-cloudsql",
     "restore-cloudsql-held",
     "restore-cloudsql-tenfold",
@@ -21,6 +23,10 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-instance-checks",
     "prepare-track-stops",
     "prepare-no-build",
+    "prepare-scrub-first",
+    "prepare-scrubbed-dump",
+    "prepare-scrubbed-dump-stops",
+    "prepare-scrub-first-stops",
     "prepare-seed-refusals",
     "prepare-seed-fields",
     "prepare-seed",
