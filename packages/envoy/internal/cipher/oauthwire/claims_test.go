@@ -16,9 +16,9 @@ var storedClaims = []string{
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
-	"actor_uid", "owner", "binding_generation", "legion_owner",
+	"owner", "binding_generation", "legion_owner",
 	"envoy_path", "envoy_path_problem", "envoy_paths",
-	"person_signin_id", "session_registration", "binding_id",
+	"person_signin_id", "session_registration",
 }
 
 type claimRow struct {
@@ -43,11 +43,11 @@ func claimRows() []claimRow {
 			Projects: []string{"ACME"}, LegacyProject: "ACME"},
 		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
 	}, {
-		name:   "an actor token with a registered owner and generation",
-		claims: []string{"actor_uid", "owner", "binding_generation"},
-		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
-			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "example-session", BindingGeneration: 3},
-		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"example-session","binding_generation":3}`,
+		name:   "a token with an owner and generation",
+		claims: []string{"owner", "binding_generation"},
+		typed: oauthwire.Claims{Session: "example-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", Owner: "example-owner", BindingGeneration: 3},
+		stored: `{"session":"example-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","owner":"example-owner","binding_generation":3}`,
 	}, {
 		name:   "a Legion role's token: its owner stands apart from an actor's",
 		claims: []string{"legion_owner"},
@@ -164,11 +164,11 @@ func claimRows() []claimRow {
 		stored: `{"session":"ada-box-1","envoy_path":"example-later-path"}`,
 	}, {
 		name:   "the records a token's right rests on beside its credential",
-		claims: []string{"person_signin_id", "session_registration", "binding_id"},
+		claims: []string{"person_signin_id", "session_registration"},
 		typed: oauthwire.Claims{Session: "ada-box-1", PersonSignInID: "33333333-4444-4555-8666-777777777777",
-			Registration: `["pod","pod-uid-1","implementer-g1"]`, BindingID: "44444444-5555-4666-8777-888888888888"},
+			Registration: `["pod","pod-uid-1","implementer-g1"]`},
 		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
-			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]","binding_id":"44444444-5555-4666-8777-888888888888"}`,
+			`"session_registration":"[\"pod\",\"pod-uid-1\",\"implementer-g1\"]"}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
@@ -305,7 +305,6 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
-		{"actor_uid", "a number", 1.0},
 		{"owner", "a list", []any{"example-session"}},
 		{"legion_owner", "a number", 1.0},
 		{"binding_generation", "a fraction", 1.5},
@@ -314,7 +313,6 @@ func malformedClaims() []malformedClaim {
 		{"envoy_paths", "a list rather than joined words", []any{"legacy"}},
 		{"person_signin_id", "a number", 1.0},
 		{"session_registration", "a list", []any{"pod-uid-1"}},
-		{"binding_id", "a number", 1.0},
 	}
 }
 

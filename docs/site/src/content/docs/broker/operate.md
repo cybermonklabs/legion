@@ -1079,7 +1079,7 @@ session or thumbprint and a negative generation among them; a machine the list d
 renewal tries again; a machine whose exchange entry names no person or gives a job list
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
 another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
-entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
+entry fixes (the machine's own or another machine's), `400 SESSION_INVALID`,
 since a pane that traded under it would act as that caller. The route reads who holds a name, for
 the `409` below, only after these checks, so a name an exchange entry fixes is refused `400` and
 never `409`.
@@ -2029,8 +2029,7 @@ account as a VM service. The remaining fleet settings are optional, subject to t
 - `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
   may read the NATS writer hold's row with its Google identity token for
   `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
-  hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
-  refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
+  hold's signing keys verify. It gets no other broker route, no write and no NATS grant.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a
@@ -2251,35 +2250,6 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
-
-## Bind the actor pilot
-
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
-The value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login.
-The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
-Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
-The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
-The broker also refuses pane registrations and trades under the pilot's session, even if no live
-hold exists or an older pane registration still exists.
-If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
-
-The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation`, `thumbprint` and the grant: `person`, `project_scope` and `projects`.
-The grant must be the setting's person and project, with `project_scope` `named`. The broker refuses a grant of another person, another or a second project, or another scope with `403 ACTOR_GRANT_BEYOND_AUTHORITY`.
-The binding stores the grant, and each token that the binding issues or renews carries that grant.
-In the same transaction, the broker holds the session name for the pilot account alone, including
-on a retry of a valid registration. It refuses other identities' trades under that name and logs
-when registration takes the name from a live holder. Tokens already issued to that holder keep
-their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
-The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
-The answer carries `binding_id`, `owner` and `binding_generation`.
-To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.
-
-To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
-End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
-A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
-Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 
 ## Registered-session delegation
 

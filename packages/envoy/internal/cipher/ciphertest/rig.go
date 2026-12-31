@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -186,7 +185,6 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
-	actorPilot     *exchange.ActorPilot
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
@@ -202,12 +200,6 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
-}
-
-// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
-// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
-func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
-	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
 
 // WithPaneRegistrar lists one more machine identity, the cluster account account, in
@@ -678,17 +670,11 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		var pilot map[string]string
-		if config.google != nil && config.actorPilot != nil {
-			p := config.actorPilot
-			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
-				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
-		}
 		var panes map[string]string
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes,
 			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
@@ -711,7 +697,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
-		ActorPilot:  config.actorPilot,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
