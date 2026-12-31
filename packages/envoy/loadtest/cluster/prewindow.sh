@@ -133,36 +133,25 @@ replay_phase_count() {
 }
 
 replay_settler_log() {
-  local name=$1 pods pod got lines="" reads others n_reads n_others n err
+  local name=$1 pods pod got lines="" log=$RUN_DIR/logs/settler-$1.log n_reads n_others
   pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json "$LIVE_PODS" |
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name') || {
     note "replay-mix $name: kubectl could not list the Dispatch pods, so their check states settler's failures are not printed"
     return 0
   }
   for pod in $pods; do
-    if got=$(kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$PREWINDOW_SINCE" | { grep -E -- "$SETTLER_LOG_RE" || true; }); then
+    if got=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -timestamps -since-time="$PREWINDOW_SINCE" | { grep -E -- "$SETTLER_LOG_RE" || true; }); then
       [ -z "$got" ] || lines+=$(awk -v pod="$pod" '{ i = index($0, " "); print substr($0, 1, i) pod substr($0, i) }' <<<"$got")$'\n'
     else
       note "replay-mix $name: kubectl could not read $pod's log, so its check states settler's failures are not printed"
     fi
   done
-  reads=$(grep -F -- "$SETTLER_CI_READ" <<<"$lines" | sort -s -k1,1) || true
-  others=$(grep -vF -- "$SETTLER_CI_READ" <<<"$lines" | grep . | sort -s -k1,1) || true
-  n_reads=$(grep -c . <<<"$reads") || true
-  n_others=$(grep -c . <<<"$others") || true
+  n_reads=$(grep -cF -- "$SETTLER_CI_READ" <<<"$lines") || true
+  n_others=$(grep -vF -- "$SETTLER_CI_READ" <<<"$lines" | grep -c .) || true
   note "replay-mix $name: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at $PREWINDOW_SINCE: $n_reads failed reads of a head's CI record and $n_others other lines"
-  if ((n_reads > 0)); then
-    note "replay-mix $name: those failed reads by the first 120 characters of their error, the 10 most common:"
-    while read -r n err; do
-      note "replay-mix $name:   $n: $err"
-    done < <(awk '{ i = index($0, " error="); if (i) print substr($0, i + 7) }' <<<"$reads" | sed 's/^"//; s/"$//' | cut -c1-120 | sort | uniq -c | sort -rn | awk 'NR <= 10')
-    note "replay-mix $name: the last 20 of those failed reads:"
-    tail -n 20 <<<"$reads" >&2
-  fi
-  if ((n_others > 0)); then
-    note "replay-mix $name: the last 6 of the other lines:"
-    tail -n 6 <<<"$others" >&2
-  fi
+  ((n_reads + n_others > 0)) || return 0
+  sort -s -k1,1 <<<"$lines" | grep . >"$log" || die "replay-mix $name: writing $log failed"
+  note "replay-mix $name: those lines stand in $log of the pod $HOSTNAME; the SQLSTATE codes in them: $(server_log_typed <"$log" | grep -o 'SQLSTATE .*' | sort | uniq -c | awk '{ printf "%s%s %s in %d", (NR > 1 ? ", " : ""), $2, $3, $1 } END { if (!NR) printf "none" }')"
 }
 
 replay_webhooks_start() {

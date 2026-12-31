@@ -2293,6 +2293,7 @@ func renderReportMarkdown(r report) string {
 const judgeInputFile = "judge-input.json"
 
 type judgeInputJSON struct {
+	calls                   callTallies
 	Run                     reportRun                `json:"run"`
 	Window                  windowSeries             `json:"window"`
 	Families                []routeClass             `json:"families"`

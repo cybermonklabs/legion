@@ -749,6 +749,7 @@ after_hour_streams_stop() {
     wait "$pid" 2>/dev/null || true
   done
   AFTER_HOUR_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 after_hour_stand_ins() {
@@ -1027,9 +1028,9 @@ swap_seen() {
   if [ -n "$REPLAY_KILLED_POD" ] && pods=$(after_hour_pods); then swap_follow "$pods"; fi
   swap_build_lines
   if [ -n "$SWAP_END_LINE" ]; then
-    swap_end built "the build's end line: $SWAP_END_LINE"
+    swap_end built "the build's end line: $(server_log_typed <<<"$SWAP_END_LINE")"
   elif [ -n "$SWAP_FAIL_LINE" ]; then
-    swap_end build_failed "the build's first failure line, after which the server would try again a minute later and start a second build under load: $SWAP_FAIL_LINE"
+    swap_end build_failed "the build's first failure line, after which the server would try again a minute later and start a second build under load: $(server_log_typed <<<"$SWAP_FAIL_LINE"); the line stands in $RUN_DIR/steps/shape of the pod $HOSTNAME"
   elif swap_cut_seen; then
     :
   elif (($(now) >= REPLAY_WINDOW_END_S)); then
@@ -1101,8 +1102,8 @@ swap_post() {
   jq -n --arg mode "$SWAP_MODE" --arg asked "$SWAP_ASKED_AT" --arg up "$(swap_at "$SWAP_SCALE_UP_S")" --slurpfile pods <(printf '%s' "$SWAP_PODS_SEEN") \
     --arg bs "$(swap_at "$SWAP_BACK_START_S")" --arg be "$(swap_at "$SWAP_BACK_END_S")" --argjson times "$SWAP_PSQL_TIMES" --rawfile read <(printf '%s' "$SWAP_BACK_READ") \
     --arg main "$SWAP_MAIN_READ" --arg bound "$(swap_at "$SWAP_BOUND_END_S")" --argjson bound_s "$SWAP_BOUND_SECONDS" \
-    --rawfile sl <(printf '%s' "$SWAP_START_LINE") --arg sa "$(swap_at "$start_s")" --rawfile el <(printf '%s' "$SWAP_END_LINE") --arg ea "$(swap_at "$end_s")" \
-    --rawfile fl <(printf '%s' "$SWAP_FAIL_LINE") --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --rawfile def <(printf '%s' "$SWAP_DEF") \
+    --arg sl "$(server_log_typed <<<"$SWAP_START_LINE")" --arg sa "$(swap_at "$start_s")" --arg el "$(server_log_typed <<<"$SWAP_END_LINE")" --arg ea "$(swap_at "$end_s")" \
+    --arg fl "$(server_log_typed <<<"$SWAP_FAIL_LINE")" --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --rawfile def <(printf '%s' "$SWAP_DEF") \
     --argjson next "$SWAP_NEXT" --argjson old "$SWAP_OLD" --arg ended "$SWAP_ENDED" --arg at "$(swap_at "$SWAP_ENDED_S")" --rawfile why <(printf '%s' "$SWAP_WHY") --argjson lb "$lb" "$ONE_DOCUMENT_JQ"'
     def t: if . == "" then null else . end;
     def line($l; $a): if $l == "" then null else {at: ($a | t), line: $l} end;
@@ -1728,6 +1729,7 @@ replay_prewarm_stream_stop() {
     wait "$pid" 2>/dev/null || true
   done
   PREWARM_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 replay_arm_prewarm() {
