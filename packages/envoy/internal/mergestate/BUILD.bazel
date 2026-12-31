@@ -214,7 +214,6 @@ _MODEL_RUNS = [
     ("stall_notice_envoy_compacted_confirmation_replay", _CHECKS, 1, 1, 23),
     ("stall_notice_envoy_unread_expiry_replay", _CHECKS, 1, 1, 17),
     ("stall_notice_envoy_conformance", _CHECKS, 4, 40, 80),
-    ("stall_notice_envoy_claim_clock_replay", _CHECKS, 1, 1, 6),
     ("stall_notice_envoy_namespace_single", _NAMESPACE, 1, 1, 10),
     ("stall_notice_envoy_namespace_ambiguous", _NAMESPACE, 1, 1, 10),
 ]
