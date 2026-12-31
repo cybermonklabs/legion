@@ -922,30 +922,9 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   }
 });
 
-test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Toggle card" });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE");
-    const boardToggle = page.getByRole("button", { name: "Board" });
-    await expect(boardToggle).toHaveCSS("min-height", "44px");
-    await boardToggle.click();
-    for (const name of ["Show lanes", "Show Icebox and Done"]) {
-      await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
-    }
-  } finally {
-    await context.close();
-  }
-});
-
 for (const width of [1280, 800, 390]) {
   // SLOW(>=2s): a sign-in on a touch screen, and the project opened as a list and as a Board.
-  test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control`, async ({
+  test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control${width === 390 ? " @phone" : ""}`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
