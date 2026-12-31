@@ -136,7 +136,7 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 // above, on the daemon's task path (newBacklogStopRig): a person's backlog stops the running root, the
 // person sets it back to todo and then retitles it. A listing that reads the root at todo past the
 // retitle, while the stop holds, then the owed admission pass that applies what the listing retained,
-// must leave the todo to its own event (listingHoldsStoppedTodo): had they taken the retitle's
+// must leave the todo to its own event (listingHoldsTodo): had they taken the retitle's
 // revision, the todo's event would be outdated, and the root would stand done at its old generation
 // with no stop once the issue worker's custody write cleared it. The control takes the notifications
 // with no listing before them.
@@ -225,7 +225,7 @@ func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int
 
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
-// (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
+// (listingHoldsTodo, offerListedEvents), and the stream never delivers the todo or the retitle
 // after it. A snapshot reload does not hand over that todo while the stop is recorded. So when the
 // listing cannot read the root's event log, the issue reconcile must decide the root again, and when
 // the issue worker cannot read the stored todo back, the same event must be offered again: each
@@ -292,7 +292,7 @@ func (lostTodoReadDispatch) IssueEvent(context.Context, string, int64) (json.Raw
 }
 
 // TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce: the listing holds the
-// stopped, parked child at its record (listingHoldsStoppedTodo), and only the issue worker's apply
+// stopped, parked child at its record (listingHoldsTodo), and only the issue worker's apply
 // of the person's todo clears the stop. When the stream never delivers that event, the listing must
 // hand the stored event at the proven move (sequence 2, id 1002) to the issue worker, which reads it
 // back from Dispatch and applies it as a delivery: the child resumes at its own move, once, and
