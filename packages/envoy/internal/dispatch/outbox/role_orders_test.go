@@ -838,7 +838,7 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 			w.pass(t)
 		}
 		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
-		if answer.Code != http.StatusCreated && answer.Code != http.StatusConflict {
+		if answer.Code != http.StatusCreated {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
 		}
 	case nextReply:
@@ -939,9 +939,9 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 				switch {
 				case !drop[1].afterLoss:
 					wrong = append(wrong, session[:1]+" loses the post to a copy, and no answer was lost before it")
-				case drop[0].kept && drop[1].kept && strings.HasPrefix(ends, model.DeliveryStateQueued):
-					// Dispatch knew that the post was kept, so its copy had no need of the post's key.
-					wrong = append(wrong, session[:1]+" loses the kept post to a kept copy")
+				case drop[0].kept && drop[1].held && strings.HasPrefix(ends, model.DeliveryStateQueued):
+					// Dispatch knew that the post was kept, and that it comes to this session.
+					wrong = append(wrong, session[:1]+" loses the kept post to a copy")
 				default:
 					wrong = append(wrong, session[:1]+" has the text of the post alone, by a copy")
 				}
@@ -1021,14 +1021,18 @@ var orderLimits = []struct {
 		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
 	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{}, func(o order, wrong string) bool {
-		kept := o.try == tryKept || o.try == stoppedKept || o.then == thenAway && !o.answerLost()
+		kept := o.try == tryKept || o.try == stoppedKept || o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
 		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
 	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
 		return o.answerLost() && o.try != stoppedKept && o.then == thenAway && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
-	{"after a lost answer a copy goes under the post's key, so a session that takes the copy first has its text alone, without its mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
-		return o.answerLost() && strings.HasSuffix(wrong, "has the text of the post alone, by a copy")
+	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age or a Retry, the copy for the issue's role goes under the post's key, so a session with both roles that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+		return o.reader == aHoldsRoute && o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry) &&
+			wrong == "a has the text of the post alone, by a copy"
+	}},
+	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+		return o.answerLost() && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
 	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")

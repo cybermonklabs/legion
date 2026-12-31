@@ -86,6 +86,25 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 	})
 }
 
+// A process that serves the API alone has no role sender. Its replies are still judged by the setting
+// (answeredBy in internal/dispatch/api/conversations).
+func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
+	t.Parallel()
+	for _, delivery := range []string{roleDeliveryService, roleDeliveryListener} {
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			roleDeliverySetting: delivery, machineIDSetting: "dispatch", "DISPATCH_ROLES": "api",
+		}))
+		if err != nil {
+			t.Fatalf("the start at %s was refused: %v", delivery, err)
+		}
+		deps := (&startupState{boot: boot}).postsDeps()
+		if want := delivery == roleDeliveryService; deps.RolesAtService != want || deps.RoleSender != nil {
+			t.Errorf("at %s the API of a process without the worker reads roles at the service: %t, with a sender: %t, want %t and none",
+				delivery, deps.RolesAtService, deps.RoleSender != nil, want)
+		}
+	}
+}
+
 type storingRoleSender struct{}
 
 func (storingRoleSender) Send(_ context.Context, _ roleserver.Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
