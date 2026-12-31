@@ -1455,52 +1455,27 @@ func includes(selector, value string) bool {
 	return slices.Contains(strings.Split(selector, ","), value)
 }
 
-func sessionQueryIDs(selector string) (ids []string, ok bool) {
-	seen := map[string]struct{}{}
-	for field := range strings.SplitSeq(selector, ",") {
-		id := strings.TrimSpace(field)
-		if id == "" {
-			continue
-		}
-		if _, found := seen[id]; found {
-			continue
-		}
-		if len(ids) == listenerwire.MaxSessionQueryIDs {
-			return nil, false
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids, true
-}
-
 func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		query := r.URL.Query()
+		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
+		if err != nil {
+			writeSessionsQueryRefusal(w, err)
+			return
+		}
 		list := sessions.List
 		readRoles := registry.RolesBySession
-		if query.Has("ids") {
-			values := query["ids"]
-			if len(values) != 1 {
-				writeJSONError(w, http.StatusBadRequest, "send the ids parameter once", "ids")
-				return
-			}
-			ids, ok := sessionQueryIDs(values[0])
-			if !ok {
-				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
-				return
-			}
+		if query.IDs != nil {
 			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
-				return sessions.ListByIDs(ids, include...)
+				return sessions.ListByIDs(query.IDs, include...)
 			}
-			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
+			readRoles = func() (map[string][]string, error) { return registry.RolesOf(query.IDs) }
 		}
 		include := sessionsListing
-		if includes(query.Get("include"), string(session.Unresponsive)) {
+		if query.IncludeUnresponsive {
 			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
@@ -1517,14 +1492,17 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeBusUnavailable(w, err)
 			return
 		}
-		dirFilter := query.Get("dir")
-		titleFilter := query.Get("title")
-		result := make([]listenerwire.SessionInfo, 0, len(entries))
+		room := len(entries)
+		if query.Limit > 0 {
+			room = min(room, query.Limit)
+		}
+		result := make([]listenerwire.SessionInfo, 0, room)
+		matched := 0
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
-			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
+			if !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
 				continue
 			}
 			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
@@ -1553,7 +1531,16 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			result = append(result, info)
+			if !sessionSelected(query, entry) {
+				continue
+			}
+			matched++
+			if query.Limit == 0 || matched <= query.Limit {
+				result = append(result, info)
+			}
+		}
+		if query.Limit > 0 {
+			w.Header().Set(listenerwire.SessionsTotalHeader, strconv.Itoa(matched))
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
