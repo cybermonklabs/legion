@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -49,10 +50,12 @@ go_test(
     srcs = [
         "barrier_test.go",
         "cases_test.go",
+        "store_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetrytest/telemetrytest_test.tsv",
     embed = [":telemetrytest"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry",
     ],
 )

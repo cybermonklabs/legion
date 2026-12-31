@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -225,7 +227,7 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.stop()
 	rig.start()
-	rig.waitFor(time.Minute, func() bool { return named.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return named.served() >= 2 }, func() string {
 		return fmt.Sprintf("the take-over did not read the named daemon again: it served %d reads", named.served())
 	})
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
@@ -565,7 +567,7 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 12, inPhase("testing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	rig.waitFor(10*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
@@ -631,7 +633,7 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, func() bool { return len(rig.logRecords(heldLine)) >= 1 }, func() string {
+	rig.waitFor(func() bool { return len(rig.logRecords(heldLine)) >= 1 }, func() string {
 		return "the gap's message never went back to the stream holding INFRA's read"
 	})
 	started := lastReadStartedAt(t, rig, "INFRA")
@@ -640,8 +642,8 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	}
 	deletedAt, atDelete := time.Now(), len(rig.logRecords(heldLine))
 	deliveredAtDelete := rig.consumerInfo().Delivered.Consumer
-	if !rig.runUntil(rig.finishedThrough(holder), stateMaxHolds*holdAtLeast, 30*time.Second) {
-		t.Fatalf("the held message is not finished 30 s after the delete of INFRA's setting: %+v", rig.consumerInfo())
+	if !rig.runUntil(rig.finishedThrough(holder), stateMaxHolds*holdAtLeast) {
+		t.Fatalf("the held message is not finished after the delete of INFRA's setting: %+v", rig.consumerInfo())
 	}
 	rig.clock.jumps(0)
 	if took := time.Since(deletedAt); took >= 5*time.Second {

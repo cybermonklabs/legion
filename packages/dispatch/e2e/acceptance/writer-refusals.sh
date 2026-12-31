@@ -240,7 +240,7 @@ send_as_writer() {
 
 mint_personal_token() {
   local name="$1" scopes="$2" secret
-  person_send POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
+  person_send POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
     --argjson s "$scopes" '{name: $n, scopes: $s}')"
   [[ "$status" == "201" ]] || fixture_fail "mint alice's ${name} token" "HTTP ${status}: $(api_code) $(api_error)"
   secret="$(jq -er '.token' "$work/body")" || fixture_fail "mint alice's ${name} token" "the answer holds no token"
@@ -1778,7 +1778,7 @@ unsubscribe_refused() {
 
 reads_private_project() {
   local row="private-project" hidden path family issue_base issue_path doc_base doc_path
-  local -a paths
+  local -a paths removals
   local -A not_found
   make_project P
   hidden="$side_project"
@@ -1792,6 +1792,7 @@ reads_private_project() {
   make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
+  removals=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
     ["/api/v1${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND ["/api/v2${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND)
 
@@ -1813,7 +1814,7 @@ reads_private_project() {
       return
     fi
   done
-  for path in "${paths[@]}"; do
+  for path in "${removals[@]}"; do
     send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
@@ -1845,7 +1846,6 @@ run_reads() {
 
   unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
   unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
-  unsubscribe_refused unsubscribe-own-document-v1 v1 document "$session"
   unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
   unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
   unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
@@ -1904,7 +1904,6 @@ readonly -a openapi_expected_losers=(
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
-  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
   'PATCH /api/v2/artifacts/{id}'
   'PUT /api/v2/comments/{id}/state authority body:state=open'
   'PUT /api/v2/comments/{id}/state authority body:state=accepted'
@@ -1935,7 +1934,6 @@ readonly -a openapi_listed_gains=(
   'settings|DELETE /api/v1/projects/{key}/proven-sessions'
   'settings|PUT /api/v1/projects/{key}/default-assignee'
   'settings|PUT /api/v1/projects/{key}/default-repository'
-  'settings|PUT /api/v1/settings/delivery'
   'settings|PUT /api/v2/settings/delivery'
   'settings|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'settings|PATCH /api/v2/projects/{key} authority body:default_repository=null'
@@ -2075,8 +2073,8 @@ kept_openapi() {
     'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
   openapi_control kept-openapi-gain '.paths["/api/v1/asks/{id}/answer"].post["x-oauth-scopes"] += ["settings"]' \
     'gained settings at POST /api/v1/asks/{id}/answer'
-  openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
-    'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
+  openapi_control kept-openapi-no-gain '.paths["/api/v1/projects/{key}/legion/daemon"].put |= del(.["x-oauth-scopes"])' \
+    'did not gain settings at PUT /api/v1/projects/{key}/legion/daemon: a listed gain'
   openapi_control kept-openapi-person-kept \
     '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
     'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
@@ -2169,12 +2167,12 @@ kept_ask_answer() {
 kept_proven_sessions_off() {
   local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
   make_project A
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
-  send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
-  person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
@@ -2256,6 +2254,7 @@ kept_subscription_other() {
   make_private "$hidden"
   for version in v1 v2; do
     for target in visible-document private-document private-issue; do
+      [[ "$version" == "v2" || "$target" == "private-issue" ]] || continue
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;
@@ -2400,7 +2399,7 @@ kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
   kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0

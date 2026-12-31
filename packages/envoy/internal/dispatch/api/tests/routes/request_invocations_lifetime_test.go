@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -82,7 +83,7 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(t.Context(), `update request_invocations set created_at = now() - interval '25 hours' where invocation_id = 'late-call'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	if apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, oldPhysical) != 1 {
@@ -139,7 +140,7 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 	send := func(thing, step string) *httptest.ResponseRecorder { return serve(request(thing, step, nil)) }
 	requireSteps := func(what string, response *httptest.ResponseRecorder, status int, want string) {
 		t.Helper()
-		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != status || steps != want {
+		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["invocation_steps"]); response.Code != status || steps != want {
 			t.Errorf("%s: %d %s, want %d with the steps %s", what, response.Code, response.Body, status, want)
 		}
 	}

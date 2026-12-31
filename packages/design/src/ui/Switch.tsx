@@ -1,6 +1,7 @@
 import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { useId } from "react";
 import { CHOICE } from "./control-size";
+import { isHeld } from "./held";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { passSendKey } from "./send-key";
@@ -12,10 +13,11 @@ export type SwitchProps = Omit<
   readonly label: string;
 };
 
-export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
+export function Switch({ label, id, onClick, onKeyDown, ...props }: SwitchProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
   const palette = usePaletteMark();
+  const held = isHeld(props);
   return (
     <label {...palette} className={CHOICE} htmlFor={controlId}>
       <BaseSwitch.Root
@@ -25,7 +27,9 @@ export function Switch({ label, id, onKeyDown, ...props }: SwitchProps) {
         data-design-focus=""
         id={controlId}
         nativeButton
+        onClick={held ? undefined : onClick}
         onKeyDown={passSendKey(pressOnce(onKeyDown))}
+        readOnly={held}
         render={<button type="button" />}
       >
         <BaseSwitch.Thumb
