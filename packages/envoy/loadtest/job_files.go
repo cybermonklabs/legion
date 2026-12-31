@@ -137,7 +137,8 @@ func runJobFilesFetch(args []string) error {
 
 func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("job-files-fetch", "", "")
-	project := fs.String("project", "", "the Google project whose Cloud Logging holds the Job's log (required)")
+	project := fs.String("project", "", "the Google project that the Job ran in (required)")
+	view := fs.String("view", "", "the log view that holds the Job's log, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (required)")
 	job := fs.String("job", "", "the Job's name, which labels.\"k8s-pod/job-name\" carries (required)")
 	run := fs.String("run", "", "the run id the framed lines carry (required)")
@@ -146,7 +147,7 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	out := fs.String("out", "", "the directory the reassembled files are written to (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -view <view> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the Job pod's container entries from Cloud Logging, reassembles each framed file, and")
 		_, _ = fmt.Fprintln(fs.Output(), "writes it to -out; a file with a missing chunk, a wrong byte count or a wrong sha256 is refused by name.")
 		fs.PrintDefaults()
@@ -158,7 +159,7 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *project == "":
-		return errors.New("-project is required: the Google project whose Cloud Logging holds the Job's log")
+		return errors.New("-project is required: the Google project that the Job ran in")
 	case *namespace == "":
 		return errors.New("-namespace is required: the Job pod's namespace")
 	case *job == "":
@@ -169,6 +170,9 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 		return errors.New("-from and -to are required: the time range to read, RFC3339")
 	case *out == "":
 		return errors.New("-out is required: the directory the reassembled files are written to")
+	}
+	if err := loggingViewGiven(*view); err != nil {
+		return err
 	}
 	from, err := time.Parse(time.RFC3339, *fromFlag)
 	if err != nil {
@@ -182,15 +186,15 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	if err != nil {
 		return err
 	}
-	return fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *out)
+	return fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *view, *namespace, *job, *run, from, to, *out)
 }
 
-func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, project, namespace, job, run string, from, to time.Time, out string) error {
+func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, view, namespace, job, run string, from, to time.Time, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
-	lr := &loggingReader{client: client, base: loggingAPI, tokens: tokens, views: []string{"projects/" + project}, pacing: pacing}
+	lr := &loggingReader{client: client, base: loggingAPI, tokens: tokens, views: []string{view}, pacing: pacing}
 	filter := jobFilesFilter(namespace, job, run) + " " + timeFilter(from.UTC(), to.UTC())
 	asm := newFileAssembler()
 	if err := lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
@@ -200,6 +204,9 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 		return true
 	}); err != nil {
 		return err
+	}
+	if lr.lines == 0 {
+		return lr.noLine(ctx, view, fmt.Sprintf("the Job %s for the run %s from %s to %s", job, run, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)))
 	}
 	files, refused := asm.assemble()
 	logger := newLogger("job-files-fetch")

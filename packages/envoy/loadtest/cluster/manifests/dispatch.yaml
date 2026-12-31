@@ -115,9 +115,7 @@ spec:
           hostnames: [sqladmin.googleapis.com]
         # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
-      # @initcontainers
       initContainers:
-        # @end
         # @stubembed
         # The server's embedder is named by the host that made the copy's vectors, production's own for a dump, and
         # its embed queue calls that host from its start. This check reads the pod's hosts file and no database,
@@ -146,6 +144,22 @@ spec:
               memory: 64Mi
               ephemeral-storage: 256Mi
         # @end
+        - name: loadgen
+          image: __LOADGEN_IMAGE__
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [cp, /usr/local/bin/loadgen, /opt/loadgen/loadgen]
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
         # @sqlproxy
         # Production's Auth Proxy sidecar (packages/envoy/infra/gcp/dispatch_kube.go's dispatchAppPod), its
         # connection name composed from the instance the run made.
@@ -194,7 +208,7 @@ spec:
           # password single-quoted as pgdsn reads it (\ -> \\, ' -> \'), then exec Dispatch. The
           # parts are the DSN env below; none is an argument of this command.
           # @end
-          command: __DISPATCH_COMMAND__
+          command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -run, __LOG_RUN__, -limit-bytes=4294967296, --, __DISPATCH_COMMAND__]
           # @cloudsql
           args:
             - |
@@ -481,12 +495,17 @@ spec:
             requests:
               cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
-              ephemeral-storage: 2Gi
+              ephemeral-storage: 6Gi
             limits:
               cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
-              ephemeral-storage: 2Gi
+              ephemeral-storage: 6Gi
           volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+              readOnly: true
+            - name: server-log
+              mountPath: /var/run/server-log
             - name: home
               mountPath: /home/envoy
             - name: envoy-listener-token
@@ -532,6 +551,12 @@ spec:
               memory: 64Mi
               ephemeral-storage: 256Mi
       volumes:
+        - name: loadgen
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: server-log
+          emptyDir:
+            sizeLimit: 5Gi
         - name: home
           emptyDir:
             sizeLimit: 1Gi
