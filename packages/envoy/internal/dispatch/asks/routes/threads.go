@@ -51,7 +51,7 @@ func (h *Routes) ListThreadsV2(w http.ResponseWriter, r *http.Request, key strin
 	}
 	items := make([]AskThreadV2, len(rows))
 	for index, row := range rows {
-		items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Selected.Positions[index].Activity()}
+		items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Positions[index].Activity()}
 	}
-	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, listed.Selected.Total, query.PageQuery))
+	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, listed.Total, query.PageQuery))
 }

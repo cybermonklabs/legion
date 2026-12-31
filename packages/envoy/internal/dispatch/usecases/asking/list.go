@@ -79,9 +79,10 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 	return listed, err
 }
 
-// SeenIssue refuses, in the snapshot of a read, the issue that a request names where it is not there
-// or its caller may not see it. The context that it returns holds what they may see in that snapshot.
-type SeenIssue func(ctx context.Context, tx store.Tx) (context.Context, error)
+// SeenIssue refuses, in the snapshot of a read, the issue with the key where it is not there or the
+// caller of the request may not see it. The context that it returns holds what they may see in that
+// snapshot.
+type SeenIssue func(ctx context.Context, tx store.Tx, key string) (context.Context, error)
 
 // ActivityList is a request for a page of the asks on an issue by the last activity in their threads.
 type ActivityList struct {
@@ -92,37 +93,37 @@ type ActivityList struct {
 	Threads bool
 }
 
-// ActivityListed are the asks of an ActivityList, as one snapshot holds them. Selected holds the
-// position of each.
+// ActivityListed are the asks of an ActivityList and the position of each, as one snapshot holds
+// them. Its Total counts the threads that the page was cut from.
 type ActivityListed struct {
 	Shown
-	Selected threadpage.Selected
+	Positions []threadpage.Position
 }
 
 // ListByActivity reads asks by the last activity in their threads. In one snapshot it judges the
 // issue, chooses the page and reads the asks on it.
 func (a *Asks) ListByActivity(ctx context.Context, reader asks.Reader, list ActivityList) (ActivityListed, error) {
-	var listed ActivityListed
-	var err error
-	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
-		ctx, err := list.Seen(ctx, tx)
+	var selected threadpage.Selected
+	shown, err := a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
+		ctx, err := list.Seen(ctx, tx, list.Issue)
 		if err != nil {
 			return Shown{}, err
 		}
 		reads := a.Reads.InRead(tx)
-		listed.Selected, err = reads.ThreadPageUnchecked(ctx, list.Issue, list.State, list.Page)
+		selected, err = reads.ThreadPageUnchecked(ctx, list.Issue, list.State, list.Page)
 		if err != nil {
 			return Shown{}, err
 		}
-		if err := list.Page.RequireReached(listed.Selected, func(first threadpage.Page) (threadpage.Selected, error) {
+		if err := list.Page.RequireReached(selected, func(first threadpage.Page) (threadpage.Selected, error) {
 			return reads.ThreadPageUnchecked(ctx, list.Issue, asks.StateAll, first)
-		}); err != nil || len(listed.Selected.Positions) == 0 {
+		}); err != nil || len(selected.Positions) == 0 {
 			return Shown{}, err
 		}
-		return a.Show(ctx, tx, reader, asks.Picked(listed.Selected.IDs()),
+		return a.Show(ctx, tx, reader, asks.Picked(selected.IDs()),
 			Showing{Threads: list.Threads, Answers: true, WithoutRoutes: withoutRoutes})
 	})
-	return listed, err
+	shown.Total = selected.Total
+	return ActivityListed{Shown: shown, Positions: selected.Positions}, err
 }
 
 func (a *Asks) questionsOf(ctx context.Context, tx store.Tx, viewer model.Viewer, who model.Actor, source Source) (string, []displaymodel.ReferenceQuestion, error) {

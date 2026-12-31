@@ -23,9 +23,6 @@ type Owner struct {
 	asking.Owner
 	// Missing refuses an owner that is not there before the write begins. It may be nil.
 	Missing func(ctx context.Context) error
-	// Held refuses an owner that is not there or that the caller may not see, for a list that reads the
-	// asks in the same round trip.
-	Held asking.Held
 }
 
 // CreateAskInput is a new ask.

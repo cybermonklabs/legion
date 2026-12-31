@@ -241,31 +241,20 @@ func OpenInDocument(key, document string) Case {
 	}}
 }
 
-func aboutDocument(key, document string, sources []string, state string, withOpen bool) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
-		issue, held := s.arg(key), s.arg(document)
-		s.where(`a.issue_key = ` + issue)
-		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
-		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = ` + held + `::uuid
-			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.node_open))`)
-		s.inState(state)
-		s.orderBy(oldestFirst)
-	}}
-}
-
 // AboutDocument is the case of the asks on an issue about one of its documents, in a state: those of
 // the document's blocks and quotes, and the sources of the questions that it copied. withOpen adds
 // the issue's other open asks.
-func (r *Reads) AboutDocument(ctx context.Context, key, document, state string, withOpen bool) (Case, error) {
-	copies, err := refs.DocumentCopiedFrom(ctx, r.db, document)
-	if err != nil {
-		return Case{}, err
-	}
-	sources := make([]string, 0, len(copies))
-	for _, copy := range copies {
-		sources = append(sources, copy.Ask)
-	}
-	return aboutDocument(key, document, sources, state, withOpen), nil
+func AboutDocument(key, document, state string, withOpen bool, page *Page) Case {
+	return Case{page: page, hangs: reworded, write: func(s *statement) {
+		issue, held := s.arg(key), s.arg(document)
+		s.where(`a.issue_key = `+issue, rows.IssueKey)
+		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
+		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)) or (`+s.arg(withOpen)+`::boolean and a.node_open))`,
+			rows.BlockArtifactID, rows.Anchor, rows.NodeOpen)
+		s.inState(state)
+		s.orderBy(oldestFirst, rows.CreatedAt)
+	}}
 }
 
 // Picked reads the asks with the ids, in their order: those of a page of threads.
