@@ -134,8 +134,8 @@ func TestTwoFirstRequestsOfOnePersonStoreOneRow(t *testing.T) {
 
 // The server records a request each time it resolves its caller again, and stores one an hour at
 // most, so a request within the hour of the last one costs one statement: no transaction and no lock
-// wait. So does the first request of a person with no row, whom Record adds in that statement and
-// RecordRequest never adds.
+// wait. So does RecordRequest's request of a person with no row, which it never adds. Record adds a
+// person with no row in a transaction of its own (createPerson), once for each person.
 // The pool's own statements are no part of that cost, and how long the machine takes decides whether
 // it sends one: a ping of a connection idle for over a second, and a new connection's setup.
 // Control: Record that begins with writeRow sends its transaction each time.
@@ -149,13 +149,15 @@ func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 	if err := people.Record(ctx, login); err != nil {
 		t.Fatal(err)
 	}
+	if err := people.Record(ctx, "first-request@example.test"); err != nil {
+		t.Fatal(err)
+	}
 	for _, write := range []struct {
 		name   string
 		record func(context.Context, string) error
 		login  string
 	}{
-		{"Record of a person with no row", people.Record, "first-request@example.test"},
-		{"Record of that person's next request", people.Record, "first-request@example.test"},
+		{"Record of the next request of a person it added", people.Record, "first-request@example.test"},
 		{"Record of a request within the hour", people.Record, login},
 		{"RecordRequest of a request within the hour", people.RecordRequest, login},
 		{"RecordRequest of a person with no row", people.RecordRequest, "nobody@example.test"},

@@ -283,3 +283,76 @@ func TestTheWritesThatCreateAPersonWaitPastTheRolesDefaultBehindAFirstPasskeySig
 		})
 	}
 }
+
+// Record reads whether its person has a row before it creates one (createPerson), so a sign-in can
+// create the row and commit it between that read and the create, and a membership change can then
+// hold it: a change of the person's member kind updates the row and, in the same transaction, waits
+// for the sessions' owners lock (access.SetMemberKind). The create then finds a row that another
+// transaction holds, and waits for it past the role's default statement_timeout, as a write of a
+// stored person does. The holder, on a pool of its own, changes the committed row's member kind as
+// that change does; createPerson, called as Record calls it once its read found no row, queues
+// behind it, the holder keeps it storetest.LockWaitPastTheDefault longer and commits, and
+// createPerson answers nil with the request recorded and the changed kind kept. It first creates a
+// new address's row and then records that row two hours later, with no lock held, so no statement
+// is prepared cold under that default.
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default it gives its database (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push a statement around the wait past.
+func TestACreateOfAPersonWaitsPastTheRolesDefaultForTheRowAMembershipChangeHolds(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	holders := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	people := NewPgPeopleStore(storetest.SingleConnection(t, database).Pool, testSigningKey(), nil)
+	warm := "warm-" + randomDatabaseSuffix(t) + "@d.example"
+	if err := people.createPerson(ctx, warm); err != nil {
+		t.Fatalf("the create of another new address with no lock held: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update people set last_request_at = now() - interval '2 hours' where email = $1`, warm); err != nil {
+		t.Fatalf("age that address's last request: %v", err)
+	}
+	if err := people.createPerson(ctx, warm); err != nil {
+		t.Fatalf("the create of that address, stored two hours before, with no lock held: %v", err)
+	}
+	email := "changed-" + randomDatabaseSuffix(t) + "@d.example"
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'restricted')`, email); err != nil {
+		t.Fatalf("commit the row a sign-in creates after the record's read: %v", err)
+	}
+	holder, err := holders.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the membership change that holds the person's row: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `update people set member_kind = 'full' where email = $1`, email); err != nil {
+		t.Fatalf("change the person's member kind: %v", err)
+	}
+	created := make(chan error, 1)
+	go func() { created <- people.createPerson(ctx, email) }()
+	testwait.Until(t, "the create to queue behind the membership change", func() (string, bool) {
+		select {
+		case err := <-created:
+			t.Fatalf("the create answered %v before it queued behind the membership change", err)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%d backends queued behind the holder", waiting), waiting >= 1
+	})
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the membership change: %v", err)
+	}
+	if err := testwait.Receive(t, "the create to answer once the membership change committed", created); err != nil {
+		t.Fatalf("the create answered %v after waiting %s past the role's default of %s behind a membership change of a row committed since the record's read, want nil: it waits for that row as a lock wait",
+			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
+	}
+	var kind string
+	var fresh bool
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(member_kind::text, ''), coalesce(last_request_at > now() - interval '1 hour', false)
+		from people where email = $1
+	`, email).Scan(&kind, &fresh); err != nil || kind != "full" || !fresh {
+		t.Fatalf("the row after the create holds member kind %q and a last request within the hour %t (%v), want the membership change's full kind kept and the request recorded", kind, fresh, err)
+	}
+}
