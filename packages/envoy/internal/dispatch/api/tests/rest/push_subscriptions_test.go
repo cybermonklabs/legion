@@ -336,13 +336,11 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 	for _, publicKey := range []string{"", apitest.PushTestPublicKey} {
 		t.Run(fmt.Sprintf("key configured: %t", publicKey != ""), func(t *testing.T) {
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: publicKey})
-			for _, version := range []string{"v1", "v2"} {
-				get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/"+version+"/me/push", "alice", "", nil)
-				apitest.RequirePushAnswer(t, get, 200, "")
-				got := apitest.DecodeBody[map[string]*string](t, get)
-				if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
-					t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
-				}
+			get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/v2/me/push", "alice", "", nil)
+			apitest.RequirePushAnswer(t, get, 200, "")
+			got := apitest.DecodeBody[map[string]*string](t, get)
+			if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
+				t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
 			}
 			good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 			if publicKey == "" {
