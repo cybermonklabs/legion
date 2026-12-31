@@ -704,7 +704,6 @@ func session(sessionID, replies string) Permissions {
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),
-			listenerwire.TaskSubjectPrefix + sessionID,
 		},
 	})
 }
