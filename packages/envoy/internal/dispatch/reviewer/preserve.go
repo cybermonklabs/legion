@@ -469,6 +469,8 @@ var (
 	bareLink    = regexp.MustCompile(`(?:https?|dispatch)://[^\s<>()\[\]"'` + "`" + `]+`)
 )
 
+const sentenceEnds = ".,;:!?"
+
 func links(text string) []string {
 	var found []string
 	add := func(link string) {
@@ -477,10 +479,10 @@ func links(text string) []string {
 		}
 	}
 	for _, match := range linkTarget.FindAllStringSubmatch(text, -1) {
-		add(strings.TrimRight(match[1], ".,;:!?"))
+		add(strings.TrimRight(match[1], sentenceEnds))
 	}
 	for _, match := range bareLink.FindAllString(text, -1) {
-		add(strings.TrimRight(match, ".,;:!?*"))
+		add(strings.TrimRight(match, sentenceEnds+"*"))
 	}
 	return found
 }
@@ -508,6 +510,6 @@ func holdsWholeAddress(text, address string) bool {
 }
 
 func addressGoesOn(rest string) bool {
-	next, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, ".,;:?"))
-	return unicode.IsLetter(next) || unicode.IsDigit(next) || strings.ContainsRune("/-_#&=%~+@", next)
+	next, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, sentenceEnds+"_~*/"))
+	return unicode.IsLetter(next) || unicode.IsDigit(next) || strings.ContainsRune("-#&=%+@", next)
 }

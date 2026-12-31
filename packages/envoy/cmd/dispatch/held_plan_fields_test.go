@@ -80,4 +80,10 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 			t.Errorf("the post of %s answered %+v with the setting on, want what it answers without it, %+v", row.element, with, without)
 		}
 	}
+	const linked = "Before [![A chart](chart.png)](https://example.com/chart \"Chart\") after.\n"
+	for setting, post := range map[string]func(name, content string) outcome{"unset": off, "on": on} {
+		if got := post("linked.md", linked); got.status != http.StatusCreated || got.text != linked {
+			t.Errorf("%s: the post of a picture with a link answered %+v, want %d and a document that keeps the link", setting, got, http.StatusCreated)
+		}
+	}
 }

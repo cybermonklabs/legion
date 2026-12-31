@@ -323,7 +323,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.
     So a page that reads a lower version, such as one of `legion-envoy-v59.3.0`, is judged by the document when it connects: it is read-only where the document holds a linked picture, and it writes in every other.
     Such a page that has a document open when its first linked picture arrives writes on until it connects again, at the latest at the next roll.
-    Until then it takes the link off only where its person changes or moves the picture itself, or moves another block across it.
+    Until then it takes the link off only where its person changes or moves the picture itself, makes the picture's paragraph a heading, also with the cursor beside the picture, or moves another block across it.
     A page of a build that reads the link and does not create it writes in every document, but a linked picture that is cut and pasted in it loses the link, until the page is loaded again.
     After a return to such a build, the open pages of this build go on writing.
     Do not return to a build that does not read the link, as `legion-envoy-v59.3.0` does not: it stores each picture's text without the link.

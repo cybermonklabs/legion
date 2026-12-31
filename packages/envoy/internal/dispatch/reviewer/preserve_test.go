@@ -117,6 +117,14 @@ func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
 		"a bare link before a comma":              {was: "The run is red at " + link + ".", now: "See " + link + ", the run fails.", kept: true},
 		"an address with round brackets, bare":    {was: "See [the article](https://example.org/wiki/Proof_(mathematics)) first.", now: "See https://example.org/wiki/Proof_(mathematics) now.", kept: true},
 		"an address with square brackets, <bare>": {was: "See [the runs](https://ci.test/runs?state[]=open) first.", now: "See <https://ci.test/runs?state[]=open> now.", kept: true},
+		"a bare link in italics":                  {was: "The run is red: " + link, now: "The run fails: _" + link + "_", kept: true},
+		"a bare link struck through":              {was: "The run is red: " + link, now: "The run fails: ~~" + link + "~~", kept: true},
+		"a bare host with its slash":              {was: "See [CI](https://ci.test) first.", now: "See https://ci.test/ now.", kept: true},
+		"a text link beside its address, _2":      {was: "See [one](" + link + ") and [two](" + link + "_2).", now: "See one and [two](" + link + "_2)."},
+		"a text link beside its address, /-/jobs": {was: "See [one](" + link + ") and [two](" + link + "/-/jobs).", now: "See one and [two](" + link + "/-/jobs)."},
+		"a text link beside its address, /?a=1":   {was: "See [one](" + link + ") and [two](" + link + "/?a=1).", now: "See one and [two](" + link + "/?a=1)."},
+		"a text link beside its address, /#top":   {was: "See [one](" + link + ") and [two](" + link + "/#top).", now: "See one and [two](" + link + "/#top)."},
+		"a text link beside its address, !more":   {was: "See [one](" + link + ") and [two](" + link + "!more).", now: "See one and [two](" + link + "!more)."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
