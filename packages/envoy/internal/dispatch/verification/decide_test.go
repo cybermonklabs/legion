@@ -340,13 +340,17 @@ func TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing(t *testing.T
 // TestDecideCountsNoLegacyAttestationWhoseAttestingRunNamesAnotherPR: a record that names no pull
 // request counts where its task's daemon run names the pull request, but not where its own attesting
 // run's step record names another one, as a run that names another pull request decides nothing for
-// this one (spec R25).
+// this one (spec R25), and not where the step records read hold no attesting run, whose pull request
+// and session the decision could not name (spec R31).
 func TestDecideCountsNoLegacyAttestationWhoseAttestingRunNamesAnotherPR(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
 	r.attestations[0].PullRequest, r.attestations[0].SourceHead = nil, headA
 	wantMissing(t, decide(t, r, headA))
 	r.steps[1].PullRequest = &workflowstore.StepPullRequest{Repo: repo, Number: number + 1}
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
+	r.steps[1].PullRequest = pull()
+	r.attestations[0].Step = "step-unread"
 	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
 }
 

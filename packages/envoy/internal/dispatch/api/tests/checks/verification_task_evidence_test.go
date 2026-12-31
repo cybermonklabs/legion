@@ -436,6 +436,28 @@ func TestTheVerificationDecisionCountsNoReviewThatNamesAnotherPullRequest(t *tes
 	}
 }
 
+// TestTheVerificationDecisionCountsNoReviewLaunchedOnAnotherPullRequestThatNamesThisOne decides #70,
+// whose review reports #70 from a launch that is then placed on #71, open at the same head: the run
+// names #71, so it decides nothing for #70 (spec R25), though its report names #70.
+func TestTheVerificationDecisionCountsNoReviewLaunchedOnAnotherPullRequestThatNamesThisOne(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+	r.join(t)
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "review"))
+	reviewer := r.Worker(t, "session-review")
+	reported := r.ReportFor(t, attempt, r.ConfirmAt(t, attempt, reviewer, taskVerificationHead), reviewer, report.Facts{
+		Summary: "Reviewed #70", Verdict: "pass", Commit: taskVerificationHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
+	r.accept(t)
+	r.launchOnPull71(t, attempt)
+	decided := r.decided(t)
+	want := []verificationMissing{{Kind: "attestation", Detail: "task review (reviewer): report " + reported.ID + " names " +
+		apitest.SettlementRepo + "#71, not #70"}}
+	if decided.Pass || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "attestation")) != 0 {
+		t.Fatalf("with review reporting #70 from a launch on #71: the decision %+v; want it counting no attestation and missing %+v", decided, want)
+	}
+}
+
 // TestTheVerificationDecisionCountsNoAcceptanceThatNamesAnotherPullRequest is the same for the acceptance.
 func TestTheVerificationDecisionCountsNoAcceptanceThatNamesAnotherPullRequest(t *testing.T) {
 	t.Parallel()

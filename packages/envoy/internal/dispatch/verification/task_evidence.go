@@ -41,10 +41,10 @@ func (d *decider) taskEvidence() error {
 		role := cmp.Or(task.Role, task.Type)
 		a := w.Attempt(deciding.Attempt)
 		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
-		named := workflowstore.ResultPullRequest(a)
+		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
-			if made && (d.namedHere(named) || named == nil && slices.ContainsFunc(planned, func(check workflowstore.PlanTask) bool {
+			if made && elsewhere == nil && (d.namedHere(named) || named == nil && slices.ContainsFunc(planned, func(check workflowstore.PlanTask) bool {
 				return check.TaskKey() == task.TaskKey()
 			})) {
 				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
@@ -59,9 +59,9 @@ func (d *decider) taskEvidence() error {
 		case len(unattested) > 0:
 			d.miss(KindAttestation, "task %s (%s): report %s was made by a task that did not attest %s", task.ID, role, deciding.Receipt,
 				strings.Join(unattested, ", "))
-		case named != nil && !d.namedHere(named):
+		case elsewhere != nil:
 			d.miss(KindAttestation, "task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
-				named.Repository, named.Number, d.pr.Number)
+				elsewhere.Repository, elsewhere.Number, d.pr.Number)
 		default:
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
@@ -85,6 +85,21 @@ func (d *decider) taskEvidence() error {
 
 func (d *decider) namedHere(pull *report.ResultPullRequest) bool {
 	return pull != nil && pull.Number == d.pr.Number && strings.EqualFold(pull.Repository, d.pr.Repo)
+}
+
+func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *report.ResultPullRequest {
+	if named := workflowstore.ResultPullRequest(a); named != nil && !d.namedHere(named) {
+		return named
+	}
+	for _, made := range a.Launches {
+		if uint64(made.Number) != launch || made.Placement == nil || made.Placement.PullRequest <= 0 {
+			continue
+		}
+		if placed := (&report.ResultPullRequest{Repository: made.Placement.Repository, Number: made.Placement.PullRequest}); !d.namedHere(placed) {
+			return placed
+		}
+	}
+	return nil
 }
 
 func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {

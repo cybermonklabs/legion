@@ -354,14 +354,17 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
 		return d.names(a.PullRequest)
 	}
-	taskNamesPR := false
+	attesterRead, taskNamesPR := false, false
 	for _, step := range d.steps {
-		if step.ID == a.Step && step.PullRequest != nil && !d.names(step.PullRequest) {
-			return false
+		if step.ID == a.Step {
+			if step.PullRequest != nil && !d.names(step.PullRequest) {
+				return false
+			}
+			attesterRead = true
 		}
 		taskNamesPR = taskNamesPR || step.Generation == a.Generation && step.Task == a.Task && step.MadeByDaemon() && d.names(step.PullRequest)
 	}
-	return taskNamesPR
+	return attesterRead && taskNamesPR
 }
 
 func attestedHead(a *workflowstore.Attestation) string {
