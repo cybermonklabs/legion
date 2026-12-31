@@ -5,7 +5,6 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
-load(":memory_selectors.bzl", "memory_part_selectors")  # keep
 load(":request_role_tests.bzl", "request_role_tests")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
@@ -1282,10 +1281,9 @@ go_tagged_test(
         anchored(_FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS_ASKS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values() + _MEMORY_COLD_EDIT_PARTS.values()),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
-    data = _DISPATCH_TEST_DATA + [":dispatch_memory_selectors"],
+    data = _DISPATCH_TEST_DATA,
     deadline = 300,
     env = {
-        "DISPATCH_MEMORY_SELECTORS": "$(rlocationpath :dispatch_memory_selectors)",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     local_tag = True,
@@ -1903,10 +1901,4 @@ request_role_tests(
     data = _CURRENT_DATA,
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
-)
-
-# keep
-memory_part_selectors(
-    name = "dispatch_memory_selectors",
-    inner = "dispatch_memory_test_inner",
 )

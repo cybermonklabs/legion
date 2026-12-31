@@ -29,5 +29,3 @@ It reserves the most processes its schedule runs at once before its first start 
 
 In Bazel, the memory parts (each target that runs one test of `fullMarginParts`, `writeLimitParts`, `storedMemoryParts` or `coldEditParts`) take the tags of `dispatch_memory_test` (`cpu:16` and `exclusive-if-local`), so on the machine that runs Bazel each runs alone, as `dispatch_memory_test` and its history, decode-cap and write-limit parts do.
 The five small full-margin targets are the exception: they carry `cpu:4` and `resources:memory:4000` and share the runner (#16111).
-Each part, and `TestEachMemoryPartRunsInExactlyOneTarget` in `dispatch_memory_test`, reads the `-test.run` and `-test.skip` of every target that runs the memory binary (`memory_selectors.bzl` writes them to the file `DISPATCH_MEMORY_SELECTORS` names) and the tests the binary declares (its `-test.list`).
-It fails when a target's `-test.run` selects no declared test, when a part is no declared test, or when other than one target selects a part.
