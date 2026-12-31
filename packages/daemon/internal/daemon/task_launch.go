@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -381,6 +382,79 @@ func retreeDormantClaims(ctx context.Context, machines []*supervise.Machine, tre
 		}
 	}
 	return nil
+}
+
+// launchSettle keeps a move's end of a task worker off a launch of that worker that confirms its session: a
+// move touches a worker only once its launch is settled. runSelectedTask holds the worker from before it reads
+// the worker's process for the confirmation until it returns, and a move's end holds it while it ends the
+// worker (settleBeforeMove). Neither waits for the other: the one that finds the worker held by the other
+// waits for its next pass, charging nothing. The zero value holds nothing.
+type launchSettle struct {
+	mu   sync.Mutex
+	held map[claim.Token]settleHolds
+}
+
+type settleHolds struct{ confirming, ending int }
+
+// hold holds worker for a launch's confirmation, or for a move's end when ending is set, and refuses while the
+// other kind holds it. release lets the hold go; a second call does nothing.
+func (s *launchSettle) hold(worker claim.Token, ending bool) (release func(), held bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.held[worker]; ending && h.confirming > 0 || !ending && h.ending > 0 {
+		return nil, false
+	}
+	s.count(worker, ending, 1)
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.count(worker, ending, -1)
+	}), true
+}
+
+func (s *launchSettle) count(worker claim.Token, ending bool, by int) {
+	h := s.held[worker]
+	if ending {
+		h.ending += by
+	} else {
+		h.confirming += by
+	}
+	if h == (settleHolds{}) {
+		delete(s.held, worker)
+		return
+	}
+	if s.held == nil {
+		s.held = map[claim.Token]settleHolds{}
+	}
+	s.held[worker] = h
+}
+
+// settleBeforeMove lets a move end a worker only once its launch is settled: no launch of the worker confirms
+// its session with Dispatch, and the process of its launch is found or proven absent. A task claim whose launch
+// recorded no process is searched for first, as the launch path searches (recoverUnfinishedTaskProcess): the
+// search adopts the process it finds, so the end stops it, or releases the launch it proves never started.
+// While the launch is not settled it answers why, and the caller waits for its next pass, charging nothing;
+// otherwise release lets the worker go once the end is over.
+func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machine) (why string, release func()) {
+	c := machine.View().Claim
+	release, held := r.launchSettle.hold(c.Token, true)
+	if !held {
+		return fmt.Sprintf("%s:%s in tree %s, whose launch confirms its session", c.Token, c.State, c.Tree), nil
+	}
+	if !c.UnfinishedLaunch() {
+		return "", release
+	}
+	s := supervision{supervisor: r.supervisor, runtime: r.supervisor.deps.Runtime}
+	task, searched := s.recoverUnfinishedTaskProcess(ctx, machine, true)
+	if c = machine.View().Claim; searched == nil && (!task || !c.UnfinishedLaunch()) {
+		return "", release
+	}
+	release()
+	why = fmt.Sprintf("%s:%s in tree %s, whose launch at generation %d has no process found or proven absent", c.Token, c.State, c.Tree, c.Generation)
+	if searched != nil {
+		why += ": " + searched.Error()
+	}
+	return why, nil
 }
 
 func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim) error {
@@ -854,6 +928,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
 	}
+	// A move's end waits while this launch may confirm the worker's session, and this launch waits while a
+	// move ends the worker (settleBeforeMove).
+	settled, unmoved := w.outbox.launchSettle.hold(worker, false)
+	if !unmoved {
+		w.deferTaskLaunch(launch, snapshot.Revision, "a move ends its worker in a tree its issue left",
+			fmt.Errorf("%s in tree %s is ending", worker, m.View().Claim.Tree))
+		return nil
+	}
+	defer settled()
 	c := m.View().Claim
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
 	reviewTask := taskUsesReviewRange(attempt.Definition)
@@ -992,6 +1075,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var replaceSession string
 	var reuseRoleType string
+	// seen is the process of the live session the confirmation names, read before Dispatch confirms it; an end
+	// that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
+	var seen *runtime.Locator
 	heldSession := launch.Session
 	confirmedReportRoute := false
 	for _, prior := range attempt.Launches {
@@ -1031,7 +1117,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
 		binding.PullRequest > 0 && reviewTask
 	if readyProcess && replaceSession == "" && !restartReview {
-		binding.Session = c.Session
+		binding.Session, seen = c.Session, c.Locator
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
@@ -1142,7 +1228,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+		if err := w.bootStore.BindTaskProcessSeen(ctx, launch, c.Generation, seen); err != nil {
 			return err
 		}
 		if adopted != "" {
