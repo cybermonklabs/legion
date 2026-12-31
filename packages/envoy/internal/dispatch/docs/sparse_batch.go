@@ -104,12 +104,8 @@ func (b *sparseBatch) fill(index int) error {
 	if element == nil {
 		return fmt.Errorf("%w: top-level child %d is not an element", pmdoc.ErrStandIn, index)
 	}
-	block, err := pmdoc.ReadBlockInTransaction(b.txn, element)
-	if err != nil {
+	if err := b.doc.FillFrom(b.txn, index, element); err != nil {
 		return documentSchemaError(err)
-	}
-	if err := b.doc.Fill(index, block); err != nil {
-		return err
 	}
 	filled, _ := b.doc.Block(index)
 	b.write.blockWork().readBlock(filled.ID())

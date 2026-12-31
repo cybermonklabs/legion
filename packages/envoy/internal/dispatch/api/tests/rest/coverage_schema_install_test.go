@@ -12,19 +12,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 //nolint:paralleltest // it installs the process-wide block schema during typed-block selection.
 func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
+	texts := []string{
+		"The issue page lists every open ask.",
+		"The issue page lists every ask that waits for a person.",
+		"The issue page lists each ask once.",
+	}
+	requirement := func(reads int) string { return ":::requirement{#r}\n" + texts[reads] + "\n:::\n" }
 	for _, moves := range []int{0, 1, 2} {
 		t.Run(string(rune('0'+moves))+"-moves", func(t *testing.T) {
 			withoutKind := coverageRequirementKindSchema(t, nil)
 			withKind := coverageRequirementKindSchema(t, "behavior")
+			withOtherKind := coverageRequirementKindSchema(t, "structure")
 			pmdoctest.UseBlockSchema(t, withoutKind)
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-			issue := apitest.CreateInteractionIssue(t, handler, "COVSCHEMA", "Coverage under one schema", ":::requirement{#r}\nThe issue page lists every open ask.\n:::\n")
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			issue := apitest.CreateInteractionIssue(t, handler, "COVSCHEMA", "Coverage under one schema", requirement(0))
 			target := "/api/v1/issues/" + issue.Key + "/coverage"
 			before := apitest.SchemaPageRequest(t, handler, target)
 			if before.Code != http.StatusOK || !bytes.Contains(before.Body.Bytes(), []byte(`"text_tree"`)) {
@@ -40,10 +48,13 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 				}
 				next := withKind
 				if reads == 2 {
-					next = withoutKind
+					next = withOtherKind
 				}
 				if err := pmdoc.Install(next); err != nil {
 					t.Error(err)
+				}
+				if _, err := apitest.ReplaceDocumentText(database, wrapped.API, issue.PrimaryArtifactID, requirement(reads), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+					t.Errorf("reword the requirement beside the read: %v", err)
 				}
 			}
 			response := apitest.SchemaPageRequest(t, handler, target)
@@ -56,7 +67,7 @@ func TestCoverageRetriesTypedSelectionAndTreesTogether(t *testing.T) {
 				t.Fatalf("coverage mixed attempts: %d %s; stable %d %s", response.Code, response.Body.Bytes(), stable.Code, stable.Body.Bytes())
 			}
 			coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, stable)
-			if len(coverage.Requirements) != 1 || coverage.Requirements[0].BlockID != "r" || coverage.Requirements[0].Text != "The issue page lists every open ask." || len(coverage.Requirements[0].TextTree) == 0 {
+			if len(coverage.Requirements) != 1 || coverage.Requirements[0].BlockID != "r" || coverage.Requirements[0].Text != texts[moves] || len(coverage.Requirements[0].TextTree) == 0 {
 				t.Fatalf("the accepted coverage must keep requirement r and its paragraph tree: %+v", coverage.Requirements)
 			}
 		})

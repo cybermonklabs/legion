@@ -40,8 +40,8 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // Once ctx has ended, an overtaken run answers ctx's error in place of another run. A run under
 // the served schema that ends in an ordinary refusal keeps the loss checks and staged removals it
 // decided, which a write holds once it decides them, and the approved-version renderings it made
-// under that schema; it drops its renamed asks and their carried authors. Outside a joined write,
-// or inside another step, it runs step once.
+// under that schema; it drops its renamed asks with their carried authors and its staged marks.
+// Outside a joined write, or inside another step, it runs step once.
 func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, error) {
 	return underDocumentSchema(ctx, "", step)
 }
@@ -99,6 +99,7 @@ type stagedWrites struct {
 	renamed          map[string]map[string]struct{}
 	carried          map[string]map[string]model.Actor
 	losses           map[string]*lossCheck
+	marks            map[string]*stagedMarks
 	approvedCarries  map[string]stagedApprovedCarry
 	overtakenCarries map[string]int
 }
@@ -223,6 +224,11 @@ func (l *Ledger) applyStaged(succeeded bool) {
 			if write := l.live[artifactID]; write != nil {
 				mergeInto(&write.renamedAskBlockIDs, renamed)
 				mergeInto(&write.carriedAskAuthors, staged.carried[artifactID])
+			}
+		}
+		for artifactID, marks := range staged.marks {
+			if write := l.live[artifactID]; write != nil {
+				marks.record(write)
 			}
 		}
 	}

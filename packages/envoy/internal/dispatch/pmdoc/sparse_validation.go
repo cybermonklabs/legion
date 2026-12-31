@@ -57,6 +57,11 @@ func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent
 	return parsed, err
 }
 
+// ParseSparseInlineReferring is ParseInlineReferring beside a document that is read in part.
+func (l *Layout) ParseSparseInlineReferring(markdown string, labels []string, budget *WriteBudget, live *SparseDocument) ([]*Node, error) {
+	return parseInlineReferring(markdown, labels, budget, live.node(), l)
+}
+
 // ParseSparseFragmentReferring keeps the batch's forward footnote definitions in the parser's
 // context without decoding the blocks those definitions belong to.
 func (l *Layout) ParseSparseFragmentReferring(markdown string, opensDocument bool, parent string, labels []string, budget *WriteBudget, live *SparseDocument) (*Node, bool, error) {

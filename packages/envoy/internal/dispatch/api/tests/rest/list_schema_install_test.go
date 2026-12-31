@@ -109,17 +109,17 @@ func TestACommentListTwoInstallsOvertakeAnswersUnderTheLast(t *testing.T) {
 		if reads > 2 {
 			return
 		}
-		since := 1
+		kind := "note"
 		if reads == 2 {
-			since = pmdoc.BuiltSchemaVersion() + 1
+			kind = "warning"
 		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+		if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, kind)); err != nil {
 			t.Error(err)
 		}
 	}
 	response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true, Counted: true})
 	etag := apitest.ListETagOf(t, response, "the read two installs overtook")
-	if reads != 3 || !bytes.Contains(response.Body.Bytes(), []byte(`"body_tree"`)) || bytes.Contains(response.Body.Bytes(), []byte(`"kind":"note"`)) {
+	if reads != 3 || !bytes.Contains(response.Body.Bytes(), []byte(`"kind":"warning"`)) || bytes.Contains(response.Body.Bytes(), []byte(`"kind":"note"`)) {
 		t.Fatalf("two installs: %d reads, body=%s, want three reads and the tree of the last installed schema", reads, response.Body.Bytes())
 	}
 	installs.Install = nil

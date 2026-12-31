@@ -51,7 +51,7 @@ func compareBlockReadback(t *testing.T, before, after *Node, runs []BlockRun) {
 		}
 	}
 	check(now)
-	spliced, _, next, ok, _, _ := from.AgentSplice(previous, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
+	spliced, _, next, ok, _, _ := from.AgentSplice(previous, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil }, nil)
 	if ok {
 		if spliced != markdown {
 			t.Fatalf("splice %q, whole %q", spliced, markdown)
@@ -173,7 +173,7 @@ func TestMeasuredReadbackSharesUntouchedRecords(t *testing.T) {
 			t.Fatalf("read untouched block %d", index)
 		}
 		return after.Children[index], nil
-	})
+	}, nil)
 	if !ok {
 		t.Fatal("ordinary paragraph splice declined")
 	}

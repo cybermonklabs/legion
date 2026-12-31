@@ -64,7 +64,7 @@ func BenchmarkMoveBlock(b *testing.B) {
 	b.Run("Method", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := valid.MoveBlock(blockID, target, true); err != nil {
+			if _, err := valid.MoveBlock(blockID, target, true, nil); err != nil {
 				b.Fatal(err)
 			}
 		}

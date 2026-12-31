@@ -188,7 +188,7 @@ func TestEditedReadbackDispatchUsesCarriedTotalsOnSparseDocument(t *testing.T) {
 			return nil, pmdoc.ErrStandIn
 		}
 		return block, nil
-	})
+	}, nil)
 	if !ok || !now.HoldsDocumentTotals() {
 		t.Fatalf("splice=%t cause=%q", ok, cause)
 	}

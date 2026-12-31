@@ -307,7 +307,7 @@ func (v wholeParityValid) DeleteTableColumn(id string, index int) (*SparseDocume
 	return WholeDocument(out), err
 }
 func (v wholeParityValid) move(id string, target Range, after bool) (*SparseDocument, error) {
-	out, err := v.ValidDocument.MoveBlock(id, target, after)
+	out, err := v.ValidDocument.MoveBlock(id, target, after, nil)
 	return WholeDocument(out), err
 }
 
@@ -320,6 +320,13 @@ type incrementalParitySide struct {
 	markdown  string
 	offsets   []BlockOffset
 	wholeFill bool
+}
+
+func (s *incrementalParitySide) was(index int) (*Node, error) {
+	if block, read := s.doc.Block(index); read {
+		return block, nil
+	}
+	return nil, nil
 }
 
 func (s *incrementalParitySide) begin() error {
@@ -475,7 +482,7 @@ type sparseParityValid struct {
 }
 
 func (v sparseParityValid) move(id string, target Range, after bool) (*SparseDocument, error) {
-	out, err := v.MoveBlock(id, target, after)
+	out, err := v.MoveBlock(id, target, after, nil)
 	if !errors.Is(err, ErrStandIn) {
 		return out, err
 	}
@@ -486,7 +493,7 @@ func (v sparseParityValid) move(id string, target Range, after bool) (*SparseDoc
 	if err != nil {
 		return nil, err
 	}
-	return valid.MoveBlock(id, target, after)
+	return valid.MoveBlock(id, target, after, nil)
 }
 
 func parityToken(tree *Node) (string, error) {
@@ -605,14 +612,14 @@ func incrementalParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.Y
 	if err != nil {
 		return made, did, false, err
 	}
-	if err := UpdateDocumentBlocks(txn, fragment, valid, runs); err != nil {
+	if err := UpdateDocumentBlocks(txn, fragment, side.doc, runs, valid); err != nil {
 		return made, did, false, err
 	}
 	if out, err = side.asStored(out, runs); err != nil {
 		return made, did, false, err
 	}
 	var spliced bool
-	made.markdown, made.offsets, made.layout, spliced, _, _ = side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out))
+	made.markdown, made.offsets, made.layout, spliced, _, _ = side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out), side.was)
 	if !spliced {
 		_, after, err := side.whole(out)
 		if err != nil {

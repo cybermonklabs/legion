@@ -10,14 +10,12 @@ const wholeCauseNoRendering = "no held rendering"
 const wholeCauseOutsideSchema = "a typed block without an id"
 
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
-	var held *layoutRendering
-	if w.tree != nil || w.document != nil {
-		if w.layout == nil {
+	held := w.pointRendering
+	if written := w.rendered; written != nil {
+		if written.layout == nil {
 			return nil, wholeCauseNoRendering
 		}
-		held = layoutRenderingWith(w.layout.Schema(), w.markdown, w.offsets, w.layout)
-	} else {
-		held = w.pointRendering
+		held = layoutRenderingWith(written.schema, written.markdown, written.offsets, written.layout)
 	}
 	if held == nil {
 		return nil, wholeCauseNoRendering
@@ -71,7 +69,7 @@ func (p *renderPathCounts) countBatchStart(write *liveWrite, held *pmdoc.Layout)
 	switch {
 	case held == nil:
 		p.beforeRendered.Add(1)
-	case write.tree != nil || write.document != nil:
+	case write.rendered != nil:
 		p.beforeFromWrite.Add(1)
 	default:
 		p.beforeFromRoom.Add(1)
@@ -126,7 +124,10 @@ func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, a
 	if sparse.layout.SameRendering(layout) {
 		layout = sparse.layout
 	}
-	markdown, offsets, next, ok, cause, again := layout.AgentSplice(held.markdown, held.offsets, runs, sparse.spliceRead(after))
+	markdown, offsets, next, ok, cause, again := layout.AgentSplice(held.markdown, held.offsets, runs, sparse.spliceRead(after), func(index int) (*pmdoc.Node, error) {
+		block, _ := sparse.doc.Block(index)
+		return block, nil
+	})
 	if !ok {
 		return nil, cause
 	}

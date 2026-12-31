@@ -945,7 +945,11 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 		if required, err = rangePreconditionBlock(tree, r); err != nil {
 			return nil, nil, nil, err
 		}
-		if typed := rewrittenTypedBlock(tree, at, r, op, byMarker); typed != nil && typed.ID() != "" {
+		typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if typed != nil && typed.ID() != "" {
 			rewritten = []string{typed.ID()}
 		}
 		return required, nil, rewritten, nil
@@ -997,13 +1001,13 @@ func deletePreconditionBlocks(tree *batchTree, target deleteTarget) ([]int, erro
 	return removed, nil
 }
 
-func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) *pmdoc.Node {
+func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (*pmdoc.Node, error) {
 	if at.Node.Type != "paragraph" || len(at.Ancestors) == 0 || !pmdoc.IsTypedBlock(at.Ancestors[0].Type) {
-		return nil
+		return nil, nil
 	}
 	with, err := readReplacementWith(tree, at, r, op, byMarker)
 	if err != nil || !with.blocks {
-		return nil
+		return nil, err
 	}
 	var rewritten *pmdoc.Node
 	for _, ancestor := range at.Ancestors {
@@ -1012,7 +1016,7 @@ func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		}
 		rewritten = ancestor
 	}
-	return rewritten
+	return rewritten, nil
 }
 
 func anchoredPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, taken []int, err error) {
@@ -1142,19 +1146,21 @@ func removedBlockError(blockID string, removal batchRemoval) error {
 }
 
 type editBatch struct {
-	tree       *pmdoc.SparseDocument
-	beforeTree *pmdoc.SparseDocument
-	before     string
-	after      string
-	sparse     *sparseBatch
-	write      *liveWrite
-	unchanged  []int
-	operations int
-	written    []operationWrite
-	moveBlocks map[string]bool
-	backs      blockReadBacks
-	linked     bool
-	kept       *pmdoc.WrittenReadBack
+	tree         *pmdoc.SparseDocument
+	beforeTree   *pmdoc.SparseDocument
+	before       string
+	after        string
+	sparse       *sparseBatch
+	write        *liveWrite
+	unchanged    []int
+	operations   int
+	written      []operationWrite
+	moveBlocks   map[string]bool
+	backs        blockReadBacks
+	linked       bool
+	kept         *pmdoc.WrittenReadBack
+	removedMarks map[pmdoc.MarkRef]markRecord
+	stagedLinks  int
 }
 
 type operationWrite struct {
@@ -1683,6 +1689,13 @@ func (t *batchTree) restart() *batchTree {
 	return &batchTree{doc: t.doc, sparse: t.sparse, write: t.write}
 }
 
+func (t *batchTree) census() pmdoc.BlockIDCensus {
+	if t.sparse == nil {
+		return pmdoc.BlockIDCensus{}
+	}
+	return t.sparse.census
+}
+
 func (t *batchTree) footnoteLabels(markdown string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
@@ -1954,6 +1967,17 @@ func (t *batchTree) parseFragment(markdown string, opens bool, parent string, bu
 	return parsed, budget.ReadLinkDefinition(), err
 }
 
+func (t *batchTree) parseInline(markdown string, footnotes []string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	if t.sparse != nil && t.sparse.layout != nil {
+		return t.sparse.layout.ParseSparseInlineReferring(markdown, footnotes, budget, t.doc)
+	}
+	node, err := t.doc.Whole()
+	if err != nil {
+		return nil, err
+	}
+	return pmdoc.ParseInlineReferring(markdown, footnotes, budget, node)
+}
+
 func (t *batchTree) uploadedFragment(markdown string, opens bool, parent string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	parsed, _, err := t.parseFragment(markdown, opens, parent, budget)
 	return uploadedInput(parsed, err)
@@ -2101,7 +2125,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 }
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
-	batch.tree = pmdoc.SettleDerivedSparse(batch.beforeTree, batch.tree, batch.backs.of)
+	batch.tree = pmdoc.SettleDerivedSparse(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree))
 	if batch.sparse != nil {
 		var err error
 		batch.tree, _, err = pmdoc.EnsureBlockIDsSparse(batch.tree, batch.sparse.census)
@@ -2205,6 +2229,8 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	if tellOperationsApart {
 		blockText = tree.doc.BlockText()
 	}
+	markedBefore := tree.doc.AnchorMarkSplits(tree.census())
+	var removedMarks map[pmdoc.MarkRef]markRecord
 	deferredAt, deferredField := -1, ""
 	for index, op := range ops {
 		if err := working(); err != nil {
@@ -2277,6 +2303,15 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 				}
 			}
 		}
+		if len(markedBefore) > 0 {
+			markedAfter := next.AnchorMarkSplits(tree.census())
+			if removedMarks, err = recordRemovedMarks(removedMarks, markedBefore, markedAfter, func(gone []pmdoc.MarkRef) (pmdoc.MarkPlaces, error) {
+				return tree.doc.PlaceReadMarks(tree.census(), gone)
+			}); err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+			markedBefore = markedAfter
+		}
 		if op.Op == "delete" && op.Block != "" {
 			for blockID := range deleted.held {
 				removed[blockID] = batchRemoval{
@@ -2305,18 +2340,20 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		}
 	}
 	return editBatch{
-		tree:       tree.doc,
-		beforeTree: beforeTree,
-		before:     before,
-		unchanged:  unchanged,
-		operations: len(ops),
-		written:    written,
-		moveBlocks: moveBlocks,
-		backs:      backs,
-		sparse:     start.sparse,
-		write:      start.write,
-		linked:     budget.ReadLinkDefinition(),
-		kept:       kept,
+		tree:         tree.doc,
+		beforeTree:   beforeTree,
+		before:       before,
+		unchanged:    unchanged,
+		operations:   len(ops),
+		written:      written,
+		moveBlocks:   moveBlocks,
+		backs:        backs,
+		sparse:       start.sparse,
+		write:        start.write,
+		linked:       budget.ReadLinkDefinition(),
+		kept:         kept,
+		removedMarks: removedMarks,
+		stagedLinks:  budget.DroppedImageLinks(),
 	}, nil
 }
 
@@ -2701,7 +2738,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		var out *pmdoc.SparseDocument
 		if err == nil {
 			if err = tree.needBlock(op.Block, false); err == nil {
-				out, err = valid.MoveBlock(op.Block, target, after)
+				out, err = valid.MoveBlock(op.Block, target, after, kept)
 			}
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
@@ -3550,7 +3587,7 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 }
 
 func refuseUnreadableReplacement(before pmdoc.ValidSparseDocument, after *pmdoc.SparseDocument, found matchBlocks, with string, backs blockReadBacks) error {
-	_, unreadable, err := replacementBroke(before.Document(), after, found, backs.read)
+	_, unreadable, err := replacementBroke(before.Document(), after, found, backs.replaced(before.Document(), after, found).read)
 	if err != nil || unreadable == nil {
 		return err
 	}
@@ -3558,7 +3595,7 @@ func refuseUnreadableReplacement(before pmdoc.ValidSparseDocument, after *pmdoc.
 }
 
 func refuseReshapedReplacement(before pmdoc.ValidSparseDocument, after *pmdoc.SparseDocument, found matchBlocks, with string, backs blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Document(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Document(), after, found, backs.replaced(before.Document(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -3765,6 +3802,11 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		return nil, err
 	}
 	if blocks {
+		if backs != nil {
+			if err := refuseRepeatedWrittenBlockID(tree, next, with); err != nil {
+				return nil, err
+			}
+		}
 		next = settleBlockReplacement(tree, valid, next, found, at, r, removed, with, op.With, kept)
 	}
 	if backs == nil {
@@ -3786,7 +3828,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 		tree.deferReadBack("with", next, with)
 		return next, nil
 	}
-	return next, refuseWrittenBlocks(tree, next, with, kept)
+	return next, tree.refuseMisreadWrite("with", next, with, kept)
 }
 
 func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spelled pmdoc.Spelling) {
@@ -3808,7 +3850,8 @@ type replacementWith struct {
 func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, spelled pmdoc.Spelling, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	footnotes := tree.inlineFootnoteLabels(read.markdown, r, spelled)
 	if !read.definitions {
-		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget)
+		inline, err := tree.parseInline(read.markdown, footnotes, budget)
+		return inlineReplacement(read.markdown, edgesOf(at, r), inline, err)
 	}
 	with, err := tree.uploadedFragment(read.markdown, sparseOpensDocument(tree.doc, r.From), "", budget)
 	if err == nil && isInlineDocument(with) {
@@ -3856,8 +3899,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	return read, nil
 }
 
-func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget)
+func inlineReplacement(markdown string, edges textEdges, inline []*pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
@@ -3951,24 +3993,23 @@ func holdsTextRun(node *pmdoc.Node) bool {
 	return held
 }
 
-func refuseWrittenBlocks(tree *batchTree, next *pmdoc.SparseDocument, fragment *pmdoc.Node, kept *pmdoc.WrittenReadBack) error {
+func refuseRepeatedWrittenBlockID(tree *batchTree, next *pmdoc.SparseDocument, fragment *pmdoc.Node) error {
 	if err := tree.repeatedBlockID(next, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
-	return tree.refuseMisreadWrite("with", next, fragment, kept)
+	return nil
 }
 
 func settleBlockReplacement(tree *batchTree, valid pmdoc.ValidSparseDocument, next *pmdoc.SparseDocument, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.SparseDocument {
-	held := at.Node.ID()
-	trimSplitEdges(splitHalves(valid.Document(), next, found, at, r), r, removed)
+	trimSplitEdges(splitHalves(valid.Document(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = tree.agreeWithReadBack(valid, next, found, with, kept)
-	carryReplacedBlockIDs(next, found, held, fragment)
+	carryReplacedBlockIDs(next, tree.census(), at, r, fragment)
 	return next
 }
 
-func splitHalves(before, next *pmdoc.SparseDocument, found matchBlocks, at pmdoc.TextblockAt, r pmdoc.Range) []*pmdoc.Node {
+func splitHalves(before, next *pmdoc.SparseDocument, blocks []*pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
 	if held := at.Node.ID(); held != "" {
-		return changedBlocksCarrying(next, found, held)
+		return heldHalves(blocks, held, at, r, fragment)
 	}
 	half := func(position int) *pmdoc.Node {
 		block, ok := next.ContainingTextblock(position)
@@ -3997,22 +4038,57 @@ func splitHalves(before, next *pmdoc.SparseDocument, found matchBlocks, at pmdoc
 	return halves
 }
 
-func changedBlocksCarrying(next *pmdoc.SparseDocument, found matchBlocks, held string) []*pmdoc.Node {
+func heldHalves(blocks []*pmdoc.Node, held string, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) []*pmdoc.Node {
+	if len(fragment.Children) == 0 {
+		return nil
+	}
+	first := blockIndexUnderID(blocks, fragment.Children[0].ID())
+	last := blockIndexUnderID(blocks, fragment.Children[len(fragment.Children)-1].ID())
+	if first < 0 || last < 0 {
+		return nil
+	}
 	var halves []*pmdoc.Node
-	last := min(found.lastAfter(next.Blocks()), next.Blocks()-1)
-	for index := found.first; index <= last; index++ {
-		block, read := next.Block(index)
-		if !read {
-			continue
-		}
-		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-			if node.ID() == held {
-				halves = append(halves, node)
+	if r.From > at.Content.From {
+		for index := first - 1; index >= 0; index-- {
+			if blocks[index].ID() == held {
+				halves = append(halves, blocks[index])
+				break
 			}
-			return true
-		})
+		}
+	}
+	if r.To < at.Content.To {
+		for index := last + 1; index < len(blocks); index++ {
+			if blocks[index].ID() == held {
+				halves = append(halves, blocks[index])
+				break
+			}
+		}
 	}
 	return halves
+}
+
+func writtenBlockOrder(doc *pmdoc.SparseDocument) []*pmdoc.Node {
+	var blocks []*pmdoc.Node
+	doc.WalkRead(func(node *pmdoc.Node) bool {
+		if node.Type == "text" || isInlineLeaf(node) {
+			return true
+		}
+		blocks = append(blocks, node)
+		return true
+	})
+	return blocks
+}
+
+func blockIndexUnderID(blocks []*pmdoc.Node, id string) int {
+	if id == "" {
+		return -1
+	}
+	for index, block := range blocks {
+		if block.ID() == id {
+			return index
+		}
+	}
+	return -1
 }
 
 func trimSplitEdges(halves []*pmdoc.Node, r, removed pmdoc.Range) {
@@ -4065,18 +4141,20 @@ func trimTextStart(textblock *pmdoc.Node, units int) {
 	textblock.Children = children
 }
 
-func carryReplacedBlockIDs(next *pmdoc.SparseDocument, found matchBlocks, held string, fragment *pmdoc.Node) {
+func carryReplacedBlockIDs(next *pmdoc.SparseDocument, census pmdoc.BlockIDCensus, at pmdoc.TextblockAt, r pmdoc.Range, fragment *pmdoc.Node) {
+	held := at.Node.ID()
 	if held == "" {
 		return
 	}
-	halves := changedBlocksCarrying(next, found, held)
-	if len(halves) > 0 {
-		for _, half := range halves[1:] {
-			mintFreshBlockID(half)
-		}
+	blocks := writtenBlockOrder(next)
+	if halves := heldHalves(blocks, held, at, r, fragment); len(halves) > 0 {
+		next.StampFreshBlockIDs(census, halves[1:]...)
 		return
 	}
-	if len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+	if at.Node.Type != "paragraph" || len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
+		return
+	}
+	if next.HoldsBlockID(census, held) {
 		return
 	}
 	if written := readBlockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
@@ -4084,9 +4162,17 @@ func carryReplacedBlockIDs(next *pmdoc.SparseDocument, found matchBlocks, held s
 	}
 }
 
-func mintFreshBlockID(block *pmdoc.Node) {
-	block.Attrs.BlockID = pmdoc.Attr[string]{}
-	pmdoc.EnsureBlockIDs(block)
+func stampWrittenBlockIDs(before, after *pmdoc.Node) {
+	first := 0
+	for first < len(before.Children) && first < len(after.Children) &&
+		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
+		first++
+	}
+	last, behind := len(after.Children)-1, len(before.Children)-1
+	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
+		last, behind = last-1, behind-1
+	}
+	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
 }
 
 func blockSpliceRefusal(with, written string, err error) error {
@@ -4196,7 +4282,7 @@ func inlineAware(markdown, written string, edges textEdges, opensDocument bool, 
 }
 
 func refuseCodeThatReshapesItsBlock(before pmdoc.ValidSparseDocument, after *pmdoc.SparseDocument, found matchBlocks, at pmdoc.TextblockAt, field, with string, backs blockReadBacks) error {
-	_, reshaped, err := replacementBroke(before.Document(), after, found, backs.shape)
+	_, reshaped, err := replacementBroke(before.Document(), after, found, backs.replaced(before.Document(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}

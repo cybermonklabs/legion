@@ -84,7 +84,7 @@ func TestSparseBatchReadsEachTouchedBlockOnceAndSeesEarlierOperations(t *testing
 			return err
 		}
 		runs, _ := batch.runs(current)
-		if err := pmdoc.UpdateDocumentBlocks(txn, fragment, valid, runs); err != nil {
+		if err := pmdoc.UpdateDocumentBlocks(txn, fragment, batch.doc, runs, valid); err != nil {
 			return err
 		}
 		marks, _ := anchorMarkSum()
@@ -224,7 +224,7 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 			return err
 		}
 		runs, _ := sparse.runs(batch.tree)
-		return pmdoc.UpdateDocumentBlocks(txn, fragment, valid, runs)
+		return pmdoc.UpdateDocumentBlocks(txn, fragment, sparse.doc, runs, valid)
 	}); err != nil {
 		t.Fatal(err)
 	}

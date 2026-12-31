@@ -63,6 +63,8 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 type IssueCollaboratorsForTest = issueCollaborators
 
+type IssueCollaboratorsV2ForTest = issueCollaboratorsV2
+
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueFactAdvanceForTest = issueFactAdvance
@@ -331,7 +333,13 @@ var PrioritySummaryQueryForTest = prioritySummaryQuery
 
 type ProjectControllerRecordForTest = projectControllerRecord
 
+type ProjectDefaultAssigneeForTest = projectDefaultAssignee
+
+type ProjectGatedStepsForTest = projectGatedSteps
+
 var ProjectListQueryForTest = projectListQuery
+
+type ProjectV2ForTest = projectV2
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 

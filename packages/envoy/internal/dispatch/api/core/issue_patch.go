@@ -225,42 +225,6 @@ type OpenedIssueWrite struct {
 	ownersLocked func() error
 }
 
-type IssueWriteTransaction struct {
-	Plan           IssueWritePlan      `json:"-" dispatch:"private"`
-	Named          string              `json:"-" dispatch:"private"`
-	Reason         *string             `json:"-" dispatch:"private"`
-	Chains         map[string][]string `json:"-" dispatch:"private"`
-	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
-	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
-	Owners         []string            `json:"-" dispatch:"private"`
-	RankSeeds      []string            `json:"-" dispatch:"private"`
-	Unblocked      []string            `json:"-" dispatch:"private"`
-}
-
-func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
-	_, held := slices.BinarySearch(joined.Owners, key)
-	return held
-}
-
-func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string) (*treelocks.Trees, error) {
-	if joined.Trees != nil {
-		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
-			return joined.Trees, err
-		}
-	}
-	return nil, fmt.Errorf("the state write of %s writes %s without the lock of its issue tree", joined.Named, key)
-}
-
-func (joined *IssueWriteTransaction) explain(payload *model.IssueEventPayload) {
-	if joined == nil || joined.Reason == nil {
-		return
-	}
-	payload.Reason = joined.Reason
-	if payload.Key != joined.Named {
-		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: joined.Named}
-	}
-}
-
 // parkPlansStop answers whether a status write to status, from the status prior its issue stood in
 // when the write read it before any lock, is planned as a stop. A park is a stop only from a status
 // that is not parked (stopCauseOf): a move between two parked statuses, backlog to icebox, stops
@@ -626,13 +590,13 @@ func (s *Server) writeIssueTransaction(
 			return nil
 		},
 	}
-	return s.PrepareIssueWrite(ctx, call, read, opened, nil, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
+	return s.PrepareIssueWrite(ctx, call, read, opened, &loneIssueWrite{server: s}, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
 		return apply()
 	})
 }
 
 func (s *Server) PrepareIssueWrite(
-	ctx context.Context, call IssueWriteCall, read issueWriteRead, opened OpenedIssueWrite, joined *IssueWriteTransaction,
+	ctx context.Context, call IssueWriteCall, read issueWriteRead, opened OpenedIssueWrite, scope issueWriteScope,
 	prepared func(PreparedIssueWrite) (IssueWriteResult, error),
 ) (IssueWriteResult, error) {
 	input, actor := call.Fields, call.Writer.Actor
@@ -709,15 +673,8 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		if input.Status != nil || parentProvided {
-			if joined == nil {
-				provenSessions, err = ReadProvenSessionsShared(ctx, tx, project)
-				if err != nil {
-					return IssueWriteResult{}, err
-				}
-			} else if on, read := joined.ProvenSessions[project]; read {
-				provenSessions = on
-			} else {
-				return IssueWriteResult{}, fmt.Errorf("the state write of %s writes %s without the proven-sessions setting of %s", joined.Named, key, project)
+			if provenSessions, err = scope.readProvenSessions(ctx, tx, key, project); err != nil {
+				return IssueWriteResult{}, err
 			}
 		}
 	}
@@ -735,16 +692,9 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	if dependencyWrite || setsTreeFields {
-		if joined == nil {
-			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
-				return IssueWriteResult{}, err
-			}
-			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
-			write.TreesAlone = !dependencyWrite
-			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
-				return IssueWriteResult{}, err
-			}
-		} else if trees, err = joined.treesFor(ctx, key); err != nil {
+		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
+		write.TreesAlone = !dependencyWrite
+		if trees, err = scope.lockDependencies(ctx, tx, key, callerProject, targets, parentKey, write); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -803,34 +753,16 @@ func (s *Server) PrepareIssueWrite(
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	var stopOwners []string
 	// verifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
 	// fold which lands would touch.
 	if !unseenFold {
 		// A planned stop reads its recipients here, before the first owner lock, so that they join the one
 		// sorted set of owners this write locks rather than being locked one at a time after it.
-		if mayStop && joined == nil {
-			stopOwners, err = StopFanoutRecipients(ctx, tx, key)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			named = append(named, stopOwners...)
+		reached, err := scope.reachedOwners(ctx, tx, key, issueWriteReach{stops: mayStop, closes: closes, reopens: mayReopen})
+		if err != nil {
+			return IssueWriteResult{}, err
 		}
-		if joined == nil && (closes || mayReopen) {
-			blockers := []string{key}
-			if mayReopen {
-				above, err := refs.IssueAncestors(ctx, tx, key)
-				if err != nil {
-					return IssueWriteResult{}, err
-				}
-				blockers = append(blockers, above...)
-			}
-			waiting, err := IssuesWaitingOn(ctx, tx, blockers)
-			if err != nil {
-				return IssueWriteResult{}, err
-			}
-			named = append(named, waiting...)
-		}
+		named = append(named, reached...)
 		if input.CheckAdmission {
 			// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
@@ -844,14 +776,10 @@ func (s *Server) PrepareIssueWrite(
 			named = append(named, blockers...)
 		}
 	}
-	var chain []string
-	if joined != nil {
-		chain = joined.Chains[key]
-	} else if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.Close.needsManagingParent(), named...)
-	} else {
-		err = LockPatchOwners(ctx, tx, key, named...)
-	}
+	chain, err := scope.lockOwners(ctx, tx, key, issueOwnerChain{
+		parent: input.Status != nil || parentProvided, onReopen: ruleStatus && !closes,
+		authority: authorityChain || call.Close.needsManagingParent(),
+	}, named)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -1020,18 +948,8 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if s.Deps.ParentStatusRule.On() {
-		judged := plan
-		if joined != nil {
-			judged = joined.Plan
-		}
-		conflict, err := ParentStatusConflictOf(ctx, tx, judged, s.Deps.ParentStatusRule.Holds, callerProject)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if conflict != nil {
-			return IssueWriteResult{}, conflict
-		}
+	if err := scope.judgeParentStatus(ctx, tx, plan, callerProject); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if input.RefuseOpenForeignChildren {
 		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
@@ -1140,10 +1058,8 @@ func (s *Server) PrepareIssueWrite(
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
 			return IssueWriteResult{}, err
 		}
-		if joined != nil {
-			if err := s.prepareReopenAboveComments(documentCtx, tx, &above); err != nil {
-				return IssueWriteResult{}, err
-			}
+		if err := scope.prepareReopenAbove(documentCtx, tx, &above); err != nil {
+			return IssueWriteResult{}, err
 		}
 		restoredEvents = append(restoredEvents, above.restoredEvents()...)
 	}
@@ -1179,9 +1095,7 @@ func (s *Server) PrepareIssueWrite(
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		if joined != nil {
-			joined.RankSeeds = append(joined.RankSeeds, seeds...)
-		} else if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, seeds, actor); err != nil {
+		if rankOrdersBefore, err = scope.lockRankOrders(ctx, tx, seeds, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1259,7 +1173,7 @@ func (s *Server) PrepareIssueWrite(
 			if after.artifact != "" && !call.CloseRead.inputs.basis.equal(after.basis) {
 				return IssueWriteResult{}, closeBasisChanged(key)
 			}
-			if after.artifact != "" && !call.CloseRead.inputs.equal(after) {
+			if after.artifact != "" && !call.CloseRead.inputs.equalBesideApproval(after) {
 				return IssueWriteResult{}, ErrStaleCloseChecks
 			}
 		}
@@ -1276,21 +1190,21 @@ func (s *Server) PrepareIssueWrite(
 					return IssueWriteResult{}, err
 				}
 			}
-			if joined == nil {
+			if scope.commits() {
 				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
 			}
 			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
 		}
-		owners := []model.Event{IssueOwner(key).Event("", actor, nil)}
+		owners := []model.Event{IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
 		addOwner := func(parentKey *string) {
 			if parentKey == nil || ownerKeys[*parentKey] {
 				return
 			}
 			ownerKeys[*parentKey] = true
-			owners = append(owners, IssueOwner(*parentKey).Event("", actor, nil))
+			owners = append(owners, IssueOwner(*parentKey).Event(actor))
 		}
 		if statusChanged {
 			addOwner(afterParent)
@@ -1314,10 +1228,8 @@ func (s *Server) PrepareIssueWrite(
 				blockers = append(blockers, move.before.Key)
 			}
 		}
-		var eligibility []model.Event
-		if joined != nil {
-			joined.Unblocked = append(joined.Unblocked, blockers...)
-		} else if eligibility, err = events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor); err != nil {
+		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers)
+		if err != nil {
 			return IssueWriteResult{}, err
 		}
 		for _, notice := range eligibility {
@@ -1327,8 +1239,8 @@ func (s *Server) PrepareIssueWrite(
 			}
 			addOwner(notice.IssueKey)
 		}
-		if len(owners) > 1 && joined == nil {
-			if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+		if len(owners) > 1 {
+			if err := scope.lockEventOwners(ctx, tx, owners); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1377,7 +1289,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if statusChanged {
-			joined.explain(&payload)
+			scope.explain(&payload)
 		}
 		var movedAssignees []string
 		if slices.Contains(changedFields, "assignee") {
@@ -1447,7 +1359,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, event)
-		if joined != nil && kind == model.IssueClosed && joined.Reason != nil {
+		if kind == model.IssueClosed && payload.Reason != nil {
 			supplement := payload
 			supplement.Changed = []string{}
 			supplement.WriteID = ""
@@ -1495,13 +1407,8 @@ func (s *Server) PrepareIssueWrite(
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
-			if joined != nil {
-				if slices.ContainsFunc(recipients, func(recipient string) bool { return !joined.HoldsOwner(recipient) }) {
-					return IssueWriteResult{}, ErrIssueStatePlanMoved
-				}
-			} else if !slices.Equal(stopOwners, recipients) {
-				return IssueWriteResult{}, Errorf(apicode.ParentContended,
-					"%s's open descendants changed while this request waited to lock them. Read the issue and retry.", key)
+			if err := scope.refuseUnlockedStop(key, recipients); err != nil {
+				return IssueWriteResult{}, err
 			}
 			stopEvents, err := s.queueDescendantStops(ledger, actor, key, cause, recipients)
 			if err != nil {
@@ -1523,7 +1430,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			appended = append(appended, childEvent)
 		}
-		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, joined)
+		movedAbove, aboveEvents, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above, scope)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1541,7 +1448,7 @@ func (s *Server) PrepareIssueWrite(
 		if parentChanged {
 			if before.Parent != nil {
 				removedEvent, err := s.QueueEvent(ledger, model.ChildRemoved.New(
-					IssueOwner(*before.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
+					IssueOwner(*before.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1550,7 +1457,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			if after.Parent != nil {
 				addedEvent, err := s.QueueEvent(ledger, model.ChildAdded.New(
-					IssueOwner(*after.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
+					IssueOwner(*after.Parent).Event(actor), actor, model.ChildEventPayload{ChildKey: after.Key},
 				))
 				if err != nil {
 					return IssueWriteResult{}, err
@@ -1625,7 +1532,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		if joined != nil {
+		if !scope.commits() {
 			displays := aboveComments
 			if call.Comment != nil {
 				displays[key] = commentBody
@@ -1847,7 +1754,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event(actor), actor, payload))
 		if err != nil {
 			return nil, err
 		}

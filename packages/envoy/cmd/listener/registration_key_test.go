@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -124,6 +125,19 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 	}
 	if got, want := storedRegistrationKey(t, rig), replacement.JKT(); got != want {
 		t.Errorf("after takeover: key_thumbprint = %q, want the replacement key %q", got, want)
+	}
+}
+
+func TestBrokerRegistrationAsksAgainForTheLeaderOfTheRecordStream(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.KnownSessionBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	rig := newBrokerRig(t)
+	rig.deps.known = openKnownSessionsOn(t, setupPublishTestClientOn(t, member.URL()).Conn, time.Now)
+	rig.deps.consumers.beforeAnswer = func() { member.Answers(testnats.AnswersFirst, testnats.AnswersNever) }
+	answer := registerWithKey(t, rig, rig.caller, "leaderless-record-stream-token")
+	if fields := registrationKeyFields(t, answer.Body.Bytes()); fields["registration_proof"] == nil {
+		t.Fatal("the registration's answer holds no proof where a server that knows no leader of the record's stream answers before the leader")
 	}
 }
 

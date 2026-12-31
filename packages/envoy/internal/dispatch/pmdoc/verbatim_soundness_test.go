@@ -47,10 +47,10 @@ func TestTheNarrowedVerbatimRuleIsSound(t *testing.T) {
 			runs := changedRuns(len(tree.Children), []int{index})
 			edits++
 			read := func(index int) (*Node, error) { return next.Children[index], nil }
-			if got, positions, held, ok := layout.Splice(markdown, offsets, runs, read); ok {
+			if got, positions, held, ok := layout.Splice(markdown, offsets, runs, read, nil); ok {
 				assertSpliceAnswer(t, next, got, positions, held)
 			}
-			got, positions, held, ok, cause, _ := layout.AgentSplice(markdown, offsets, runs, read)
+			got, positions, held, ok, cause, _ := layout.AgentSplice(markdown, offsets, runs, read, nil)
 			if ok {
 				spliced++
 				assertSpliceAnswer(t, next, got, positions, held)
