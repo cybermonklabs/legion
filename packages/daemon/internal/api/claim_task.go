@@ -237,7 +237,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		answer(taskRulePending, run, asked.Head, ClaimTaskResponse{Task: asked.Task, DeliveryID: asked.DeliveryID})
 		return
 	}
-	if s.claimTasks != nil {
+	if s.claimTasks != nil && (!architect || claim.IsTreeRoot(issue.Key, issue.Tree)) {
 		var sent bool
 		const what = "queue the start of a claim's owed entry"
 		queue := func(ctx context.Context, tx pgx.Tx) error {
@@ -249,7 +249,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if architect {
 			err = store.TransactKept(r.Context(), s.pool, what, queue)
 		} else {
 			err = store.TransactScoped(r.Context(), s.pool, what, treelock.ForTrees(issue.Tree), queue)

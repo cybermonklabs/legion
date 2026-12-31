@@ -525,3 +525,30 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		})
 	}
 }
+
+func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	m.observeHead(t, apitest.TaskWorkflowHead)
+	m.publish("yes", "", "success")
+	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
+		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
+		t.Helper()
+		apitest.SeedExec(t, m.Database, "store the pull ID of the named pull request", `
+			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
+		worker := m.Worker(t, "session-relaunched-merger")
+		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+			ReadinessRevision: m.LaunchRevision(t, m.merger),
+		})
+	}
+	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
+	}
+}
