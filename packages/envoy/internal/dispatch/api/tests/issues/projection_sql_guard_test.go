@@ -623,7 +623,6 @@ type sqlTextWord struct {
 var sqlTextWords = [...]sqlTextWord{
 	{name: "execute", wholeWord: true},
 	{name: "dblink"},
-	{name: "ts_stat"},
 	{name: "ts_rewrite"},
 	{name: "query_to_xml"},
 }
