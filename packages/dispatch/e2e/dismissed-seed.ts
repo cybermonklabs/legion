@@ -19,10 +19,12 @@ export async function seedDismissedThreads({
   prefix: string;
 }): Promise<void> {
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  const started = performance.now();
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
   );
+  if (count === 5_000) console.log(`Dismissed scale API: ${performance.now() - started} ms`);
   if (dismissed !== count) {
     throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
   }

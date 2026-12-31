@@ -32,11 +32,16 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   browser,
 }) => {
   test.setTimeout(300_000);
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
-  expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
+  const pile = await test.step("seed sessions, project and issue", async () => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    return createIssue({ project: "CORE", title: "Mirror retries" });
+  });
+  await test.step("seed and dismiss all 5,000 reply threads", () =>
+    seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" })
+  );
+  const dismissed = await test.step("read all Dismissed cursor pages", () => countDismissedThreads("alice"));
+  expect.soft(dismissed, "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
 
   const alice = await asUser(browser, "alice");
@@ -48,7 +53,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       const cursor = dismissedPageQuery(request)?.get("cursor");
       if (cursor != null) nextPages.push(cursor);
     });
-    const opened = await openDismissed(page);
+    const opened = await test.step("draw the first Dismissed page", () => openDismissed(page));
     expect(opened.ids.length).toBeGreaterThan(0);
     expect(opened.ids.length).toBeLessThanOrEqual(200);
     expect(opened.cursor).toBeDefined();
