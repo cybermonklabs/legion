@@ -1461,8 +1461,9 @@ carrying the metadata `envoy.logical=<logical name>`, and the logical name's row
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
 connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
 ` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
-covers the fixed ones. The daemon deletes none of those names: a name it retired is the
-operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
+covers the fixed ones. The daemon deletes none of those names, and no release has a command yet that
+deletes a name it retired, or that runs the cutover to fresh names. A daemon therefore stays on
+`consumer_names: fixed`. An absent key, or one with no value
 (null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
 daemon at its start.
 

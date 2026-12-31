@@ -4155,7 +4155,7 @@ When a role delivery has no holder, or the stream stored no forward for the hold
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane
 publish the API refuses because no live session holds the role: that refusal is still answered
 `404`, and the exception goes out behind the answer, on a goroutine of its own, so it never delays
-it. Each is a bus signal only: no program of this repository subscribes to a role lane's exceptions.
+it. Each is a bus signal only: no Legion daemon subscribes to a role lane's exceptions.
 A Legion daemon learns what became of its own publish from the answer. A daemon of an earlier
 release still asks for that subscription. Its login no longer holds the right, so it logs
 `NATS refused the daemon a permission` once at each sign-in and works on. The
