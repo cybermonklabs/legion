@@ -403,6 +403,9 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 		{"the column pasted, then a cell of its own edited", "b1 b2 b3", "T", []*Node{
 			placeTable("T", "h1|h2", "a1|[b1]", "a2|[b2x]", "a3|[b3]"), paragraph("x"), placeTable("U", "h2", "[b1]", "[b2]", "[b3]")},
 			"/ h1 h2 / a1 [b1] / a2 [b2x] / a3 [b3] x / h2 / b1 / b2 / b3", "b1 b2x b3"},
+		{"a new mark on a column", "", "", []*Node{column("T")}, marked, "b1 b2 b3"},
+		{"a new mark on a table row", "", "", []*Node{placeTable("T", "h1|h2", "[a1]|[b1]", "a2|b2")}, "/ h1 h2 / [a1] [b1] / a2 b2", "a1 b1"},
+		{"a new mark on two paragraphs apart", "", "", []*Node{paragraph("[blue]"), paragraph("x"), paragraph("[blue]")}, "[blue] x blue", "blue"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -415,6 +418,9 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 			after, _ := KeepMarksWithin(doc, kept)
 			if drawn := tableLayoutOf(after); drawn != row.after || place.Quote != row.reads {
 				t.Errorf("the marks stay on\n\t%s\nand read %q, want\n\t%s\nand %q", drawn, place.Quote, row.after, row.reads)
+			}
+			if cells := strings.Count(row.after, "["); cells > 1 && len(place.Parts) != cells {
+				t.Errorf("the place names %d parts, want one for each of its %d cells", len(place.Parts), cells)
 			}
 		})
 	}
