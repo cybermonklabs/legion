@@ -97,44 +97,41 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	closeNewIssueSettingsToRequests(t, f.Rig.Database)
 	const seenSession = "session-of-SEEN-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place another session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/settings/new-issue"
-		save := func(login, label, session string) string {
-			t.Helper()
-			answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path, map[string]any{"label": label, "session": session}, login)
-			apitest.RequireTaken(t, version+": save "+label+" as "+login, answer, http.StatusOK)
-			return answer.Body.String()
-		}
-		require := func(when, login string, want core.NewIssueSettings) {
-			t.Helper()
-			answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
-			apitest.RequireTaken(t, version+": read as "+login, answer, http.StatusOK)
-			if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != want {
-				t.Errorf("%s, %s: %s reads %+v, want %+v", version, when, login, got, want)
-			}
-		}
-		require("with nothing stored", apitest.SightOutsider, core.NewIssueSettings{Label: "environment"})
-		save(apitest.SightOutsider, "first", "")
-		require("after a first save with no session", apitest.SightControl, core.NewIssueSettings{Label: "first", Session: apitest.SightHiddenSession})
-		besideHidden := save(apitest.SightOutsider, "second", "")
-		require("after a second save with no session", apitest.SightControl, core.NewIssueSettings{Label: "second", Session: apitest.SightHiddenSession})
-		require("after a second save with no session", apitest.SightOutsider, core.NewIssueSettings{Label: "second"})
-		save(apitest.SightControl, "third", "")
-		require("after a save with no session by one who sees it", apitest.SightControl, core.NewIssueSettings{Label: "third"})
-		if besideNone := save(apitest.SightOutsider, "second", ""); besideNone != besideHidden {
-			t.Errorf("%s: a save beside a hidden session answers %s, and one beside no session %s; want one answer", version, besideHidden, besideNone)
-		}
-		save(apitest.SightControl, "fourth", apitest.SightHiddenSession)
-		save(apitest.SightOutsider, "fifth", seenSession)
-		require("after another session replaced the hidden one", apitest.SightControl, core.NewIssueSettings{Label: "fifth", Session: seenSession})
-		save(apitest.SightOutsider, "sixth", "")
-		require("after a save with no session by one who sees the other session", apitest.SightControl, core.NewIssueSettings{Label: "sixth"})
-		apitest.RequireTaken(t, version+": remove the stored settings", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, path, nil, apitest.SightOutsider), http.StatusNoContent)
-		require("after one who does not see the environment's session removed the stored settings", apitest.SightControl,
-			core.NewIssueSettings{Label: "environment", Session: apitest.SightHiddenSession})
-	}
-	f.HiddenNoLonger(t)
 	const path = "/api/v2/settings/new-issue"
+	save := func(login, label, session string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path, map[string]any{"label": label, "session": session}, login)
+		apitest.RequireTaken(t, "save "+label+" as "+login, answer, http.StatusOK)
+		return answer.Body.String()
+	}
+	require := func(when, login string, want core.NewIssueSettings) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, "read as "+login, answer, http.StatusOK)
+		if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != want {
+			t.Errorf("%s: %s reads %+v, want %+v", when, login, got, want)
+		}
+	}
+	require("with nothing stored", apitest.SightOutsider, core.NewIssueSettings{Label: "environment"})
+	save(apitest.SightOutsider, "first", "")
+	require("after a first save with no session", apitest.SightControl, core.NewIssueSettings{Label: "first", Session: apitest.SightHiddenSession})
+	besideHidden := save(apitest.SightOutsider, "second", "")
+	require("after a second save with no session", apitest.SightControl, core.NewIssueSettings{Label: "second", Session: apitest.SightHiddenSession})
+	require("after a second save with no session", apitest.SightOutsider, core.NewIssueSettings{Label: "second"})
+	save(apitest.SightControl, "third", "")
+	require("after a save with no session by one who sees it", apitest.SightControl, core.NewIssueSettings{Label: "third"})
+	if besideNone := save(apitest.SightOutsider, "second", ""); besideNone != besideHidden {
+		t.Errorf("a save beside a hidden session answers %s, and one beside no session %s; want one answer", besideHidden, besideNone)
+	}
+	save(apitest.SightControl, "fourth", apitest.SightHiddenSession)
+	save(apitest.SightOutsider, "fifth", seenSession)
+	require("after another session replaced the hidden one", apitest.SightControl, core.NewIssueSettings{Label: "fifth", Session: seenSession})
+	save(apitest.SightOutsider, "sixth", "")
+	require("after a save with no session by one who sees the other session", apitest.SightControl, core.NewIssueSettings{Label: "sixth"})
+	apitest.RequireTaken(t, "remove the stored settings", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodDelete, path, nil, apitest.SightOutsider), http.StatusNoContent)
+	require("after one who does not see the environment's session removed the stored settings", apitest.SightControl,
+		core.NewIssueSettings{Label: "environment", Session: apitest.SightHiddenSession})
+	f.HiddenNoLonger(t)
 	apitest.RequireTaken(t, "clear the session with every project public", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path,
 		map[string]any{"label": "public", "session": ""}, apitest.SightOutsider), http.StatusOK)
 	if got := apitest.DecodeBody[core.NewIssueSettings](t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)); got != (core.NewIssueSettings{Label: "public"}) {

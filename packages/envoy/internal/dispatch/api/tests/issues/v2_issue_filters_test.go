@@ -1683,7 +1683,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 
 	mintPersonal := func(login string) string {
 		t.Helper()
-		resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens",
 			map[string]any{"name": "access-test-" + login}, login)
 		if resp.Code != http.StatusCreated {
 			t.Fatalf("mint personal token for %s: status=%d body=%s", login, resp.Code, resp.Body.String())

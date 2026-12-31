@@ -722,8 +722,8 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	if code := readIssue(); code != http.StatusOK {
 		t.Errorf("the full member's read of the public project again: %d, want 200", code)
 	}
-	if kind := kindOf("/api/v1/whoami"); kind != "full" {
-		t.Errorf("whoami answers member_kind %q for the person made full again, want full", kind)
+	if kind := kindOf("/api/v2/me"); kind != "full" {
+		t.Errorf("/api/v2/me answers member_kind %q for the person made full again, want full", kind)
 	}
 	apitest.WantAccess(t, "a person nobody signed in as", mark(apitest.AccessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
 }
@@ -757,7 +757,7 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	many := make([]string, 17)
 	for i := range many {
 		many[i] = fmt.Sprintf("P%d", i)
-		if created := f.Send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": many[i], "name": many[i]}, apitest.AccessFull); created.Code != http.StatusCreated {
+		if created := f.Send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": many[i], "name": many[i]}, apitest.AccessFull); created.Code != http.StatusCreated {
 			t.Fatalf("create %s: %d %s", many[i], created.Code, created.Body.String())
 		}
 	}

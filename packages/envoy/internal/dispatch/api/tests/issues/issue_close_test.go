@@ -262,7 +262,7 @@ func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) 
 				t.Parallel()
 				rig := testserver.NewCloseRig(t, at.project)
 				rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
-				apitest.WantStatus(t, "create the private project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+				apitest.WantStatus(t, "create the private project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
 					map[string]string{"key": tc.private, "name": "Private"}, "alice"), http.StatusCreated)
 				hidden := tc.block(t, rig, tc.private)
 				apitest.SeedExec(t, rig.Database, "make the project private", `update projects set visibility = 'private' where key = $1`, tc.private)
@@ -383,7 +383,7 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 			rig.ProtectedMerge(t, 70)
 			childProject := rig.Project
 			if tc.foreign != "" {
-				if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+				if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
 					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
 				}
 				childProject = tc.foreign
@@ -422,7 +422,7 @@ func TestAVerifiedCloseAboveAClosedChildSucceedsWithItsGrandchildOpenAndNotifies
 			rig.ProtectedMerge(t, 70)
 			grandchildProject := rig.Project
 			if tc.foreign != "" {
-				if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+				if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
 					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
 				}
 				grandchildProject = tc.foreign
@@ -487,7 +487,7 @@ func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {
 	rig := testserver.NewCloseRig(t, "VCLV")
 	rig.ProtectedMerge(t, 70)
 	own := apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An own child\n")
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VCLW", "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "VCLW", "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project VCLW: %d %s", response.Code, response.Body.String())
 	}
 	foreign := apitest.CreateChildIssue(t, rig.Handler, "VCLW", rig.Issue, "A child of another project\n")
@@ -507,7 +507,7 @@ func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T)
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLG")
 	rig.ProtectedMerge(t, 70)
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VCLH", "name": "Private"}, "alice"); response.Code != http.StatusCreated {
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "VCLH", "name": "Private"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project VCLH: %d %s", response.Code, response.Body.String())
 	}
 	private := apitest.CreateChildIssue(t, rig.Handler, "VCLH", rig.Issue, "A child of a private project\n")
@@ -540,7 +540,7 @@ func TestAVerifiedCloseReplaysTheActorsFirstAnswerAfterSightChanges(t *testing.T
 	rig := testserver.NewCloseRig(t, "VCLRS")
 	rig.ProtectedMerge(t, 70)
 	const childProject = "VCLRT"
-	apitest.WantStatus(t, "create the child's public project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+	apitest.WantStatus(t, "create the child's public project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": childProject, "name": "Child project"}, "alice"), http.StatusCreated)
 	child := apitest.CreateChildIssue(t, rig.Handler, childProject, rig.Issue, "A child initially readable by the daemon\n")
 	requestID, revision := uuid.NewString(), rig.Revision(t)
@@ -562,7 +562,7 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	rig := testserver.NewCloseRig(t, "VCLJS")
 	actor := testserver.TourPerson("alice")
 	const joinerProject, joiner = "VCLJH", apitest.CloseRepo + "#1360"
-	apitest.WantStatus(t, "create the joiner's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+	apitest.WantStatus(t, "create the joiner's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": joinerProject, "name": "Joiner project"}, "alice"), http.StatusCreated)
 	joinerIssue := apitest.IssueOfProject(t, rig.Handler, joinerProject, "The joiner's issue", apitest.AfterMergeChecks)
 	apitest.SeedExec(t, rig.Database, "make the joiner's project private", `update projects set visibility = 'private' where key = $1`, joinerProject)
