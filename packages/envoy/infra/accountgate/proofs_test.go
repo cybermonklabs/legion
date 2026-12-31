@@ -134,7 +134,13 @@ func TestAccountGateCompareJobIsHeldToItsRole(t *testing.T) {
 	require.True(t, apierrors.IsForbidden(err), err)
 	_, err = client.CoreV1().Pods(accountgatetest.Namespace).Get(ctx, accountgatetest.Members[0], metav1.GetOptions{})
 	require.True(t, apierrors.IsForbidden(err), err)
-	require.Len(t, s.JobRequests(), 4)
+	_, err = client.AppsV1().StatefulSets(accountgatetest.Namespace).Get(ctx, "another", metav1.GetOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	_, err = client.CoreV1().Endpoints(accountgatetest.Namespace).Get(ctx, "another", metav1.GetOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	_, err = client.CoreV1().ConfigMaps(accountgatetest.JobNamespace).Get(ctx, "another", metav1.GetOptions{})
+	require.True(t, apierrors.IsForbidden(err), err)
+	require.Len(t, s.JobRequests(), 7)
 	require.Empty(t, s.Requests(), "requests that count as the deploy's")
 }
 

@@ -25,7 +25,7 @@ const (
 
 var (
 	errSettleBound = errors.New("its controller has not observed its last change within a minute")
-	errRollBound   = errors.New("after ten minutes, its servers are still not those that it declares, each with its pod template, so no accounts were compared. The proofs of them are gone, and the next deploy compares")
+	errRollBound   = errors.New("after ten minutes, no look has found that its servers are those that it declares, each with its pod template, so no accounts were compared. The proofs of them are gone, and the next deploy compares")
 	errAnotherFile = errors.New("has another file than this deploy gave it")
 )
 
@@ -152,13 +152,17 @@ func (g gate) rolled(ctx context.Context) (hub *appsv1.StatefulSet, held bool, e
 	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
 	defer cancel()
 	var last look
-	said := false
+	var refused error
+	problem, said := "no look at its servers has succeeded", false
 	err = g.until(bounded, func() (bool, error) {
 		now, err := g.look(bounded)
+		if bounded.Err() == nil {
+			refused = err
+		}
 		if err != nil {
 			return false, err
 		}
-		if problem := now.problem(); problem != "" && now.waits() && !said {
+		if problem = now.problem(); problem != "" && now.waits() && !said {
 			said = true
 			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, for %s: %s.", g.name(), problem))
 		}
@@ -166,7 +170,10 @@ func (g gate) rolled(ctx context.Context) (hub *appsv1.StatefulSet, held bool, e
 		return !now.waits(), nil
 	})
 	if errors.Is(err, errRollBound) {
-		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, last.problem())
+		if refused != nil {
+			problem += ". The last look failed: " + refused.Error()
+		}
+		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, problem)
 	}
 	if err != nil {
 		return nil, false, err

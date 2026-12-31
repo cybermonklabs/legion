@@ -39,8 +39,9 @@ type object interface {
 }
 
 // Kube is a Kubernetes API over the objects of one hub. It tells the deploy from the comparison's Job by
-// their tokens, and lets the Job do no more than its Role: get the StatefulSet, its ConfigMaps and its
-// Endpoints. It speaks TLS, because client-go sends a kubeconfig's token to no other server.
+// their tokens, and lets the Job do no more than its Role: get the StatefulSet, the Endpoints of its Service
+// and the ConfigMaps of its namespace. It speaks TLS, because client-go sends a kubeconfig's token to no
+// other server.
 type Kube struct {
 	Kubeconfig string
 
@@ -200,7 +201,7 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	case code != 0:
 		k.fail(out, code, "the test refuses it")
 		return
-	case job && (r.Method != http.MethodGet || !slices.Contains([]string{"statefulsets", "configmaps", "endpoints"}, resource)):
+	case job && !roleGives(r):
 		k.fail(out, http.StatusForbidden, "the Role of the comparison's Job does not hold it")
 		return
 	}
@@ -223,6 +224,11 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		k.t.Errorf("the test's Kubernetes API does not answer %s", at)
 		k.fail(out, http.StatusMethodNotAllowed, at)
 	}
+}
+
+func roleGives(r *http.Request) bool {
+	at, config := r.URL.Path, pathOf("configmaps", Namespace, "any")
+	return r.Method == http.MethodGet && (at == pathOf("statefulsets", Namespace, StatefulSet) || at == pathOf("endpoints", Namespace, Service) || path.Dir(at) == path.Dir(config))
 }
 
 func (k *Kube) shown(held object) object {

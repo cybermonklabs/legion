@@ -203,14 +203,21 @@ func (s *stack) holdFrom(partition int32) {
 	})
 }
 
-func (s *stack) requireWaiting(text string, partition int, servers ...string) (now *clocktest.Fake, ended <-chan error) {
+func (s *stack) gateUntilItWaits(text string, partition int) (now *clocktest.Fake, ended <-chan error) {
 	s.t.Helper()
 	now = clocktest.Held()
 	s.clock = now
 	end := make(chan error, 1)
 	go func() { end <- s.gate(text, partition) }()
-	s.requireStillWaiting(now, end, servers...)
+	testwait.Eventually(s.t, "the gate waits, or ends", func() bool { return len(now.Armed()) >= 2 || len(end) > 0 })
 	return now, end
+}
+
+func (s *stack) requireWaiting(text string, partition int, servers ...string) (now *clocktest.Fake, ended <-chan error) {
+	s.t.Helper()
+	now, ended = s.gateUntilItWaits(text, partition)
+	s.requireStillWaiting(now, ended, servers...)
+	return now, ended
 }
 
 func (s *stack) requireStillWaiting(now *clocktest.Fake, ended <-chan error, servers ...string) {
@@ -297,6 +304,44 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	s.requireCompared(first)
 }
 
+// Where the API server refuses each look at the servers and says to ask again, the deploy fails after the
+// same ten minutes, and names what it refused. It does so too where it refused only the last looks: then
+// the error says what the last one before them found.
+func TestAccountGateCompareFailsWhereItCannotLookAtTheServers(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(moreAccounts)
+	s.requireCompared(s.File(accountgatetest.Accounts))
+	s.withdraw()
+	s.Write(text)
+	s.holdFrom(0)
+	refuse := func(code int) {
+		s.Refuse("GET", "configmaps", accountgatetest.Namespace, topology.LackingServers, code)
+	}
+	requireFailed := func(now *clocktest.Fake, ended <-chan error, found string) {
+		t.Helper()
+		now.Advance(10 * time.Minute)
+		err := <-ended
+		require.ErrorContains(t, err, "ten minutes")
+		require.ErrorContains(t, err, found+". The last look failed: the ConfigMap "+accountgatetest.Namespace+"/"+topology.LackingServers)
+		require.Zero(t, s.Jobs())
+		require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+	}
+	refuse(http.StatusServiceUnavailable)
+	now, ended := s.gateUntilItWaits(text, 0)
+	require.Empty(t, s.lines)
+	requireFailed(now, ended, ": no look at its servers has succeeded")
+
+	refuse(0)
+	now, ended = s.requireWaiting(text, 0, accountgatetest.Members...)
+	refuse(http.StatusServiceUnavailable)
+	now.Advance(time.Minute)
+	s.requireStillWaiting(now, ended, accountgatetest.Members...)
+	now.Advance(time.Minute)
+	s.requireStillWaiting(now, ended, accountgatetest.Members...)
+	requireFailed(now, ended, accountgatetest.Members[2]+" lack its pod template")
+}
+
 // A pod has the template of now before its server answers. The comparison asks that server again until it
 // does, so a deploy passes that finds the last server while it starts.
 func TestAccountGateCompareWaitsForAServerThatStillStarts(t *testing.T) {
@@ -316,6 +361,15 @@ func TestAccountGateCompareWaitsForAServerThatStillStarts(t *testing.T) {
 	<-started
 }
 
+func (s *stack) looksOfTheJob() (looks int) {
+	for _, request := range s.JobRequests() {
+		if strings.HasSuffix(request, "/endpoints/"+accountgatetest.Service) {
+			looks++
+		}
+	}
+	return looks
+}
+
 // A server answers on its monitoring port before it has restored its stores, and an account whose stores
 // wait lacks JetStream and its imports then. The comparison asks that server again until its start has
 // ended, so a right deploy passes that finds it there.
@@ -328,15 +382,7 @@ func TestAccountGateCompareWaitsForAServerThatStillLoadsItsStores(t *testing.T) 
 	finish := s.RestartLoading(0, text, "EXAMPLE_USERS", "EXAMPLE_LATE")
 	ended := make(chan error, 1)
 	go func() { ended <- s.gate(text, 0) }()
-	looks := func() (looks int) {
-		for _, request := range s.JobRequests() {
-			if strings.HasSuffix(request, "/endpoints/"+accountgatetest.Service) {
-				looks++
-			}
-		}
-		return looks
-	}
-	testwait.Eventually(t, "the Job looks at the servers for the third time, or the gate ends", func() bool { return looks() >= 3 || len(ended) > 0 })
+	testwait.Eventually(t, "the Job looks at the servers for the third time, or the gate ends", func() bool { return s.looksOfTheJob() >= 3 || len(ended) > 0 })
 	finish()
 	require.NoError(t, <-ended)
 	require.Equal(t, 1, s.Jobs())
@@ -404,6 +450,26 @@ func TestAccountGateCompareWaitsForAServerThatADeployTookAway(t *testing.T) {
 	s.clock = clock.Real()
 	require.NoError(t, s.gate(s.File(moreAccounts), 1))
 	require.Zero(t, s.Jobs(), "a setting holds the roll, so nothing is compared")
+}
+
+// The Job's command asks for the count of the pods anew in each reading. So it passes where a pod that the
+// StatefulSet does not declare ends after the first of them.
+func TestAccountGateCompareCommandCountsThePodsInEachReading(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	count := func(pods int32) {
+		s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.Replicas = pods })
+	}
+	count(4)
+	ended := make(chan int, 1)
+	go func() {
+		code, _, _ := s.compareAsJob("--timeout", "30s")
+		ended <- code
+	}()
+	testwait.Eventually(t, "the command looks at the servers for the second time, or ends", func() bool { return s.looksOfTheJob() >= 2 || len(ended) > 0 })
+	require.Empty(t, ended, "the command ended while the StatefulSet counted 4 pods")
+	count(3)
+	require.Zero(t, <-ended)
 }
 
 // A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
@@ -499,10 +565,7 @@ func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) 
 	require.Empty(t, s.lines)
 
 	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
-	now, ended := clocktest.Held(), make(chan error, 1)
-	s.clock = now
-	go func() { ended <- s.gate(text, 0) }()
-	testwait.Eventually(t, "the gate waits for the controller, or ends", func() bool { return len(now.Armed()) >= 2 || len(ended) > 0 })
+	now, ended := s.gateUntilItWaits(text, 0)
 	now.Advance(time.Minute)
 	require.ErrorContains(t, <-ended, "has not observed its last change within a minute")
 	require.Zero(t, s.Jobs())

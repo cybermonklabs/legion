@@ -33,7 +33,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - `accountgate` compares a hub's accounts in a deploy, with Envoy's `natsproof` and `natscensus`.
   Its two halves share no access: the deploy reads and writes Kubernetes objects and reaches no server, and the Job reads the servers' monitoring ports, may only `get` and signs in nowhere.
   The Job judges only a complete reading of the hub and else reads again, because each state of a server that it takes for complete by mistake fails a right deploy or passes a wrong hub.
-  `natscensus.ReadMonitoredAccounts` holds what makes the reading of one server complete, and `accountgate` what the StatefulSet has to show beside it.
+  `natscensus.ReadMonitoredAccounts` says whether a server answered and was ready, `natsproof` whether each declared server and no other answered, from one start and with the hub's file, and `accountgate` what the StatefulSet has to show beside them.
   The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.

@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -163,7 +163,7 @@
+@@ -167,7 +167,7 @@
  			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, for %s: %s.", g.name(), problem))
  		}
  		last = now
@@ -11,4 +11,4 @@
 +		return true, nil
  	})
  	if errors.Is(err, errRollBound) {
- 		return nil, false, fmt.Errorf("%s: %w: %s", g.name(), err, last.problem())
+ 		if refused != nil {
