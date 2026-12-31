@@ -10,9 +10,13 @@ import (
 )
 
 func MultipartUpload(fields map[string]string, filename, contentType string, content []byte) (*bytes.Buffer, string, error) {
+	return MultipartUploadWithFieldOrder(fields, filename, contentType, content, slices.Collect(maps.Keys(fields)))
+}
+
+func MultipartUploadWithFieldOrder(fields map[string]string, filename, contentType string, content []byte, fieldOrder []string) (*bytes.Buffer, string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	for _, key := range slices.Sorted(maps.Keys(fields)) {
+	for _, key := range fieldOrder {
 		if err := writer.WriteField(key, fields[key]); err != nil {
 			return nil, "", fmt.Errorf("write multipart field %s: %w", key, err)
 		}

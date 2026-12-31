@@ -516,11 +516,11 @@ func TestAKeyedAgentUploadKeepsItsInvocationPastTheActorCheck(t *testing.T) {
 	answer.Session = sessionA
 	rig.Broker.Says(token, answer)
 	target := "/api/v2/agents/" + sessionA + "/artifacts"
-	send := func(session, digest string) *httptest.ResponseRecorder {
+	send := func(session, digest string, fieldOrder ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		body, contentType, err := apitest.MultipartUpload(map[string]string{
+		body, contentType, err := apitest.MultipartUploadWithFieldOrder(map[string]string{
 			"name": "step.png", "actor": `{"kind":"session","id":"` + session + `"}`,
-		}, "step.png", "image/png", apitest.PngBytes("step"))
+		}, "step.png", "image/png", apitest.PngBytes("step"), fieldOrder)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -542,25 +542,25 @@ func TestAKeyedAgentUploadKeepsItsInvocationPastTheActorCheck(t *testing.T) {
 	}
 	digest := strings.Repeat("a", 64)
 
-	foreign := send(sessionB, digest)
+	foreign := send(sessionB, digest, "actor", "name")
 	if code, _ := testserver.RefusalOf(t, foreign); foreign.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
 		t.Errorf("another session's actor: %d %s, want 403 ACTOR_SESSION_MISMATCH", foreign.Code, foreign.Body)
 	}
 	if keys, steps := kept(); keys != 0 || steps != 0 {
 		t.Errorf("the refused upload left %d keys and %d steps, want none", keys, steps)
 	}
-	malformed := send(sessionA, "short")
+	malformed := send(sessionA, "short", "actor", "name")
 	if code, _ := testserver.RefusalOf(t, malformed); malformed.Code != http.StatusBadRequest || code != "KEY_INVALID" {
 		t.Errorf("a malformed invocation: %d %s, want 400 KEY_INVALID", malformed.Code, malformed.Body)
 	}
-	made := send(sessionA, digest)
+	made := send(sessionA, digest, "actor", "name")
 	if made.Code != http.StatusCreated || apitest.Replayed(made) {
 		t.Fatalf("the session's own upload: %d %s, want a new 201", made.Code, made.Body)
 	}
 	if keys, steps := kept(); keys != 1 || steps != 1 {
 		t.Errorf("the upload left %d keys and %d steps of its invocation, want one of each", keys, steps)
 	}
-	if again := send(sessionA, digest); again.Code != http.StatusCreated || !apitest.Replayed(again) || again.Body.String() != made.Body.String() {
+	if again := send(sessionA, digest, "name", "actor"); again.Code != http.StatusCreated || !apitest.Replayed(again) || again.Body.String() != made.Body.String() {
 		t.Errorf("the repeated step: %d %s, want the saved 201", again.Code, again.Body)
 	}
 }
