@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,22 @@ var defaultSpan = DefaultSpan
 const pace = 10 * time.Millisecond
 
 var started = time.Now()
+
+type pollGaps struct {
+	count   atomic.Int64
+	elapsed atomic.Int64
+}
+
+var measuredPollGaps sync.Map
+
+func MeasurePollGaps(t *testing.T) func() (int64, time.Duration) {
+	gaps := new(pollGaps)
+	measuredPollGaps.Store(t, gaps)
+	t.Cleanup(func() { measuredPollGaps.Delete(t) })
+	return func() (int64, time.Duration) {
+		return gaps.count.Load(), time.Duration(gaps.elapsed.Load())
+	}
+}
 
 func Eventually(t testing.TB, what string, holds func() bool, spans ...Span) {
 	t.Helper()
@@ -200,6 +218,21 @@ func poll(t testing.TB, function, what string, holds func() bool, reading func()
 	margin := Margin()
 	limit, limited := giveUpAt(t, margin)
 	end := endOf(t, function, spans, began, limit, limited)
+	if value, ok := measuredPollGaps.Load(t); ok {
+		gaps := value.(*pollGaps)
+		predicate := holds
+		var finished time.Time
+		holds = func() bool {
+			if !finished.IsZero() {
+				gap := time.Since(finished)
+				gaps.elapsed.Add(int64(gap))
+				gaps.count.Add(1)
+			}
+			matched := predicate()
+			finished = time.Now()
+			return matched
+		}
+	}
 	if !asked(end.at, holds) {
 		gaveUp(t, what, began, end, margin, reading)
 	}

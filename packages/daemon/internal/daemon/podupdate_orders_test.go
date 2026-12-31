@@ -290,8 +290,16 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 		{endAtALaunch, firstOfVolumeElsewhere, ""},
 	} {
 		t.Run(row.end.String()+": "+row.kind.String(), func(t *testing.T) {
+			pollGaps := testwait.MeasurePollGaps(t)
+			started := time.Now()
 			rig := orderedTo(t, row.end, row.kind)
+			ordered := time.Now()
 			wantRoundEnd(t, rig, row.end, row.kind, row.named)
+			assertions := time.Since(ordered)
+			gapCount, gapTime := pollGaps()
+			p := rig.orderTiming
+			t.Logf("pod order phases: order=%s assertions=%s clone=%s seed=%s open=%s restore=%s restart=%s snapshot=%s reconcile=%s lane=%s ask-reread=%s settle=%s poll-gaps=%d poll-gap-time=%s",
+				ordered.Sub(started), assertions, p.clone, p.seed, p.open, p.restore, p.restart, p.snapshot, p.reconcile, p.lane, p.askReread, p.settle, gapCount, gapTime)
 		})
 	}
 }

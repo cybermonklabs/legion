@@ -100,6 +100,14 @@ type podUpdateRig struct {
 	wakePace   func(supervise.Clock) supervise.WakePace
 	pod        podFacts
 	podAwaited bool
+
+	orderTiming *podOrderTiming
+}
+
+type podOrderTiming struct {
+	clone, seed, open, restore, restart  time.Duration
+	snapshot, reconcile, lane, askReread time.Duration
+	settle                               time.Duration
 }
 
 type askedRow struct {
@@ -123,7 +131,9 @@ type podUpdateRigOptions struct {
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	ctx := context.Background()
+	started := time.Now()
 	pool := isolatedOutboxPool(t)
+	cloned := time.Now()
 	dsn := pool.Config().ConnString()
 	tokens := map[claim.Role]claim.Token{}
 	claims := make([]supervise.Claim, 0, len(roles))
@@ -165,17 +175,20 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 		claims = append(claims, c)
 	}
+	seeding := time.Now()
 	seedWorkflowTree(t, dsn, podUpdateProject, record.Issue{
 		Key: podUpdateIssue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
 		Project: "LEGION", Tree: podUpdateIssue, Title: "The update round", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, claims...)
+	seeded := time.Now()
 
 	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	opened := time.Now()
 	clock := &heldClock{at: podUpdateStart}
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
@@ -256,6 +269,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		rt.ScriptPodDrift(tokens[role.role], seeded...)
 		rt.ScriptIssuePodDrift(podUpdateIssue, seeded...)
 	}
+	if strings.HasPrefix(t.Name(), "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder/") {
+		rig.orderTiming = &podOrderTiming{clone: cloned.Sub(started), seed: seeded.Sub(seeding), open: opened.Sub(seeded), restore: time.Since(opened)}
+	}
 	return rig
 }
 
@@ -309,14 +325,22 @@ func (r *podUpdateRig) worker() context.Context {
 
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
+	started := time.Now()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
+	if p := r.orderTiming; p != nil {
+		p.snapshot += time.Since(started)
+	}
 	if r.podAwaited {
 		claims = withPodsAwaited(r.t, claims)
 	}
+	reconciling := time.Now()
 	r.s.reconcilePodUpdates(r.ctx, claims)
+	if p := r.orderTiming; p != nil {
+		p.reconcile += time.Since(reconciling)
+	}
 }
 
 func withPodsAwaited(t *testing.T, claims []supervise.Claim) []supervise.Claim {
@@ -425,14 +449,22 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
+	started := time.Now()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
 		r.runAsk(row)
+	}
+	if p := r.orderTiming; p != nil {
+		p.lane += time.Since(started)
 	}
 }
 
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
+	started := time.Now()
 	r.asks()
+	if p := r.orderTiming; p != nil {
+		p.askReread += time.Since(started)
+	}
 	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish", row.ID), func() bool {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)
@@ -1327,6 +1359,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 
 func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Helper()
+	started := time.Now()
 	r.sup.stop()
 	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
@@ -1378,8 +1411,12 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, wakePace: r.wakePace, pod: r.pod, podAwaited: r.podAwaited}
+	next.orderTiming = r.orderTiming
 	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	next.s = s
+	if p := next.orderTiming; p != nil {
+		p.restart += time.Since(started)
+	}
 	return next
 }
 
@@ -1994,6 +2031,7 @@ func (r *podUpdateRig) snapshot() []supervise.Claim {
 
 func (r *podUpdateRig) settleAll() {
 	r.t.Helper()
+	started := time.Now()
 	for role, token := range r.tokens {
 		m, ok := r.sup.Machine(token)
 		if !ok {
@@ -2004,6 +2042,9 @@ func (r *podUpdateRig) settleAll() {
 		testwait.Receive(r.t, "the "+string(role)+"'s feed to hand its machine every event posted to it", drained)
 		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
+	}
+	if p := r.orderTiming; p != nil {
+		p.settle += time.Since(started)
 	}
 }
 
