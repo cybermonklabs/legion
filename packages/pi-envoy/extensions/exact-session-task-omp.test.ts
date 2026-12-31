@@ -413,6 +413,17 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     answering.reply([text("Task observed.")]);
     const result = await sender.nextTurn("sender's confirmed task receipt");
     const tool = toolResultsIn(result.request).at(-1);
+    if (switchInHostInput) {
+      await Bun.sleep(12_000);
+      console.log("exact trace", JSON.stringify(recipient.requests.filter((request) => request.path === "/fixture/exact-trace" ||
+        request.path === "/fixture/native-wake-result" || request.path.startsWith(TASK_SEND_PATH)).map((request) =>
+        request.path === "/fixture/exact-trace" ? request.body : { path: request.path, body: request.body.handled ?? request.body.offer_id })));
+      console.log("exact journal", JSON.stringify((await recipient.journal()).map((row: Record<string, unknown>) => {
+        const message = row.message as Record<string, unknown> | undefined;
+        return [row.type, row.customType, message?.role, typeof message?.tag === "string" ? message.tag.slice(11, 19) : undefined,
+          row.id, row.parentId, message?.stopReason];
+      })));
+    }
     expect(tool?.is_error, `the sender's task result ${JSON.stringify(tool?.text)}; the recipient's task calls ${JSON.stringify(
       recipient.requests.filter((request) => request.path.startsWith(TASK_SEND_PATH)).map((request) => request.path)
     )}; claims answered ${recipient.taskClaimReplies.length}`).toBe(control === "lost-ack");

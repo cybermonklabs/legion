@@ -19,6 +19,16 @@ const custodyEntry = "envoy-native-task-context";
 const receiptWaitMs = 10_000;
 const receiptReadMs = 100;
 const taskIDPattern = /^agent-task-[a-f0-9]{64}$/;
+const traceURL = process.env.ENVOY_URL;
+const trace = (event: string, data: Record<string, unknown> = {}) => {
+  if (traceURL === undefined) return;
+  void fetch(new URL("/fixture/exact-trace", traceURL), {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ event, at: Date.now(), ...data }),
+  }).catch(() => undefined);
+};
+const summary = (rows: readonly Row[] | undefined) => rows === undefined ? "unreadable" : rows.map((row) =>
+  [row.type, row.customType, row.message?.role, row.message?.tag?.slice(11, 19), row.id, row.parentId, row.message?.stopReason]);
 
 type Input = {
   readonly role?: string;
@@ -116,6 +126,7 @@ type HeldTask = {
   readonly journal: string;
   readonly fenced: () => boolean;
   readonly read: () => Promise<Row[] | undefined>;
+  readonly why: () => unknown;
   // The latest offer this session claimed: a receipt must name it.
   frame?: TaskFrame;
   // The offer this session's receipt answered.
@@ -131,6 +142,7 @@ type OpenSession = {
   readonly instance: string;
   readonly fenced: () => boolean;
   readonly read: () => Promise<Row[] | undefined>;
+  readonly why: () => unknown;
 };
 
 export function exactSessionTaskInbox(options: {
@@ -159,6 +171,7 @@ export function exactSessionTaskInbox(options: {
   };
 
   const release = (held: HeldTask) => {
+    trace("release", { mine: pending.get(held.request.task_id) === held, why: held.why() });
     if (pending.get(held.request.task_id) === held) pending.delete(held.request.task_id);
   };
 
@@ -174,10 +187,12 @@ export function exactSessionTaskInbox(options: {
     if (client === undefined) return;
     try {
       const frame = await client.claimTask(held.request, held.fenced);
+      trace("claimed", { offer: frame.offer_id, readOnly: frame.read_only, why: held.why() });
       if (held.fenced()) return;
       held.frame = frame;
       return frame;
-    } catch {
+    } catch (error) {
+      trace("claim-failed", { error: String(error), why: held.why() });
       return undefined;
     }
   }
@@ -186,6 +201,7 @@ export function exactSessionTaskInbox(options: {
     const taskID = held.request.task_id;
     // The sender's check can offer the task again while this receipt is on its way: then the receipt
     // goes again under the newer offer.
+    trace("confirm", { frame: held.frame?.offer_id, confirmed: held.confirmed, why: held.why() });
     for (let frame = held.frame; client !== undefined && frame !== undefined && !held.fenced();) {
       if (held.confirmed === frame.offer_id) return;
       if (!recorded.has(taskID)) {
@@ -196,7 +212,8 @@ export function exactSessionTaskInbox(options: {
         await client.receiptTask({ ...held.request, offer_id: frame.offer_id, outcome: TASK_ACCEPTED }, held.fenced);
         held.confirmed = frame.offer_id;
         return;
-      } catch {
+      } catch (error) {
+        trace("receipt-failed", { error: String(error) });
         if (held.frame === frame) return;
         frame = held.frame;
       }
@@ -208,13 +225,16 @@ export function exactSessionTaskInbox(options: {
   function settle(held: HeldTask): Promise<void> {
     const { task_id: taskID, session_id: session } = held.request;
     const wait = async () => {
+      trace("settle-start", { frame: held.frame?.offer_id, why: held.why() });
       const deadline = performance.now() + receiptWaitMs;
+      let rows: Row[] | undefined;
       do {
-        const rows = await held.read();
-        if (held.fenced()) return;
+        rows = await held.read();
+        if (held.fenced()) return trace("settle-fenced", { why: held.why() });
         if (rows !== undefined && hasTaskReply(rows, taskID, session)) return confirm(held);
         await setTimeout(receiptReadMs, undefined, { ref: false });
       } while (!held.fenced() && performance.now() < deadline);
+      trace("settle-end", { fenced: held.fenced(), why: held.why(), rows: summary(rows) });
     };
     const settling = (held.settling ?? Promise.resolve()).then(wait).catch(() => undefined);
     held.settling = settling;
@@ -249,8 +269,12 @@ export function exactSessionTaskInbox(options: {
       handingText.delete(held);
       if (handingText.size === 0 && handing.get(text) === handingText) handing.delete(text);
     }).then((result) => {
+      trace("delivered", { handled: result.handled, why: held.why() });
       if (result.handled !== "prompt") undelivered();
-    }, undelivered);
+    }, (error) => {
+      trace("deliver-threw", { error: String(error), why: held.why() });
+      undelivered();
+    });
   }
 
   function heldTask(open: OpenSession, session: string, taskID: string): HeldTask {
@@ -259,6 +283,7 @@ export function exactSessionTaskInbox(options: {
       journal: open.journal,
       fenced: open.fenced,
       read: open.read,
+      why: open.why,
       taken: false,
     };
   }
@@ -267,18 +292,30 @@ export function exactSessionTaskInbox(options: {
     const context = options.active(session);
     const send = options.pi.sendUserInput;
     const storage = context?.sessionManager.getStorage?.();
-    if (context === undefined || send === undefined || storage === undefined || client === undefined) return;
+    if (context === undefined || send === undefined || storage === undefined || client === undefined) {
+      trace("open-none", { context: context !== undefined, session });
+      return;
+    }
     const instance = options.instance();
     const visit = options.visit();
     const retired = () => options.active(session) !== context || options.instance() !== instance ||
       options.visit() !== visit || connection.isClosed();
     await context.sessionManager.ensureOnDisk();
     const journal = context.sessionManager.getSessionFile();
-    if (retired() || !journal) return;
+    if (retired() || !journal) {
+      trace("open-retired", { journal: !!journal, active: options.active(session) === context,
+        instance: options.instance() === instance, visit: options.visit() === visit, closed: connection.isClosed() });
+      return;
+    }
     return {
       send,
       journal,
       instance,
+      why: () => ({
+        active: options.active(session) === context, instance: options.instance() === instance,
+        visit: options.visit() === visit, closed: connection.isClosed(),
+        file: context.sessionManager.getSessionFile() === journal,
+      }),
       fenced: () => retired() || context.sessionManager.getSessionFile() !== journal,
       read: async () => {
         try {
@@ -306,6 +343,10 @@ export function exactSessionTaskInbox(options: {
       for (const input of event.messages as readonly Input[]) {
         if (input?.role !== "user" || typeof input.tag !== "string") continue;
         const held = taskInContext(input.tag, context);
+        const any = pending.get(input.tag);
+        trace("context", { found: held !== undefined, taken: held?.taken, pending: any !== undefined,
+          why: any?.why(), sid: context.sessionManager.getSessionId() === any?.request.session_id,
+          file: context.sessionManager.getSessionFile() === any?.journal });
         if (held === undefined || held.taken) continue;
         held.taken = true;
         void settle(held);
@@ -313,6 +354,7 @@ export function exactSessionTaskInbox(options: {
     });
     options.pi.on("input", async (event, context) => {
       const tasks = event.source === "extension" ? handing.get(event.text) : undefined;
+      if (tasks !== undefined) trace("input-hook", { inSession: [...tasks].map((held) => inSession(held, context)) });
       if (tasks !== undefined && ![...tasks].some((held) => inSession(held, context))) return { handled: true };
     });
   }
@@ -321,7 +363,9 @@ export function exactSessionTaskInbox(options: {
   // keep the receipt on that offer.
   async function takeOffer(held: HeldTask) {
     const taskID = held.request.task_id;
-    if (await claim(held) === undefined) return;
+    const got = await claim(held);
+    trace("take-offer", { claimed: got !== undefined, taken: held.taken, why: held.why() });
+    if (got === undefined) return;
     if (!held.taken) {
       const rows = await held.read();
       held.taken = rows?.some((row) => isTaskInput(row, taskID)) === true;
@@ -333,6 +377,7 @@ export function exactSessionTaskInbox(options: {
     const taskID = wakeOf(message, session);
     if (taskID === undefined) return;
     const prior = pending.get(taskID);
+    trace("wake", { prior: prior === undefined ? null : { why: prior.why(), taken: prior.taken, frame: prior.frame?.offer_id } });
     if (prior !== undefined && !prior.fenced()) return takeOffer(prior);
     const open = await openSession(connection, session);
     if (open === undefined) return;
@@ -342,6 +387,7 @@ export function exactSessionTaskInbox(options: {
     const held = heldTask(open, session, taskID);
     pending.set(taskID, held);
     const rows = await held.read();
+    trace("wake-rows", { rows: summary(rows), why: held.why() });
     if (rows === undefined || held.fenced()) return release(held);
     if (rows.some((row) => isTaskInput(row, taskID))) {
       // The session already holds the task's input: confirm its answer, and never run it again.
@@ -372,6 +418,7 @@ export function exactSessionTaskInbox(options: {
     const open = await openSession(connection, session);
     if (open === undefined) return;
     const rows = await open.read();
+    trace("resume", { rows: summary(rows), why: open.why() });
     if (rows === undefined || open.fenced()) return;
     for (const row of rows) {
       const custody = row.type === "custom" && row.customType === custodyEntry ? row.data : undefined;
