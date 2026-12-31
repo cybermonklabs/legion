@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -144,4 +145,23 @@ func (p AdmittedOutboxPublisher) handOn(subject string, item contracts.Envelope,
 	}
 	item.Topic = subject
 	return <-recorder.PublishAsync(item)
+}
+
+// AdmittedAgentPublisher queues Dispatch's messages for a session that is not running
+// (core.Deps.AgentPublisher) with DISPATCH_CONTROLLER_DELIVERY_GATE on: AgentPublishRecorder
+// records each deliberate one, and each automatic one once Admission (ControllerDeliveryAdmission)
+// stored it.
+type AdmittedAgentPublisher struct {
+	*api.AgentPublishRecorder
+	Admission *bus.Client
+}
+
+// PublishAutomaticEnvelope stores item on subject through the admission, then records it.
+func (p AdmittedAgentPublisher) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep bus.Keep) (bus.StoredAck, error) {
+	ack, err := p.Admission.PublishAutomaticEnvelope(ctx, session, subject, item, messageID, keep)
+	if err != nil {
+		return ack, err
+	}
+	_, err = p.PublishReportingDuplicateWithin(ctx, item)
+	return ack, err
 }

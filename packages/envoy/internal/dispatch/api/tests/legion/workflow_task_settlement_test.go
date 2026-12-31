@@ -1042,8 +1042,9 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
 				}
 			}
-			publisher := api.NewAgentPublishRecorder()
+			publisher := testserver.AdmittedAgentPublisher{AgentPublishRecorder: api.NewAgentPublishRecorder(), Admission: testserver.ControllerDeliveryAdmission(t, f.Database)}
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
+			api.ServerDepsForTest(f.Served).ControllerDeliveryGate = true
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
 					map[string]string{"delivery": "aside"}, "alice"), http.StatusCreated))
