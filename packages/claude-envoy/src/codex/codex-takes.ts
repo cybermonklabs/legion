@@ -72,10 +72,11 @@ export interface CodexTakes {
 export interface CodexAdds {
   readonly running: Map<string, PromiseWithResolvers<HeldEnd>>
   readonly refused: Set<string>
+  readonly over: Set<string>
 }
 
 export function codexAdds(): CodexAdds {
-  return { running: new Map(), refused: new Set() }
+  return { running: new Map(), refused: new Set(), over: new Set() }
 }
 
 export interface CodexTakeOptions {
@@ -118,7 +119,7 @@ const isUnavailable = (answer: { readonly kind: string }): answer is Unavailable
 export function codexTakes(options: CodexTakeOptions): CodexTakes {
   const {
     stateDirectory,
-    adds: { running, refused },
+    adds: { running, refused, over },
     warn,
     outageOf,
     signal: ends,
@@ -153,8 +154,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       await outageWait("it was not saved")
     }
   }
-
-  const over = new Set<string>()
 
   let reader: CodexQueueReader | undefined
   let lookers = 0

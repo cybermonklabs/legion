@@ -623,6 +623,15 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "control_shared_taken",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^where a /new comes after Codex took '",
+            ],
+        ),
     ]
 ]
 
