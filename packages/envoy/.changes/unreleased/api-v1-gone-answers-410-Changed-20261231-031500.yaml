@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`, where it answered `404 NOT_FOUND`. Its `error` names the request, points to `GET /api/v2`, which lists every route, and gives the command that updates the `dispatch` command in Oh My Pi, Claude Code and Codex. The hint of a `404` outside `/api/v1` names `GET /api/v2`.
+time: 2026-12-31T03:15:00Z
+custom:
+  Issue: INFRA-10462
