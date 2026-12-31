@@ -121,10 +121,20 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 				t.Fatalf("the daemon did not replay the identical saved request and committed answer: first %+v, replay %+v", original, replay)
 			}
 			t.Logf("Replayed the original return request and exact committed answer for attempt %s", grant.Attempt)
+			view = readTypedPlan(t, client, r.key)
 			repair := attestationAttempt(t, view, typedPlanSlot(t, view, "a").Attempt)
 			if groupedReturnAttempts(view) != 2 || repair.Previous != a.Run || len(repair.Findings) != 2 ||
 				!slices.Contains(repair.Findings, receipts[0].ID) || !slices.Contains(repair.Findings, receipts[1].ID) {
 				t.Fatalf("restart did not return A once with both findings %s and %s: %+v", receipts[0].ID, receipts[1].ID, repair)
+			}
+			for i, receipt := range receipts {
+				kept, err := client.RunReportReceipt(t.Context(), r.key, receipt.Run, receipt.ID)
+				if err != nil || kept.ID != receipt.ID ||
+					!kept.ForLaunch(r.key, receipt.Run, receipt.Launch, receipt.Session) ||
+					kept.Status == report.Historical || !kept.Facts.SameAs(receipt.Facts) {
+					t.Fatalf("return replay changed checker %s's report %s: %+v (%v)", receipt.Run, receipt.ID, kept, err)
+				}
+				requireAttestationDispatchBinding(r, checks[i].task.start, receipt.Session)
 			}
 			checks[1-first].task.worker.endTurn()
 			requireAttestationResult(t, view, "b", b)
