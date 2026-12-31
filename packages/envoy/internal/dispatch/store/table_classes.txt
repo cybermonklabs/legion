@@ -158,6 +158,8 @@ duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content
 embedding_queue server content
+embedding_window_membership_owed server content
+embedding_window_membership_repair server content
 embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
@@ -392,6 +394,7 @@ search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
+search_upkeep_switched none content
 search_upkeep_window_ages server content
 search_upkeep_window_slots none content
 search_word_counts server content
