@@ -12,6 +12,7 @@ With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each 
 No production configuration sets the variable.
 The tests' Postgres fixture hands its value to the registry (`storetest`, `RecordTo`).
 Package `store`'s `TestMain` does the same for its tests.
+`.github/scripts/dispatch-lock-order.sh` runs the tests that take registry locks with that directory set, then the order tests over its records, and then checks that one planted inversion fails them.
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -37,17 +38,8 @@ A class that a try took orders the takes after it, as any held class does.
 The recorder sees the holds of one connection.
 So a wait between two connections, through a row lock or a pool, is not in the graph.
 
-One cycle is known and listed in `KnownCycles`:
-
-- a create takes `owner-lock/project`, then `issue-rank`;
-
-- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
-
-- an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
-
-One project and one issue of it meet all three writes, so the cycle can deadlock.
-The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
-`Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
+A create and a board PATCH that moves an issue take `issue-rank` before their owner locks (`boardrank.Lock`), so no cycle runs through `issue-rank`, and `KnownCycles` lists none.
+A cycle that a later change removes is listed in `KnownCycles` with the writes that close it, and the checks leave out the edge it names (`Exempt`) until that change lands.
 
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
@@ -113,10 +105,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
+- `issue-rank`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
-- `issue-rank`
 - `project-copies`
 - `decision-step`
 - `decision-restore`

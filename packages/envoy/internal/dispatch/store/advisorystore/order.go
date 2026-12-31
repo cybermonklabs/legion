@@ -279,22 +279,13 @@ type KnownCycle struct {
 	RemovedBy string
 }
 
-// KnownCycles is every cycle of the order that a later change removes.
-var KnownCycles = []KnownCycle{{
-	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
-	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
-	},
-	KeysMeet:  "yes: one project and one issue of it meet all three writes",
-	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, the child of dispatch://INFRA-7166 that gives the board PATCH one rank allocator; since its fold, dispatch://INFRA-6722/artifact/plan-md#b-w-b6 carries its R2",
-}}
+// KnownCycles is every cycle of the order that a later change removes. A create and a board PATCH
+// take issue-rank before their owner locks, so no cycle is known.
+var KnownCycles []KnownCycle
 
-func exemptEdges() map[Edge]bool {
+func exemptEdges(cycles []KnownCycle) map[Edge]bool {
 	exempt := map[Edge]bool{}
-	for _, c := range KnownCycles {
+	for _, c := range cycles {
 		for _, e := range c.Exempt {
 			exempt[e] = true
 		}
@@ -476,10 +467,10 @@ var Order = []string{
 	AgentArtifacts.Name,
 	RepositoryDefaultBranch.Name,
 	PullRequestLinkRead.Name,
+	IssueRank.Name,
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
-	IssueRank.Name,
 	ProjectCopies.Name,
 	DecisionStep.Name,
 	DecisionRestore.Name,
