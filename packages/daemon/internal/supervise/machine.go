@@ -1264,14 +1264,20 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		profile.recorded.Store(true)
 		return nil
 	}
+	preparationRefused := errors.Is(err, errTaskPreparation)
 	if starting.Err() != nil {
 		m.recordCutStartWithoutProcess(starting, err)
-		return err
+		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
+			!preparationRefused && !errors.Is(err, runtime.ErrNoProcessStarted) {
+			return err
+		}
+		preparationRefused = true
+		starting = context.WithoutCancel(starting)
 	}
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) {
+	if errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) {
 		m.claim.State = StateQueued
 		var refusal taskStartRefusal
-		if binding != "" && errors.Is(err, errTaskPreparation) {
+		if binding != "" && preparationRefused {
 			refusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
 			starting = context.WithValue(starting, refusedTaskStart{}, refusal)
 		}

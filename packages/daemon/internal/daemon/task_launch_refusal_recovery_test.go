@@ -208,6 +208,86 @@ func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *te
 	r.startedAfterItsSearch(bound)
 }
 
+func TestACancelledTaskStartKeepsItsConfirmedRefusalAcrossRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		proof func(error) error
+	}{
+		{name: "preparation refused the start", proof: func(err error) error { return errors.Join(runtime.ErrTaskPreparation, err) }},
+		{name: "runtime sent no start", proof: runtime.NoProcessStarted},
+		{name: "unknown after the start was sent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+			p := newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+			rt := &launchSearches{Runtime: p.rt}
+			p.sup.deps.Runtime = rt
+			cut, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var bound store.SavedTaskLaunch
+			p.rt.OnSpawn = func(ctx context.Context) error {
+				bound = p.launch()
+				cancel()
+				if tc.proof != nil {
+					return tc.proof(ctx.Err())
+				}
+				return ctx.Err()
+			}
+			snapshot, err := p.dispatch.WorkflowSnapshot(t.Context(), p.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.w.launchSelectedTask(cut, snapshot, snapshot.Tasks[0]); !errors.Is(err, context.Canceled) {
+				t.Fatalf("the interrupted launch returned %v, want context cancellation", err)
+			}
+			p.rt.OnSpawn = nil
+			if bound.Launch != 1 || bound.BindingID == "" || bound.ProcessGeneration == 0 || bound.ProcessLocator != nil {
+				t.Fatalf("the cancellation arrived without an exact unstarted binding: %+v", bound)
+			}
+			if _, found, err := p.rt.FindTaskProcess(t.Context(), bound.Claim, bound.ProcessGeneration); found || err != nil {
+				t.Fatalf("the daemon's runtime reports a process for the cut generation: found=%t error=%v", found, err)
+			}
+			stored, found, err := p.st.ReadClaim(t.Context(), bound.Claim)
+			if err != nil || !found || stored.Generation != bound.ProcessGeneration || stored.Locator != nil {
+				t.Fatalf("the cut generation left claim %+v, found=%t error=%v", stored, found, err)
+			}
+			var receipts int
+			eventID := fmt.Sprintf("%s:%d", bound.BindingID, bound.ProcessGeneration)
+			if err := p.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+				where source = 'task-start-refusal' and event_id = $1`, eventID).Scan(&receipts); err != nil {
+				t.Fatal(err)
+			}
+			p.restartFrom(stored)
+			retry := p.deliver()
+			launches, err := p.st.TaskClaimLaunches(t.Context(), bound.Claim)
+			if err != nil || len(launches) != 1 || launches[0].BindingID != bound.BindingID || launches[0].Launch != bound.Launch {
+				t.Fatalf("restart changed the reserved launch: %+v, error=%v", launches, err)
+			}
+			if !slices.Equal(rt.searched, []uint64{bound.ProcessGeneration}) {
+				t.Fatalf("restart searched generations %v, want exactly %d", rt.searched, bound.ProcessGeneration)
+			}
+			current := launches[0]
+			spawns := p.rt.CallsOf("Spawn")
+			if tc.proof == nil {
+				if receipts != 0 || retry == nil || len(spawns) != 1 || current.ProcessGeneration != bound.ProcessGeneration {
+					t.Fatalf("the unknown start was treated as a refusal: receipts=%d, retry=%v, spawn calls=%d, launch=%+v",
+						receipts, retry, len(spawns), current)
+				}
+				return
+			}
+			if receipts != 1 || retry != nil || len(spawns) != 2 || current.ProcessGeneration != bound.ProcessGeneration+1 {
+				t.Fatalf("the confirmed refusal stranded or duplicated the launch: receipts=%d, retry=%v, spawn calls=%d, launch=%+v",
+					receipts, retry, len(spawns), current)
+			}
+			if _, found, err := p.rt.FindTaskProcess(t.Context(), current.Claim, current.ProcessGeneration); !found || err != nil {
+				t.Fatalf("the only retried generation did not start a process: found=%t error=%v", found, err)
+			}
+		})
+	}
+}
+
 func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	for _, restart := range []bool{false, true} {
