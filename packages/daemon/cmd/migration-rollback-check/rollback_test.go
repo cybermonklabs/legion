@@ -1993,7 +1993,7 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 var taskwayRecord = acceptedMigration{
 	version:    20261230032324,
 	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
-	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
+	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf991",
 	findings: []string{
 		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
 		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
