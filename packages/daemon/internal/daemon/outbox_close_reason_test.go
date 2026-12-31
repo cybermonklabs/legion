@@ -800,6 +800,7 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 		moves     bool
 		takenBack bool
 		closeRead bool
+		overtaken bool
 		left      int
 		reopened  string
 		read      bool
@@ -810,6 +811,7 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 	}{
 		{name: "the refusal leaves the revision as it was", refusals: 1, left: 1, sent: 2, final: record.DoneStatus, postedBy: 2},
 		{name: "the check's pass moves the revision", refusals: 1, moves: true, left: 1, sent: 2, final: record.DoneStatus, postedBy: 2},
+		{name: "a run that lost its lease at the issue's lock ends before the refusal is recorded", refusals: 1, overtaken: true, left: 2, sent: 2, final: record.DoneStatus, postedBy: 2},
 		{name: "Dispatch refuses the second request too", refusals: 2, left: 1, sent: 2, final: "in_progress", told: 1},
 		{name: "the first request closes the issue", sent: 1, final: record.DoneStatus, postedBy: 1},
 		{name: "the first request closes the issue and its answer is lost", lose: true, left: 2, sent: 1, final: record.DoneStatus, postedBy: 1},
@@ -850,10 +852,21 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 					l.movedTo(t, "backlog", true)
 				}
 			}
+			recordRefusal := func() {}
+			if tc.overtaken {
+				runner.beforeStatusWrite = func(record.OutboxRow) {
+					runner.beforeStatusWrite = nil
+					l.at = start.Add(outboxLease + time.Second)
+					held := l.claim(t)
+					refused := runner.execute(t.Context(), held)
+					recordRefusal = func() { runner.settle(t.Context(), held, refused) }
+				}
+			}
 			runOutboxAt(t, runner, start)
 			if left := waitingCloseRows(t, runner); len(left) != tc.left {
 				t.Errorf("after the first run the close rows are %+v, want %d", left, tc.left)
 			}
+			recordRefusal()
 			if tc.closeRead {
 				l.ownCloseRead(t)
 			}

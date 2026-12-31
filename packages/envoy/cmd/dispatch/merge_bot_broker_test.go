@@ -303,7 +303,7 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
+	for _, mode := range []string{mergebot.ModeDrain + ":rollback-1", mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
@@ -337,7 +337,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain + ":rollback-1"
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
@@ -382,13 +382,13 @@ func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testin
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 			if account != "" {
 				process.waitHealthy(t)
-				if !process.logged(`msg="dispatch: merge window on"`) || process.logged("DISPATCH_BROKER_SERVICE_ACCOUNT") {
+				if !process.loggedLine(logLine("dispatch: merge window on")) || strings.Contains(process.Output.String(), "DISPATCH_BROKER_SERVICE_ACCOUNT") {
 					t.Fatalf("control: the process with the service account did not open the merge window, or named the setting:\n%s", process.Output.String())
 				}
 				return
 			}
 			process.WaitExit(t, "its boot with a broker and no service account")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: open the session at the secrets broker"`, "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: open the session at the secrets broker").holding("error", "DISPATCH_BROKER_SERVICE_ACCOUNT is unset")) {
 				t.Fatalf("the process with a broker and no service account exited %d; want 1, naming DISPATCH_BROKER_SERVICE_ACCOUNT:\n%s", code, process.Output.String())
 			}
 		})

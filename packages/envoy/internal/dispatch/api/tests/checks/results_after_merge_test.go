@@ -76,9 +76,8 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 		t.Fatalf("the results read compared the later commit with the merge %d times, want one", called)
 	}
 
-	response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
-	body := apitest.DecodeBody[map[string]string](t, response)
-	if response.Code != http.StatusServiceUnavailable || body["code"] != "GITHUB_APP_UNCONFIGURED" {
+	response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/repositories/acme/widgets/app-installation", nil, "agent-token")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "GITHUB_APP_UNCONFIGURED" {
 		t.Fatalf("the App installation route with only the comparison reader: status=%d body=%s", response.Code, response.Body.String())
 	}
 }

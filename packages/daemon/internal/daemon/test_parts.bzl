@@ -15,8 +15,6 @@ _PLUGIN_PACK = [
 
 _NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
-    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
-    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
 _KEPT_PROPERTY = [
@@ -70,8 +68,8 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             deadline = 60,
             env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
             images = [],
-            race = "off",
             services = ["postgres_dispatch"],
+            shared = True,
             tools = [
                 "bun",
                 "git",
