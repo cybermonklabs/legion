@@ -3,9 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
-# keep
-UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
-
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
@@ -15,6 +12,9 @@ WALL_CLOCK = [
 
 # keep
 WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
+
+# keep
+PEERS_EVENT = ["TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt"]
 
 # gazelle:build_tags testhooks
 
@@ -30,7 +30,6 @@ go_library(
         "change_mover.go",
         "change_waiting_age.go",
         "changes.go",
-        "check_rows.go",
         "ci_event_intake.go",
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",
@@ -59,6 +58,7 @@ go_library(
         "github_prs.go",
         "github_runs.go",
         "groups.go",
+        "groups_testhooks.go",
         "held_durable.go",
         "held_durable_export.go",
         "held_durable_takeover.go",
@@ -92,9 +92,11 @@ go_library(
         "reconcile_backfill.go",
         "reconcile_ci_repair.go",
         "reconcile_ci_results.go",
+        "reconcile_testhooks.go",
         "repository_branches.go",
         "settings_cache.go",
         "store.go",
+        "store_testhooks.go",
         "stored_attribution.go",
         "takeover_start.go",
         "task_pull_evidence.go",
@@ -113,12 +115,14 @@ go_library(
         "window_graphql_variables.go",
         "window_labels.go",
         "window_mergeable.go",
+        "window_nohooks.go",
         "window_queue.go",
         "window_reconcile.go",
         "window_repair.go",
         "window_snapshot.go",
         "window_tail.go",
         "window_task_readiness.go",
+        "window_testhooks.go",
         "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
@@ -185,7 +189,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "agents_test.go",
-        "apply_rows_since_test.go",
         "attribution_after_merge_test.go",
         "attribution_binding_identity_test.go",
         "attribution_cited_unheld_test.go",
@@ -234,6 +237,7 @@ go_test(
         "ci_results_repair_sweep_test.go",
         "ci_results_repair_test.go",
         "ci_results_test.go",
+        "ci_rows_test.go",
         "ci_ttl_outage_test.go",
         "commit_held_test.go",
         "commit_id_forms_test.go",
@@ -243,9 +247,6 @@ go_test(
         "conditional_jobs_read_test.go",
         "consumer_replicas_test.go",
         "containment_test.go",
-        "day_reads_test.go",
-        "day_runs_refused_test.go",
-        "day_window_overlap_test.go",
         "deploy_ancestry_test.go",
         "deploy_attribution_cached_read_test.go",
         "deploy_attribution_no_holder_test.go",
@@ -278,6 +279,7 @@ go_test(
         "groups_test.go",
         "head_commit_reads_test.go",
         "held_durable_holder_test.go",
+        "hooks_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
         "intake_ci_results_test.go",
@@ -321,6 +323,7 @@ go_test(
         "main_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "nohooks_test.go",
         "old_end_test.go",
         "open_head_marks_test.go",
         "owed_deliveries_test.go",
@@ -369,6 +372,7 @@ go_test(
         "take_deadline_bound_test.go",
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
+        "takeover_old_end_hooks_test.go",
         "takeover_old_end_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
@@ -427,8 +431,10 @@ go_test(
         "window_reread_test.go",
         "window_reviews_test.go",
         "window_rows_test.go",
+        "window_slim_body_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
+        "window_sweep_test.go",
         "window_task_readiness_test.go",
         "window_unread_test.go",
         "window_unread_ways_test.go",
@@ -436,7 +442,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WINDOW_CENSUS + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WALL_CLOCK + PEERS_EVENT),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -444,6 +450,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
         "//packages/envoy/internal/dispatch/model:event_payload_recordings",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
@@ -458,7 +465,6 @@ go_test(
     tools = ["git"],  # keep
     # Some of these tests are on Envoy's public packages, others still on its internal ones.
     deps = [
-        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",  # keep
@@ -473,7 +479,6 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
         "//packages/envoy/internal/bus",  # keep
-        "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",  # keep
         "//packages/envoy/internal/cistore",  # keep
         "//packages/envoy/internal/contracts",
@@ -514,7 +519,6 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -579,20 +583,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "delivery_unique_strings_test",
-    size = "small",
-    timeout = "short",
-    of = "delivery_test",
-    args = [
-        "-test.run",
-        anchored(UNIQUE_STRINGS),
-    ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
     name = "delivery_window_census_test",
     size = "small",
     timeout = "short",
@@ -600,6 +590,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(WINDOW_CENSUS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_peers_event_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(PEERS_EVENT),
     ],
     deadline = 60,
     shared = True,

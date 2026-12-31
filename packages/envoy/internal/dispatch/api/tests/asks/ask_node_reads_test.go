@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +33,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
-	if state, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
+	if state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
 		t.Fatalf("the node of ask %s holds answer_state %q (held %t, %v), want answered: the readers below would prove nothing", askID, state, held, err)
 	}
 
@@ -80,14 +81,18 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		t.Errorf("%s hold no ask %s", workflow, askID)
 	}
 
-	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
-	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
+	const questions = "the spec's open questions (GET /api/v2/issues/{key}/decisions?include=open_questions, openIssueAsksV2)"
+	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions", nil, "alice")
 	if decided.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", questions, decided.Code, decided.Body.String())
 	}
-	for _, question := range apitest.DecodeBody[struct {
-		OpenQuestions []model.Ask `json:"open_questions"`
-	}](t, decided).OpenQuestions {
+	open := apitest.DecodeBody[struct {
+		OpenQuestions *[]model.Ask `json:"open_questions"`
+	}](t, decided).OpenQuestions
+	if open == nil {
+		t.Fatalf("%s: body=%s, want the open_questions that include names", questions, decided.Body.String())
+	}
+	for _, question := range *open {
 		if question.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", questions, askID, question.State)
 		}
