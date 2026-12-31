@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -216,7 +217,10 @@ func TestAPageBringsItsFirstEditBackWhereTheRoomFailsInTheSettlementBeforeIt(t *
 	testwait.Receive(t, "the room to fail in the settlement before the page's edit", failed)
 	page.Close()
 	waitFor(t, time.Minute, "the failed room to go", func() bool { return !stored.service.roomFailed(stored.artifactID) })
-	requireScopeAndText(t, connectPeerHolding(t, url, stored.artifactID, "alice", page.Doc), "alice", "read-write", twoPlacesTyped)
+	back := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	if err := back.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page.Doc, nil))); err != nil {
+		t.Fatalf("send the page's document again: %v", err)
+	}
 	waitFor(t, time.Minute, "the typed words to reach the new room", func() bool {
 		return strings.Contains(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", ""), "Tail, typed.")
 	})
