@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "envoy-infra_lib",
     srcs = [
+        "cloudsql_backup_probe.go",
         "main.go",
         "role_token.go",
     ],
@@ -12,6 +13,7 @@ go_library(
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
@@ -38,16 +40,23 @@ go_binary(
     x_defs = {"main.version": "9.9.9"},
 )
 
+_LOGIN_CENSUS_CASE = anchored(["TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary"])
+
 go_test(
     name = "envoy-infra_test",
     size = "small",  # keep
     srcs = [
         "census_test.go",
+        "cloudsql_backup_probe_test.go",
         "generation_test.go",
         "main_test.go",
         "reads_test.go",
         "role_token_test.go",
     ],
+    args = [
+        "-test.skip",
+        _LOGIN_CENSUS_CASE,
+    ],  # keep
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
@@ -80,6 +89,7 @@ go_test(
             "command": "stamped",
         },
     ])},  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
@@ -96,4 +106,16 @@ go_test(
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_test_part(
+    name = "login_census_test",
+    size = "small",
+    of = "envoy-infra_test",
+    args = [
+        "-test.run",
+        _LOGIN_CENSUS_CASE,
+    ],
+    shared = True,
 )

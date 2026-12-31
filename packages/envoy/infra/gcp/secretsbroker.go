@@ -255,7 +255,6 @@ type googleBrokerSettings struct {
 	database             SecretsBrokerDatabaseArgs
 	env                  map[string]string
 	replicas             int
-	backupUTCStartMinute int
 	monitorBackups       bool
 }
 
@@ -418,7 +417,6 @@ func (s *googleBrokerSettings) resolveDatabase() error {
 			return core.InputErrorf("database.backupStartTime", "must give the daily backup window's UTC start time (HH:MM)")
 		}
 		d.BackupStartTime = start.Format("15:04")
-		s.backupUTCStartMinute = start.Hour()*60 + start.Minute()
 	}
 	if d.PoolMaxConns != nil && *d.PoolMaxConns < 1 {
 		return core.InputErrorf("database.poolMaxConns", "must be at least one")
@@ -558,6 +556,7 @@ var googleBrokerPhysicalKeys = []string{
 	"certificate", "tlsConfig", "databaseSecret", "signInClass", "exchangeAccountsClass", "natsClass",
 	"airlockProfiles", "airlockCA", "airlockPublicCA", "probe", "podMonitoring",
 	"backupFailures", "backupSuccesses", "httpsProbeFailures", "httpsProbeRuns",
+	"backupProbe", "backupProbeServiceAccount", "backupProbeEgressPolicy", "backupProbeResults",
 }
 
 func googleBrokerAdoptionKey(key string) bool {
@@ -567,6 +566,7 @@ func googleBrokerAdoptionKey(key string) bool {
 		"natsSeedGrant", "natsIssuerSeedGrant", "natsXkeySeedGrant", "sqlClient",
 		"alert-unservable", "alert-refusals", "alert-pending", "alert-serverErrors", "alert-policyAge",
 		"alert-backup", "alert-backup-missing", "alert-downtime", "alert-probeMissing",
+		"backupProbeRole", "backupProbeGrant", "alert-backup-probe-unavailable",
 	}, key)
 }
 

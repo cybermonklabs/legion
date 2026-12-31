@@ -51,6 +51,11 @@ func googleBrokerInputs() map[string]property.Value {
 
 func constructGoogleBroker(t *testing.T, inputs map[string]property.Value, passwords ...string) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
+	return constructGoogleBrokerRPC(t, inputs, false, passwords...)
+}
+
+func constructGoogleBrokerRPC(t *testing.T, inputs map[string]property.Value, dryRun bool, passwords ...string) (*pulumitest.Mocks, p.ConstructResponse, error) {
+	t.Helper()
 	m := newMocks()
 	delegate := m.Computed
 	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -74,7 +79,7 @@ func constructGoogleBroker(t *testing.T, inputs map[string]property.Value, passw
 		"kubernetes": {Urn: "urn:pulumi:s::p::pulumi:providers:kubernetes::sample-kube", ID: "sample-kube-id"},
 		"random":     {Urn: "urn:pulumi:s::p::pulumi:providers:random::sample-random", ID: "sample-random-id"},
 	}
-	result, err := pulumitest.Construct(t, m, googleBrokerToken, "sample-broker", inputs, false, providers)
+	result, err := pulumitest.Construct(t, m, googleBrokerToken, "sample-broker", inputs, dryRun, providers)
 	return m, result, err
 }
 
@@ -167,6 +172,121 @@ func TestGoogleSecretsBrokerRefusesTypedIdentityInRuntimeEnvironment(t *testing.
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), value)
 			require.Empty(t, m.Types())
+		})
+	}
+}
+
+func assertGoogleBrokerLegacyRuntime(t *testing.T, runtime map[string]string, refused, redacted string) {
+	t.Helper()
+	inputs := googleBrokerInputs()
+	inputs["kubernetesIssuer"] = property.New("example-cluster=https://issuer.example.org")
+	inputs["kubernetesAudience"] = property.New("test-broker")
+	env := make(map[string]property.Value, len(runtime))
+	for setting, value := range runtime {
+		env[setting] = property.New(value)
+	}
+	inputs["runtimeEnvironment"] = property.New(property.NewMap(env))
+	m, _, err := constructGoogleBrokerRPC(t, inputs, refused != "")
+	if refused != "" {
+		require.ErrorContains(t, err, refused)
+		if redacted != "" {
+			require.NotContains(t, err.Error(), redacted)
+		}
+		require.Empty(t, m.Types())
+		return
+	}
+	require.NoError(t, err)
+	rendered := googleBrokerEnv(t, m)
+	for setting, value := range runtime {
+		require.Contains(t, rendered, map[string]any{"name": setting, "value": value})
+	}
+}
+
+func TestGoogleSecretsBrokerParsesLegacySessionAndKMSSettings(t *testing.T) {
+	const (
+		handovers = "BROKER_SESSION_HANDOVERS"
+		pairs     = "BROKER_SESSION_ACCOUNT_PAIRS"
+		keys      = "BROKER_KMS_APP_SECRETS"
+		first     = "system:serviceaccount:example-ns:fixture-worker"
+		second    = "system:serviceaccount:example-ns:other-worker"
+		third     = "system:serviceaccount:other-ns:third-worker"
+		version   = "projects/example-project/locations/global/keyRings/example-ring/cryptoKeys/example-app/cryptoKeyVersions/2"
+		toPerson  = `{"session":"kept-person-session","from":"google:dev-box@example-project.iam.gserviceaccount.com","to":"person:ada@example.org"}`
+		toPod     = `{"session":"kept-worker-session","from":"person:ada@example.org","to":"account:` + first + `","registrar":"system:serviceaccount:example-ns:example-daemon"}`
+		marker    = "fixture-private-entry"
+	)
+	for _, row := range []struct {
+		name, setting, value string
+		refuse               bool
+		redact               string
+	}{
+		{name: "handovers to a person and a pod", setting: handovers, value: "[" + toPerson + "," + toPod + "]"},
+		{name: "empty handover list", setting: handovers, value: " [ ] "},
+		{name: "blank handovers", setting: handovers, value: " \t "},
+		{name: "handover with missing fields", setting: handovers, value: "[{}]", refuse: true},
+		{name: "handover with unknown field", setting: handovers, value: "[" + strings.TrimSuffix(toPerson, "}") + `,"extra":"` + marker + `"}]`, refuse: true, redact: marker},
+		{name: "handover with nonstring field", setting: handovers, value: `[{"session":"kept-person-session","from":{"` + marker + `":1},"to":"person:ada@example.org"}]`, refuse: true, redact: marker},
+		{name: "handover to a pod without a registrar", setting: handovers, value: `[{"session":"kept-worker-session","from":"person:ada@example.org","to":"account:` + first + `"}]`, refuse: true, redact: first},
+		{name: "account pairs sharing an account", setting: pairs, value: first + "=" + second + "\t" + second + "=" + third},
+		{name: "blank account pairs", setting: pairs, value: " \t "},
+		{name: "account paired with itself", setting: pairs, value: first + "=" + first, refuse: true, redact: first},
+		{name: "repeated account pair in reverse order", setting: pairs, value: first + "=" + second + " " + second + "=" + first, refuse: true, redact: first},
+		{name: "pair with invalid account", setting: pairs, value: first + "=" + marker, refuse: true, redact: marker},
+		{name: "qualified app name and legacy secret name", setting: keys, value: "github.example=" + version + "\tEXAMPLE_APP=" + version},
+		{name: "blank KMS app secrets", setting: keys, value: " \t "},
+		{name: "KMS app binding without a version", setting: keys, value: "github.example=" + strings.TrimSuffix(version, "/cryptoKeyVersions/2"), refuse: true, redact: "example-ring"},
+		{name: "repeated KMS app binding", setting: keys, value: "github.example=" + version + " github.example=" + version, refuse: true, redact: version},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			refused := ""
+			if row.refuse {
+				refused = row.setting
+			}
+			assertGoogleBrokerLegacyRuntime(t, map[string]string{row.setting: row.value}, refused, row.redact)
+		})
+	}
+}
+
+func TestGoogleSecretsBrokerParsesLegacyPersonSettings(t *testing.T) {
+	const (
+		roster    = "BROKER_PERSON_ROSTER_GROUPS"
+		issuer    = "BROKER_PERSON_POD_ISSUER"
+		api       = "BROKER_PERSON_POD_API"
+		account   = "BROKER_PERSON_POD_ACCOUNT"
+		domain    = "BROKER_PERSON_DOMAIN"
+		directory = "BROKER_DIRECTORY_ACCOUNT"
+		cutoff    = "BROKER_PERSON_POD_ATTESTED_AFTER"
+	)
+	for _, row := range []struct {
+		name, setting, value string
+		refuse, redact       string
+	}{
+		{name: "person pods with a roster and directory reader"},
+		{name: "person settings with padding", setting: account, value: " \tpod-reader@example-project.iam.gserviceaccount.com "},
+		{name: "person roster with malformed entry", setting: roster, value: "fixture-private-roster", refuse: roster, redact: "fixture-private-roster"},
+		{name: "person roster with a different issuer", setting: issuer, value: "fixture-private-issuer", refuse: issuer, redact: "fixture-private-issuer"},
+		{name: "person pod API with a path", setting: api, value: "https://cluster.example.org/fixture-private-path", refuse: api, redact: "fixture-private-path"},
+		{name: "person pod API with credentials", setting: api, value: "https://fixture-private-password@cluster.example.org", refuse: api, redact: "fixture-private-password"},
+		{name: "person pods without a directory reader", setting: directory, value: "", refuse: directory},
+		{name: "person domain with a non-ASCII label", setting: domain, value: "café.example.org", refuse: domain, redact: "café"},
+		{name: "cutoff for a namespace missing from the roster", setting: cutoff, value: "fixture-private-namespace=2026-01-01T00:00:00Z", refuse: cutoff, redact: "fixture-private-namespace"},
+		{name: "person reader also bound to a broker secret", setting: "BROKER_SERVICE_ACCOUNT_SECRETS", value: "POD_READER=pod-reader@example-project.iam.gserviceaccount.com", refuse: account, redact: "pod-reader@example-project.iam.gserviceaccount.com"},
+		{name: "directory reader also bound to a broker secret", setting: "BROKER_SERVICE_ACCOUNT_SECRETS", value: "GROUP_READER=group-reader@example-project.iam.gserviceaccount.com", refuse: directory, redact: "group-reader@example-project.iam.gserviceaccount.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			runtime := map[string]string{
+				roster:    "research=research@example.org",
+				issuer:    "example-cluster",
+				api:       "https://cluster.example.org/",
+				account:   "pod-reader@example-project.iam.gserviceaccount.com",
+				domain:    "example.org",
+				directory: "group-reader@example-project.iam.gserviceaccount.com",
+				cutoff:    "research=2026-01-01T00:00:00Z",
+			}
+			if row.setting != "" {
+				runtime[row.setting] = row.value
+			}
+			assertGoogleBrokerLegacyRuntime(t, runtime, row.refuse, row.redact)
 		})
 	}
 }
@@ -461,7 +581,7 @@ func TestGoogleSecretsBrokerScopesAccessAndMonitorsTheTLSAddress(t *testing.T) {
 	}
 	require.True(t, found, "the broker reads its sign-in credential through a CSI mount")
 
-	probe := m.One(t, "kubernetes:batch/v1:CronJob")
+	probe := m.Named(t, "kubernetes:batch/v1:CronJob", "sample-broker-probe")
 	spec := normalizedProperty(probe.Inputs["spec"]).(map[string]any)
 	require.Equal(t, "* * * * *", spec["schedule"])
 	job := spec["jobTemplate"].(map[string]any)["spec"].(map[string]any)

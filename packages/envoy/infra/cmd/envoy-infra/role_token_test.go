@@ -176,7 +176,10 @@ func checkAWSRoleTokenReadiness(t *testing.T, ctx context.Context, path string, 
 }
 
 func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
-	const audience, token = "fixture-aud", "fixture.rotated.role-token"
+	const token = "fixture.rotated.role-token"
+	const marker = "fixture-audience-marker"
+	const prefix = " https://recipient.example/id?key=" + marker + "&source=aws+task/"
+	audience := prefix + strings.Repeat("界", 999-len(prefix)) + " "
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -196,14 +199,17 @@ func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, badFile string
+		flag          string
 		badExtra      []string
 		goodExtra     []string
 		check         bool
 	}{
-		{name: "missing audience", goodExtra: []string{"--audience", audience}},
-		{name: "relative file", badFile: "token", badExtra: []string{"--audience", audience}, goodExtra: []string{"--audience", audience}},
-		{name: "unknown owner", badExtra: []string{"--audience", audience, "--owner", "no/such/envoy-user"}, goodExtra: []string{"--audience", audience, "--owner", owner.Username}},
-		{name: "check with mint arguments", badExtra: []string{"--check", "--audience", audience}, goodExtra: []string{"--check"}, check: true},
+		{name: "missing audience", flag: "--audience", goodExtra: []string{"--audience", audience}},
+		{name: "blank Unicode audience", flag: "--audience", badExtra: []string{"--audience", "\u3000"}, goodExtra: []string{"--audience", audience}},
+		{name: "audience over the rune limit", flag: "--audience", badExtra: []string{"--audience", audience + "界"}, goodExtra: []string{"--audience", audience}},
+		{name: "relative file", flag: "--file", badFile: "token", badExtra: []string{"--audience", audience}, goodExtra: []string{"--audience", audience}},
+		{name: "unknown owner", flag: "--owner", badExtra: []string{"--audience", audience, "--owner", "no/such/envoy-user"}, goodExtra: []string{"--audience", audience, "--owner", owner.Username}},
+		{name: "check with mint arguments", flag: "--check", badExtra: []string{"--check", "--audience", audience}, goodExtra: []string{"--check"}, check: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -224,6 +230,12 @@ func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
 			code := run(ctx, args, &stdout, &stderr, nil, nil, nil)
 			if code != 2 || stdout.Len() != 0 || calls.Load() != before {
 				t.Fatalf("invalid arguments exited %d with %d STS calls and stdout %q, want a usage refusal before STS", code, calls.Load()-before, stdout.String())
+			}
+			if strings.Contains(stderr.String(), marker) {
+				t.Fatal("the refusal printed the audience value")
+			}
+			if !strings.Contains(stderr.String(), tc.flag) {
+				t.Errorf("the refusal did not name %s", tc.flag)
 			}
 			repaired := append([]string{"aws-role-token", "--file", path}, tc.goodExtra...)
 			if tc.check {

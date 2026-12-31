@@ -300,6 +300,39 @@ func brokerAirlockTestSettings() map[string]property.Value {
 	}
 }
 
+func TestSecretsBrokerAirlockNamesFitELBv2(t *testing.T) {
+	const name = "example-secrets-broker"
+	baseline, _, err := constructBrokerNamed(t, name, nil, false)
+	require.NoError(t, err)
+	m, _, err := constructBrokerNamed(t, name, map[string]property.Value{
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"),
+		"airlock":           brokerObject(brokerAirlockTestSettings()),
+	}, false)
+	require.NoError(t, err)
+	for _, pair := range []struct {
+		resourceType, api, airlock string
+	}{
+		{"aws:lb/loadBalancer:LoadBalancer", "broker-alb", "airlock-nlb"},
+		{"aws:lb/targetGroup:TargetGroup", "broker-target-group", "airlock-target-group"},
+	} {
+		t.Run(pair.airlock, func(t *testing.T) {
+			api := baseline.Named(t, pair.resourceType, name+"-"+pair.api).Inputs["name"]
+			require.True(t, api.IsString())
+			require.Equal(t, api, m.Named(t, pair.resourceType, name+"-"+pair.api).Inputs["name"])
+			logical := name + "-" + pair.airlock
+			physical := m.Named(t, pair.resourceType, logical).Inputs["name"]
+			require.True(t, physical.IsString(),
+				"%s has no explicit AWS name, and the Pulumi default with its hyphen and seven-character suffix takes %d characters (limit 32)",
+				logical, len(logical)+8)
+			require.Regexp(t, `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?$`, physical.StringValue())
+			require.NotEqual(t, api.StringValue(), physical.StringValue(), "Airlock and API need separate AWS names")
+			if pair.airlock == "airlock-nlb" {
+				require.False(t, strings.HasPrefix(physical.StringValue(), "internal-"))
+			}
+		})
+	}
+}
+
 func TestSecretsBrokerAirlockReleasesTrustForAnIndependentTLSProxy(t *testing.T) {
 	const rootsArn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:example/proxy+roots_=@.pem-AbCdEf"
 	settings := brokerAirlockTestSettings()

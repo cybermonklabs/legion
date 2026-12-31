@@ -54,6 +54,11 @@ func newBrokerConstructMocks(t *testing.T) *pulumitest.Mocks {
 
 func constructBroker(t *testing.T, overrides map[string]property.Value, tailnet bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
+	return constructBrokerNamed(t, "agent-secrets", overrides, tailnet)
+}
+
+func constructBrokerNamed(t *testing.T, name string, overrides map[string]property.Value, tailnet bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
+	t.Helper()
 	args := certificateBrokerArgs()
 	if tailnet {
 		args = minimalBrokerArgs()
@@ -63,7 +68,7 @@ func constructBroker(t *testing.T, overrides map[string]property.Value, tailnet 
 		in[key] = value
 	}
 	m := newBrokerConstructMocks(t)
-	response, err := pulumitest.Construct(t, m, secretsBrokerType, "agent-secrets", in, false,
+	response, err := pulumitest.Construct(t, m, secretsBrokerType, name, in, false,
 		map[tokens.Package]p.ProviderReference{
 			"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 			"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
@@ -222,12 +227,43 @@ func TestSecretsBrokerKeepsOneTailnetWriter(t *testing.T) {
 }
 
 func TestSecretsBrokerBackupUsesTheConfiguredDatabaseClient(t *testing.T) {
+	const bootstrapImage = "example.registry/broker-bootstrap:psql-only@sha256:" +
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	backupImage := "postgres:18.1-alpine@sha256:" + strings.Repeat("a", 64)
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"databaseClientImage": property.New(bootstrapImage),
+		"backupClientImage":   property.New(backupImage),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	bootstrap := renderedContainerOf(t, children, "agent-secrets-db-bootstrap-task", "agent-secrets-db-bootstrap")
+	dump := renderedContainerOf(t, children, "agent-secrets-backup-task", "agent-secrets-backup-dump")
+	require.Equal(t, bootstrapImage, bootstrap.Image)
+	require.Equal(t, backupImage, dump.Image, "pg_dump must support the server's PostgreSQL major")
+}
+
+func TestSecretsBrokerKeepsTheDefaultDumpWithAPinnedBootstrapOverride(t *testing.T) {
+	defaults, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	defaultDump := renderedContainerOf(t, defaults, "agent-secrets-backup-task", "agent-secrets-backup-dump")
 	args := certificateBrokerArgs()
-	args.DatabaseClientImage = "postgres:18.1-alpine@sha256:" + strings.Repeat("a", 64)
+	args.DatabaseClientImage = "example.registry/broker-bootstrap:psql-only@sha256:" + strings.Repeat("b", 64)
 	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
+	bootstrap := renderedContainerOf(t, children, "agent-secrets-db-bootstrap-task", "agent-secrets-db-bootstrap")
 	dump := renderedContainerOf(t, children, "agent-secrets-backup-task", "agent-secrets-backup-dump")
-	require.Equal(t, args.DatabaseClientImage, dump.Image, "pg_dump must support the server's PostgreSQL major")
+	require.Equal(t, args.DatabaseClientImage, bootstrap.Image)
+	require.Equal(t, defaultDump.Image, dump.Image, "a psql-only bootstrap image cannot run pg_dump")
+}
+
+func TestSecretsBrokerRefusesAnUnpinnedBackupClient(t *testing.T) {
+	for _, image := range []string{"postgres:18.1-alpine", "postgres:18.1-alpine@sha256:abcd"} {
+		t.Run(image, func(t *testing.T) {
+			m, _, err := constructBroker(t, map[string]property.Value{"backupClientImage": property.New(image)}, false)
+			require.ErrorContains(t, err, "backupClientImage must be pinned by digest")
+			require.Empty(t, m.Registrations())
+		})
+	}
 }
 
 func TestSecretsBrokerTaskWaitsForDatabaseAuthorization(t *testing.T) {

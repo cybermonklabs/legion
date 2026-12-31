@@ -32,7 +32,7 @@ func (b *brokerBuild) newAirlock() (ecs.ServiceLoadBalancerArgs, pulumi.Resource
 		return attachment, nil, err
 	}
 	balancer, err := lb.NewLoadBalancer(b.ctx, s.logical("airlock-nlb"), &lb.LoadBalancerArgs{
-		LoadBalancerType: pulumi.String("network"), Internal: pulumi.Bool(true),
+		Name: pulumi.String(s.physical("nlb")), LoadBalancerType: pulumi.String("network"), Internal: pulumi.Bool(true),
 		SecurityGroups: pulumi.StringArray{security.ID()}, Subnets: b.subnetIds,
 		EnableCrossZoneLoadBalancing: pulumi.Bool(true), Tags: b.tags(""),
 	}, b.child...)
@@ -40,7 +40,8 @@ func (b *brokerBuild) newAirlock() (ecs.ServiceLoadBalancerArgs, pulumi.Resource
 		return attachment, nil, err
 	}
 	targets, err := lb.NewTargetGroup(b.ctx, s.logical("airlock-target-group"), &lb.TargetGroupArgs{
-		TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerProxyPort), Protocol: pulumi.String("TCP"), VpcId: b.vpcId,
+		Name: pulumi.String(s.physical("atg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerProxyPort),
+		Protocol: pulumi.String("TCP"), VpcId: b.vpcId,
 		DeregistrationDelay: pulumi.Int(brokerStopSeconds), ConnectionTermination: pulumi.Bool(true),
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
 			Enabled: pulumi.Bool(true), Protocol: pulumi.String("TCP"), Port: pulumi.String("traffic-port"),

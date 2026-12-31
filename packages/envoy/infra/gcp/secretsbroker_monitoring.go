@@ -44,6 +44,9 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 		if err := registerGoogleBrokerBackupAlert(ctx, comp, s); err != nil {
 			return err
 		}
+		if err := registerGoogleBrokerBackupProbe(ctx, comp, s, ns); err != nil {
+			return err
+		}
 	}
 	scope := fmt.Sprintf(`project_id=%q,location=%q,cluster=%q,namespace=%q,job=%q`, s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, job)
 	age := `broker_policy_age_seconds{` + scope + `}`
@@ -99,26 +102,12 @@ func registerGoogleBrokerBackupAlert(ctx *pulumi.Context, comp *SecretsBroker, s
 	}
 
 	const successKey = "backupSuccesses"
-	successName := s.physical(successKey)
-	successes, err := logging.NewMetric(ctx, s.logical(successKey), &logging.MetricArgs{
-		Project: pulumi.String(database.Project), Name: pulumi.String(successName),
+	_, err = logging.NewMetric(ctx, s.logical(successKey), &logging.MetricArgs{
+		Project: pulumi.String(database.Project), Name: pulumi.String(s.physical(successKey)),
 		Filter:      pulumi.String(filter + ` AND protoPayload.metadata.windowStatus="STATUS_SUCCEEDED"`),
-		Description: pulumi.String("Cloud SQL automated backup windows that produced a backup"),
+		Description: pulumi.String("Cloud SQL automated backup windows reported as successful"),
 	}, s.options(comp, successKey)...)
-	if err != nil {
-		return err
-	}
-	query := fmt.Sprintf(`(sum(sum_over_time({__name__=%q,monitored_resource="cloudsql_database",project_id=%q}[24h])) or vector(0)) < 1
-and on() (vector((time() / 60 + %d) %% 1440) >= 300)`,
-		"logging.googleapis.com/user/"+successName, database.Project, 1440-s.backupUTCStartMinute)
-	missing := &monitoring.AlertPolicyConditionArgs{
-		DisplayName: pulumi.String("No successful Cloud SQL backup after the scheduled window"),
-		ConditionPrometheusQueryLanguage: &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
-			Query: pulumi.String(query), Duration: pulumi.String("0s"), EvaluationInterval: pulumi.String("300s"),
-			DisableMetricValidation: pulumi.Bool(true),
-		},
-	}
-	return registerGoogleBrokerAlert(ctx, comp, s, "backup-missing", "scheduled database backup missing", "ERROR", missing, successes)
+	return err
 }
 
 func registerGoogleBrokerDowntime(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, entrance pulumi.Resource) error {

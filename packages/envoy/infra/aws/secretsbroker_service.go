@@ -662,7 +662,7 @@ func (b *brokerBuild) newBackup() error {
 		signIn := []core.Object{environment("PGHOST", host), environment("PGPORT", "5432"), environment("PGUSER", brokerBackupDatabaseUser)}
 		return core.PyJSON([]core.Object{
 			container(token, awsCliImage, brokerTokenScript, append([]core.Object{environment("AWS_REGION", region)}, signIn...), false, "", false),
-			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
+			container(dump, s.backupClientImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{

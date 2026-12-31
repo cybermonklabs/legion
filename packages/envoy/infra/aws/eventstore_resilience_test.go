@@ -3,12 +3,14 @@ package aws_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
@@ -315,7 +317,7 @@ func TestEventStoreRetriesKeeperFirstInstallWithoutQuorum(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	runUnit := filepath.Join(root, "etc/systemd/system/event-store-keeper.service")
 	require.NoError(t, os.WriteFile(runUnit, []byte("[Service]\n"), 0644),
-		"simulate a prior interrupted install that left a unit file for the first member")
+		"simulate a pre-existing unit file with no applied revision")
 	require.NoError(t, run(), "the next member cannot start until this association succeeds")
 	require.FileExists(t, filepath.Join(root, "etc/event-store/applied-config"))
 }
@@ -351,6 +353,93 @@ func TestEventStoreFailedApplyRestoresRuntime(t *testing.T) {
 	contents, err := os.ReadFile(revision)
 	require.NoError(t, err)
 	require.Equal(t, "old revision\n", string(contents))
+	require.NoError(t, run(), "a completed rollback must allow the association to retry")
+}
+
+func TestEventStoreInterruptedApplyPreservesRollbackFiles(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	command := eventStoreCommand(t, children, "example-store")
+	for _, tc := range []struct {
+		name, interrupt string
+		restored        bool
+	}{
+		{name: "starting new configuration", interrupt: "KILL_START=event-store-data.service"},
+		{name: "restoring prior configuration", interrupt: "KILL_ROLLBACK=1", restored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, run := eventStoreShell(t, command)
+			const old = "[Service]\n# prior ClickHouse unit\n"
+			unit := filepath.Join(root, "etc/systemd/system/clickhouse.service")
+			require.NoError(t, os.WriteFile(unit, []byte(old), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "clickhouse.service.active"), nil, 0600))
+			revision := filepath.Join(root, "etc/event-store/applied-config")
+			require.NoError(t, os.WriteFile(revision, []byte("prior revision\n"), 0644))
+
+			var interrupted *exec.ExitError
+			require.ErrorAs(t, run(tc.interrupt, "FAIL_START_ONCE=clickhouse.service"), &interrupted)
+			require.Equal(t, syscall.SIGKILL, interrupted.Sys().(syscall.WaitStatus).Signal())
+			require.NoFileExists(t, filepath.Join(root, "clickhouse.service.active"))
+			staged, err := os.ReadFile(unit)
+			require.NoError(t, err)
+			if tc.restored {
+				require.Equal(t, old, string(staged), "the kill must land after the original unit is restored")
+			} else {
+				require.NotEqual(t, old, string(staged), "the kill must land after installing the new unit")
+			}
+			manifests, err := filepath.Glob(filepath.Join(root, "etc/event-store/.apply.*/files"))
+			require.NoError(t, err)
+			require.Len(t, manifests, 1)
+			manifest, err := os.ReadFile(manifests[0])
+			require.NoError(t, err)
+			for _, entry := range strings.Split(string(manifest), "\n") {
+				path, pending, _ := strings.Cut(entry, " ")
+				if path == unit {
+					original, err := os.ReadFile(filepath.Join(pending, "old"))
+					require.NoError(t, err, "the manifest must retain the prior ClickHouse unit")
+					require.Equal(t, old, string(original))
+				}
+			}
+			require.Contains(t, string(manifest), unit+" ")
+			stops := filepath.Join(root, "stopped-units")
+			before, err := os.ReadFile(stops)
+			require.NoError(t, err)
+
+			require.ErrorContains(t, run(), manifests[0], "a second apply must point to the interrupted run's manifest")
+			after, err := os.ReadFile(stops)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "the second apply must leave the units untouched")
+			after, err = os.ReadFile(manifests[0])
+			require.NoError(t, err)
+			require.Equal(t, manifest, after)
+			after, err = os.ReadFile(revision)
+			require.NoError(t, err)
+			require.Equal(t, "prior revision\n", string(after))
+		})
+	}
+}
+
+func TestEventStoreRollbackResumesTheBackupTimer(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store"))
+	const service, timer = "event-store-backup.service", "event-store-backup.timer"
+	for _, unit := range []string{service, timer} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "etc/systemd/system", unit), []byte("[Unit]\n"), 0644))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, service+".activating"), nil, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, timer+".active"), nil, 0600))
+	var failed *exec.ExitError
+	require.ErrorAs(t, run("FAIL_START_ONCE=clickhouse.service"), &failed)
+	require.Equal(t, 42, failed.ExitCode(), "the new ClickHouse unit failed to start")
+
+	stops, err := os.ReadFile(filepath.Join(root, "stopped-units"))
+	require.NoError(t, err)
+	require.Contains(t, strings.Fields(string(stops)), service)
+	starts, err := os.ReadFile(filepath.Join(root, "started-units"))
+	require.NoError(t, err)
+	require.NotContains(t, strings.Fields(string(starts)), service, "rollback must not launch a new full backup")
+	require.FileExists(t, filepath.Join(root, timer+".active"), "the restored timer schedules the next backup")
+	require.NoFileExists(t, filepath.Join(root, service+".activating"))
+	require.NoFileExists(t, filepath.Join(root, service+".active"))
 }
 
 func eventStoreShell(t *testing.T, script string) (string, func(...string) error) {
@@ -364,25 +453,33 @@ func eventStoreShell(t *testing.T, script string) (string, func(...string) error
 		require.NoError(t, os.MkdirAll(dir, 0700))
 	}
 	script = strings.NewReplacer("/etc/systemd/system", systemDir, "/etc/event-store", hostDir, "/run/lock", lockDir).Replace(script)
+	script = `#!/bin/sh
+sleep() { :; }
+curl() { return "${FAIL_PROBE:-0}"; }
+` + strings.TrimPrefix(script, "#!/bin/sh\n")
 	for name, contents := range map[string]string{
 		"apply":   script,
 		"docker":  "#!/bin/sh\nexit 0\n",
-		"sleep":   "#!/bin/sh\nexit 0\n",
 		"timeout": "#!/bin/sh\nexit 1\n",
-		"curl":    "#!/bin/sh\nexit \"${FAIL_PROBE:-0}\"\n",
 		"cp":      "#!/bin/sh\n[ \"${FAIL_STAGE:-0}\" = 0 ] || exit 43\nexec /usr/bin/cp \"$@\"\n",
 		"systemctl": `#!/bin/sh
 set -eu
 operation=$1; shift
 case "$operation" in
-  daemon-reload|enable|disable) exit 0 ;;
+  daemon-reload)
+    if [ "${KILL_ROLLBACK:-0}" = 1 ] && [ -f "$FIXTURE/reloaded" ]; then kill -KILL 0; fi
+    touch "$FIXTURE/reloaded"
+    exit 0 ;;
+  enable|disable) exit 0 ;;
   is-enabled) printf 'disabled\n'; exit 1 ;;
   show)
     case "$1" in
       --property=LoadState)
         if [ -f "$SYSTEM_DIR/$3" ]; then printf 'loaded\n'; else printf 'not-found\n'; fi ;;
       --property=ActiveState)
-        if [ -f "$FIXTURE/$3.active" ]; then printf 'active\n'; else printf 'inactive\n'; fi ;;
+        if [ -f "$FIXTURE/$3.active" ]; then printf 'active\n'
+        elif [ -f "$FIXTURE/$3.activating" ]; then printf 'activating\n'
+        else printf 'inactive\n'; fi ;;
       *) exit 94 ;;
     esac
     exit 0 ;;
@@ -391,12 +488,18 @@ esac
 for unit do
   case "$operation" in
     start|restart)
+      printf '%s\n' "$unit" >> "$FIXTURE/started-units"
+      if [ "$unit" = "${KILL_START:-}" ]; then kill -KILL 0; fi
       [ "$unit" != "${FAIL_START:-}" ] || exit 42
+      if [ "$unit" = "${FAIL_START_ONCE:-}" ] && [ ! -f "$FIXTURE/start-failed" ]; then
+        : > "$FIXTURE/start-failed"
+        exit 42
+      fi
       test -f "$SYSTEM_DIR/$unit"
       touch "$FIXTURE/$unit.active" ;;
     stop)
       printf '%s\n' "$unit" >> "$FIXTURE/stopped-units"
-      rm -f "$FIXTURE/$unit.active" ;;
+      rm -f "$FIXTURE/$unit.active" "$FIXTURE/$unit.activating" ;;
     *) exit 91 ;;
   esac
 done
@@ -406,10 +509,13 @@ done
 	}
 	run := func(env ...string) error {
 		cmd := exec.Command(filepath.Join(bin, "apply"))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Env = append(append(os.Environ(), "FIXTURE="+root, "SYSTEM_DIR="+systemDir, "PATH="+bin+":/usr/sbin:/usr/bin:/bin"), env...)
 		out, err := cmd.CombinedOutput()
-		t.Logf("host apply: %s", out)
-		return err
+		if err != nil {
+			return fmt.Errorf("host apply: %s: %w", out, err)
+		}
+		return nil
 	}
 	return root, run
 }

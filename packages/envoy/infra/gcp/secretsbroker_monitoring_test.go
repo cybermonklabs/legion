@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,28 +105,87 @@ tests:
 - interval: 1m
   input_series: []
   alert_rule_test:
-    - eval_time: 29m
+    - eval_time: 31m
       alertname: MissingBackup
       exp_alerts: []
+`
+	const metric = `{__name__="logging.googleapis.com/user/sample-broker-backup-probe-results",monitored_resource="k8s_container",project_id="sample-secrets",location="us-central1",cluster_name="sample-cluster",namespace_name="sample-tenant",result="%s"}`
+	observations := func(result, values string) string {
+		return fmt.Sprintf("    - series: '%s'\n      values: '%s'\n", fmt.Sprintf(metric, result), values)
+	}
+	cases += "- interval: 1m\n  input_series:\n"
+	cases += observations("missing", strings.Repeat("_ ", 30)+"1")
+	cases += observations("unknown", strings.Repeat("_ ", 35)+"1")
+	cases += `  alert_rule_test:
     - eval_time: 31m
       alertname: MissingBackup
       exp_alerts:
         - exp_labels: {}
           exp_annotations: {}
-- interval: 1m
-  input_series:
-    - series: '{__name__="logging.googleapis.com/user/sample-broker-backup-successes",monitored_resource="cloudsql_database",project_id="sample-database"}'
-      values: '1'
-  alert_rule_test:
-    - eval_time: 31m
+    - eval_time: 36m
+      alertname: MissingBackup
+      exp_alerts: []
+    - eval_time: 46m
+      alertname: MissingBackup
+      exp_alerts: []
+`
+	cases += "- interval: 1m\n  input_series:\n"
+	cases += observations("missing", strings.Repeat("_ ", 30)+"1")
+	cases += observations("ok", strings.Repeat("_ ", 35)+"1")
+	cases += `  alert_rule_test:
+    - eval_time: 36m
       alertname: MissingBackup
       exp_alerts: []
 `
 	runGoogleBrokerPromtool(t, promtool, "MissingBackup", condition["query"].(string), condition["duration"].(string), cases)
+
+	policy = m.Named(t, "gcp:monitoring/alertPolicy:AlertPolicy", "sample-broker-alert-backup-probe-unavailable")
+	condition = normalizedProperty(policy.Inputs["conditions"]).([]any)[0].(map[string]any)["conditionPrometheusQueryLanguage"].(map[string]any)
+	cases = `rule_files: [rules.yml]
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series: []
+  alert_rule_test:
+    - eval_time: 9m
+      alertname: BackupProbeUnavailable
+      exp_alerts: []
+    - eval_time: 31m
+      alertname: BackupProbeUnavailable
+      exp_alerts:
+        - exp_labels: {}
+          exp_annotations: {}
+`
+	cases += "- interval: 1m\n  input_series:\n"
+	cases += observations("ok", strings.Repeat("_ ", 10)+"1")
+	cases += observations("unknown", strings.Repeat("_ ", 15)+"1 _ _ _ _ 1 _ _ _ _ 1 _ _ _ _ 1")
+	cases += observations("not_due", strings.Repeat("_ ", 45)+"1")
+	cases += `  alert_rule_test:
+    - eval_time: 25m
+      alertname: BackupProbeUnavailable
+      exp_alerts: []
+    - eval_time: 36m
+      alertname: BackupProbeUnavailable
+      exp_alerts:
+        - exp_labels: {}
+          exp_annotations: {}
+    - eval_time: 46m
+      alertname: BackupProbeUnavailable
+      exp_alerts: []
+`
+	runGoogleBrokerPromtool(t, promtool, "BackupProbeUnavailable", condition["query"].(string), condition["duration"].(string), cases)
 }
 
 func googleBrokerPromtool(t *testing.T) string {
 	t.Helper()
+	if runfile := os.Getenv("PROMTOOL_RUNFILE"); runfile != "" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		if !filepath.IsAbs(runfile) {
+			runfile = filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
+		}
+		promtool, err := exec.LookPath(runfile)
+		require.NoError(t, err, "resolve declared promtool runfile")
+		return promtool
+	}
 	promtool, err := exec.LookPath("promtool")
 	if err != nil {
 		t.Skip("run this test with Prometheus' promtool on PATH")

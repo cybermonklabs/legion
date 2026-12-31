@@ -356,13 +356,41 @@ gcloud sql instances create "$restore_instance" --project "$trial_project" --reg
   --no-backup --no-deletion-protection
 ```
 
-Cloud SQL reports the outcome of the scheduled backup window in its System Event audit log.
-One alert watches failed or skipped backup windows.
-A second alert checks for a successful automated backup in the last 24 hours, starting five hours after `database.backupStartTime` and ending at the next window's start.
-It treats even a previously empty success series as missing.
-For the live control, disable automated backups on the disposable source instance after recording a successful window.
-Check that the next window triggers the missing-backup policy and check the audit log for failed or skipped events during that window.
-Reenable backups and observe the next successful window.
+The `database backup failed or was skipped` alert follows the Cloud SQL System Event audit log for terminal `STATUS_FAILED` and `STATUS_SKIPPED` windows.
+The `scheduled database backup missing` alert uses a Kubernetes CronJob that lists backup runs on the configured instance every five minutes.
+Use a broker image that contains `envoy-infra cloudsql-backup-probe`.
+The probe checks for an `AUTOMATED` run with status `SUCCESSFUL` and an end time in the last 24 hours.
+It can report a missing backup from five hours after `database.backupStartTime` until the next window starts, after reading every page.
+It logs `unknown` with the failing stage if it cannot complete the read.
+The `database backup probe unavailable` alert fires when the probe has logged no complete reading in 15 minutes and that condition lasts another 10 minutes.
+Use the CronJob's pod logs to distinguish repeated `unknown` results from a probe that stopped reporting.
+
+The probe uses a dedicated Kubernetes ServiceAccount and GKE Workload Identity Federation.
+Allow the probe to reach cluster DNS and the GKE metadata server, and to reach `sqladmin.googleapis.com` over HTTPS.
+The probe's custom role in `database.project` contains only `cloudsql.backupRuns.list`.
+The binding lets the probe list backups on the configured instance. Listing a sibling or all instances, or reading a backup by ID, requires a different grant.
+With `existingWorkloadGrants`, the bootstrap owner creates the role and binds it to the probe ServiceAccount.
+Use the following Identity and Access Management (IAM) condition with the configured database project and instance names.
+
+```cel
+resource.service == "sqladmin.googleapis.com" &&
+resource.type == "sqladmin.googleapis.com/Instance" &&
+resource.name == "projects/DATABASE_PROJECT/instances/INSTANCE"
+```
+
+The default ServiceAccount name is `<component>-backup-probe-service-account`. Use `names.backupProbeServiceAccount` to preserve an existing name.
+The name-based principal in the cluster's workload identity pool ends in `/subject/ns/NAMESPACE/sa/SERVICE_ACCOUNT`.
+Set `backup_probe_service_account` to the probe ServiceAccount's name.
+When `workloadPrincipalByUid` is set, read the account's UID with `kubectl get serviceaccount -n "$broker_ns" "$backup_probe_service_account" -o jsonpath='{.metadata.uid}'` after the account exists.
+Use that UID in the `kubernetes.serviceaccount.uid` principal in the cluster's workload identity pool.
+If the component creates the account before the external grant is ready, expect `unknown` until the grant takes effect. Confirm a complete reading before relying on the missing-backup alert.
+
+For a referenced instance, set `database.backupStartTime` to its existing UTC backup schedule to enable backup monitoring. The instance owner manages the backups.
+If `database.project` differs from `project`, add the database project to the broker project's Cloud Monitoring metrics scope for the terminal System Event alert. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
+
+For the live missing-backup control, disable automated backups on the disposable source instance after observing a successful run.
+Leave backups disabled until the last success is more than 24 hours old and the five-hour gate is open.
+Check that the probe reports `missing` and that the missing-backup alert opens.
 
 ```sh
 gcloud sql instances patch "$source_instance" --project "$trial_project" \
@@ -370,17 +398,12 @@ gcloud sql instances patch "$source_instance" --project "$trial_project" \
 ```
 
 After the expected incident, reapply the trial's Pulumi configuration with `pulumi up --refresh` to restore its original backup schedule and point-in-time recovery.
-When `database.project` differs from `project`, add the database project to the broker project's Cloud Monitoring metrics scope before deploying.
-For a referenced instance, set `database.backupStartTime` to its existing backup schedule in UTC to enable both alerts. The instance owner continues to manage the backups. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
-
-After the backup window, look for `STATUS_SUCCEEDED` and a backup start time after the enrollment. Match the start time and instance to an automated backup in the list. [Cloud SQL automated backup audit logs](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/view-audit-logs-for-automated-backups)
+Observe a successful automated run for the source instance in the Cloud SQL backup inventory after reapplying.
+Select a run whose start time is after the enrollment was created and whose status is `SUCCESSFUL`. [Cloud SQL backup inventory](https://docs.cloud.google.com/sql/docs/postgres/admin-api/rest/v1/backupRuns/list)
 
 ```sh
-gcloud sql backups list --instance "$source_instance" --project "$trial_project"
-gcloud logging read \
-  "logName=\"projects/$trial_project/logs/cloudaudit.googleapis.com%2Fsystem_event\" AND resource.type=\"cloudsql_database\" AND protoPayload.methodName=\"cloudsql.instances.automatedBackup\" AND protoPayload.resourceName=\"projects/$trial_project/instances/$source_instance\" AND protoPayload.metadata.windowStatus=\"STATUS_SUCCEEDED\"" \
-  --project "$trial_project" --limit 5 \
-  --format 'table(protoPayload.metadata.backupStartTime,protoPayload.metadata.backupCompletionTime)'
+gcloud sql backups list --instance "$source_instance" --project "$trial_project" \
+  --format 'table(id,type,status,startTime,endTime)'
 ```
 
 Select the successful backup that contains the trial enrollment. Use its ID to restore to the separate target. The restore overwrites the target's database contents.

@@ -114,13 +114,17 @@ For a store-only trial without Dispatch migrations, create a small replicated ta
 Write a separate marker under `/etc/event-store/` on the instance's root filesystem.
 For Session Manager access, run `aws ssm start-session --target "$(pulumi stack output instanceId)"` from the operator's shell.
 From the same shell and AWS region as the trial, capture the current EC2, network and volume IDs.
-The following check requires one matching instance, one root volume, one primary interface and an attached data volume with the ID reported by Pulumi.
+The following check requires one matching instance, one root volume, one primary interface and the attached, encrypted data volume reported by Pulumi.
 
 ```sh
 store_ids() {
   local instance data
   instance=$(pulumi stack output instanceId) || return
   data=$(pulumi stack output volumeId) || return
+  aws ec2 describe-volumes --volume-ids "$data" --output json |
+    jq -e --arg data "$data" '
+      .Volumes | length == 1 and .[0].VolumeId == $data and .[0].Encrypted
+    ' >/dev/null || return
   aws ec2 describe-instances --instance-ids "$instance" --output json |
     jq -ce --arg instance "$instance" --arg data "$data" '
       [.Reservations[].Instances[] | select(.InstanceId == $instance)]
@@ -181,9 +185,19 @@ On subsequent updates, the preview can list replacement of the SSM association s
 On the candidate, add `backupBucket: ${event-store.backupBucket}` under `outputs` for the backup exercise.
 If the execution fails, inspect the target's SSM output and the unit journal on the instance.
 The command stages files on their destination filesystems before it stops any event-store unit.
-If applying the files or starting the new configuration fails, it restores the previous files and unit states it can recover and leaves the previous `applied-config` revision in place.
-If the command cannot finish rollback, it prints the location of its retained file list.
-A reboot or forced termination can interrupt recovery. Check `/etc/event-store/.apply.*/files` for a remaining file list before rerunning.
+When an apply fails and the script can exit, it attempts to restore the previous files and unit states and leaves the previous `applied-config` revision in place.
+Rollback restarts the backup timer if it was running, and the timer schedules the next backup.
+If Systems Manager kills the process group, the host reboots during the apply, or rollback cannot finish, a later apply refuses while an interrupted transaction's file list remains under `/etc/event-store/.apply.*/files`.
+Use the failed execution's document revision and `applied-config` to check whether the change committed.
+If the revision committed, keep its files and verify its services.
+Each line of the file list names a destination and its staging directory.
+A `revision.*` file in the transaction directory shows that staging finished.
+If staging finished and the revision did not commit, stop the affected timers and services before restoring files.
+A staging directory that still has `new` was never installed.
+For each replaced file, restore the copy named `old` if it exists.
+If that staging directory exists without `old`, the replaced path was new and can be removed.
+If a staging directory is missing, verify its destination against the prior configuration before changing it.
+Reload systemd and verify the files, unit enablement and running services before moving the recovered `.apply.*` directory out of `/etc/event-store`.
 If `event-store-data.service` refused the device, verify its volume ID, filesystem and mount, and look for a `resize2fs` error in its journal.
 An unrecognized disk with any nonzero data is left unformatted. Use the data volume's known filesystem, a verified restore, or a verified blank volume for a new store.
 After correcting the cause, rerun the association with `aws ssm start-associations-once --association-ids "$association"` if the association exists.
@@ -223,16 +237,28 @@ INSERT INTO events.bus_in (stream, subject, body)
 VALUES ('ENVOY_NOTIFICATIONS', 'notifications.envoy.aws_eventstore_trial', '{"marker":"aws-event-store-backup"}');
 ```
 
-On the primary, start a backup and take the exact object name from the service log.
+On the primary, set `scratch_mount` to a scratch filesystem with space for an archive and its restored data.
+In a root shell, record the source ClickHouse usernames with the backup because ClickHouse can refer to them in the archived roles.
+The query writes statements for placeholder users that cannot sign in.
+Take the exact object name from the service log after starting the backup.
 Set `bucket` to the `backupBucket` output, `backup_url` to the HTTPS URL in the log and `archive` to its basename.
 
 ```sh
+restore_dir=$(mktemp -d "$scratch_mount/event-store-restore.XXXXXX")
+docker exec clickhouse clickhouse client --query "
+  WITH (name) -> concat(char(96), replaceAll(formatRowNoNewline('TabSeparated', name), char(96), concat(char(92), char(96))), char(96)) AS identifier
+  SELECT concat('CREATE USER IF NOT EXISTS ', identifier(name), ' HOST NONE;')
+  FROM system.users WHERE name != 'default' ORDER BY name FORMAT TabSeparatedRaw
+" > "$restore_dir/source-users.sql"
+test -s "$restore_dir/source-users.sql"
 sudo systemctl start event-store-backup.service
 sudo journalctl -u event-store-backup.service -n 30 --no-pager
 aws sts get-caller-identity --query Arn --output text
 aws s3api list-objects-v2 --bucket "$bucket" --prefix events/ --query 'Contents[*].[Key,Size]' --output table
 aws s3api head-object --bucket "$bucket" --key "events/$archive"
 ```
+
+Keep `source-users.sql` with the backup record if the original ClickHouse server will be unavailable for restore.
 
 Repeat the object request without AWS credentials from an address that can reach S3.
 A private archive returns HTTP 403.
@@ -245,13 +271,11 @@ For an authenticated scope control, use the deployment role to place a harmless 
 On the EC2 host, use the same instance role as the positive archive read and require `aws s3api head-object --bucket "$bucket" --key access-control/probe` to return 403 for that object.
 The positive archive read and the refused read must both use the same bucket and region.
 
-To rehearse restore on a trial host, download the object under a scratch mount with space for the archive and restored data.
-The scratch container uses the deployed ClickHouse image and a fresh Keeper on its own network.
-Supply the directory `scratch_mount` and the archive's basename, which has the form `YYYYMMDDTHHMMSSZ.tar`.
-Run the following in a root shell on the ClickHouse host.
+Download the archive into the scratch directory for the rehearsal.
+The scratch container uses the deployed ClickHouse image, a fresh local Keeper and no network.
+The archive's basename has the form `YYYYMMDDTHHMMSSZ.tar`.
 
 ```sh
-restore_dir=$(mktemp -d "$scratch_mount/event-store-restore.XXXXXX")
 mkdir "$restore_dir/archive" "$restore_dir/data"
 aws s3 cp "s3://$bucket/events/$archive" "$restore_dir/archive/$archive"
 chmod 0644 "$restore_dir/archive/$archive"
@@ -269,9 +293,11 @@ docker run -d --rm --name "$restore_name" --network none \
   "$restore_image"
 ```
 
-Once `docker exec "$restore_name" clickhouse client --query 'SELECT 1'` answers, restore the archive and read the trial record and roles.
+Once `docker exec "$restore_name" clickhouse client --query 'SELECT 1'` answers, create the source login names in the scratch container before restoring the archive.
+ClickHouse needs these names to resolve references in the backup, and `HOST NONE` prevents the placeholders from accepting connections.
 
 ```sh
+docker exec -i "$restore_name" clickhouse client --multiquery < "$restore_dir/source-users.sql"
 docker exec "$restore_name" clickhouse client --query \
   "RESTORE DATABASE events, TABLE system.roles FROM File('/restore-archive/$archive')"
 docker exec "$restore_name" clickhouse client --query \
@@ -321,7 +347,8 @@ Allow the nodes to pull that image and install their host packages from their su
 The store security group admits interserver replication traffic only from other ClickHouse hosts, and only those hosts may reach Keeper's client port.
 Keeper members speak Raft only within their own security group.
 On initial install each Keeper association can finish starting its own member while the other members are still unconfigured, including when the install is retried.
-Later changes apply to one Keeper at a time and wait for that member to return to quorum before updating the next.
+After installation, Systems Manager applies Keeper configuration updates one member at a time and waits for each member to rejoin quorum.
+EC2 instance replacements can run in parallel, including when `amiId` changes.
 ClickHouse starts only after a Keeper member reports that it has joined the quorum.
 
 For a new store, set `replicaSubnetIds` at installation and omit `replicaCount`, which defaults to two in this mode.
@@ -379,7 +406,8 @@ Substitute the exact HTTPS backup URL from the backup service log.
 
 ```sql
 SYSTEM RESTORE DATABASE REPLICA events;
-SELECT concat('SYSTEM RESTORE REPLICA ', backQuoteIfNeed(database), '.', backQuoteIfNeed(table), ';')
+WITH (name) -> concat(char(96), replaceAll(formatRowNoNewline('TabSeparated', name), char(96), concat(char(92), char(96))), char(96)) AS identifier
+SELECT concat('SYSTEM RESTORE REPLICA ', identifier(database), '.', identifier(table), ';')
 FROM system.replicas WHERE database = 'events' AND is_readonly ORDER BY table;
 ```
 

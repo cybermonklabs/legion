@@ -166,6 +166,7 @@ systemctl enable --now docker.service`)
 	stopped = append(stopped, eventStoreDataService)
 	enableUnits := append([]string{eventStoreDataService, service}, enabled...)
 	fmt.Fprintf(&apply, "units='%s'\nenable_units='%s'\n", strings.Join(stopped, " "), strings.Join(enableUnits, " "))
+	fmt.Fprintf(&apply, "backup_service='%s'\n", eventStoreBackupService)
 	apply.WriteString(eventStoreApplyTransaction)
 	for _, file := range files {
 		fmt.Fprintf(&apply, "put %s %s %s\n", file.Path, file.Permissions, base64.StdEncoding.EncodeToString([]byte(file.Content)))
@@ -177,6 +178,7 @@ printf '%%s\n' "$revision" > "$pending_revision"
 for unit in $units; do
   if [ "$(systemctl show --property=LoadState --value "$unit")" = loaded ]; then
     loaded="$loaded $unit"
+    [ "$unit" != "$backup_service" ] || continue
     case "$(systemctl show --property=ActiveState --value "$unit")" in
       active|activating|reloading) running="$running $unit" ;;
     esac
@@ -223,6 +225,11 @@ umask 022
 exec 9>/run/lock/event-store-config.lock
 flock -w 600 9
 installed=/etc/event-store/applied-config
+for manifest in "${installed%/*}"/.apply.*/files; do
+  [ -e "$manifest" ] || continue
+  echo "Event-store apply refused: recover the interrupted transaction listed in $manifest first" >&2
+  exit 1
+done
 ` + "revision=" + revision + "\n" + `
 if [ -f "$installed" ] && [ "$(cat "$installed")" = "$revision" ]; then exit 0; fi
 ` + apply.String() + `
@@ -263,6 +270,10 @@ put() {
   if [ -e "$1" ] || [ -L "$1" ]; then cp -a -- "$1" "$pending/old"; fi
 }
 
+restore_file() {
+  cp -a -- "$2/old" "$2/restore" && mv -fT "$2/restore" "$1"
+}
+
 undo() {
   if ! "$@"; then
     echo "event-store rollback failed: $*" >&2
@@ -286,7 +297,7 @@ finish() {
     while read -r path pending; do
       [ ! -e "$pending/new" ] || continue
       if [ -e "$pending/old" ] || [ -L "$pending/old" ]; then
-        undo mv -fT "$pending/old" "$path"
+        undo restore_file "$path" "$pending"
       else
         undo rm -f -- "$path"
       fi
@@ -294,7 +305,7 @@ finish() {
     undo systemctl daemon-reload
     if [ -n "$running" ]; then undo systemctl start $running; fi
     for unit in $loaded; do
-      case " $running " in
+      case " $running $backup_service " in
         *" $unit "*) ;;
         *) undo systemctl stop "$unit" ;;
       esac
