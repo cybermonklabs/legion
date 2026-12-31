@@ -18,7 +18,6 @@ import { nodeRowSelectorOf } from "./tree-focus";
 type Placing = "address" | "outline";
 
 interface RedrawSurface {
-  readonly following: string;
   readonly ref: RefObject<HTMLElement | null>;
   readonly refuse: () => void;
   readonly landsSavedRow: (left: HTMLElement) => boolean;
@@ -190,10 +189,7 @@ export function PageDrawings({
           } finally {
             restoring = false;
           }
-          if (document.activeElement === left) {
-            acts.abort();
-            return;
-          }
+          if (document.activeElement === left) acts.abort();
         }
       }
       if (!shared || acts.signal.aborted) return;
@@ -224,10 +220,10 @@ export function useRedrawLanding(
     callbacks.current = { refuse, landsSavedRow };
   }, [refuse, landsSavedRow]);
   const enabled = refuse !== undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new visit replaces the registration and aborts its claim
   useLayoutEffect(() => {
     if (!enabled) return;
     const owner = {
-      following,
       ref: surface,
       refuse: () => callbacks.current.refuse?.(),
       landsSavedRow: (left: HTMLElement) => callbacks.current.landsSavedRow?.(left) === true,
@@ -242,10 +238,10 @@ export function useRedrawLanding(
   const last = useRef(count);
   useEffect(() => {
     const owner = registration.current;
-    if (last.current === count || placing === undefined || owner?.following !== following) return;
+    if (last.current === count || placing === undefined || owner === undefined) return;
     const landing = claim(owner, placing);
     if (landing === undefined) return;
     last.current = count;
     land(landing.until, landing.row);
-  }, [claim, count, following, land, placing]);
+  }, [claim, count, land, placing]);
 }

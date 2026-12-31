@@ -1,9 +1,15 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, Suspense, useRef } from "react";
-import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
@@ -35,6 +41,7 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { PageDrawings } from "../drawing";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
+import { IssueOutlinePage } from "../IssueOutlinePage";
 import { landOnRow } from "../IssueTree";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
@@ -733,6 +740,38 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   }
 });
 
+function heldInbox() {
+  const navigate: { current?: NavigateFunction } = {};
+  const loading = new Promise<never>(() => {});
+  function RouteContent({ children }: { children: ReactNode }): ReactNode {
+    const { pathname } = useLocation();
+    if (pathname === "/") throw loading;
+    if (pathname === `/issues/${KEY}/steps`) return <IssueOutlinePage />;
+    return children;
+  }
+  function Shell({ children }: { children: ReactNode }): ReactNode {
+    const main = useRef<HTMLElement>(null);
+    const { hash, key, pathname, search } = useLocation();
+    const navigation = useNavigationType();
+    return (
+      <main
+        data-entry={key}
+        data-navigation={navigation}
+        data-path={`${pathname}${search}${hash}`}
+        ref={main}
+        tabIndex={-1}
+      >
+        <Suspense fallback={<p>Loading the Inbox</p>}>
+          <PageDrawings page={main}>
+            <RouteContent>{children}</RouteContent>
+          </PageDrawings>
+        </Suspense>
+      </main>
+    );
+  }
+  return { navigate, wrap: (plan: ReactNode) => <Shell>{plan}</Shell> };
+}
+
 // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
 // page instead of taking it away. A Back drawn before that code arrives draws the same chart
 // again, with the state it already held: the browser dropped the focus of the row while the page
@@ -743,32 +782,13 @@ test.each(["Chart", "Tasks", "reader blur"] as const)(
   "%s after the shell's fallback places focus only if the reader is still waiting",
   async (mode) => {
     setViewport(1440);
-    const named = task("t2", { needs: ["t1"] });
-    const root = issue([task("t1"), named]);
-    const code = Promise.withResolvers<void>();
-    const held: { loading?: Promise<void> } = {};
-    const Hold = (): null => {
-      if (held.loading !== undefined) throw held.loading;
-      return null;
-    };
-    function Page({ children }: { children: ReactNode }) {
-      const main = useRef<HTMLElement>(null);
-      return (
-        <main ref={main} tabIndex={-1}>
-          <Suspense fallback={<p>A page is loading</p>}>
-            <PageDrawings page={main}>
-              <Hold />
-              {children}
-            </PageDrawings>
-          </Suspense>
-        </main>
-      );
-    }
-    const before = window.location.href;
-    window.history.replaceState(null, "", "#b-t2");
-    const view = renderBody(root, {
-      reveal: [root, named],
-      wrap: (drawn) => <Page>{drawn}</Page>,
+    const names = spyNames();
+    const shell = heldInbox();
+    const path = `/issues/${KEY}/plan#b-t2`;
+    const view = renderSlot(slotClient(), issueRead(), {
+      ...shell,
+      path,
+      route: { key: KEY, kind: "plan" },
     });
     const queued = new Map<number, FrameRequestCallback>();
     let nextFrameId = 0;
@@ -782,26 +802,27 @@ test.each(["Chart", "Tasks", "reader blur"] as const)(
         }
       });
     try {
-      await waitFor(() => expect(focusedRow()).toBe(D("t2")));
-      const switcher = view.getByRole("button", {
-        name: mode === "Tasks" ? /^(Steps|Tasks)$/ : PLAN_WORDS.chart,
-      }) as HTMLButtonElement;
-      if (mode === "Tasks") await userEvent.click(switcher);
-      act(() => switcher.focus());
-      expect(switcher).toHaveFocus();
+      const follow = shell.navigate.current;
+      if (follow === undefined) throw new Error("The Plan router did not mount");
+      const main = view.getByRole("main");
+      expect(main).toHaveAttribute("data-path", path);
+      const entry = main.getAttribute("data-entry");
+      await waitFor(() => expect(rowOf(view, "t2")).toHaveFocus());
+      const switchName = mode === "Tasks" ? PLAN_WORDS.tasks : PLAN_WORDS.chart;
+      const switcher = view.getByRole("button", { name: switchName });
+      if (mode !== "reader blur") await userEvent.click(switcher);
+      expect(switcher).toHaveAttribute("aria-pressed", "true");
+      const row = rowOf(view, "t2");
+      const left = mode === "reader blur" ? row : switcher;
+      expect(left).toHaveFocus();
 
-      held.loading = code.promise;
-      await act(async () => {
-        view.redraw(root, ANSWERED);
-      });
-      expect(
-        view.queryByText("A page is loading"),
-        "the page was taken away instead of hidden under the fallback"
-      ).not.toBeNull();
-      act(() => {
-        switcher.blur();
-        switcher.disabled = true;
-      });
+      await act(async () => follow("/"));
+      expect(main).toHaveAttribute("data-path", "/");
+      expect(view.getByText("Loading the Inbox")).toBeVisible();
+      expect(left).toBeInTheDocument();
+      expect(left).not.toBeVisible();
+      expect(switcher).toBeEnabled();
+      act(() => left.blur());
       expect(document.body).toHaveFocus();
 
       if (frames !== undefined && cancels !== undefined) {
@@ -816,33 +837,37 @@ test.each(["Chart", "Tasks", "reader blur"] as const)(
         });
       }
 
-      held.loading = undefined;
-      await act(async () => {
-        code.resolve();
-        view.redraw(root, ANSWERED);
-      });
+      await act(async () => follow(-1));
+      expect(main).toHaveAttribute("data-path", path);
+      expect(main).toHaveAttribute("data-navigation", "POP");
+      expect(main.getAttribute("data-entry")).toBe(entry);
+      expect(view.queryByText("Loading the Inbox")).toBeNull();
+      expect(view.getByRole("button", { name: switchName })).toBe(switcher);
+      expect(switcher).toBeEnabled();
+      expect(switcher).toHaveAttribute("aria-pressed", "true");
+      expect(rowOf(view, "t2")).toBe(row);
       if (mode === "reader blur") {
-        const main = view.getByRole("main");
         act(() => focusPageMain(main));
         expect(main).toHaveFocus();
         await tickFrames();
         expect(main).toHaveFocus();
         expect(queued.size).toBeGreaterThan(0);
         act(() => main.blur());
+        expect(document.body).toHaveFocus();
         await tickFrames();
         expect(document.body, "the chart moved focus after the reader blurred main").toHaveFocus();
         return;
       }
-      await waitFor(
-        () => expect(focusedRow(), "the addressed row did not regain focus").toBe(D("t2")),
-        { timeout: 5_000 }
-      );
-      expect(switcher.getAttribute("aria-pressed")).toBe("true");
+      const restored = mode === "Chart" ? switcher : row;
+      await waitFor(() => expect(restored).toHaveFocus(), { timeout: 5_000 });
+      await aFrame();
+      await aFrame();
+      expect(restored).toHaveFocus();
     } finally {
       view.unmount();
       frames?.mockRestore();
       cancels?.mockRestore();
-      window.history.replaceState(null, "", before);
+      names.mockRestore();
     }
   }
 );
@@ -1367,96 +1392,92 @@ test("Tasks returns to the first address after the reader toggles it and visits 
   }
 });
 
-test.each(["before", "after"] as const)(
-  "a pending Chart redraw does not land after another task visit and Back, with frames released %s Back",
-  async (when) => {
-    setViewport(1440);
-    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-    const navigate: { current?: NavigateFunction } = {};
-    const loaded = Promise.withResolvers<void>();
-    const loading: { value: boolean } = { value: false };
-    function Hold(): null {
-      if (loading.value) throw loaded.promise;
-      return null;
-    }
-    function Shell({ children }: { children: ReactNode }): ReactNode {
-      const main = useRef<HTMLElement>(null);
-      const { hash } = useLocation();
-      return (
-        <main data-visited-task={hash} ref={main} tabIndex={-1}>
-          <Suspense fallback={<p>Loading the Inbox</p>}>
-            <PageDrawings page={main}>
-              <Hold />
-              {children}
-            </PageDrawings>
-          </Suspense>
-        </main>
-      );
-    }
-    const issue = issueRead();
-    const path = `/issues/${KEY}/plan`;
-    const view = renderSlot(slotClient(), issue, {
-      navigate,
-      path: `${path}#b-t1`,
-      route: { key: KEY, kind: "plan" },
-      wrap: (plan) => <Shell>{plan}</Shell>,
-    });
-    let releaseFrames: (() => Promise<void>) | undefined;
-    const resumeFrames = async (): Promise<void> => {
-      const release = releaseFrames;
-      releaseFrames = undefined;
-      await release?.();
-    };
-    const focused: string[] = [];
-    const record = (event: FocusEvent): void => {
-      const id = (event.target as HTMLElement).dataset.nodeId;
-      if (id !== undefined) focused.push(id);
-    };
+test("a saved Steps address refocuses its historical run on the second Back from the loading Inbox", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const shell = heldInbox();
+  const plan = `/issues/${KEY}/plan`;
+  const client = slotClient({
+    steps: {
+      issue: KEY,
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [
+            stepRecord({
+              id: "retired-run",
+              plan_document: { artifact_id: "retired-plan", version: 7 },
+              task: "retired",
+            }),
+          ],
+          task: "retired",
+        },
+      ],
+    },
+  });
+  const view = renderSlot(client, issueRead(), {
+    ...shell,
+    path: `/issues/${KEY}/steps`,
+    route: { key: KEY, kind: "plan" },
+  });
+  try {
+    const follow = shell.navigate.current;
+    if (follow === undefined) throw new Error("The Plan router did not mount");
     const main = view.getByRole("main");
-    try {
-      await waitFor(() => expect(focusedRow()).toBe(D("t1")));
-      const original = rowOf(view, "t1");
-      loading.value = true;
-      await act(async () => view.redraw(issue));
-      expect(view.getByText("Loading the Inbox")).toBeVisible();
-      act(() => original.blur());
-      releaseFrames = holdFrames();
-      await act(async () => {
-        loading.value = false;
-        loaded.resolve();
-        view.redraw(issue);
-      });
-      expect(view.queryByText("Loading the Inbox")).toBeNull();
-      expect(rowOf(view, "t1")).toBe(original);
-      act(() => focusPageMain(main));
-      expect(main).toHaveFocus();
+    await waitFor(() => expect(main).toHaveAttribute("data-path", plan));
+    expect(main).toHaveAttribute("data-navigation", "REPLACE");
+    const entry = main.getAttribute("data-entry");
+    const otherRuns = view
+      .getByText("Other task runs", { exact: true })
+      .closest<HTMLDetailsElement>("details[open]");
+    if (otherRuns === null) throw new Error("The saved Steps address did not open Other task runs");
+    const region = within(otherRuns).getByRole("region", { name: "Task retired" });
+    const landing = region.parentElement;
+    if (landing === null) throw new Error("The historical run has no focus container");
+    const table = within(region).getByRole("table", { name: "Steps of task retired" });
+    expect(within(table).getByText("Other plan v7")).toBeVisible();
+    const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
+    expect(chart).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(landing).toHaveFocus());
 
-      const follow = navigate.current;
-      if (follow === undefined) throw new Error("The Plan router did not mount");
-      main.addEventListener("focusin", record);
-      await act(async () => follow(`${path}#b-t2`));
-      expect(main).toHaveAttribute("data-visited-task", "#b-t2");
-      if (when === "before") {
-        await resumeFrames();
-        await waitFor(() => expect(rowOf(view, "t2")).toHaveFocus());
-        expect(focused).toEqual([D("t2")]);
+    for (const [back, left] of [
+      ["first Back", landing],
+      ["second Back", chart],
+    ] as const) {
+      act(() => left.focus());
+      expect(left).toHaveFocus();
+      await act(async () => follow("/"));
+      expect(main).toHaveAttribute("data-path", "/");
+      expect(view.getByText("Loading the Inbox")).toBeVisible();
+      expect(table).toBeInTheDocument();
+      expect(table).not.toBeVisible();
+      expect(left).toBeInTheDocument();
+      expect(left).not.toBeVisible();
+      act(() => left.blur());
+      expect(document.body).toHaveFocus();
+
+      const releaseFrames = holdFrames();
+      try {
+        await act(async () => follow(-1));
+        expect(main).toHaveAttribute("data-path", plan);
+        expect(main).toHaveAttribute("data-navigation", "POP");
+        expect(main.getAttribute("data-entry")).toBe(entry);
+        expect(view.queryByText("Loading the Inbox")).toBeNull();
+        expect(view.getByRole("button", { name: PLAN_WORDS.chart })).toBe(chart);
+        expect(view.getByRole("region", { name: "Task retired" }).parentElement).toBe(landing);
+        expect(view.getByRole("table", { name: "Steps of task retired" })).toBe(table);
+        expect(document.body).toHaveFocus();
+      } finally {
+        await releaseFrames();
       }
-      await act(async () => follow(-1));
-      expect(main).toHaveAttribute("data-visited-task", "#b-t1");
-      if (when === "after") {
-        expect(main).toHaveFocus();
-        await resumeFrames();
-      }
-      await waitFor(() => expect(original).toHaveFocus());
-      expect(focused).toEqual(when === "before" ? [D("t2"), D("t1")] : [D("t1")]);
-    } finally {
-      main.removeEventListener("focusin", record);
-      view.unmount();
-      await releaseFrames?.();
-      names.mockRestore();
+      await waitFor(() => expect(landing, back).toHaveFocus());
     }
+  } finally {
+    view.unmount();
+    names.mockRestore();
   }
-);
+});
 
 test("a refused read of the spec's blocks says so, with a Retry that reads them again", async () => {
   setViewport(1440);

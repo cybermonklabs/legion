@@ -196,8 +196,7 @@ export function PlanFilterBody({
     (task: string | undefined) => setTaken({ following, task }),
     [following]
   );
-  const landing =
-    revealed !== undefined && (taken.following !== following || revealed !== taken.task);
+  const landing = revealed !== undefined && revealed !== taken.task;
   const show = (next: boolean): void => {
     take(revealed);
     setSteps(next);

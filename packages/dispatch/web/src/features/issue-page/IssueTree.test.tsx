@@ -9192,16 +9192,23 @@ function MainBlurOutline({
   landing,
   navigation,
   targetPending,
+  withFoldControl,
 }: {
   readonly landing: MainBlurLanding;
-  readonly navigation: { navigate?: NavigateFunction };
+  readonly navigation: { navigate?: NavigateFunction; path?: string };
   readonly targetPending: boolean;
+  readonly withFoldControl: boolean;
 }): ReactNode {
   const acts = useFollowingReaderActs();
   const { key, pathname, search } = useLocation();
   navigation.navigate = useNavigate();
+  navigation.path = `${pathname}${search}`;
   const route = parseIssuePath(pathname, search);
-  const first = node({ id: "head-a", type: "comment" });
+  const first = node({
+    children: withFoldControl ? [node({ id: "reply-a", type: "comment" })] : [],
+    id: "head-a",
+    type: "comment",
+  });
   const addressed = node({ id: "head-b", type: "comment" });
   const question = node({ id: "ask-1", question: true, type: "ask", waiting: true });
   const children = [first];
@@ -9248,7 +9255,11 @@ function MainBlurOutline({
   );
 }
 
-function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) {
+function renderMainBlurOutline(
+  landing: MainBlurLanding,
+  startsPending = false,
+  previousControl?: "outside" | "fold"
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -9259,7 +9270,7 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
       : `/issues/${KEY}/conversation`;
   const hold: { pending?: Promise<void>; set?: () => void } = {};
   const shell: { land?: (blurAfterFocus?: boolean) => void } = {};
-  const navigation: { navigate?: NavigateFunction } = {};
+  const navigation: { navigate?: NavigateFunction; path?: string } = {};
   const draw = (targetPending = false) => (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -9270,11 +9281,15 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
                 <OutlineRequestProvider>
                   <IssueScope />
                   <ShellMain landing={shell}>
+                    {previousControl === "outside" ? (
+                      <button type="button">Previous control</button>
+                    ) : null}
                     <FollowingReaderActsProvider>
                       <MainBlurOutline
                         landing={landing}
                         navigation={navigation}
                         targetPending={targetPending}
+                        withFoldControl={previousControl === "fold"}
                       />
                     </FollowingReaderActsProvider>
                     <Suspending hold={hold} />
@@ -9290,11 +9305,15 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
   const view = render(draw(startsPending));
   const main = view.getByTestId("page-main");
   return {
+    address: () => navigation.path,
     back: () =>
       act(async () => {
         await navigation.navigate?.(-1);
       }),
-    async comeBack(heldOn?: HTMLElement, { blurInShell = false, targetPending = false } = {}) {
+    async comeBack(
+      heldOn?: HTMLElement,
+      { blurInShell = false, historyBack = false, targetPending = false } = {}
+    ) {
       const pending = Promise.withResolvers<void>();
       await act(async () => {
         hold.pending = pending.promise;
@@ -9314,6 +9333,7 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
           pending.resolve();
           hold.set?.();
           if (targetPending) view.rerender(draw(true));
+          if (historyBack) await navigation.navigate?.(-1);
           shell.land?.(blurInShell);
         });
       } finally {
@@ -9328,12 +9348,76 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
         await navigation.navigate?.(to);
       }),
     main,
+    view,
     unmount() {
       view.unmount();
       client.clear();
     },
   };
 }
+
+test.each([
+  [
+    "Back to an addressed Outline row takes focus over a remembered control outside the Outline",
+    "the addressed comment",
+    "outside",
+    "head-b",
+  ],
+  [
+    "Back to an addressed Outline row restores a remembered fold control inside the Outline",
+    "the addressed comment",
+    "fold",
+    "head-b",
+  ],
+  [
+    "Back to the root Outline restores a remembered outside control over a waiting question",
+    "the waiting question",
+    "outside",
+    "ask-1",
+  ],
+] as const)("%s", async (name, landing, previousControl, openedOn) => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline(landing, false, previousControl);
+  try {
+    const outline = page.view.getByRole("tree");
+    const addressed = landing === "the addressed comment";
+    const controlName = previousControl === "fold" ? /^(Fold|Unfold)$/ : "Previous control";
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(page.main)).toBe(openedOn);
+    const address = page.address();
+    const opened = addressed ? `/issues/${KEY}/comments/head-b` : `/issues/${KEY}/conversation`;
+    expect(address).toBe(opened);
+
+    await page.follow("/away");
+    expect(page.address()).toBe("/away");
+    const previous = page.view.getByRole("button", { name: controlName });
+    expect(page.main).toContainElement(previous);
+    expect(outline.contains(previous)).toBe(previousControl === "fold");
+    expect(previous).toBeEnabled();
+    act(() => previous.focus());
+    expect(previous).toHaveFocus();
+
+    await page.comeBack(undefined, { historyBack: true });
+    expect(page.address()).toBe(address);
+    expect(page.view.getByRole("tree")).toBe(outline);
+    expect(page.view.getByRole("button", { name: controlName })).toBe(previous);
+    expect(previous).toBeEnabled();
+    await frames.run();
+    await frames.run();
+
+    const row = rowsFor(page.main, openedOn)[0];
+    expect(row).toBeInTheDocument();
+    const addressedRowWins = addressed && previousControl === "outside";
+    expect(document.activeElement, name).toBe(addressedRowWins ? row : previous);
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
 
 const mainBlurLandings = [
   ["the first row", '[data-node-row][data-node-id="head-a"]'],
