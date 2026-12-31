@@ -50,7 +50,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report.From, report.To = from, to
-	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, projects); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, core.SeenProjects(r.Context(), projects)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

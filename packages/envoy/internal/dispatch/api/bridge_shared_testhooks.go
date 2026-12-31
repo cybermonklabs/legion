@@ -565,8 +565,8 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveCore.LiveStreamer, arg2 string, arg3 *int64) apiMoveCore.LiveSubscription {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).StartEventsSubscription(arg0, arg1, arg2, arg3)
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return (&apiaccess.Server{Server: v.Server}).StartEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
 }
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {

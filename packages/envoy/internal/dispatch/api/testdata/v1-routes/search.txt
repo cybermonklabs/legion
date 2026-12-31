@@ -1,7 +1,0 @@
-GET /api/v1/projects/{key}/related
-GET /api/v1/search
-GET /api/v1/search-records
-GET /api/v1/search/coverage
-GET /api/v1/search/results
-POST /api/v1/projects/{key}/related
-POST /api/v1/search-records/{id}/opened-hits

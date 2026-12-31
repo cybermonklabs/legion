@@ -312,7 +312,7 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
   const unbound = unboundPaths(routes);
   const introspection = declaring(declarations, "caller_introspection");
   return [
-    `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and ends on the date a deployment sets: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists its routes and says how it ends.`,
+    `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and its routes go one by one: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists the routes that are left and says what a removed one answers.`,
     "",
     "## What a route keeps",
     "",
@@ -368,7 +368,7 @@ writePage({
   path: "dispatch/reference/api-v1.md",
   title: "HTTP API v1 (deprecated)",
   description:
-    "Every route Dispatch still serves under the deprecated /api/v1, until the end a deployment sets: method, path, who may call it, the OAuth scopes it needs, and what it does.",
+    "Every route Dispatch still serves under the deprecated /api/v1: method, path, who may call it, the OAuth scopes it needs, and what it does.",
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV1(readRoutesV1(), readRouteDeclarations()),
 });
