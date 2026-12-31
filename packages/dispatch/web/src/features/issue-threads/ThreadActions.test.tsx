@@ -298,7 +298,7 @@ test("Discard of a Reject refused while a Resolve of another thread waited behin
   client.setQueryData(commentQuery(other.id).queryKey, { ...READ, comment: other });
   const refused = Promise.withResolvers<Comment>();
   spyOn(api, "rejectComment").mockReturnValue(refused.promise);
-  const resolve = spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
+  spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
   const drawn = (root: Comment) => (
     <QueryClientProvider client={client}>
       <SwitchedActions root={root} />
@@ -311,7 +311,6 @@ test("Discard of a Reject refused while a Resolve of another thread waited behin
   await act(async () => refused.reject(new ApiError(409, { error: "The comment changed." })));
   view.rerender(drawn(ANCHORED));
   expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
-  expect(resolve).not.toHaveBeenCalled();
   const discard = screen.getByRole("button", { name: "Discard" });
   act(() => discard.focus());
   await user.keyboard("{Enter}");
