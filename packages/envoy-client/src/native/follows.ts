@@ -20,6 +20,7 @@ import {
   type NamedChanges,
   type PendingChange,
   readyChanges,
+  upToFollow,
   wordsOnceSaved,
 } from "./session-changes";
 import {
@@ -302,7 +303,12 @@ const changesOfWhole = (
   kept: readonly string[]
 ): readonly PendingChange[] =>
   given === undefined
-    ? followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic))
+    ? [
+        ...followsOfKnownTopics(state).filter(({ topic }) => !kept.includes(topic)),
+        ...readyChanges(state, Infinity)
+          .filter(({ topic }) => kept.includes(topic))
+          .flatMap(upToFollow),
+      ]
     : given.filter(({ topic, id }) => isPartOf(state.changes.get(topic), id));
 
 function nextList(state: Follows, now: number): ListCall | undefined {
@@ -345,7 +351,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add: [...kept, ...followed],
+    add: [...new Set([...kept, ...followed])],
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
     notices,
@@ -367,6 +373,11 @@ export function countTries(
   for (const { id } of changes) next.set(id, (next.get(id) ?? 0) + by);
   return new Map([...next].filter(([, count]) => count > 0));
 }
+
+export const withoutTry = (state: Follows, call: ListCall): Follows => ({
+  ...state,
+  wordsOut: countTries(state.wordsOut, call, -1),
+});
 
 export function startList(
   before: Follows,

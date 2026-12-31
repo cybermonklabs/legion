@@ -215,7 +215,7 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
-    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),
+    elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
 }
@@ -462,12 +462,12 @@ function watch(turn: Turn): void {
           what: "sign-in",
           since: Math.max(follows.under.signingIn?.since ?? Infinity, mailHeldSince),
         },
+        { what: "host-list", since: isListWithHost(follows) ? mailHeldSince : Infinity },
         ...standing([notBefore(lanes.list, mailHeldSince), lanes.mail], watched.mail, [
           "answer",
           "pause",
         ]),
         { what: "handled-before", since: turn.state.awaitsHandled ? mailHeldSince : Infinity },
-        { what: "host-list", since: isListWithHost(follows) ? mailHeldSince : Infinity },
         { what: "unknown", since: turn.state.unknownSince ?? Infinity },
         { what: "connection", since: turn.state.offSince ?? Infinity },
         { what: "host", since: hostSince(turn.state.row) ?? Infinity },

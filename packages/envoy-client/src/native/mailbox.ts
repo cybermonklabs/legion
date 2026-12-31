@@ -31,6 +31,7 @@ interface PageWait {
   readonly until: number;
   readonly read: number;
   readonly page: number;
+  readonly saysMore: boolean;
 }
 
 export interface Mailbox {
@@ -225,7 +226,15 @@ function move(state: Mailbox, store: string): Mailbox {
 export const pageWait = ({ waits }: Mailbox): number | undefined =>
   waits.length === 0 ? undefined : Math.max(...waits.map(({ until }) => until));
 
-const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
+export const isWaiting = (state: Mailbox, now: number): boolean =>
+  now < (pageWait(state) ?? now);
+
+/** @internal A page that names a wait leaves a read to do in any case. This says whether that read has anything to bring. */
+export const hasMoreToRead = (state: Mailbox): boolean =>
+  state.waits.some(({ saysMore }) => saysMore) ||
+  state.isReadOwed === true ||
+  passedOver(state).length > 0 ||
+  reachOf(state) > (state.passed.at(-1)?.seq ?? 0n);
 
 export function hearReach(state: Mailbox, store: string, seq: bigint): Mailbox {
   return state.store === store && seq > state.reach && seq > state.number.seq
@@ -638,7 +647,8 @@ function heldBack(
   if (ms === undefined) return isOfStore ? next : { ...next, waits: [] };
   const { until } = pause(ms, now, random);
   const longer = isOfStore ? next.waits.filter((wait) => wait.until > until) : [];
-  const wait = { store, until, read: read.moment, page: state.pages };
+  const saysMore = page.more || page.gaps_full === true;
+  const wait = { store, until, read: read.moment, page: state.pages, saysMore };
   return { ...next, waits: [...longer, wait] };
 }
 
