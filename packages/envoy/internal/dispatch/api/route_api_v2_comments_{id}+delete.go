@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers the comment as the delete leaves it and appends comment.deleted. 404 COMMENT_NOT_FOUND for an id " +
 			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
 			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Delete"},
+		Going:    goingapi.Declared{Row: "Delete", Example: "remove the comment I left about the typo"},
 		Handler:  (&server{Server: s}).deleteCommentV2,
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

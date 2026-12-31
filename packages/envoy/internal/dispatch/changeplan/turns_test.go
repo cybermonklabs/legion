@@ -1,6 +1,7 @@
 package changeplan
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -75,6 +76,35 @@ func TestWholeJoinsOnlyTheTurnsThatChangedNothing(t *testing.T) {
 			words, said, done := tc.request.whole()
 			if words != tc.words || said != tc.said || !slices.Equal(done, tc.done) {
 				t.Fatalf("whole() = %q, %q, %q; want %q, %q, %q", words, said, done, tc.words, tc.said, tc.done)
+			}
+		})
+	}
+}
+
+func TestItMeansAnIssueThatAnEarlierDoneRequestChangedWhenThePageShowsNone(t *testing.T) {
+	t.Parallel()
+	issues := map[string]Issue{"OPS-5": {Key: "OPS-5", Project: "OPS", Title: "Queue latency"}, "OPS-6": {Key: "OPS-6", Project: "OPS", Title: "Disk usage"}}
+	people := []Person{{Name: "Ana", Email: "ana@example.com"}}
+	for name, tc := range map[string]struct {
+		earlier []Turn
+		choices map[string]string
+		want    string
+	}{
+		"one issue done before": {[]Turn{{Words: "Set OPS-5 to P1", Done: true}}, nil, `PATCH OPS-5 {"assignee":"ana@example.com"}`},
+		"two issues done before, the words mean one": {[]Turn{{Words: "Set OPS-5 to P1", Done: true}, {Words: "close OPS-6", Done: true}},
+			map[string]string{"earlier": "OPS-6"}, `PATCH OPS-6 {"assignee":"ana@example.com"}`},
+		"two issues done before, the words mean neither": {[]Turn{{Words: "Set OPS-5 to P1", Done: true}, {Words: "close OPS-6", Done: true}},
+			nil, "Which issue do you mean? Give its key, or ask from its page."},
+		"no issue done before": {[]Turn{{Words: "the queue issues", Done: true}}, nil, "Which issue do you mean? Give its key, or ask from its page."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			choices := map[string]string{"assignee:OPS-5": "ana@example.com", "assignee:OPS-6": "ana@example.com"}
+			maps.Copy(choices, tc.choices)
+			source := scripted{issues: issues, people: people, yes: map[string]bool{"this": true, "op:assignee": true}, choices: choices, notes: &[]string{}}
+			got := planned(t, source, Request{Words: "Now assign it to me.", Project: "OPS", Earlier: tc.earlier})
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
 	}

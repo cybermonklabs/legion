@@ -36,6 +36,7 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	}
 	var changes []agentwire.PlanChange
 	var parts []string
+	var left []leftOut
 	issues := false
 	for _, operation := range operations {
 		if operation.Kept != "" {
@@ -44,8 +45,12 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			}
 			issues = true
 			outcome, err := planIssues(ctx, source, request, true)
-			if err != nil || outcome.Question != "" {
+			if err != nil {
 				return outcome, err
+			}
+			if outcome.Question != "" {
+				left = append(left, leftOut{what: "the change of the issue", question: outcome.Question})
+				continue
 			}
 			if outcome.Proposal == nil {
 				continue
@@ -64,7 +69,8 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		change, said, err := fillOperation(ctx, source, catalogue, operation, request)
 		var asked askError
 		if errors.As(err, &asked) {
-			return Outcome{Question: asked.question}, nil
+			left = append(left, leftOut{what: lowered(rowHead(catalogue, operation)), question: asked.question})
+			continue
 		}
 		if err != nil {
 			return Outcome{}, err
@@ -72,19 +78,34 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		changes = append(changes, change)
 		parts = append(parts, said)
 	}
+	if len(changes) == 0 && len(left) != 0 {
+		return Outcome{Question: left[0].question}, nil
+	}
+	for _, out := range left {
+		if err := source.Note(ctx, "Left out: "+out.what+", as I still need to know: "+out.question); err != nil {
+			return Outcome{}, err
+		}
+	}
 	if count := len(changes); count > goingplan.MaxRows {
 		return Outcome{Question: "That is " + strconv.Itoa(count) + " changes, and one plan holds " + strconv.Itoa(goingplan.MaxRows) + ". Which come first?"}, nil
 	}
 	return Outcome{Proposal: &agentwire.PlanProposal{Summary: sentence(parts), Changes: changes}}, nil
 }
 
+type leftOut struct{ what, question string }
+
 func sentence(parts []string) string {
 	for at := 1; at < len(parts); at++ {
-		if runes := []rune(parts[at]); len(runes) > 1 && unicode.IsLower(runes[1]) {
-			parts[at] = string(unicode.ToLower(runes[0])) + string(runes[1:])
-		}
+		parts[at] = lowered(parts[at])
 	}
 	return strings.Join(parts, " and ")
+}
+
+func lowered(said string) string {
+	if runes := []rune(said); len(runes) > 1 && unicode.IsLower(runes[1]) {
+		return string(unicode.ToLower(runes[0])) + string(runes[1:])
+	}
+	return said
 }
 
 func shifted(change agentwire.PlanChange, by int) (agentwire.PlanChange, error) {

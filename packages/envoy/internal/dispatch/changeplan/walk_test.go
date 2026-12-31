@@ -120,6 +120,18 @@ func TestEveryWriteOfTheCatalogueSaysWhatItDoesInAPersonsWords(t *testing.T) {
 	}
 }
 
+func TestEveryWriteOfTheCatalogueGivesAnExampleOfWordsThatAskForIt(t *testing.T) {
+	t.Parallel()
+	for _, operation := range writesWalked(t) {
+		switch example := operation.Example; {
+		case example == "":
+			t.Errorf("%s gives no example of words that ask for it", operation.Name)
+		case headWords.MatchString(example):
+			t.Errorf("%s gives the example %q, which holds %q", operation.Name, example, headWords.FindString(example))
+		}
+	}
+}
+
 func cmpOr(values ...string) string {
 	for _, value := range values {
 		if value != "" {

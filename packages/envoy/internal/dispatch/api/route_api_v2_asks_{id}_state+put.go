@@ -85,8 +85,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		RefusalForm: core.RefusalProblem,
 		Going: goingapi.Declared{
 			Arms: []goingapi.Arm{
-				{Value: "answered", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Own: goingapi.OwnAnswer, Row: "Decline"},
-				{Value: "resolved", Row: "Resolve"}, {Value: "retracted", Row: "Withdraw"},
+				{Value: "answered", Example: "my answer to the hosting question is AWS", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Example: "I will not answer the ask about vendor pricing", Own: goingapi.OwnAnswer, Row: "Decline"},
+				{Value: "resolved", Example: "the question about the budget is settled now", Row: "Resolve"}, {Value: "retracted", Example: "take back my question about the launch date", Row: "Withdraw"},
 			},
 			Words: map[string]string{"text": "answer"},
 		},

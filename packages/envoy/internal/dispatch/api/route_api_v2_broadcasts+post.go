@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnBroadcast, Row: "Send a message to several agent sessions", Words: goingMessageWords},
+		Going:       goingapi.Declared{Own: goingapi.OwnBroadcast, Row: "Send a message to several agent sessions", Words: goingMessageWords, Example: "tell every agent session to pause for the release"},
 		RefusalForm: core.RefusalProblem,
 	}
 })
