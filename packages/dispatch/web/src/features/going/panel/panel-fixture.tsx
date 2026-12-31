@@ -4,7 +4,6 @@ import { act, render, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { tick } from "../../../__tests__/fake-clock";
 import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
@@ -17,6 +16,7 @@ import { GoingOnPage } from "../page/GoingOnPage";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
+import type { RunLevel } from "../RunControls";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
 import { usePanelOpen } from "./side-panel-loader";
@@ -45,6 +45,11 @@ export interface Shell {
   readonly user: UserEvent;
 }
 
+function levelOf(body: unknown): RunLevel {
+  const level = typeof body === "object" && body !== null ? Reflect.get(body, "level") : undefined;
+  return level === "fast" || level === "deep" ? level : "standard";
+}
+
 function wordsOf(body: unknown): string {
   const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
   return typeof words === "string" ? words : "";
@@ -60,14 +65,23 @@ function Page(): ReactNode {
   );
 }
 
-function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
-  const [barOpen, setBarOpen] = useState(true);
+function Shell({
+  bar,
+  onBarClose,
+}: {
+  readonly bar: boolean;
+  readonly onBarClose: () => void;
+}): ReactNode {
+  const [barOpen, setBarOpen] = useState(bar);
   return (
     <>
       <Routes>
         <Route element={<Page />} path="*" />
       </Routes>
       <Link to={OTHER_PAGE}>Another page</Link>
+      <button onClick={() => setBarOpen(true)} type="button">
+        Open the bar
+      </button>
       <SearchPalette
         onClose={() => {
           setBarOpen(false);
@@ -83,6 +97,7 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
 
 export function openShell({
   asks = true,
+  bar = true,
   canChange = true,
   path = PAGE,
   saved = [],
@@ -90,6 +105,7 @@ export function openShell({
   tab = new Map(),
 }: {
   readonly asks?: boolean;
+  readonly bar?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
   readonly saved?: readonly ChangeRun[];
@@ -106,6 +122,7 @@ export function openShell({
       const made = changeRun({
         id,
         issues: ["DEMO-7", "DEMO-10"],
+        level: levelOf(body),
         line: "ask",
         words: wordsOf(body),
       });
@@ -172,7 +189,7 @@ export function openShell({
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <Shell onBarClose={onBarClose} />
+          <Shell bar={bar} onBarClose={onBarClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

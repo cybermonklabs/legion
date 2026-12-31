@@ -18,16 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
-
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
-	body, err := WithClaimHolders(ctx, a.S, func(ctx context.Context, holders map[string]PlanHolder) ([]byte, error) {
-		return a.storePlan(ctx, request, holders)
-	}, ErrPlanClaimContended)
+	body, err := a.storePlan(ctx, request)
 	if err != nil {
 		var refused *apirefusal.AgentRefusal
 		var invalid goingplan.Refusal
@@ -43,10 +39,11 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]PlanHolder) ([]byte, error) {
+func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest) ([]byte, error) {
 	var (
 		body []byte
 		plan *goingplan.Plan
+		held bool
 	)
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
@@ -65,16 +62,19 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return 0, err
 		}
-		backend.Holders = holders
-		filed, err := goingFiledPlan(ctx, tx, run.ID)
+		filing, err := goingFilingRun(ctx, tx, run.ID)
 		if err != nil {
 			return 0, err
 		}
 		proposal := *request.Proposal
-		if filed {
-			if err := goingFilingProposal(ctx, tx, run.ID, request.Step, proposal); err != nil {
+		atOnce := false
+		if filing {
+			if atOnce, err = goingFiledAtOnce(ctx, tx, run.ID, request.Step, proposal); err != nil {
 				return 0, err
 			}
+		}
+		held, proposal.Filed = filing && !atOnce, atOnce
+		if atOnce {
 			set, err := a.S.ConfiguredNewIssue(ctx)
 			if err != nil {
 				return 0, err
@@ -85,12 +85,12 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
-			return backend.build(ctx, run, proposal)
+			return goingplan.Build(ctx, run, proposal, backend)
 		})
 		if err != nil {
 			return 0, err
 		}
-		if inserted && filed {
+		if inserted && atOnce {
 			if plan, err = a.approveFiledPlan(ctx, tx, run.ID, *plan, backend); err != nil {
 				return 0, err
 			}
@@ -116,6 +116,9 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 	})
 	if err != nil {
 		return nil, err
+	}
+	if held {
+		return body, nil
 	}
 	reviewed, err := a.autoReview(ctx, request, plan)
 	if err != nil {

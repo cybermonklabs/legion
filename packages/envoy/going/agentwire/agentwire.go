@@ -21,12 +21,9 @@ const (
 	CallEnd    = "end"
 )
 
-const (
-	ReadRoster       = "read_roster"
-	ReadProgress     = "read_progress"
-	ReadArchitecture = "read_architecture"
-	ToolDispatch     = "dispatch"
-)
+// ToolDispatch is the one tool of a command-bar run: each read and each write of the run is a
+// call of it, {method, path, query, body}, and a saved step and a plan row name it alike.
+const ToolDispatch = "dispatch"
 
 const (
 	KindRoute = "route"
@@ -65,9 +62,15 @@ type LineAnswer struct {
 	Line string `json:"line"`
 }
 
+// PlanProposal is a plan the agent asks the server to keep. Filed says that it is the one new
+// issue of the File line, planned after the agent's own reading of the words did not find a
+// change that needs a plan. The server approves such a plan at once only in a run of the kind
+// RunNewIssue, and only when it is the run's first plan and exactly one plain create; every other
+// plan waits.
 type PlanProposal struct {
 	Summary string       `json:"summary"`
 	Changes []PlanChange `json:"changes"`
+	Filed   bool         `json:"filed,omitempty"`
 }
 
 type PlanChange struct {
@@ -297,8 +300,9 @@ type RunPage struct {
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
 // person approved its plan and did not undo it all, whether the person dropped it, whether its
-// reply is withheld because the person can no longer see what it was made from, and whether it
-// read GitHub or the web, so that its reply holds words from outside Dispatch.
+// reply is withheld because the person can no longer see what it was made from, whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch, and whether the bar
+// took its words as a question and answered it, so that it asked for no change.
 type EarlierTurn struct {
 	Words    string `json:"words"`
 	Reply    string `json:"reply,omitempty"`
@@ -306,6 +310,7 @@ type EarlierTurn struct {
 	Dropped  bool   `json:"dropped,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
 	Outside  bool   `json:"outside,omitempty"`
+	Question bool   `json:"question,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
@@ -314,10 +319,6 @@ const (
 	PlanWaiting = "waiting"
 	PlanMade    = "made"
 )
-
-// ReadTool is the tool that a saved read of one of the server's routes names: its arguments hold
-// the route's path, and its limit and offset as numbers.
-const ReadTool = "dispatch_get"
 
 const EarlierTurns = 8
 
@@ -438,7 +439,6 @@ type CallRequest struct {
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
-	Read       string           `json:"read,omitempty"`
 	Line       string           `json:"line,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`

@@ -4,12 +4,14 @@ import { screen } from "@testing-library/react";
 import { realClock } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { SearchResult } from "../../api/types";
+import { panelState, resetPanel } from "../going/panel/panel-store";
 import {
   type Bar,
   flush,
   give,
   openBar,
   runOf,
+  showPlan,
   typeWords,
 } from "../going/plan-card/plan-bar-fixture";
 import { changePlan, planRow } from "../going/plan-card/plan-fixture";
@@ -27,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   realClock();
   resetKeptRun();
+  resetPanel();
 });
 
 const words = "the sextant rota is nowhere written down";
@@ -284,6 +287,32 @@ test("what the run left out of the filed issue is part of its notice", async () 
     });
     await give(bar, "run-1", "end", { state: "done" });
     expect(said()).toContain("Left out: the spec of DEMO-31");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a filing whose run waits with a plan says that nothing is filed yet, and opens the plan at the side", async () => {
+  const bar = openBar();
+  const keyboard = [0, 1, 2].map((row) =>
+    planRow(row, {
+      after: { title: `Keyboard: move a card, part ${row + 1}` },
+      class: "create_plain",
+      issue: undefined,
+      item: "DEMO",
+      state: "waiting",
+    })
+  );
+
+  try {
+    await pressFile(bar);
+    await showPlan(bar, changePlan(keyboard, { state: "waiting" }));
+    expect(said()).toBe("Nothing is filed yet: a plan of 3 changes waits for your approval.");
+    expect(screen.queryByText("Making the issue…")).toBeNull();
+    await bar.user.click(screen.getByRole("button", { name: "Open the plan" }));
+    await flush();
+    expect(panelState().taking).toMatchObject({ kind: "run", run: { id: "run-1" } });
+    expect(bar.onClose).toHaveBeenCalled();
   } finally {
     bar.restore();
   }

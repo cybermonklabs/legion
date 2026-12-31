@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "delete_count": {
+      "type": "integer"
+    },
     "edits": {
       "items": {
         "$ref": "#/components/schemas/BlockEditInput"

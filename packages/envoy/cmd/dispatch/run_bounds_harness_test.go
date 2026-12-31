@@ -248,6 +248,14 @@ func (m *runModel) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if r.Method != http.MethodPost {
+		if r.Header.Get("Authorization") != "" || r.ContentLength > 0 {
+			refusal := fmt.Sprintf("a %s that asks no decision sent a token or a body", r.Method)
+			m.refusal.CompareAndSwap(nil, &refusal)
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	var asked struct {
 		State     json.RawMessage
 		Questions map[string]agentloop.Question

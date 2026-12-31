@@ -563,7 +563,10 @@ func (a *answer) readOutside(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	found, err := a.run.Decide(ctx, state, questions)
+	found, err := a.decideRead(ctx, state, questions, doOutside)
+	if errors.Is(err, errNoCall) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

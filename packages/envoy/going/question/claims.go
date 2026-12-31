@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -56,6 +57,10 @@ func (a *answer) unsupported(ctx context.Context, text string) ([]claim, error) 
 	var refused []claim
 	claims := a.claims(text)
 	for _, said := range claims[:min(len(claims), claimsAsked)] {
+		if !a.spare(0) {
+			refused = append(refused, said)
+			continue
+		}
 		state, err := json.Marshal(claimState{Claims: []claim{said}})
 		if err != nil {
 			return nil, err
@@ -149,6 +154,7 @@ func cutSentence(text, written string) (rest, gone string) {
 func (a *answer) claims(text string) []claim {
 	var claims []claim
 	first, rest := a.sources(text)
+	read := slices.Concat(a.itemSources(text))
 	years := a.years()
 	for _, written := range sentences(listMarker.ReplaceAllString(text, "")) {
 		if a.general[written] {
@@ -156,8 +162,8 @@ func (a *answer) claims(text string) []claim {
 		}
 		says := markdownLink.ReplaceAllString(written, "$2")
 		numbers := map[int64]bool{}
-		for number := range going.AnswerNumbers(says) {
-			if !years[number] {
+		for number, unit := range going.AnswerUnits(says) {
+			if !years[number] && !heldWithUnit(number, unit, says, read) {
 				numbers[number] = true
 			}
 		}
@@ -176,6 +182,15 @@ func (a *answer) claims(text string) []claim {
 }
 
 func (a *answer) sources(text string) (first, rest []source) {
+	first, rest = a.itemSources(text)
+	first = append(first, source{head: "The question:", sentences: sentences(a.request.Words)})
+	for _, turn := range a.request.Earlier {
+		first = append(first, source{head: "Earlier the person asked:", sentences: sentences(turn.Words)}, source{head: "Earlier you answered:", sentences: sentences(turn.Answer)})
+	}
+	return first, rest
+}
+
+func (a *answer) itemSources(text string) (first, rest []source) {
 	for _, fact := range a.facts {
 		first = append(first, source{sentences: sentences(itemRef.ReplaceAllString(fact, ""))})
 	}
@@ -190,11 +205,29 @@ func (a *answer) sources(text string) (first, rest []source) {
 			rest = append(rest, citedSource(cited))
 		}
 	}
-	first = append(first, source{head: "The question:", sentences: sentences(a.request.Words)})
-	for _, turn := range a.request.Earlier {
-		first = append(first, source{head: "Earlier the person asked:", sentences: sentences(turn.Words)}, source{head: "Earlier you answered:", sentences: sentences(turn.Answer)})
-	}
 	return first, rest
+}
+
+// heldWithUnit says whether a sentence of what was read gives number with the same unit as says
+// and shares another word of its subject: code then knows what the number is for, and no model is
+// asked about it.
+func heldWithUnit(number int64, unit string, says string, read []source) bool {
+	unit, words := singular(unit), contentWords(says)
+	for _, from := range read {
+		for _, sentence := range from.sentences {
+			for held, heldUnit := range going.AnswerUnits(sentence) {
+				if held != number || singular(heldUnit) != unit {
+					continue
+				}
+				for word := range contentWords(sentence) {
+					if words[word] && word != unit && !unicode.IsDigit([]rune(word)[0]) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func citedSource(cited citation) source {

@@ -27,6 +27,7 @@ go_library(
         "delivery_intents.go",
         "delivery_sweep.go",
         "envoy_resolve.go",
+        "going_words.go",
         "item_blocks.go",
         "list_answers.go",
         "maintenance.go",

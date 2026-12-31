@@ -183,11 +183,11 @@ go_library(
         "going_question.go",
         "going_read_sources.go",
         "going_read_type.go",
-        "going_reads.go",
         "going_routes.go",
         "going_run_place.go",
         "going_run_sources.go",
         "going_run_stream.go",
+        "going_words.go",
         "graph_reader.go",
         "handler_errors.go",
         "handoffs.go",
@@ -619,7 +619,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
-        "going_roster_passes_test.go",
         "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
@@ -631,10 +630,8 @@ go_test(
     ],
     embed = [":core"],
     deps = [
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

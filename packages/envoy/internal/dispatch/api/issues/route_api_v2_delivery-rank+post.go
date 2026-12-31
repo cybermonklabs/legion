@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -31,6 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 		},
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it reads the delivery rank of the issues its body names and changes nothing"},
 	}
 })
 

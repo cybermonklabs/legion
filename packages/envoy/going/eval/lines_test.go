@@ -61,8 +61,8 @@ func TestALineReportCountsACaseRightOnlyWhenEachTryIsRight(t *testing.T) {
 	}
 	report := ReportLines(cases, tries, 500)
 	want := []LineRow{
-		{Set: LineSetDev, Kind: "new_issue", Cases: 1, Tries: 2, Right: 2, CasesRight: 1, ServedRight: 2},
 		{Set: LineSetDev, Kind: "split", Cases: 1, Tries: 2, Right: 1, ServedRight: 1, WrongFiles: 1},
+		{Set: LineSetDev, Kind: "new_issue", Cases: 1, Tries: 2, Right: 2, CasesRight: 1, ServedRight: 2},
 		{Set: LineSetHeld, Kind: "search", Cases: 1, Tries: 1, ServedRight: 1, WrongFiles: 1},
 	}
 	if !slices.Equal(report.Rows, want) {
