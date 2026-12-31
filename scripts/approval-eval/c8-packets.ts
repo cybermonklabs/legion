@@ -1,8 +1,12 @@
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
-import { DISPATCH_QUESTION_SUBJECT } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import type {
+  DispatchItem,
+  JudgeFacts,
+} from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import type { CaseRow } from "./build-corpus";
 import {
   approvalTargetVersion,
@@ -13,14 +17,54 @@ import {
   readCorpus,
   recordOf,
 } from "./corpus-io";
-import { type DispatchReplay, withholdEmbeddedDispatchAsks } from "./judge-replay";
+import { type DispatchReplay, replayOperation, servedValue } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
-import { cachedCliSource, readIssueEvents } from "./owner-evidence";
-import { issueOwnerWords, type OwnerWords } from "./owner-history";
 import { PrinciplesHistory, principlesAt } from "./owner-principles";
-import type { PreparedReplay } from "./production-attempt";
-import { renderDocument } from "./render";
-import { replayCase } from "./replay";
+import { auditPreparedReplay, type PreparedReplay } from "./production-attempt";
+import { holdsPhrase } from "./replay-read";
+import { compareReplayTimes } from "./replay-time";
+
+type DatedGet = (path: string, cut?: string) => Promise<unknown>;
+type DatedRead = (operation: string, at: string) => Promise<unknown>;
+type HistoricalItem = PreparedReplay["facts"]["item"];
+
+/** The production judge's own packet functions, loaded from the pinned checkout. */
+export interface PacketBuilder {
+  revision: string;
+  decisionEvidenceCut(item: Pick<DispatchItem, "arrived" | "evidence_at">): string;
+  dispatchFacts(work: DispatchItem, owner: string, get: DatedGet): Promise<JudgeFacts>;
+  dispatchArgument(work: DispatchItem, get: DatedGet): Promise<string>;
+}
+
+const PINNED_SKILLS = ["skills/owner-proxy", "skills/dispatch-decision-support"];
+
+export async function loadPacketBuilder(
+  checkout: string,
+  revision: string
+): Promise<PacketBuilder> {
+  const root = resolve(checkout);
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root });
+  if (head.exitCode !== 0 || head.stdout.toString().trim() !== revision)
+    throw new Error("The packet builder checkout does not match the round revision");
+  const dirty = Bun.spawnSync(["git", "status", "--porcelain", "--", ...PINNED_SKILLS], {
+    cwd: root,
+  });
+  if (dirty.exitCode !== 0 || dirty.stdout.toString().trim())
+    throw new Error("The packet builder checkout has uncommitted skill changes");
+  // The round names its production revision at run time, and this branch does not carry it.
+  const module = await import(
+    pathToFileURL(join(root, "skills/owner-proxy/scripts/lib/judge-packet.ts")).href
+  );
+  for (const name of ["decisionEvidenceCut", "dispatchFacts", "dispatchArgument"]) {
+    if (typeof module[name] !== "function") throw new Error(`The pinned checkout has no ${name}`);
+  }
+  return {
+    revision,
+    decisionEvidenceCut: module.decisionEvidenceCut,
+    dispatchFacts: module.dispatchFacts,
+    dispatchArgument: module.dispatchArgument,
+  };
+}
 
 async function readAt(operation: string, at: string) {
   const url = new URL(operation, "https://example.invalid");
@@ -30,25 +74,85 @@ async function readAt(operation: string, at: string) {
     { timeoutMs: 45_000 }
   );
   if (result.code !== 0) {
-    const detail = result.timedOut ? "timed out" : `exit ${result.code}`;
+    // Keep the route and a transport or HTTP status, so callers can retry 502 to 504; never the
+    // response body or the command's other output.
+    const status = /\b(?:HTTP|status)\D{0,3}([1-5]\d\d)\b/i.exec(result.stderr)?.[1];
+    const detail = [
+      result.timedOut ? "timed out" : `exit ${result.code}`,
+      ...(status ? [`HTTP ${status}`] : []),
+    ].join(", ");
     throw new Error(`The as-of source refused ${url.pathname} at ${at} (${detail})`);
   }
   return JSON.parse(result.stdout.replace(/^Left out at [^\n]+: nothing\r?\n/, ""));
 }
 
-export function ownerEvidenceAt(words: readonly OwnerWords[], ask: string, at?: string) {
-  return words
-    .filter(
-      (word) => word.source !== ask && (at === undefined || Date.parse(word.at) < Date.parse(at))
-    )
-    .map(({ source, text }) => ({ link: source, text }));
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+/**
+ * Records the dated reads the production decision support makes: the issue's asks, which its
+ * reader reads first, and the lookup it falls back to when the reader returns nothing (for a
+ * question the issue title, for an approval the facts subject, searched for the owner's answered
+ * asks of the project and read one by one). Every read is at the decision evidence cut. The query
+ * repeats the private `exactDecisions` and `questionLookup` of the pinned judge-context.ts.
+ */
+async function recordDecisionLookups(
+  caseId: string,
+  item: HistoricalItem,
+  subject: string,
+  owner: string,
+  cut: string,
+  get: DatedGet
+) {
+  if (item.issue) await get(`/api/v1/issues/${item.issue}/asks`, cut).catch(() => null);
+  const title =
+    item.kind === "questions" && item.issue
+      ? text(recordOf(await get(`/api/v1/issues/${item.issue}`, cut).catch(() => null))?.title)
+      : "";
+  const topic = item.kind === "questions" ? title.trim() || (item.issue ?? "") : subject;
+  const query =
+    topic
+      .match(/[a-z][\w-]{3,}/gi)
+      ?.slice(0, 6)
+      .join(" ") ?? topic;
+  if (!query) return;
+  const params = new URLSearchParams({
+    q: query,
+    project: item.project,
+    kind: "ask",
+    limit: "20",
+  });
+  const results = recordOf(await get(`/api/v1/search?${params}`, cut))?.results;
+  if (!Array.isArray(results)) throw new Error(`${caseId}: unreadable historical decision search`);
+  let exact = 0;
+  for (const hit of results) {
+    const id = text(recordOf(hit)?.id);
+    if (id === item.id || !/^[0-9a-f-]{36}$/.test(id)) continue;
+    const preview = recordOf(recordOf(recordOf(hit)?.ask)?.answer);
+    if (text(preview?.user).toLowerCase() !== owner.toLowerCase()) continue;
+    const ask = recordOf(recordOf(await get(`/api/v1/asks/${id}`, cut))?.ask);
+    const decision = recordOf(ask?.answer);
+    const date = text(decision?.at);
+    const answeredByOwner = text(decision?.user).toLowerCase() === owner.toLowerCase();
+    if (!text(ask?.issue_key) || !date || !answeredByOwner) continue;
+    if (!(compareReplayTimes(date, cut) <= 0))
+      throw new Error(`${caseId}: the dated source served a later owner decision on ask ${id}`);
+    const selected = listOf(decision?.selected).filter((choice) => typeof choice === "string");
+    if (selected.length === 0 && !text(decision?.text)) continue;
+    if (++exact === 8) break;
+  }
 }
 
+/**
+ * Seals one owner decision as the production judge would have met it when it was requested. The
+ * production builder reads the facts and the late argument; this function serves it the dated
+ * source, records each read, and refuses owner words that its source cannot date before its cut.
+ */
 export async function prepareCase(
   row: CaseRow,
   owner: PreparedReplay["owner"],
-  readOwnerWords: (issue: string) => Promise<readonly OwnerWords[]>,
-  history: PrinciplesHistory
+  history: PrinciplesHistory,
+  production: PacketBuilder,
+  read: DatedRead = readAt
 ) {
   const { caseId, issueKey, askId, decisionRequestedAt: at, askCreatedAt, answeredAt } = row;
   if (
@@ -57,15 +161,14 @@ export async function prepareCase(
     !askCreatedAt ||
     !at ||
     !/^[a-f0-9-]{36}$/.test(askId) ||
-    !(Date.parse(askCreatedAt) <= Date.parse(at) && Date.parse(at) < Date.parse(answeredAt))
+    !(compareReplayTimes(askCreatedAt, at) <= 0 && compareReplayTimes(at, answeredAt) < 0)
   ) {
     throw new Error(`${caseId}: no dated request for this owner answer`);
   }
-  const issueCut = new Date(Date.parse(at) - 1).toISOString();
-  const evidenceAt = row.kind === "question" ? issueCut : at;
   const ref = `dispatch://${issueKey}/ask/${askId}`;
-  const { ask: raw } = recordOf(await readAt(`/api/v1/asks/${askId}`, at)) ?? {};
-  const ask = recordOf(raw);
+  const askPath = `/api/v1/asks/${askId}`;
+  const envelope = await read(askPath, at);
+  const ask = recordOf(recordOf(envelope)?.ask);
   if (
     !ask ||
     ask.id !== askId ||
@@ -75,168 +178,122 @@ export async function prepareCase(
     ask.answer != null
   )
     throw new Error(`${caseId}: the as-of ask does not match the unanswered corpus request`);
-  const replayed = await replayCase({ ...row, answeredAt: at }, undefined, (path) =>
-    readAt(path, evidenceAt)
-  );
-  if (!replayed.complete) throw new Error(`${caseId}: incomplete as-of document evidence`);
-  const ownerWords = await readOwnerWords(issueKey);
-  const issuePath = `/api/v1/issues/${issueKey}`;
-  const issue = recordOf(await readAt(issuePath, issueCut));
-  if (!issue || typeof issue.title !== "string")
-    throw new Error(`${caseId}: unreadable as-of issue`);
-  const issueFacts = Object.fromEntries(
-    ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"].map((key) => [
-      key,
-      issue[key],
-    ])
-  );
-  const question = row.question ?? "";
-  const options = row.kind === "question" ? optionsOf(ask.options) : row.options;
-  const multiple = row.kind === "question" ? ask.multiple === true : row.multiple;
-  const offered = options.flatMap(({ label }) => (label ? [label] : []));
-  const subject =
-    row.kind === "approval"
-      ? `Should every document in the approval request be approved? ${row.approval?.documents.map((document) => document.name).join(", ") ?? ""}`
-      : DISPATCH_QUESTION_SUBJECT;
-  const entries = [
-    { source: ref, id: askId, field: "question", text: question },
-    ...options.flatMap((option, index) =>
-      option.description
-        ? [
-            {
-              source: ref,
-              id: option.id ?? `${askId}:option:${index}`,
-              field: "option.description",
-              text: option.description,
-            },
-          ]
-        : []
-    ),
-  ].filter(({ text }) => text.length);
-  const argument =
-    row.kind === "question" && offered.length
-      ? [
-          question,
-          `Offered options (${multiple ? "multiple allowed" : "choose one"})\n${options
-            .flatMap(({ label, description }) =>
-              label ? [`- ${label}${description ? `: ${description}` : ""}`] : []
-            )
-            .join("\n")}`,
-        ]
-          .filter(Boolean)
-          .join("\n\n")
-      : entries.map(({ text }) => text).join("\n\n");
+  for (const revised of [ask.edited_at, ask.asked_of_at]) {
+    if (typeof revised === "string" && !(compareReplayTimes(revised, at) <= 0))
+      throw new Error(`${caseId}: the as-of ask was revised after the request`);
+  }
   const documents = (row.approval?.documents ?? []).map((document) => {
     const version = approvalTargetVersion(document);
     if (!document.artifactId || !document.name || version === null)
       throw new Error(`${caseId}: approval has no pinned document binding`);
     return { artifact_id: document.artifactId, name: document.name, version };
   });
-  const evidence = [
-    { link: `dispatch://${issueKey}`, text: JSON.stringify(issueFacts) },
-    ...replayed.documents.flatMap((document) =>
-      document.markdown && document.artifactId && document.version
-        ? [
-            {
-              link: `dispatch://${issueKey}/artifact/${document.artifactId}@v${document.version}`,
-              text: withholdEmbeddedDispatchAsks(
-                renderDocument(document.markdown, evidenceAt),
-                entries.map(({ text }) => text)
-              ),
-            },
-          ]
-        : []
-    ),
-    ...ownerEvidenceAt(ownerWords, ref, at),
-  ];
-  const support: DispatchReplay["reads"] = [
-    { operation: issuePath, at: issueCut, value: issueFacts },
-  ];
-  const query = subject
-    .match(/[a-z][\w-]{3,}/gi)
-    ?.slice(0, 6)
-    .join(" ");
-  if (query) {
-    const params = new URLSearchParams({
-      q: query,
-      project: row.project,
-      kind: "ask",
-      limit: "20",
-    });
-    params.sort();
-    const operation = `/api/v1/search?${params}`;
-    const found = recordOf(await readAt(operation, evidenceAt));
-    if (!found || !Array.isArray(found.results))
-      throw new Error(`${caseId}: unreadable historical decision search`);
-    const results = [];
-    for (const hit of listOf(found.results)) {
-      const record = recordOf(hit);
-      const id = record?.id;
-      const preview = recordOf(recordOf(record?.ask)?.answer);
-      if (
-        typeof id !== "string" ||
-        id === askId ||
-        preview?.user !== owner.email ||
-        typeof preview.at !== "string" ||
-        !(Date.parse(preview.at) < Date.parse(at))
-      )
-        continue;
-      const path = `/api/v1/asks/${id}`;
-      const value = recordOf(await readAt(path, evidenceAt));
-      const prior = recordOf(value?.ask);
-      const answer = recordOf(prior?.answer);
-      if (
-        !prior ||
-        !answer ||
-        answer.user !== owner.email ||
-        answer.act != null ||
-        typeof answer.at !== "string" ||
-        !(Date.parse(answer.at) < Date.parse(at))
-      )
-        continue;
-      support.push({
-        operation: path,
-        at: evidenceAt,
-        value: { ask: { id, issue_key: prior.issue_key, question: prior.question, answer } },
-      });
-      results.push({ id, ask: { answer: { user: preview.user } } });
-    }
-    support.push({ operation, at: evidenceAt, value: { results } });
+  const item: HistoricalItem = {
+    project: row.project,
+    id: askId,
+    issue: issueKey,
+    item: ref,
+    kind: row.kind === "approval" ? "approvals" : "questions",
+    arrived: at,
+    revision:
+      row.kind === "approval"
+        ? {
+            documents: documents
+              .map(({ artifact_id, version }) => ({ artifact_id, version }))
+              .sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)),
+          }
+        : typeof ask.edited_at === "string"
+          ? ask.edited_at
+          : null,
+    documents,
+    evidence_at: at,
+  };
+  if (item.kind === "questions") item.evidence_at = production.decisionEvidenceCut(item);
+  const supportAt = production.decisionEvidenceCut(item);
+
+  const dated =
+    (limit: string, tape: DispatchReplay["reads"]): DatedGet =>
+    async (path, cut) => {
+      if (cut === undefined) {
+        if (path === askPath) return envelope;
+        throw new Error(`${caseId}: the packet builder asked for ${path} without a date`);
+      }
+      if (!(compareReplayTimes(cut, limit) <= 0))
+        throw new Error(`${caseId}: the packet builder asked for ${path} after its cut`);
+      const value = await read(path, cut);
+      tape.push({ operation: replayOperation(path), at: cut, value });
+      return value;
+    };
+  const sources: DispatchReplay["reads"] = [];
+  const facts = await production.dispatchFacts(item, owner.email, dated(item.evidence_at, sources));
+  if (facts.cannotRead) throw new Error(`${caseId}: ${facts.cannotRead}`);
+  // An issue ask's facts carry owner comments only from the issue's comment list.
+  const commentLink = `dispatch://${issueKey}/comment/`;
+  for (const { link } of facts.evidence) {
+    if (!link.includes("/comment/")) continue;
+    const id = link.startsWith(commentLink) ? link.slice(commentLink.length) : "";
+    const dates = sources
+      .filter(({ operation }) => operation === `/api/v1/issues/${issueKey}/comments`)
+      .flatMap(({ at: cut, value }) =>
+        listOf(value).flatMap((comment) => {
+          const record = recordOf(comment);
+          if (text(record?.id) !== id) return [];
+          const dates = [compareReplayTimes(record?.created_at, cut)];
+          if (record?.edited_at != null) dates.push(compareReplayTimes(record.edited_at, cut));
+          return dates;
+        })
+      );
+    if (!id || dates.length === 0 || dates.some((order) => Number.isNaN(order)))
+      throw new Error(`${caseId}: cannot date the owner's words at ${link}`);
+    if (dates.some((order) => order > 0))
+      throw new Error(`${caseId}: the dated source served later owner words at ${link}`);
   }
+
+  const argument = await production.dispatchArgument(item, dated(at, []));
+  const support: DispatchReplay["reads"] = [];
+  await recordDecisionLookups(
+    caseId,
+    item,
+    facts.subject,
+    owner.email,
+    supportAt,
+    dated(supportAt, support)
+  );
+  const options = row.kind === "question" ? optionsOf(ask.options) : [];
+  const question = text(ask.question);
+  const offered = options.flatMap(({ label }) => (label ? [label] : []));
+  if (row.kind === "question" && row.selected.some((choice) => !offered.includes(choice)))
+    throw new Error(`${caseId}: the owner's selection is not among the dated offered options`);
+  const principles = principlesAt(history, at)
+    .entries.map(({ text }) => text)
+    .join("\n");
+  const binding = { source: ref, id: askId, field: "argument" };
+  const factsPacket = { item, facts: { subject: facts.subject, evidence: facts.evidence } };
+  const early = JSON.stringify([
+    factsPacket,
+    principles,
+    support.map(({ value }) => servedValue(value, [askId])),
+  ]);
   const prepared: PreparedReplay = {
     caseId,
     owner,
-    principles: principlesAt(history, at)
-      .entries.map(({ text }) => text)
-      .join("\n"),
-    facts: {
-      item: {
-        item: ref,
-        id: askId,
-        issue: issueKey,
-        project: row.project,
-        kind: row.kind === "approval" ? "approvals" : "questions",
-        arrived: new Date(row.kind === "question" ? at : askCreatedAt).toISOString(),
-        evidence_at: evidenceAt,
-        revision:
-          row.kind === "approval"
-            ? { documents: documents.map(({ artifact_id, version }) => ({ artifact_id, version })) }
-            : typeof ask.edited_at === "string"
-              ? ask.edited_at
-              : null,
-        documents,
-      },
-      facts: {
-        subject,
-        evidence,
-        ...(row.kind === "approval" ? { options: offered, multiple } : {}),
-      },
-      withheld: entries.map(({ source, id, field }) => ({ source, id, field })),
+    sealedWith: production.revision,
+    principles,
+    facts: { ...factsPacket, withheld: argument ? [binding] : [] },
+    argument: { argument, entries: argument ? [{ ...binding, text: argument }] : [] },
+    late: {
+      texts: [question, ...options.map(({ description }) => description ?? "")].filter(Boolean),
+      labels: offered.filter((label) => !holdsPhrase(early, label)),
     },
-    argument: { argument, entries },
+    sources,
     dispatch: { askedAt: at, whoami: { email: owner.email, id: owner.email }, reads: support },
   };
-  const recommended = row.kind === "question" ? recommendedOptions({ ...row, options, multiple }) : [];
+  auditPreparedReplay(
+    prepared,
+    row.words?.trim() ? [row.words] : [],
+    production.decisionEvidenceCut
+  );
+  const recommended = row.kind === "question" ? recommendedOptions({ question, options }) : [];
   return {
     prepared,
     label: {
@@ -265,6 +322,8 @@ if (import.meta.main) {
         "owner-github": { type: "string" },
         principles: { type: "string" },
         roster: { type: "string" },
+        checkout: { type: "string" },
+        revision: { type: "string" },
       },
     });
     if (
@@ -272,12 +331,15 @@ if (import.meta.main) {
       !values.out ||
       !values["owner-github"] ||
       !values.principles ||
-      !values.roster
+      !values.roster ||
+      !values.checkout ||
+      !values.revision
     ) {
       throw new Error(
-        "Use --corpus <corpus output> --out <private directory> --owner-github <login> --principles <history JSON> --roster <case IDs JSON>"
+        "Use --corpus <corpus output> --out <private directory> --owner-github <login> --principles <history JSON> --roster <case IDs JSON> --checkout <pinned production checkout> --revision <commit>"
       );
     }
+    const production = await loadPacketBuilder(values.checkout, values.revision);
     const out = await outDirectory(values.out);
     const corpus = await readCorpus(values.corpus);
     const owner = { email: corpus.snapshot.person, github: values["owner-github"] };
@@ -285,23 +347,11 @@ if (import.meta.main) {
     const history = PrinciplesHistory.parse(await Bun.file(values.principles).json());
     if (!Array.isArray(roster) || !roster.length || new Set(roster).size !== roster.length)
       throw new Error("Supply a nonempty, distinct roster");
-    const source = await cachedCliSource(join(out, "events"));
-    const wordsByIssue = new Map<string, Promise<OwnerWords[]>>();
-    const readOwnerWords = (issue: string) => {
-      let words = wordsByIssue.get(issue);
-      if (!words) {
-        words = readIssueEvents(source, issue).then((events) =>
-          issueOwnerWords(events, owner.email)
-        );
-        wordsByIssue.set(issue, words);
-      }
-      return words;
-    };
     const result = new Map<string, Awaited<ReturnType<typeof prepareCase>>>();
     await pool(roster, 4, async (id) => {
       const row = corpus.byCaseId.get(id);
       if (!row) throw new Error(`The roster names an unknown case: ${id}`);
-      result.set(id, await prepareCase(row, owner, readOwnerWords, history));
+      result.set(id, await prepareCase(row, owner, history, production));
     });
     const ordered = roster.map((id) => {
       const entry = result.get(id);

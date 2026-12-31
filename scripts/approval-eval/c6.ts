@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import { runStagedC6 } from "./c6-staged";
 import { outDirectory, pool } from "./corpus-io";
 import {
   parseProxyResponse,
@@ -139,10 +140,19 @@ export async function runC6(args: string[]): Promise<number> {
       "case-ids": { type: "string" },
       concurrency: { type: "string", default: "4" },
       "rescore-from": { type: "string" },
+      checkout: { type: "string" },
+      revision: { type: "string" },
+      replays: { type: "string" },
+      "framed-cases": { type: "string" },
+      "framed-labels": { type: "string" },
+      "new-facts": { type: "string" },
+      "new-facts-sha256": { type: "string" },
+      "source-acts": { type: "string" },
+      "models-file": { type: "string" },
     },
   });
-  if (!values.cases || !values.packets || !values["c1-label"] || !values.out)
-    throw new Error("C6 needs --cases, --packets, --c1-label and --out");
+  if (!values.cases || !values["c1-label"] || !values.out || !(values.packets || values.checkout))
+    throw new Error("C6 needs --cases, --c1-label, --out, and --packets or --checkout");
   const out = await outDirectory(values.out);
   const c1 = C1Label.parse(await Bun.file(values["c1-label"]).json());
   const all = z
@@ -164,10 +174,22 @@ export async function runC6(args: string[]): Promise<number> {
   const cases = all.filter((row) => !wanted || wanted.includes(row.id)).slice(0, maximum);
   const smoke = Boolean(wanted || values["max-cases"]);
   if (!smoke && cases.length !== 14) throw new Error("Full C6 requires fourteen cases");
+  if (values.checkout)
+    return runStagedC6({
+      values,
+      out,
+      c1,
+      cases,
+      labels: values.labels ? SettledLabels.parse(await Bun.file(values.labels).json()) : {},
+      smoke,
+      concurrency,
+    });
+  const packetDirectory = values.packets;
+  if (!packetDirectory) throw new Error("C6 needs --packets without --checkout");
   const packets = new Map<string, z.infer<typeof SealedPacket>>();
   for (const row of cases) {
     const packet = SealedPacket.parse(
-      await Bun.file(join(values.packets, `${row.id}.json`)).json()
+      await Bun.file(join(packetDirectory, `${row.id}.json`)).json()
     );
     if (
       packet.id !== row.id ||

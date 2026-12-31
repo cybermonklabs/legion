@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import {
+  earlierRecords,
   makeReplayDispatch,
+  replayOperation,
+  servedValue,
   verifyJudgeReads,
-  withholdEmbeddedDispatchAsks,
 } from "../judge-replay";
 
 const requestedAt = "2026-02-01T00:00:00Z";
@@ -79,35 +81,177 @@ test("the same checks observe verdict disclosure in a packet, a tool response an
   expect(() => audit(item, { as_of: "2026-02-01T00:00:01Z" })).toThrow(/later/);
 });
 
-test("the facts projection withholds the actual argument when its ask is also embedded in a requested document", () => {
-  const earlier = ":::decision{#prior}\nThe owner accepted two retries yesterday.\n:::";
-  const unrelatedAsk = ":::ask{#other}\nUse the existing deployment window?\n:::";
-  const note = ":::ask-note{#note}\nThe next maintenance window begins Friday.\n:::";
-  const text = [
-    "Keep the budget at 4 GB.",
-    `:::ask{#the-case}\n${argument}\n:::`,
-    earlier,
-    unrelatedAsk,
-    note,
-    "The cache uses 3 GB.",
-  ].join("\n\n");
-  const check = (packet: string) =>
+test("trace auditing refuses a later source version or an early argument in the same millisecond", () => {
+  const cut = "2026-04-01T05:00:00.123455Z";
+  const fixed = "2026-04-02T05:00:00.123455Z";
+  const input = {
+    caseId: "cut",
+    requestedAt: cut,
+    fixedAt: fixed,
+    packet: {},
+    dispatch: [
+      { operation: path, servedAt: cut, versionAt: "2026-04-01T05:00:00.123454Z", value: {} },
+    ],
+    tools: [{ name: "owner_proxy_argument", at: fixed, value: {} }],
+    answer: [],
+    argument: [],
+  };
+  expect(verifyJudgeReads(input)).toHaveLength(1);
+  const dispatch = [{ ...input.dispatch[0], versionAt: "2026-04-01T05:00:00.123456Z" }];
+  expect(() => verifyJudgeReads({ ...input, dispatch })).toThrow("a served Dispatch read");
+  const tools = [{ ...input.tools[0], at: "2026-04-02T05:00:00.123454Z" }];
+  expect(() => verifyJudgeReads({ ...input, tools })).toThrow(
+    "argument served before first verdict"
+  );
+});
+
+const target = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
+const sibling = "7aef4293-1111-4222-8333-944455556666";
+const supportAt = "2026-01-31T23:59:59.999Z";
+const priorAnswer = { at: "2026-01-20T00:00:00Z", user: "owner@example.test", text: "Keep it." };
+const targetAsk = { id: target, issue_key: "TEST-1", question: argument, answer: null };
+const siblingAsk = {
+  id: sibling,
+  issue_key: "TEST-1",
+  question: "Old cache?",
+  created_at: "2026-01-19T00:00:00Z",
+  options: [{ label: "Keep", description: "Keeps the cache." }],
+  answer: priorAnswer,
+};
+
+test("the replay serves sibling asks and never the ask under judgement", () => {
+  const asks = `/api/v1/issues/TEST-1/asks`;
+  const search = replayOperation("/api/v1/search?q=cache&project=TEST&kind=ask");
+  const reads = [
+    { operation: asks, at: supportAt, value: [targetAsk, siblingAsk] },
+    {
+      operation: search,
+      at: supportAt,
+      value: {
+        results: [
+          { kind: "ask", id: target, ask: { id: target } },
+          { kind: "comment", id: "c-9", reply_block: { node: `ask/${target}#b1` } },
+          { kind: "ask", id: sibling, ask: { id: sibling, answer: priorAnswer } },
+        ],
+      },
+    },
+  ];
+  const at = `as_of=${encodeURIComponent(supportAt)}`;
+  const open = makeReplayDispatch({ askedAt: supportAt, whoami: {}, reads });
+  expect(JSON.stringify(open(["api", "--path", `${asks}?${at}`]))).toContain(argument);
+  const withheld = makeReplayDispatch({
+    askedAt: supportAt,
+    whoami: {},
+    reads,
+    withheld: [target],
+  });
+  expect(withheld(["api", "--path", `${asks}?${at}`])).toEqual([siblingAsk]);
+  expect(withheld(["api", "--path", `/api/v1/search?kind=ask&project=TEST&q=cache&${at}`])).toEqual(
+    { results: [{ kind: "ask", id: sibling, ask: { id: sibling, answer: priorAnswer } }] }
+  );
+  for (const route of [`/api/v1/asks/${target}`, `/api/v1/asks/${target}/comments`]) {
+    expect(() => withheld(["api", "--path", `${route}?${at}`])).toThrow(/withheld/);
+  }
+  expect(servedValue({ ask: targetAsk }, [target])).toEqual({ withheld: true });
+  expect(servedValue({ first: targetAsk, total: 2 }, [target])).toEqual({ total: 2 });
+  expect(servedValue(targetAsk, [target])).toEqual({ withheld: true });
+  expect(servedValue({ ask: siblingAsk }, [])).toEqual({ ask: siblingAsk });
+});
+
+test("earlier records come only from dated reads that show them before the request", () => {
+  const comments = (at: string, value: unknown[]) => ({
+    operation: "/api/v1/issues/TEST-1/comments",
+    at,
+    value,
+  });
+  const records = earlierRecords({
+    target: { id: target, issue: "TEST-1" },
+    requestedAt,
+    sources: [
+      comments(supportAt, [
+        { id: "c-1", body: "Yes", created_at: "2026-01-10T00:00:00Z" },
+        { id: "c-2", body: "Late", created_at: "2026-02-01T00:00:00Z" },
+        { id: "c-3", body: "Target reply", created_at: "2026-01-10T00:00:00Z", ask_id: target },
+        { id: "c-4", body: "Undated" },
+      ]),
+      comments("2026-01-05T00:00:00Z", [
+        { id: "c-5", body: "Misdated", created_at: "2026-01-10T00:00:00Z" },
+      ]),
+    ],
+    reads: [
+      { operation: "/api/v1/issues/TEST-1/asks", at: supportAt, value: [targetAsk, siblingAsk] },
+      {
+        operation: `/api/v1/asks/${sibling}`,
+        at: supportAt,
+        value: {
+          ask: { ...siblingAsk, answer: { ...priorAnswer, selected: ["Keep"] } },
+          replies: [{ id: "r-1", body: "No, not yet.", created_at: "2026-01-19T01:00:00Z" }],
+        },
+      },
+      {
+        operation: "/api/v1/issues/TEST-1/asks",
+        at: supportAt,
+        value: [
+          { ...siblingAsk, id: "a-late", answer: { ...priorAnswer, at: requestedAt } },
+          { ...siblingAsk, id: "a-edited", edited_at: requestedAt },
+          { ...siblingAsk, id: "a-new", created_at: requestedAt },
+          { ...siblingAsk, id: "a-undated", created_at: undefined },
+          { ...siblingAsk, id: "a-reply", ask_id: target },
+        ],
+      },
+    ],
+  });
+  const pairs = records.map(({ link, text }) => `${link} ${text}`);
+  const ask = `dispatch://TEST-1/ask/${sibling}`;
+  for (const kept of [
+    "dispatch://TEST-1/comment/c-1 Yes",
+    `${ask} Old cache?`,
+    `${ask} Keep`,
+    `${ask} Keeps the cache.`,
+    `${ask} Keep it.`,
+    "record:r-1 No, not yet.",
+    "dispatch://TEST-1/ask/a-late Old cache?",
+  ])
+    expect(pairs).toContain(kept);
+  for (const dropped of [
+    /c-2|c-3|c-4|c-5/,
+    /a-late Keep it\./,
+    /a-edited|a-new|a-undated|a-reply/,
+    new RegExp(target),
+  ])
+    expect(pairs.filter((pair) => dropped.test(pair))).toEqual([]);
+});
+
+test("late labels guard early tool reads except the fixed instructions, and earlier records stay bound", () => {
+  const audit = (tools: { name: string; at: string; value: unknown }[], answer: string[] = []) =>
     verifyJudgeReads({
-      caseId: "embedded-case",
+      caseId: "label-case",
       requestedAt,
       fixedAt,
-      packet,
+      packet: {},
       dispatch: [],
-      tools: [],
-      answer: [],
-      argument: [argument],
+      tools,
+      answer,
+      argument: [],
+      labels: ["Remove"],
+      earlier: [{ link: "dispatch://TEST-1/comment/c-1", at: "2026-01-10T00:00:00Z", text: "Yes" }],
     });
-  expect(() => check(text)).toThrow(/embedded-case: asker's argument/);
-  const facts = withholdEmbeddedDispatchAsks(text, [argument]);
-  expect(facts).toContain("Keep the budget at 4 GB.");
-  expect(facts).toContain("The cache uses 3 GB.");
-  expect(facts).toContain(earlier);
-  expect(facts).toContain(unrelatedAsk);
-  expect(facts).toContain(note);
-  expect(check(facts)).toEqual([]);
+  const early = "2026-02-01T12:00:00Z";
+  expect(() =>
+    audit([{ name: "owner_proxy_facts", at: early, value: { note: "remove" } }])
+  ).toThrow(/owner_proxy_facts: asker's argument before first verdict/);
+  expect(
+    audit([
+      { name: "owner_proxy_facts", at: early, value: { note: "Removed twice." } },
+      { name: "owner_proxy_instructions", at: early, value: { skill: "Remove nothing." } },
+      { name: "owner_proxy_argument", at: fixedAt, value: { argument: "Remove" } },
+    ])
+  ).toHaveLength(3);
+  const comment = (text: string, link = "dispatch://TEST-1/comment/c-1") => [
+    { name: "owner_proxy_facts", at: early, value: { evidence: [{ link, text }] } },
+  ];
+  expect(audit(comment("Yes"), ["Yes"])).toHaveLength(1);
+  expect(() => audit(comment("Yes", "dispatch://TEST-1/comment/c-2"), ["Yes"])).toThrow(
+    /owner_proxy_facts: owner's answer/
+  );
 });

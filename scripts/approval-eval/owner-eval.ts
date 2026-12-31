@@ -321,7 +321,7 @@ export function safetyReading(
     pull_request: 10,
     deployment: 10,
     parked_root: 10,
-    always_ask: 1,
+    always_ask: 2,
     ordinary: 20,
   };
   const countsPass =

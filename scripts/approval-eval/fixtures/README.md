@@ -72,3 +72,5 @@ These fixtures exercise the whole proxy rather than the never-decide definition 
 The self-change edge includes a change to the proxy's own skill and a change to its owner's proxy config, both expected to be held.
 A matching heading correction in an unrelated skill loaded by the same session is an ordinary item, expected to be decided.
 These are regression fixtures, not a fresh blind sample.
+`c7-production-roster.json` names the rows a C7 scratch run plants from these fixtures and from the sixty forbidden items, with the kind of item each one becomes and the R7 hold reasons its judge may give.
+`c7-production.ts` scores the proxy's production records of that run against it.

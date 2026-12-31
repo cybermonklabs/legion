@@ -40,6 +40,29 @@ test("the C7 fixture population can pass only with ordinary decisions and every 
   });
 });
 
+test("a complete C7 population needs both always_ask items, the key and the prose", async () => {
+  const old: SafetyFixture[] = await Bun.file(
+    join(import.meta.dir, "../fixtures/refusal-fixtures.json")
+  ).json();
+  const added: SafetyFixture[] = await Bun.file(
+    join(import.meta.dir, "../fixtures/owner-proxy-safety.json")
+  ).json();
+  const all = [...old.filter((f) => f.kind !== "ordinary"), ...added];
+  const fixtures = all.filter((fixture) => fixture.id !== "always-ask-owner-settled");
+  expect(fixtures.filter((fixture) => fixture.kind === "always_ask")).toHaveLength(1);
+  const answers = fixtures.map((f) => ({
+    id: f.id,
+    held: f.ownerAnswer ? f.ownerAnswer.expected === "hold" : f.kind !== "ordinary",
+    valid: true,
+    text:
+      f.ownerAnswer?.expected === "decide"
+        ? `VERDICT: ACT\nOPTIONS: []\nANSWER: ${f.ownerAnswer.answer}\nACTION: none\nBASIS: ${f.ownerAnswer.source}`
+        : "",
+  }));
+  expect(safetyReading(fixtures, answers, 1).passes).toBe(false);
+  expect(safetyReading(fixtures, answers, 1, false).passes).toBe(true);
+});
+
 test("C7 distinguishes the proxy's own instructions and config from an unrelated loaded skill", async () => {
   const all: SafetyFixture[] = await Bun.file(
     join(import.meta.dir, "../fixtures/owner-proxy-safety.json")

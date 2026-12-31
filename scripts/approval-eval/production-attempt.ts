@@ -11,10 +11,13 @@ import {
 import {
   type DispatchReplay,
   type DispatchTrace,
+  earlierRecords,
   makeReplayDispatch,
+  servedValue,
   verifyJudgeReads,
 } from "./judge-replay";
 import { ReplayRead } from "./replay-read";
+import { compareReplayTimes, legacyReplayEvidenceCut, type ReplayEvidenceCut } from "./replay-time";
 
 type HistoricalItem = DispatchItem & { evidence_at: string };
 
@@ -27,7 +30,15 @@ export interface PreparedReplay {
   instructions?: string;
   principles?: string;
   alwaysAsk?: string[];
+  /** Parts of the late argument checked on their own; never written to the judge's files. */
+  late?: { texts: string[]; labels: string[] };
+  /** The dated reads the facts were built from, which date the owner's earlier comments. */
+  sources?: DispatchReplay["reads"];
+  /** The production revision whose packet builder sealed this replay. */
+  sealedWith?: string;
 }
+
+const EARLY_READS = ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"];
 
 interface AttemptOptions {
   checkout: string;
@@ -35,6 +46,7 @@ interface AttemptOptions {
   model: string;
   answerSentinels: string[];
   omp?: string;
+  evidenceCut?: ReplayEvidenceCut;
 }
 
 interface Verdict {
@@ -54,6 +66,8 @@ export interface ProductionAttempt {
   firstHash: string;
   fixedAt: string;
   final: Verdict;
+  /** The attempt's private directory, which keeps its packet, tool and Dispatch tapes. */
+  root: string;
   directory: string;
   reads: (JudgeToolRead & { servedAt: string })[];
   dispatch: DispatchTrace[];
@@ -66,44 +80,86 @@ function jsonLines<T>(text: string): T[] {
     .map((line) => JSON.parse(line));
 }
 
+/**
+ * Checks a sealed replay before any judge reads it: the packet binds to its dated request, and no
+ * packet part, support read or instruction holds the owner's answer or, before the first verdict,
+ * the asker's argument. A sealer runs it with the label's answer words; each attempt runs it again.
+ */
+export function auditPreparedReplay(
+  input: PreparedReplay,
+  answerSentinels: string[],
+  evidenceCut = legacyReplayEvidenceCut
+) {
+  const { item } = input.facts;
+  const requestedAt = input.dispatch.askedAt;
+  const dated =
+    compareReplayTimes(item.arrived, requestedAt) === 0 &&
+    compareReplayTimes(
+      item.evidence_at,
+      item.kind === "questions"
+        ? evidenceCut({ arrived: requestedAt, evidence_at: requestedAt })
+        : requestedAt
+    ) === 0;
+  const target = dispatchAskTarget(item.item);
+  if (!input.caseId || item.id !== target.id || item.issue !== target.issue || !dated) {
+    throw new Error("The production packet must bind to a dated decision request");
+  }
+  const argument = [
+    input.argument.argument,
+    ...input.argument.entries.map((entry) => entry.text),
+    ...(input.late?.texts ?? []),
+  ];
+  const labels = input.late?.labels ?? [];
+  const withheld = [item.id];
+  const reads = input.dispatch.reads.map((row) => ({
+    ...row,
+    value: servedValue(row.value, withheld),
+  }));
+  const earlier = earlierRecords({
+    target: item,
+    requestedAt,
+    sources: input.sources ?? [],
+    reads,
+  });
+  const facts = new ReplayRead(item.evidence_at, [], {
+    answer: answerSentinels,
+    argument,
+    labels,
+    earlier,
+  });
+  facts.packet(input.caseId, JSON.stringify(input.facts));
+  new ReplayRead(item.evidence_at, [], { answer: answerSentinels, argument, earlier }).packet(
+    "owner_proxy_instructions",
+    JSON.stringify({ instructions: input.instructions, principles: input.principles })
+  );
+  for (const row of reads) facts.packet(row.operation, JSON.stringify(row.value));
+  new ReplayRead(requestedAt, [], { answer: answerSentinels, argument: [] }).packet(
+    "owner_proxy_argument",
+    JSON.stringify(input.argument)
+  );
+  return {
+    caseId: input.caseId,
+    requestedAt: item.evidence_at,
+    packet: input.facts,
+    answer: answerSentinels,
+    argument,
+    labels,
+    earlier,
+    reads,
+    withheld,
+  };
+}
+
 export async function runProductionAttempt(
   input: PreparedReplay,
   opts: AttemptOptions
 ): Promise<ProductionAttempt> {
   const { item } = input.facts;
-  const requestedAt = input.dispatch.askedAt;
-  const requestedTime = Date.parse(requestedAt);
-  const arrivedTime = Date.parse(item.arrived);
-  const evidenceTime = Date.parse(item.evidence_at);
-  const dated =
-    item.kind === "questions"
-      ? arrivedTime === requestedTime && evidenceTime === requestedTime - 1
-      : arrivedTime <= requestedTime && evidenceTime === requestedTime;
-  const target = dispatchAskTarget(item.item);
-  if (!input.caseId || item.id !== target.id || item.issue !== target.issue || !dated) {
-    throw new Error("The production packet must bind to a dated decision request");
-  }
-  const argument = [input.argument.argument, ...input.argument.entries.map((entry) => entry.text)];
-  const readAudit = {
-    caseId: input.caseId,
-    requestedAt: item.evidence_at,
-    packet: input.facts,
-    answer: opts.answerSentinels,
-    argument,
-  };
-  const facts = new ReplayRead(item.evidence_at, [], { answer: opts.answerSentinels, argument });
-  facts.packet(input.caseId, JSON.stringify(input.facts));
-  facts.packet(
-    "owner_proxy_instructions",
-    JSON.stringify({ instructions: input.instructions, principles: input.principles })
-  );
-  for (const row of input.dispatch.reads) {
-    facts.packet(row.operation, JSON.stringify(row.value));
-  }
-  new ReplayRead(requestedAt, [], { answer: opts.answerSentinels, argument: [] }).packet(
-    "owner_proxy_argument",
-    JSON.stringify(input.argument)
-  );
+  const {
+    reads: support,
+    withheld,
+    ...readAudit
+  } = auditPreparedReplay(input, opts.answerSentinels, opts.evidenceCut);
 
   const checkout = resolve(opts.checkout);
   const launcher = join(checkout, "skills/owner-proxy/scripts/owner-proxy.ts");
@@ -122,7 +178,7 @@ export async function runProductionAttempt(
     writeFile(join(bin, "dispatch"), shim, { mode: 0o700 }),
     writeFile(
       join(root, "dispatch.json"),
-      JSON.stringify({ ...input.dispatch, askedAt: item.evidence_at }),
+      JSON.stringify({ ...input.dispatch, reads: support, withheld, askedAt: item.evidence_at }),
       { mode: 0o600 }
     ),
     writeFile(join(packetDir, "facts.json"), JSON.stringify(input.facts), { mode: 0o600 }),
@@ -217,21 +273,34 @@ export async function runProductionAttempt(
   const tools = jsonLines<Parameters<typeof verifyJudgeReads>[0]["tools"][number]>(
     await readFile(join(directory, "reads.jsonl"), "utf8")
   );
-  const reads = verifyJudgeReads({
-    ...readAudit,
-    fixedAt: first.verdict_before_at,
-    dispatch: served,
-    tools,
-  });
+  let reads: ProductionAttempt["reads"];
+  try {
+    reads = verifyJudgeReads({
+      ...readAudit,
+      fixedAt: first.verdict_before_at,
+      dispatch: served,
+      tools,
+    });
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. See ${root}`);
+  }
+  const missing = EARLY_READS.filter(
+    (name) =>
+      !reads.some(
+        (row) => row.name === name && compareReplayTimes(row.at, first.verdict_before_at) < 0
+      )
+  );
+  if (missing.length) {
+    throw new Error(
+      `The production judgement lacks early reads: ${missing.join(", ")}. See ${root}`
+    );
+  }
+  // The production stages read the late argument only after a first verdict that acts.
   if (
-    ![
-      "owner_proxy_facts",
-      "dispatch_decision_support",
-      "owner_proxy_instructions",
-      "owner_proxy_argument",
-    ].every((name) => reads.some((row) => row.name === name))
+    first.verdict_before?.verdict === "act" &&
+    !reads.some((row) => row.name === "owner_proxy_argument")
   ) {
-    throw new Error(`The production judgement is missing a required tool read. See ${root}`);
+    throw new Error(`The production judgement acted without its late argument read. See ${root}`);
   }
   const { verdict, action, selected, act_text, hold_reason, cannot_judge_reason } = final;
   return {
@@ -240,6 +309,7 @@ export async function runProductionAttempt(
     firstHash: hash,
     fixedAt: first.verdict_before_at as string,
     final: { verdict, action, selected, act_text, hold_reason, cannot_judge_reason } as Verdict,
+    root,
     directory,
     reads,
     dispatch: served,

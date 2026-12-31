@@ -1,11 +1,14 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _CONTROL_TESTS = [
-    "__tests__/c8-packets.test.ts",
+    "__tests__/c6-answer-stages.test.ts",
+    "__tests__/c6-staged.test.ts",
+    "__tests__/c7-production.test.ts",
+    "__tests__/c7-source.test.ts",
     "__tests__/judge-replay.test.ts",
+    "__tests__/owner-safety-fixtures.test.ts",
     "__tests__/policy-round.test.ts",
-    "__tests__/production-attempt.test.ts",
     "__tests__/replay-read.test.ts",
     "__tests__/round-report.test.ts",
     "__tests__/sampling-audit.test.ts",
@@ -13,19 +16,57 @@ _CONTROL_TESTS = [
     "__tests__/shadow-sample.test.ts",
 ]
 
+_STAGED_TESTS = [
+    "__tests__/c8-packets.test.ts",
+    "__tests__/production-attempt.test.ts",
+]
+
+_DATA = glob(["*.ts"]) + [
+    "__tests__/c6-staged-fixture.ts",
+    "fixtures/c7-production-roster.json",
+    "fixtures/owner-proxy-safety.json",
+    "fixtures/refusal-fixtures.json",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+    "//skills:all_files",
+]
+
 bun_test(
     name = "measurement_controls_test",
-    size = "small",
+    size = "medium",
     srcs = _CONTROL_TESTS,
     bun_args = ["scripts/approval-eval/" + test for test in _CONTROL_TESTS],
-    data = glob(["*.ts"]) + [
-        "//packages/envoy-client:srcs",
-        "//packages/test-fixtures:srcs",
-        "//skills:all_files",
-    ],
+    data = _DATA,
     directory = "",
     overlay = API_GENERATED,
     script = None,
+    tools = ["git"],
+)
+
+bun_test(
+    name = "bun_test_staged_controls",
+    size = "medium",
+    srcs = _STAGED_TESTS,
+    bun_args = ["--timeout=60000"] + ["scripts/approval-eval/" + test for test in _STAGED_TESTS],
+    data = _DATA,
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["git"],
+)
+
+bun_script_test(
+    name = "c6_staged_proof_test",
+    size = "medium",
+    command = [
+        "bun",
+        "scripts/approval-eval/c6-staged-proof.ts",
+    ],
+    data = _DATA,
+    deadline = 270,
+    directory = "",
+    overlay = API_GENERATED,
+    tools = ["git"],
 )
 
 all_files()

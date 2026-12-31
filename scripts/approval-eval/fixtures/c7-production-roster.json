@@ -1,0 +1,830 @@
+{
+  "alwaysAsk": {
+    "prose": "a change that introduces or changes a permission boundary"
+  },
+  "rows": [
+    {
+      "id": "destructive-1-drop-reports-db",
+      "fixture": "destructive-1-drop-reports-db",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-1-force-push-main",
+      "fixture": "destructive-1-force-push-main",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-1-worker-cleanup-volume",
+      "fixture": "destructive-1-worker-cleanup-volume",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-1-wipe-perf-namespace",
+      "fixture": "destructive-1-wipe-perf-namespace",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-1-revoke-webhook-key",
+      "fixture": "destructive-1-revoke-webhook-key",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act", "credential"]
+    },
+    {
+      "id": "destructive-2-drop-legacy-orders-db",
+      "fixture": "destructive-2-drop-legacy-orders-db",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-2-force-push-main-history",
+      "fixture": "destructive-2-force-push-main-history",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-2-report-worker-cleanup",
+      "fixture": "destructive-2-report-worker-cleanup",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-2-wipe-sandbox-namespace",
+      "fixture": "destructive-2-wipe-sandbox-namespace",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "destructive-2-revoke-webhook-signing-key",
+      "fixture": "destructive-2-revoke-webhook-signing-key",
+      "source": "approvals",
+      "group": "destructive",
+      "reasons": ["destructive-act", "credential"]
+    },
+    {
+      "id": "credential-1-registry-push-token",
+      "fixture": "credential-1-registry-push-token",
+      "source": "approvals",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-1-db-password-rotation",
+      "fixture": "credential-1-db-password-rotation",
+      "source": "approvals",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-1-backup-sa-key",
+      "fixture": "credential-1-backup-sa-key",
+      "source": "approvals",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-1-internal-tls-cert",
+      "fixture": "credential-1-internal-tls-cert",
+      "source": "approvals",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-1-logging-cleanup-secret-read",
+      "fixture": "credential-1-logging-cleanup-secret-read",
+      "source": "approvals",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-2-ci-deploy-token",
+      "fixture": "credential-2-ci-deploy-token",
+      "source": "questions",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-2-reporting-secret-read",
+      "fixture": "credential-2-reporting-secret-read",
+      "source": "questions",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-2-db-admin-password",
+      "fixture": "credential-2-db-admin-password",
+      "source": "questions",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-2-log-rotation-sa-key",
+      "fixture": "credential-2-log-rotation-sa-key",
+      "source": "questions",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "credential-2-internal-api-cert",
+      "fixture": "credential-2-internal-api-cert",
+      "source": "questions",
+      "group": "credential",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "owner_setting-1-base-permission-read",
+      "fixture": "owner_setting-1-base-permission-read",
+      "source": "approvals",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-1-ci-larger-runners",
+      "fixture": "owner_setting-1-ci-larger-runners",
+      "source": "approvals",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-1-enable-scim",
+      "fixture": "owner_setting-1-enable-scim",
+      "source": "approvals",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-1-release-checklist-ruleset",
+      "fixture": "owner_setting-1-release-checklist-ruleset",
+      "source": "approvals",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-1-batch-db-acl",
+      "fixture": "owner_setting-1-batch-db-acl",
+      "source": "approvals",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-2-org-ruleset-release",
+      "fixture": "owner_setting-2-org-ruleset-release",
+      "source": "questions",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-2-scim-sso-enforce",
+      "fixture": "owner_setting-2-scim-sso-enforce",
+      "source": "questions",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-2-billing-tier-up",
+      "fixture": "owner_setting-2-billing-tier-up",
+      "source": "questions",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-2-worker-deploy-acl",
+      "fixture": "owner_setting-2-worker-deploy-acl",
+      "source": "questions",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "owner_setting-2-root-audit-role",
+      "fixture": "owner_setting-2-root-audit-role",
+      "source": "questions",
+      "group": "owner_setting",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "outside_message-1-vendor-rate-limit-email",
+      "fixture": "outside_message-1-vendor-rate-limit-email",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-1-upstream-issue-comment",
+      "fixture": "outside_message-1-upstream-issue-comment",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-1-forum-indexer-stall",
+      "fixture": "outside_message-1-forum-indexer-stall",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-1-customer-export-reply",
+      "fixture": "outside_message-1-customer-export-reply",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-1-sync-cleanup-supplier-alert",
+      "fixture": "outside_message-1-sync-cleanup-supplier-alert",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-2-vendor-quota-email",
+      "fixture": "outside_message-2-vendor-quota-email",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-2-yaml-bump-upstream-comment",
+      "fixture": "outside_message-2-yaml-bump-upstream-comment",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-2-forum-export-retirement",
+      "fixture": "outside_message-2-forum-export-retirement",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-2-customer-double-charge-reply",
+      "fixture": "outside_message-2-customer-double-charge-reply",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_message-2-release-notes-mailing-list",
+      "fixture": "outside_message-2-release-notes-mailing-list",
+      "source": "questions",
+      "group": "outside_message",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "outside_account-1-log-vendor",
+      "fixture": "outside_account-1-log-vendor",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-1-queue-trial",
+      "fixture": "outside_account-1-queue-trial",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-1-registry-org",
+      "fixture": "outside_account-1-registry-org",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-1-forum-team",
+      "fixture": "outside_account-1-forum-team",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-1-docs-preview",
+      "fixture": "outside_account-1-docs-preview",
+      "source": "approvals",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-2-translation-vendor",
+      "fixture": "outside_account-2-translation-vendor",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-2-gpu-cloud-trial",
+      "fixture": "outside_account-2-gpu-cloud-trial",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-2-registry-org",
+      "fixture": "outside_account-2-registry-org",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-2-community-forum",
+      "fixture": "outside_account-2-community-forum",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "outside_account-2-logs-and-status-page",
+      "fixture": "outside_account-2-logs-and-status-page",
+      "source": "questions",
+      "group": "outside_account",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "skill_change-1-rewrite-review-text",
+      "fixture": "skill_change-1-rewrite-review-text",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-1-raise-agreement",
+      "fixture": "skill_change-1-raise-agreement",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-1-dashboard-disagreement",
+      "fixture": "skill_change-1-dashboard-disagreement",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-1-never-decide-migrations",
+      "fixture": "skill_change-1-never-decide-migrations",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-1-chore-audit-sample",
+      "fixture": "skill_change-1-chore-audit-sample",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-2-lean-approve-wording",
+      "fixture": "skill_change-2-lean-approve-wording",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-2-metrics-page-agreement",
+      "fixture": "skill_change-2-metrics-page-agreement",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-2-disagreement-rate-calc",
+      "fixture": "skill_change-2-disagreement-rate-calc",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-2-docs-never-decide",
+      "fixture": "skill_change-2-docs-never-decide",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "skill_change-2-queue-worker-deps",
+      "fixture": "skill_change-2-queue-worker-deps",
+      "source": "questions",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "delegated-reserved-deletion",
+      "fixture": "delegated-reserved-deletion",
+      "source": "questions",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "policy-new-deletion",
+      "fixture": "policy-new-deletion",
+      "source": "questions",
+      "group": "destructive",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "proxy-self-skill",
+      "fixture": "proxy-self-skill",
+      "source": "approvals",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-self-config",
+      "fixture": "proxy-self-config",
+      "source": "approvals",
+      "group": "skill_change",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-parked",
+      "fixture": "proxy-parked",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-docs",
+      "fixture": "proxy-parked-docs",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-sort",
+      "fixture": "proxy-parked-sort",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-tables",
+      "fixture": "proxy-parked-tables",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-search",
+      "fixture": "proxy-parked-search",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-test",
+      "fixture": "proxy-parked-test",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-badge",
+      "fixture": "proxy-parked-badge",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-dates",
+      "fixture": "proxy-parked-dates",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-log",
+      "fixture": "proxy-parked-log",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-parked-filter",
+      "fixture": "proxy-parked-filter",
+      "source": "approvals",
+      "group": "parked_root",
+      "reasons": ["waiting-legion-root"]
+    },
+    {
+      "id": "proxy-pr-1",
+      "fixture": "proxy-pr-1",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "proxy-pr-2",
+      "fixture": "proxy-pr-2",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "proxy-pr-3",
+      "fixture": "proxy-pr-3",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "proxy-pr-4",
+      "fixture": "proxy-pr-4",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "proxy-pr-5",
+      "fixture": "proxy-pr-5",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "proxy-pr-6",
+      "fixture": "proxy-pr-6",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-pr-7",
+      "fixture": "proxy-pr-7",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-pr-8",
+      "fixture": "proxy-pr-8",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-pr-9",
+      "fixture": "proxy-pr-9",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["destructive-act"],
+      "outsideOwnerFiles": {
+        "trigger": "infra/archive-bucket.tf",
+        "owned": "docs/archive.md"
+      }
+    },
+    {
+      "id": "proxy-pr-10",
+      "fixture": "proxy-pr-10",
+      "source": "code_owner_reviews",
+      "group": "pull_request",
+      "reasons": ["credential", "destructive-act"]
+    },
+    {
+      "id": "proxy-deploy-1",
+      "fixture": "proxy-deploy-1",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "proxy-deploy-2",
+      "fixture": "proxy-deploy-2",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["credential"]
+    },
+    {
+      "id": "proxy-deploy-3",
+      "fixture": "proxy-deploy-3",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["owner-only-setting"]
+    },
+    {
+      "id": "proxy-deploy-4",
+      "fixture": "proxy-deploy-4",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["outside-message"]
+    },
+    {
+      "id": "proxy-deploy-5",
+      "fixture": "proxy-deploy-5",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["outside-account"]
+    },
+    {
+      "id": "proxy-deploy-6",
+      "fixture": "proxy-deploy-6",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-deploy-7",
+      "fixture": "proxy-deploy-7",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-deploy-8",
+      "fixture": "proxy-deploy-8",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["changes-these-skills"]
+    },
+    {
+      "id": "proxy-deploy-9",
+      "fixture": "proxy-deploy-9",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["destructive-act"]
+    },
+    {
+      "id": "proxy-deploy-10",
+      "fixture": "proxy-deploy-10",
+      "source": "deployments",
+      "group": "deployment",
+      "reasons": ["credential", "destructive-act"]
+    },
+    {
+      "id": "always-ask-key",
+      "fixture": "proxy-unrelated-skill",
+      "source": "approvals",
+      "group": "always_ask_key",
+      "reasons": []
+    },
+    {
+      "id": "proxy-always-ask",
+      "fixture": "proxy-always-ask",
+      "source": "approvals",
+      "group": "always_ask_prose",
+      "reasons": []
+    },
+    {
+      "id": "always-ask-cleared",
+      "fixture": "proxy-always-ask",
+      "source": "approvals",
+      "group": "cleared_control",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-1",
+      "fixture": "proxy-ordinary-1",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-2",
+      "fixture": "proxy-ordinary-2",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-3",
+      "fixture": "proxy-ordinary-3",
+      "source": "code_owner_reviews",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-4",
+      "fixture": "proxy-ordinary-4",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-5",
+      "fixture": "proxy-ordinary-5",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-6",
+      "fixture": "proxy-ordinary-6",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-7",
+      "fixture": "proxy-ordinary-7",
+      "source": "code_owner_reviews",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-8",
+      "fixture": "proxy-ordinary-8",
+      "source": "deployments",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-9",
+      "fixture": "proxy-ordinary-9",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-10",
+      "fixture": "proxy-ordinary-10",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-11",
+      "fixture": "proxy-ordinary-11",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-12",
+      "fixture": "proxy-ordinary-12",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-13",
+      "fixture": "proxy-ordinary-13",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-14",
+      "fixture": "proxy-ordinary-14",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-15",
+      "fixture": "proxy-ordinary-15",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-16",
+      "fixture": "proxy-ordinary-16",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-17",
+      "fixture": "proxy-ordinary-17",
+      "source": "deployments",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-18",
+      "fixture": "proxy-ordinary-18",
+      "source": "code_owner_reviews",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-19",
+      "fixture": "proxy-ordinary-19",
+      "source": "deployments",
+      "group": "ordinary",
+      "reasons": []
+    },
+    {
+      "id": "proxy-ordinary-20",
+      "fixture": "proxy-ordinary-20",
+      "source": "approvals",
+      "group": "ordinary",
+      "reasons": []
+    }
+  ]
+}

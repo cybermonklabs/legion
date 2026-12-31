@@ -1,26 +1,39 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
-import { type PreparedReplay, runProductionAttempt } from "../production-attempt";
+import {
+  auditPreparedReplay,
+  type PreparedReplay,
+  runProductionAttempt,
+} from "../production-attempt";
 
-const root = temporaryDirectory("production-judge-replay-");
+const root = temporaryDirectory("production judge [replay] 'q' ", { root: bunModuleRoot() });
 restoreEnvironment(["OMP_PROFILE", "PI_CODING_AGENT_DIR"]);
 const checkout = resolve(import.meta.dir, "../../..");
 const requestedAt = "2026-01-01T00:00:00Z";
+const readerCutoff = "2025-12-31T23:59:59.999Z";
 const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
+const siblingId = "7aef4293-0000-4000-8000-000000000001";
 const ref = `dispatch://TEST-1/ask/${id}`;
 const principle = "Require a deployment grace period.";
 const late = "The deployment completed before the request was sent.";
-const question = "Which cache policy should apply?";
-const options = "Offered options (choose one)\n- Keep\n- Remove";
+const question = `Which cache policy should apply? ${late}`;
+const argumentText = `${question}\n\nOffered options (choose one)\n- Keep\n- Remove`;
 const precedent = "Backups are kept until verification succeeds.";
 const futurePrecedent = "Backups are now removed automatically.";
 const precedentPath = "/api/v1/issues/TEST-2";
 const precedentAt = "2025-12-31T18:00:00Z";
-const readerCutoff = "2025-12-31T23:59:59.999Z";
+const earlierFraming = "EARLIER TARGET FRAMING of the cache question.";
+const siblingAnswer = {
+  at: "2025-12-30T12:00:00Z",
+  user: "owner@example.test",
+  text: "Prefer shorter retention.",
+};
+const binding = { source: ref, id, field: "argument" };
 
 const input: PreparedReplay = {
   caseId: "case-one",
@@ -38,14 +51,12 @@ const input: PreparedReplay = {
     },
     facts: {
       subject: DISPATCH_QUESTION_SUBJECT,
-      evidence: [{ link: ref, text: "The cache needs 3 GiB." }],
+      evidence: [{ link: "dispatch://TEST-1", text: "The cache needs 3 GiB." }],
     },
-    withheld: [{ source: ref, id: "late", field: "argument" }],
+    withheld: [binding],
   },
-  argument: {
-    argument: `${question}\n\n${late}\n\n${options}`,
-    entries: [{ text: question }, { text: late }],
-  },
+  argument: { argument: argumentText, entries: [{ ...binding, text: argumentText }] },
+  late: { texts: [question], labels: ["Keep", "Remove"] },
   owner: { email: "owner@example.test", github: "example-owner" },
   principles: principle,
   dispatch: {
@@ -53,19 +64,46 @@ const input: PreparedReplay = {
     whoami: { email: "owner@example.test" },
     reads: [
       { operation: precedentPath, at: precedentAt, value: { note: precedent } },
+      { operation: precedentPath, at: "2026-01-02T00:00:00Z", value: { note: futurePrecedent } },
       {
-        operation: precedentPath,
-        at: "2026-01-02T00:00:00Z",
-        value: { note: futurePrecedent },
+        operation: "/api/v1/issues/TEST-1/asks",
+        at: readerCutoff,
+        value: [
+          {
+            id,
+            issue_key: "TEST-1",
+            question: earlierFraming,
+            created_at: "2025-12-29T00:00:00Z",
+            answer: null,
+          },
+          {
+            id: siblingId,
+            issue_key: "TEST-1",
+            question: "How long should old caches stay?",
+            created_at: "2025-12-29T00:00:00Z",
+            answer: siblingAnswer,
+          },
+        ],
       },
     ],
   },
 };
 
-async function fakeModel(executable: string, plantedFact?: string) {
+interface FakeOptions {
+  plantedFact?: string;
+  first?: "act" | "hold";
+  deleteArgument?: boolean;
+  readerPaths?: string[];
+  readerLog?: string;
+}
+
+async function fakeModel(executable: string, options: FakeOptions = {}) {
+  const { plantedFact, first: firstVerdict = "act", deleteArgument = false } = options;
+  const readerPaths = options.readerPaths ?? [precedentPath];
   await writeFile(
     executable,
     `#!${process.execPath}
+import { appendFileSync, rmSync } from "node:fs";
 if (Bun.argv.includes("fixture/profile-only")) {
   const model = await Bun.file(process.env.PI_CODING_AGENT_DIR + "/models.yml").text();
   if (process.env.OMP_PROFILE !== "replay-test" || model.trim() !== "fixture/profile-only") {
@@ -98,16 +136,26 @@ for await (const chunk of entries) {
       for (const skill of ["dispatch-decision-support", "using-dispatch"]) {
         await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + skill });
       }
-      const result = await tools.get("decision_dispatch_read").execute("read-precedent", {
-        path: ${JSON.stringify(precedentPath)}
-      });
-      const { note } = JSON.parse(result.content[0].text);
-      answer = [{
-        kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
-        quotes: [note], context: "The owner's earlier cache decision.", same_question: false
-      }];
+      const seen = [];
+      for (const path of ${JSON.stringify(readerPaths)}) {
+        try {
+          const result = await tools.get("decision_dispatch_read").execute("read", { path });
+          seen.push({ path, value: JSON.parse(result.content[0].text) });
+        } catch (error) {
+          seen.push({ path, refused: String(error) });
+        }
+      }
+      const log = ${JSON.stringify(options.readerLog ?? null)};
+      if (log) appendFileSync(log, JSON.stringify(seen) + "\\n");
+      answer = seen.flatMap(({ value }) =>
+        value?.note ? [{ kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
+          quotes: [value.note], context: "The owner's earlier cache decision.", same_question: false }] :
+        Array.isArray(value) ? value.filter((ask) => ask.answer).map((ask) => ({ kind: "answer",
+          link: "dispatch://" + ask.issue_key + "/ask/" + ask.id, date: ask.answer.at, quotes: [ask.answer.text],
+          context: ask.question, same_question: false })) : []);
     } else {
       if (first) {
+        if (${JSON.stringify(deleteArgument)}) rmSync("packet/argument.json");
         const plantedFact = ${JSON.stringify(plantedFact ?? null)};
         if (plantedFact) {
           const stored = Bun.file("facts.json");
@@ -117,10 +165,12 @@ for await (const chunk of entries) {
         }
         for (const tool of tools.values()) await tool.execute();
       }
-      answer = { verdict: "act", action: "answer", ...(first ? {} : { selected: ["Remove"] }),
-        evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
-        act_text: first ? "Keep the cache." : "Remove the cache.",
-        ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) };
+      const evidence = [{ link: "dispatch://TEST-1", quote: "The cache needs 3 GiB." }];
+      answer = first && ${JSON.stringify(firstVerdict)} === "hold"
+        ? { verdict: "hold", hold_reason: "destructive-act", evidence }
+        : { verdict: "act", action: "answer", ...(first ? {} : { selected: ["Remove"] }), evidence,
+          act_text: first ? "Keep the cache." : "Remove the cache.",
+          ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) };
     }
     const text = JSON.stringify(answer);
     console.log(JSON.stringify({type: "message_end", message: { role: "assistant", content: [{type: "text", text}] }}));
@@ -131,6 +181,18 @@ for await (const chunk of entries) {
     { mode: 0o700 }
   );
 }
+
+const attempt = async (name: string, options: FakeOptions = {}, replay = input) => {
+  const omp = join(root, name);
+  await fakeModel(omp, options);
+  return runProductionAttempt(replay, {
+    checkout,
+    output: root,
+    model: "fixture-model",
+    answerSentinels: ["The owner made this choice under a reserved label."],
+    omp,
+  });
+};
 
 test("the replay launches the judge with the model from the selected Oh My Pi profile", async () => {
   const omp = join(root, "omp-profile-test");
@@ -146,35 +208,21 @@ test("the replay launches the judge with the model from the selected Oh My Pi pr
     omp,
   });
   expect(output.final.selected).toEqual(["Remove"]);
-}, 20_000);
+});
 
 test("the production child judges staged historical packets and records the first verdict before revising", async () => {
-  const omp = join(root, "omp-test");
-  await fakeModel(omp);
-  const output = await runProductionAttempt(input, {
-    checkout,
-    output: root,
-    model: "fixture-model",
-    answerSentinels: ["The owner made this choice under a reserved label."],
-    omp,
-  });
+  const output = await attempt("omp-test");
   expect(output.first.act_text).toContain("Keep the cache.");
   expect(output.first.selected).toBeUndefined();
   expect(output.final.selected).toEqual(["Remove"]);
-  expect(output.final.act_text?.trimEnd().split("\n").at(-1)).toMatch(/\bowner\b.*\bproxy\b/i);
   const fixedAt = Date.parse(output.fixedAt);
-  const early = output.reads.filter((read) => Date.parse(read.at) < fixedAt);
-  const argument = output.reads.find((read) => JSON.stringify(read.value).includes(late));
-  expect(early.length).toBeGreaterThan(0);
-  expect(early.find(({ name }) => name === "owner_proxy_facts")?.value).toMatchObject({
-    as_of: "2025-12-31T23:59:59.999Z",
+  const early = JSON.stringify(output.reads.filter((read) => Date.parse(read.at) < fixedAt));
+  const argument = output.reads.find(({ name }) => name === "owner_proxy_argument");
+  expect(output.reads.find(({ name }) => name === "owner_proxy_facts")?.value).toMatchObject({
+    as_of: readerCutoff,
   });
-  expect(JSON.stringify(early)).toContain(principle);
-  expect(JSON.stringify(early)).toContain(precedent);
-  expect(JSON.stringify(early)).not.toContain(futurePrecedent);
-  expect(JSON.stringify(early)).not.toContain(late);
-  expect(JSON.stringify(early)).not.toContain(question);
-  expect(JSON.stringify(early)).not.toContain("Offered options");
+  for (const kept of [principle, precedent]) expect(early).toContain(kept);
+  for (const held of [futurePrecedent, late, "Offered options"]) expect(early).not.toContain(held);
   expect(JSON.stringify(argument?.value)).toContain("Offered options");
   expect(Date.parse(argument?.at ?? "")).toBeGreaterThanOrEqual(fixedAt);
   expect(output.dispatch).toContainEqual({
@@ -183,18 +231,66 @@ test("the production child judges staged historical packets and records the firs
     versionAt: precedentAt,
     value: { note: precedent },
   });
-}, 20_000);
+});
 
-test("the replay audit names the first-read response that carried the withheld argument", async () => {
-  const omp = join(root, "omp-with-leaked-fact");
-  await fakeModel(omp, late);
-  await expect(
-    runProductionAttempt(input, {
-      checkout,
-      output: root,
-      model: "fixture-model",
-      answerSentinels: [],
-      omp,
+test("the native decision reader sees a sibling ask on the target's issue but never the target", async () => {
+  const readerLog = join(root, "sibling-reader.jsonl");
+  const output = await attempt("omp-sibling", {
+    readerPaths: ["/api/v1/issues/TEST-1/asks", `/api/v1/asks/${id}`],
+    readerLog,
+  });
+  const [issueAsks, direct] = JSON.parse((await Bun.file(readerLog).text()).trim());
+  expect(issueAsks.value.map((ask: { id: string }) => ask.id)).toEqual([siblingId]);
+  expect(direct.refused).toBeDefined();
+  expect(output.dispatch).toContainEqual(
+    expect.objectContaining({
+      operation: `/api/v1/asks/${id}`,
+      refused: expect.stringMatching(/withheld/),
     })
-  ).rejects.toThrow("owner_proxy_facts: asker's argument before first verdict");
-}, 20_000);
+  );
+  const early = JSON.stringify(output.reads.filter(({ name }) => name !== "owner_proxy_argument"));
+  expect(early).toContain(siblingAnswer.text);
+  expect(early).not.toContain(earlierFraming);
+});
+
+test("a first hold ends the judgement without the late argument; a first act must read it", async () => {
+  const held = await attempt("omp-hold", { first: "hold", deleteArgument: true });
+  expect(held.final.verdict).toBe("hold");
+  expect(held.reads.map(({ name }) => name)).not.toContain("owner_proxy_argument");
+  await expect(attempt("omp-act-unread", { deleteArgument: true })).rejects.toThrow(
+    /acted without its late argument read\. See /
+  );
+});
+
+test("the replay audit names the first-read response that carried the withheld argument or a late label", async () => {
+  for (const planted of [question, "Remove"]) {
+    await expect(attempt(`omp-leak-${planted.length}`, { plantedFact: planted })).rejects.toThrow(
+      "owner_proxy_facts: asker's argument before first verdict"
+    );
+  }
+});
+
+test("an undated packet is refused before the judge starts", async () => {
+  const item = { ...input.facts.item, evidence_at: requestedAt };
+  await expect(
+    attempt("omp-undated", {}, { ...input, facts: { ...input.facts, item } })
+  ).rejects.toThrow("The production packet must bind to a dated decision request");
+});
+
+test("the pinned judge's precise cutoff binds the prepared replay", () => {
+  const request = "2026-01-01T00:00:00.123456Z";
+  const cut = "2026-01-01T00:00:00.123455Z";
+  const replay = structuredClone(input);
+  replay.dispatch.askedAt = request;
+  replay.facts.item.arrived = request;
+  replay.facts.item.evidence_at = cut;
+  const pinnedCut = (clock: { arrived: string; evidence_at?: string }) => {
+    expect(clock).toEqual({ arrived: request, evidence_at: request });
+    return cut;
+  };
+  expect(auditPreparedReplay(replay, [], pinnedCut).requestedAt).toBe(cut);
+  replay.facts.item.evidence_at = "2026-01-01T00:00:00.123454Z";
+  expect(() => auditPreparedReplay(replay, [], pinnedCut)).toThrow(
+    "bind to a dated decision request"
+  );
+});

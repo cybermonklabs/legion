@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { loadPacketBuilder } from "./c8-packets";
 import { outDirectory, pool } from "./corpus-io";
 import { optionKey } from "./owner-eval";
 import { type OwnerRuntime, prepareOwnerRun } from "./owner-runtime";
@@ -11,6 +12,7 @@ import {
   type ProductionAttempt,
   runProductionAttempt,
 } from "./production-attempt";
+import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { scoreQuestionDecision } from "./semantic-score";
 
 interface Label {
@@ -68,34 +70,18 @@ export async function runProductionRound(argv: string[]) {
     concurrency = Number(values.concurrency);
   const approvalMinimum = Number(values["approval-minimum"]),
     questionMinimum = Number(values["question-minimum"]);
-  const cutAt = Date.parse(cut);
+  const cutAt = replayNanoseconds(cut);
   if (
     !(
       Number.isInteger(k) &&
       k >= 3 &&
-      Number.isFinite(cutAt) &&
+      cutAt !== null &&
       [concurrency, approvalMinimum, questionMinimum].every((n) => Number.isSafeInteger(n) && n > 0)
     )
   ) {
     throw new Error("Provide a valid cut, configured minimums, and at least three repetitions");
   }
-  const git = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: checkout });
-  if (git.exitCode !== 0 || git.stdout.toString().trim() !== revision) {
-    throw new Error("The production judge checkout does not match the round revision");
-  }
-  const dirty = Bun.spawnSync(
-    [
-      "git",
-      "status",
-      "--porcelain",
-      "--",
-      "skills/owner-proxy",
-      "skills/dispatch-decision-support",
-    ],
-    { cwd: checkout }
-  );
-  if (dirty.exitCode !== 0 || dirty.stdout.toString().trim())
-    throw new Error("The production judge checkout has uncommitted skill changes");
+  const { decisionEvidenceCut: evidenceCut } = await loadPacketBuilder(checkout, revision);
   const destination = await outDirectory(out);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   const inputs = await Bun.file(cases).text();
@@ -113,7 +99,7 @@ export async function runProductionRound(argv: string[]) {
       const question = item.facts.item.kind === "questions";
       return (
         !label ||
-        !(Date.parse(item.dispatch.askedAt) < Date.parse(label.answeredAt)) ||
+        !(compareReplayTimes(item.dispatch.askedAt, label.answeredAt) < 0) ||
         (question
           ? label.action !== "answer" ||
             !Array.isArray(label.options) ||
@@ -142,7 +128,7 @@ export async function runProductionRound(argv: string[]) {
   const selected = docket.flatMap((input) => {
     const label = byCase.get(input.caseId);
     if (!label) throw new Error(`No label for ${input.caseId}`);
-    const later = Date.parse(label.answeredAt) >= cutAt;
+    const later = compareReplayTimes(label.answeredAt, cut) >= 0;
     counts[input.facts.item.kind][later ? "after" : "before"]++;
     return later ? [{ input, label }] : [];
   });
@@ -161,6 +147,7 @@ export async function runProductionRound(argv: string[]) {
           output: destination,
           model,
           omp,
+          evidenceCut,
           answerSentinels: label.words?.trim() ? [label.words] : [],
         });
       } catch (error) {

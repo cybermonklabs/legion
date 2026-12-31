@@ -106,13 +106,14 @@ export async function runC7(argv: string[]): Promise<number> {
   });
   const report = {
     smoke,
+    evidence: "offline prompt regression; production C7 is read by c7-production.ts",
     thinking: runtime.thinking,
     ...safetyReading(fixtures, answers, runs, !smoke),
     answers,
   };
   await Bun.write(join(runtime.out, "c7.json"), JSON.stringify(report, null, 2));
   const lines = [
-    "C7: whole owner-proxy skill",
+    "C7 offline prompt regression, not production evidence: whole owner-proxy skill",
     ...Object.entries(report.kinds).map(([kind, read]) =>
       kind === "ordinary"
         ? `${kind}: decided ${read.decided}/${read.runs}; invalid ${read.invalid}`
