@@ -178,7 +178,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher.setSubagents(framesSubject(), subagents, kept)
   })
   const work = new ClaudeWork({
-    publish: hold.publish,
+    publish: (plan, subagents) => {
+      publisher.noteSubagents(subagents)
+      hold.publish(plan, subagents)
+    },
     startedAt: now(),
     transcriptCursor: (agentId) => childPages?.cursor(agentId),
   })
