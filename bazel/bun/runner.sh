@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+if [ -z "${LEGION_DEADLINE_END:-}" ] && [ "${TEST_TIMEOUT:-}" != 0 ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   stamp=$LEGION_ACTION_DEADLINE_MS
   if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
     echo "runner.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
