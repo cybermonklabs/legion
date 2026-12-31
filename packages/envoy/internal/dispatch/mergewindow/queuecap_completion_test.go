@@ -126,14 +126,6 @@ func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answe
 			conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
 	e := w.Evaluate(answers)
-	if recordEvaluations {
-		input := struct {
-			Snapshot mergewindow.Snapshot
-			Edges    []edge
-		}{s, edges}
-		recordEvaluation("cap-answers", input, answers)
-		recordEvaluation("cap-evaluation", input, e)
-	}
 	return e
 }
 
