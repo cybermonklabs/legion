@@ -2,10 +2,13 @@ package refs
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // indexOwedAsk drains the ask's row of the forms queue as the forms duty does (ReindexOwed),
@@ -154,5 +157,59 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 	}
 	if body != "Which way for CORE-2?" {
 		t.Fatalf("the rebuild reads %q of the ask whose id a paragraph carries, want its question", body)
+	}
+}
+
+// The waiting types of the block schema reach the server as one bound text[], not as text of the
+// statement (AskBlockHeldSQL): the rebuild's read of an ask's text (sourceText) writes no waiting
+// type into a quoted literal, binds the types as one of its arguments, and reads the ask whose
+// block its document holds as holding no text of its own. The control is the read of the same ask
+// once its block is gone, which reads its question, so the bound types decide the answer.
+func TestTheReadOfAnAsksTextBindsTheWaitingTypes(t *testing.T) {
+	t.Parallel()
+	tx := formsOwedFixture(t)
+	ctx := context.Background()
+	document, refKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
+	var ask string
+	if err := tx.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, block_id, block_artifact_id)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-2?', 'q1', $1)
+		returning id::text`, document).Scan(&ask); err != nil {
+		t.Fatalf("write the block ask: %v", err)
+	}
+	execAll(t, tx, []any{document, refKey + "#q1"}, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		values ($1::uuid, 'q1', $2, 'ask', '', 'Which way for CORE-2?', 1, now())`)
+
+	recorder := &statementRecorder{Queryer: tx}
+	text, _, found, err := sourceText(ctx, recorder, "ask", ask)
+	if err != nil || !found || text != "" {
+		t.Fatalf("the read of the ask whose block its document holds = %q, found %t, %v; want no text", text, found, err)
+	}
+	if len(recorder.statements) != 1 {
+		t.Fatalf("the read sent %d statements, want 1", len(recorder.statements))
+	}
+	sent := recorder.statements[0]
+	types := pmdoc.WaitingTypes()
+	if len(types) == 0 {
+		t.Fatal("the block schema names no waiting type, so this test could not see one written into the statement")
+	}
+	for _, literal := range regexp.MustCompile(`'(?:[^']|'')*'`).FindAllString(sent.sql, -1) {
+		for _, name := range types {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`).MatchString(literal) {
+				t.Errorf("the read writes the waiting type %q into the literal %s of its statement, want it bound", name, literal)
+			}
+		}
+	}
+	if !slices.ContainsFunc(sent.args, func(arg any) bool {
+		bound, ok := arg.([]string)
+		return ok && slices.Equal(bound, types)
+	}) {
+		t.Errorf("the read's arguments are %v, want the waiting types %v bound as one of them", sent.args, types)
+	}
+
+	execAll(t, tx, []any{document}, `delete from document_blocks where artifact_id = $1::uuid and block_id = 'q1'`)
+	if text, _, found, err := sourceText(ctx, tx, "ask", ask); err != nil || !found || text != "Which way for CORE-2?" {
+		t.Fatalf("control: the read of the ask whose block left = %q, found %t, %v; want its question", text, found, err)
 	}
 }
