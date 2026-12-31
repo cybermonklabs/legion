@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -278,6 +279,105 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 	}
 	if !slices.Equal(botMembers(g), []int{2, 3}) || g.Members[0].Head != head {
 		t.Errorf("after #2's new head the group holds %v (heads %+v) and leaves out\n%s\nwant #2 at %s and #3, with #1 still cooling_down", botMembers(g), g.Members, leftOutText(g.LeftOut), head)
+	}
+}
+
+func startStalledWait(t *testing.T, r *stagingRig, number int, head string) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
+		values($1,gen_random_uuid(),gen_random_uuid(),'base',jsonb_build_array(jsonb_build_object('number',$2::int,'head',$3::text)),'[]','stalled',now())`,
+		stagingRepo, number, head); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Rule 3 in the merge window: a pull request that waits takes no place there either. #1 and #2
+// conflict, and #1 ranks first. While #1 waits, the bot's facts exclude #1 at its head, so #1 holds
+// no other pull request and #2 is free. Once the wait ends, with no other change and no event, the
+// next read of the facts no longer excludes #1, and #1 holds #2 again. The control is the same
+// window before #1's wait begins.
+func TestMergeBotViewExcludesAWaitingHeadUntilItsWaitEnds(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	view := mergebot.View{Bot: r.b, Store: r.s}
+	judge := func(name string) ([]mergewindow.HeadRef, mergewindow.PullRequestVerdict) {
+		t.Helper()
+		s := r.readiness.Snapshot
+		facts, err := view.Facts(t.Context(), s)
+		if err != nil || facts == nil {
+			t.Fatalf("%s: read the facts: %+v %v", name, facts, err)
+		}
+		s.Bot = facts
+		facts.Takes = map[int]mergewindow.BotTake{}
+		for _, pr := range s.PullRequests {
+			facts.Takes[pr.Number] = view.WouldTake(t.Context(), s, pr)
+		}
+		answers := mergewindow.Answers{}
+		for _, q := range mergewindow.Needed(s) {
+			verdict, files := conflicts.VerdictClean, []string{}
+			if q.Head == "head-1" && q.Protected == "head-2" || q.Head == "head-2" && q.Protected == "head-1" {
+				verdict, files = conflicts.VerdictConflict, []string{"s.txt"}
+			}
+			answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
+		}
+		for _, h := range mergewindow.Evaluate(s, answers).Heads {
+			for _, p := range h.PullRequests {
+				if p.Number == 2 {
+					return facts.Excluded, p
+				}
+			}
+		}
+		t.Fatalf("%s: the window judged no #2", name)
+		return nil, mergewindow.PullRequestVerdict{}
+	}
+	heldByOne := func(v mergewindow.PullRequestVerdict) bool {
+		return v.Kind == mergewindow.Held && slices.ContainsFunc(v.Holders, func(h mergewindow.Holder) bool { return h.Number == 1 })
+	}
+	if excluded, v := judge("control"); len(excluded) != 0 || !heldByOne(v) {
+		t.Fatalf("control: with no wait the facts exclude %v, and #2 is %v held by %+v (%v); want no exclusion, and #2 held by #1", excluded, v.Kind, v.Holders, v.Unread)
+	}
+	startStalledWait(t, r, 1, "head-1")
+	if excluded, v := judge("while #1 waits"); !slices.Equal(excluded, []mergewindow.HeadRef{{Number: 1, Head: "head-1"}}) || v.Kind != mergewindow.Free {
+		t.Errorf("while #1 waits the facts exclude %v, and #2 is %v held by %+v; want #1 at head-1 excluded, and #2 free", excluded, v.Kind, v.Holders)
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	if excluded, v := judge("after the wait"); len(excluded) != 0 || !heldByOne(v) {
+		t.Errorf("after #1's wait ended the facts exclude %v, and #2 is %v held by %+v; want no exclusion, and #2 held by #1 again", excluded, v.Kind, v.Holders)
+	}
+}
+
+// Rule 4: the bot builds the group again when a wait of a pull request the group judged begins,
+// one left out beyond its size too. Under size 2 the group is #1, #2, and #3, #4 are beyond its
+// size. When #3 begins to wait, the next step records a group that leaves #3 out as cooling_down.
+func TestStagingAWaitThatBeginsBeyondTheGroupsSizeBuildsTheGroupAgain(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+	deliverStagingPass(t, r)
+	r.b.Step(t.Context())
+	reason := func(g mergebot.Group, number int) mergebot.LeftOutReason {
+		for _, l := range g.LeftOut {
+			if l.Number == number {
+				return l.Reason
+			}
+		}
+		return ""
+	}
+	first, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(first), []int{1, 2}) || reason(first, 3) != mergebot.LeftOutBeyondSize {
+		t.Fatalf("control: the bot's group holds %v and leaves out\n%s\nwant #1 and #2, with #3 beyond_size", botMembers(first), leftOutText(first.LeftOut))
+	}
+	startStalledWait(t, r, 3, "head-3")
+	r.b.Step(t.Context())
+	g, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ID == first.ID || reason(g, 3) != mergebot.LeftOutCoolingDown {
+		t.Errorf("after #3's wait began the last group is %v (first %v) and leaves out\n%s\nwant a new group that leaves #3 out as cooling_down", g.ID, first.ID, leftOutText(g.LeftOut))
 	}
 }
 
