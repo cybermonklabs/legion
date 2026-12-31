@@ -92,6 +92,12 @@ func (startup *startupState) startStoreLoops() {
 		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
 	})
+	if !runner.allows(jobSearchCounts) {
+		go func() {
+			<-startup.serving
+			_, _ = database.FillBM25CountsWhen(ctx, func(context.Context) error { return nil })
+		}()
+	}
 	runner.startJob(jobSearchCounts, func() {
 		api.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
 	})
