@@ -115,31 +115,26 @@ func listNamespace(root string, held []int, around func(read func() ([]int, erro
 }
 
 func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
-	state, ppid, pgid, _, ok, _ = readStat(root, pid)
+	state, ppid, pgid, ok, _ = readStat(root, pid)
 	return state, ppid, pgid, ok
 }
 
-// readStat also gives the start time of the process, by which it differs from every other one that
-// had or gets the same number. It is 0 where the kernel names none.
-func readStat(root string, pid int) (state string, ppid, pgid int, start uint64, ok bool, err error) {
+func readStat(root string, pid int) (state string, ppid, pgid int, ok bool, err error) {
 	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return "", 0, 0, 0, false, unlessGone(pid, err)
+		return "", 0, 0, false, unlessGone(pid, err)
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	if end < 0 {
-		return "", 0, 0, 0, false, nil
+		return "", 0, 0, false, nil
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) < 3 {
-		return "", 0, 0, 0, false, nil
-	}
-	if len(fields) > 19 {
-		start, _ = strconv.ParseUint(fields[19], 10, 64)
+		return "", 0, 0, false, nil
 	}
 	ppid, errParent := strconv.Atoi(fields[1])
 	pgid, errGroup := strconv.Atoi(fields[2])
-	return fields[0], ppid, pgid, start, errParent == nil && errGroup == nil, nil
+	return fields[0], ppid, pgid, errParent == nil && errGroup == nil, nil
 }
 
 func unlessGone(pid int, err error) error {
@@ -171,7 +166,7 @@ func readLiveTask(root string, pid int, leader string) (int, error) {
 		if err != nil || tid == pid {
 			continue
 		}
-		state, _, _, _, ok, err := readStat(tasks, tid)
+		state, _, _, ok, err := readStat(tasks, tid)
 		if ok && !exitedState(state) {
 			return tid, nil
 		}
@@ -185,29 +180,17 @@ type pidGuard struct {
 	pids          map[int]bool
 	server        map[int]bool
 	aroundListing func(read func() ([]int, error)) ([]int, error)
-	// run are the commands of the run. The rest the launcher has started for itself.
-	run map[int]bool
-	// began is the start time of each process.
-	began map[int]uint64
 }
 
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
-	return g.record(cmd, nil)
+	return g.record(cmd, false)
 }
 
 func (g *pidGuard) startServer(cmd *exec.Cmd) (int, error) {
-	return g.record(cmd, &g.server)
+	return g.record(cmd, true)
 }
 
-func (g *pidGuard) startOfRun(cmd *exec.Cmd) (int, error) {
-	return g.record(cmd, &g.run)
-}
-
-// record starts a command, which takes as long as the disk needs to give the program. The whole
-// launcher can stand still for that time, not only what waits for g.mu: Go starts a program with
-// vfork, and the next garbage collection waits for that thread. The end of an agent is then late by
-// that time. The daemon gets no answer, takes the agent as still there and asks again.
-func (g *pidGuard) record(cmd *exec.Cmd, kind *map[int]bool) (int, error) {
+func (g *pidGuard) record(cmd *exec.Cmd, server bool) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := cmd.Start(); err != nil {
@@ -217,16 +200,12 @@ func (g *pidGuard) record(cmd *exec.Cmd, kind *map[int]bool) (int, error) {
 	if g.pids == nil {
 		g.pids = map[int]bool{}
 	}
-	if g.began == nil {
-		g.began = map[int]uint64{}
-	}
 	g.pids[pid] = true
-	_, _, _, g.began[pid], _, _ = readStat("/proc", pid)
-	if kind != nil {
-		if *kind == nil {
-			*kind = map[int]bool{}
+	if server {
+		if g.server == nil {
+			g.server = map[int]bool{}
 		}
-		(*kind)[pid] = true
+		g.server[pid] = true
 	}
 	return pid, nil
 }
@@ -236,8 +215,6 @@ func (g *pidGuard) done(pid int) {
 	defer g.mu.Unlock()
 	delete(g.pids, pid)
 	delete(g.server, pid)
-	delete(g.run, pid)
-	delete(g.began, pid)
 }
 
 func (g *pidGuard) starter() procgroup.Starter {
@@ -343,44 +320,31 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 	return remaining, nil
 }
 
-// takeOrphans takes away each dead child that nothing else waits for.
-func takeOrphans(managers []*manager, guard *pidGuard) error {
-	var skip []int
-	for _, m := range managers {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.child != nil {
-			skip = append(skip, m.child.pid)
-		}
-	}
-	return guard.reapOrphans(skip...)
-}
-
-// reapOrphans takes orphans away at each signal that a child has died. After an error it tries again by
-// itself, because no other signal has to come.
 func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*manager, guard *pidGuard) {
-	var again <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-signals:
-		case <-again:
+			var skip []int
+			for _, m := range managers {
+				m.mu.Lock()
+				if m.child != nil {
+					skip = append(skip, m.child.pid)
+				}
+			}
+			err := guard.reapOrphans(skip...)
+			for _, m := range managers {
+				m.mu.Unlock()
+			}
+			switch {
+			case err == nil:
+			case !managers[0].namespaced:
+				panic(err)
+			default:
+				managers[0].log.linef("launcher: %v", err)
+			}
 		}
-		err := takeOrphans(managers, guard)
-		switch {
-		case err == nil:
-			again = nil
-			continue
-		case again != nil: // The first error of the row is in the log.
-		case managers[0].namespaced:
-			managers[0].log.linef("launcher: %v", err)
-		case os.Getpid() == 1:
-			panic(err)
-		default:
-			managers[0].logf("launcher: %v", err)
-		}
-		again = time.After(roleEndRetry)
 	}
 }
 
@@ -422,7 +386,7 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if active.process == nil {
 		return nil
 	}
-	if !m.namespaced && !m.cfg.ReapOrphans {
+	if !m.namespaced {
 		return m.signalling()(active.pid, sig)
 	}
 	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
@@ -440,16 +404,13 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	}
 	endRun := active.endRun
 	m.mu.Unlock()
-	if endRun == nil {
-		m.endRoleCommands(active.generation)
-		if err := m.signalChild(active, syscall.SIGTERM); err != nil {
-			return err
-		}
-	} else {
-		// The end of the run also ends the program, its login and its commands. A slow disk can hold each
-		// of them up, so the kill below waits for none.
+	if endRun != nil {
 		endRun()
-		grace = 0
+	}
+	active.login.Close()
+	m.endRoleCommands(active.generation)
+	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
+		return err
 	}
 	select {
 	case <-active.done:
@@ -457,7 +418,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	case <-time.After(grace):
 	}
 	var swept error
-	if err := m.sweep(active); err != nil {
+	if err := active.sweep(); err != nil {
 		swept = fmt.Errorf("end role %s: %w", m.role, err)
 		if errors.Is(err, errRoleMayRun) {
 			return swept
