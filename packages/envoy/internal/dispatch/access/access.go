@@ -612,6 +612,9 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
+	if credential.Person != nil {
+		credential = visibilityCredential{Person: credential.Person, Session: credential.Session}
+	}
 	var viewer model.Viewer
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
