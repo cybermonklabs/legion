@@ -566,14 +566,14 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 		e, s := r.last(t)
 		i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
-		admission := mergewindow.Admission{Number: 1, Head: r.a, Kind: mergewindow.NotJudged}
 		if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 }); k >= 0 {
-			admission = e.Admissions[k]
+			t.Fatalf("the window admits #1, a running holder whose ci-ok runs: %+v", e.Admissions[k])
 		}
+		admission := mergewindow.Admission{Number: 1, Head: r.a, Kind: mergewindow.Free}
 		results := mergebot.IssueResults{Read: true}
 		ready := mergebot.Ready(s.PullRequests[i], admission, results, s.DefaultBranch, mergewindow.BaseHeads(s)[s.PullRequests[i].BaseRef], s.Producer.DispatchApp)
 		if ready.Ready || ready.Reason != mergebot.LeftOutCIOKNotPassed {
-			t.Fatalf("the bot's readiness of #1, a running holder, is %+v; want it refused for ci-ok", ready)
+			t.Fatalf("the bot's readiness of #1, a running holder, as free is %+v; want it refused for ci-ok", ready)
 		}
 		group := mergebot.Build(mergebot.Input{Repo: mergewindowtest.Repo, ID: uuid.Must(uuid.NewV7()), Now: r.h.Clock.Now(), Mode: mergebot.ModeStage,
 			Snapshot: s, Evaluation: e, Results: map[int]mergebot.IssueResults{1: results, 2: results}, Size: 4})
