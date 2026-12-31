@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,4 +75,37 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 			flood, len(relayed), sends, maxAwarenessClientsPerRoom)
 	}
 	t.Logf("a frame of %d awareness clients relayed %d of them in %d notifications", flood, len(relayed), sends)
+}
+
+func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	var offered atomic.Uint64
+	pair.taskA.beforeAwarenessResolve = func(room string, batch map[uint64]awarenessEntry) {
+		if entry, carried := batch[aliceClient]; room == pair.artifactID && carried && !entry.removed {
+			offered.Add(1)
+		}
+	}
+	runAwareness(t, pair.taskA)
+	runAwareness(t, pair.taskB)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
+
+	oversized := map[string]any{"user": map[string]any{"name": strings.Repeat("a", roomSyncPayloadLimit)}}
+	setAwareness(t, alice, aliceClient, oversized)
+	waitFor(t, roomWait(t), "task A's relay to count the oversized state", func() bool {
+		return pair.taskA.awarenessRelay.oversized.Load() >= 1
+	})
+	const otherClient = aliceClient + 1
+	setAwareness(t, alice, otherClient, cursorOf("alice", 1))
+	requireAwareness(t, bob, holdsAwareness(otherClient, cursorOf("alice", 1)), "the small state after the oversized one reaching bob on task B")
+	if _, present := bob.AwarenessStates()[aliceClient]; present {
+		t.Fatal("the oversized state reached bob on task B")
+	}
+	if offered.Load() == 0 {
+		t.Fatal("no batch of task A's room carried the oversized state, so the drops below stand for nothing")
+	}
+	waitFor(t, roomWait(t), "task A's relay to count a drop for every batch that carried the oversized state", func() bool {
+		return pair.taskA.awarenessRelay.oversized.Load() == offered.Load()
+	})
 }

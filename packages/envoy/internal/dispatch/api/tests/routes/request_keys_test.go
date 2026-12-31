@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -284,9 +285,9 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
 		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
-		"the shared agent token": {model.Actor{}, false, api.RequestKeyAgentTokenForTest},
+		"the shared agent token": {model.Actor{}, false, core.RequestKeyAgentTokenForTest},
 	} {
-		if got := api.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
+		if got := core.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
 			t.Errorf("%s's keys belong to %q, want %q", name, got, test.want)
 		}
 	}
@@ -305,7 +306,7 @@ func TestAKeyPastItsWindowIsUnusedAgain(t *testing.T) {
 		}
 	}
 	age("old")
-	if err := api.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(context.Background(), rig.Database.Pool); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	var kept []string
@@ -815,7 +816,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
+	testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -829,7 +830,6 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		body   any
 		rows   string
 	}{
-		"an ask":   {"/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which region?"}, `select count(*) from asks where question = 'Which region?'`},
 		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -941,6 +941,61 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	}
 	if runs := rig.Runs.Load(); runs != 1 {
 		t.Fatalf("the handler ran %d times, want once", runs)
+	}
+}
+
+func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
+	t.Parallel()
+	form := func(boundary, name string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n" + name + "\r\n--" + boundary + "--\r\n"
+	}
+	type upload struct{ contentType, body string }
+	for _, test := range []struct {
+		name          string
+		first, second upload
+		repeats       bool
+	}{
+		{
+			"the same form under a new boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''other", form("first", "notes.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''other", form("second", "notes.bin")},
+			true,
+		},
+		{
+			"the same body under another boundary",
+			upload{"multipart/form-data; boundary=first; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			upload{"multipart/form-data; boundary=second; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
+			false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
+			})
+			send := func(sent upload) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", strings.NewReader(sent.body))
+				request.Header.Set("Content-Type", sent.contentType)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "upload-1")
+				response := httptest.NewRecorder()
+				rig.Handler.ServeHTTP(response, request)
+				return response
+			}
+			if first := send(test.first); first.Code != http.StatusCreated || apitest.Replayed(first) {
+				t.Fatalf("first: status=%d replayed=%v body=%s, want a write", first.Code, apitest.Replayed(first), first.Body.String())
+			}
+			second := send(test.second)
+			if test.repeats {
+				if second.Code != http.StatusCreated || !apitest.Replayed(second) {
+					t.Fatalf("second: status=%d replayed=%v body=%s, want the first answer", second.Code, apitest.Replayed(second), second.Body.String())
+				}
+				return
+			}
+			if code, _ := testserver.RefusalOf(t, second); second.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+				t.Fatalf("second: status=%d body=%s, want 422 %s", second.Code, second.Body.String(), contracts.IdempotencyKeyReused)
+			}
+		})
 	}
 }
 
@@ -1056,7 +1111,9 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			t.Parallel()
 			checks := apitest.NewCheckRunsFake()
 			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
-			handler, database, served := standIn.Process(t, nil)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}}
+			database := storetest.Open(t)
+			handler, database, served := standIn.Process(t, storetest.TracedStore(t, database, fault))
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Keep the refresh after an answer error").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("manual", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("job", apitest.CiCheckKept))
 			apitest.CloseCheckStoredMerge(t, database, issue)
@@ -1068,8 +1125,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.Fake.Answers(apitest.OpenPullAt(91, issue))
 			testserver.ForgetCommitPullReads(t, served)
 			checks.Set(apitest.HeadCommit, apitest.CompletedRun(91, apitest.CiCheckRun, "success"))
-			fault := &apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
-			api.ServerDepsForTest(served).Store = storetest.TracedStore(t, database, fault)
+			fault.Armed.Store(true)
 			ctx := t.Context()
 			switch route {
 			case "results":

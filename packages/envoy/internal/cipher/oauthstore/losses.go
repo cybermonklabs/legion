@@ -2,6 +2,7 @@ package oauthstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,7 +21,8 @@ import (
 // HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and
 // answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost. A trade
 // calls it before every other statement of its transaction, since a loss takes these locks before
-// those of the tokens. A name that the transaction holds already is not locked again.
+// those of the tokens. A name that the transaction holds already is not locked again. A new name
+// outside a decision (accesscount.Track) is an error, since nothing could be compared.
 func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	state, err := txOf(ctx)
 	if err != nil {
@@ -36,11 +38,15 @@ func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 		names = append(names, accesscount.Project(project))
 	}
 	names = slices.DeleteFunc(names, func(name accesscount.Name) bool { return state.held[name] })
+	decision := accesscount.From(ctx)
+	if decision == nil && len(names) > 0 {
+		return errors.New("oauthstore: a token or a grant that names a person or a project is stored outside a decision (accesscount.Track)")
+	}
 	counts, err := accesscount.Share(ctx, state.tx, names)
 	if err != nil {
 		return err
 	}
-	if accesscount.From(ctx).Moved(counts) {
+	if decision.Moved(counts) {
 		return accesscount.ErrMoved
 	}
 	for _, name := range names {
@@ -86,10 +92,10 @@ func EndTokensSQL(where string) string {
 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
 }
 
-// EndLost ends the stored grants and the tokens that each of losses names, and stores the names of
-// the tokens with the loss for the copies that cut connections (UnwrittenEnds). A loss that was told
-// before ends nothing again. One that names nobody and nothing is left out: with an empty person it
-// would read as everybody.
+// EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
+// the kept answers, and stores the names of the tokens with the loss for the copies that cut
+// connections (UnwrittenEnds). A loss that was told before ends nothing again. One that names nobody and
+// nothing is left out: with an empty person it would read as everybody.
 func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	losses = namedLosses(losses)
 	if len(losses) == 0 {
@@ -131,14 +137,19 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	for _, statement := range endLost {
 		batch.Queue(statement, ids, persons, projects)
 	}
+	batch.Queue(hideLostProjects, persons, projects)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return fmt.Errorf("end what a loss names: %w", err)
 	}
 	return tx.Commit(ctx)
 }
 
-// namedLosses answers those of losses that Dispatch's own table takes, with each person as
-// record.CanonicalLogin spells it.
+// maxLostName is the most bytes of a person or a project in a loss. A longer one can fail the whole
+// request each time that it is told: the primary key of access_counts holds at most 2,704 bytes.
+const maxLostName = 2048
+
+// namedLosses answers those of losses that Dispatch's own table takes and access_counts can hold, with
+// each person as record.CanonicalLogin spells it.
 func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 	var named []wire.AccessLoss
 	for _, loss := range losses {
@@ -148,6 +159,7 @@ func namedLosses(losses []wire.AccessLoss) []wire.AccessLoss {
 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
 		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
 		case loss.Limited && loss.Project != "":
+		case len(person) > maxLostName, len(loss.Project) > maxLostName:
 		default:
 			loss.ID, loss.Person = id.String(), person
 			named = append(named, loss)
@@ -187,6 +199,19 @@ const lossPlans = `select set_config('plan_cache_mode', 'force_custom_plan', tru
 const limitMembers = `insert into person_member_kind (person, member_kind, as_of)
 	select person, 'restricted', max(recorded_at) from unnest($1::text[], $2::timestamptz[]) as limited (person, recorded_at) group by person
 	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of`
+
+// hideLostProjects turns each kept answer that shows a lost project into one that hides it. Without the
+// row, an older answer that it outdates would count again (store.KeptProjectStanding): that the project
+// is public, or that there is none, which hides nothing.
+const hideLostProjects = `with named as materialized (select project, person from project_standing
+			where visible and (project, person) in (
+				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
+					join project_standing kept on kept.project = loss.project and loss.person in (kept.person, '')
+				union all
+				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
+					join project_standing kept on kept.person = loss.person and loss.project = '')
+			order by project, person for no key update)
+		update project_standing kept set visible = false from named where kept.project = named.project and kept.person = named.person`
 
 // lossOfEach joins each row of live, by its person and its projects, with the losses that name it: a
 // loss names a row where each part that the loss has fits. No loss has neither part.

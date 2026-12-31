@@ -3,7 +3,6 @@ package nativeclient_test
 import (
 	"context"
 	"errors"
-	"flag"
 	"io"
 	"log/slog"
 	"os"
@@ -146,14 +145,18 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 		case rolemailruns.NotNow:
 			return int(answer(nativeclient.NotNow))
 		case rolemailruns.Never:
-			return int(answer(nativeclient.Never("the host refuses it")))
+			return int(answer(nativeclient.Never))
 		}
 		return int(answer(nativeclient.Handled))
 	}
 	given := false
-	if role := rolemailruns.Role(item.Role); item.Copy == nil {
+	switch role := rolemailruns.Role(item.Role); {
+	case item.Unreadable != nil:
+		answer(nativeclient.Handled)
+		given = true
+	case item.Copy == nil:
 		given = l.out.Gap(role, uint64(item.Gap.UnixMilli()), int(item.PutOffs), said)
-	} else {
+	default:
 		given = l.out.Handle(role, native.RoleMailCopy{
 			Copy: item.Copy.ID, FirstAt: uint64(item.Copy.StoredAt.UnixMilli()), Repeat: item.Copy.Repeat, PublicationDigest: item.Copy.Digest,
 			OriginSubject: item.Copy.OriginSubject, OriginProject: item.Copy.OriginProject, Body: item.Copy.Body,
@@ -232,7 +235,7 @@ func (l *runsClient) Stop(within time.Duration) {
 
 func (l *runsClient) Crash() { go l.session.Close() }
 
-var everyCall = flag.Bool("every", false, "play each fault at every call that goes out, and not only at those that the file names")
+var everyCall = nativeclient.EverySearch
 
 func TestEveryFaultRunHoldsOnTheLibraryEvenScripts(t *testing.T) {
 	t.Parallel()
@@ -261,10 +264,11 @@ func playEverySecondScript(t *testing.T, first int) {
 	base := func(s rolemailruns.Script) rolemailruns.Outcome {
 		return rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 10*time.Second, startRunsClient)
 	}
-	single := runs.Single
+	single, calls := runs.Single, "the calls that the file names"
 	if *everyCall {
-		single = runs.Every
+		single, calls = runs.Every, "every call that goes out"
 	}
+	search := nativeclient.NewSearch(t, "each fault at %s, and the stuck and the mixed runs, of every second script", calls)
 	for kind, list := range map[string][]rolemailruns.Run{
 		"single": single(base), "stuck": runs.StuckRuns(), "mixed": runs.MixedRuns(),
 	} {
@@ -275,16 +279,20 @@ func playEverySecondScript(t *testing.T, first int) {
 				}
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
+					ends := search.Part()
 					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
 					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
 						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
 					}
 					if *everyCall && out.Missed && len(out.Broken) == 1 {
+						ends()
 						t.Skip("the call that the fault is for did not go out in 20 plays")
 					}
-					if len(out.Broken) > 0 {
-						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
+					search.Plays.Add(1)
+					for _, what := range out.Broken {
+						search.Complains(t, 1, what, run.String()+"\n"+strings.Join(out.Log, "\n"))
 					}
+					ends()
 				})
 			}
 		})

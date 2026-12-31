@@ -1,18 +1,19 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type searchIndexLines struct{ built, background, deferred, readFailed, sizeFailed, buildFailed string }
 
-func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, forceBackground bool, lines searchIndexLines) bool {
+func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, boot bootConfig, lines searchIndexLines) bool {
 	ready, err := database.SearchIndexesReady(ctx)
 	if err != nil {
 		slog.Error(lines.readFailed, "error", err)
@@ -26,16 +27,19 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 		slog.Error(lines.sizeFailed, "error", err)
 		return true
 	}
+	forceBackground := boot.forcesSearchIndexBackground()
 	if limit := database.LargeTableBytes(); forceBackground || size > limit {
 		slog.Info(lines.background, "search_items_bytes", size, "limit_bytes", limit, "test_hook", forceBackground)
 		return true
 	}
 	started := time.Now()
-	built, err := database.BuildSearchIndexes(ctx)
+	built, err := database.BuildSearchIndexesInStep(ctx)
 	switch {
 	case err == nil:
 		slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
 		return false
+	case errors.Is(err, store.ErrIndexBuildGaveWay):
+		slog.Info(searchIndexesGaveWayLine, "why", err, "built", built)
 	case errors.Is(err, store.ErrIndexBuildDeferred), errors.Is(err, store.ErrSearchIndexBuildHeld):
 		slog.Info(lines.deferred, "why", err, "built", built)
 	default:
@@ -44,7 +48,7 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 	return true
 }
 
-func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, forceBackground bool) bool {
+func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner *jobRunner, boot bootConfig) bool {
 	lines := searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine, deferred: searchIndexesDeferredLine,
 		readFailed: searchIndexesReadFailedLine,
@@ -54,7 +58,7 @@ func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, runner
 		lines.background, lines.deferred, lines.readFailed = searchIndexesWorkerBuildsLine, searchIndexesWorkerDeferredLine, searchIndexesWorkerReadFailedLine
 		lines.sizeFailed, lines.buildFailed = searchIndexesWorkerSizeFailedLine, searchIndexesWorkerBuildFailedLine
 	}
-	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, lines)
+	return buildSearchIndexesWhereSmall(ctx, database, boot, lines)
 }
 
 const (
@@ -81,14 +85,20 @@ const (
 
 const searchIndexesReadFailedLine = "dispatch: reading whether the search indexes are built failed; building them in the background"
 
+const searchIndexesGaveWayLine = "dispatch: the search index build gave way to a migration run; the search indexes are built in the background"
+
 const searchIndexesOnceReadyLine = "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"
 
 func (startup *startupState) startSearchIndexBuild() {
+	if startup.boot.MigrateStep || !startup.runner.allows(jobSearchIndexBuild) {
+		return
+	}
 	if !startup.searchIndexesInBackground {
+		go startup.clearSearchIndexFirstTries()
 		return
 	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
-		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
@@ -101,17 +111,21 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		case err != nil:
 			slog.Error(searchIndexesReadFailedLine, "error", err)
 		case ready:
+			startup.clearSearchIndexFirstTries()
 			return
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
-		api.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
+		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
 }
 
-func (startup *startupState) searchIndexBuildRetry() time.Duration {
-	if startup.boot.SearchIndexRetry > 0 {
-		return startup.boot.SearchIndexRetry
+func (startup *startupState) clearSearchIndexFirstTries() {
+	if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil && startup.ctx.Err() == nil {
+		slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
 	}
-	return api.SearchIndexBuildRetry
+}
+
+func (startup *startupState) searchIndexBuildRetry() time.Duration {
+	return cmp.Or(startup.boot.SearchIndexRetry, search.SearchIndexBuildRetry)
 }

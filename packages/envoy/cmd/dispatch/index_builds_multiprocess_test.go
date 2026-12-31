@@ -16,7 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,6 +210,9 @@ func holdABuildOf(t *testing.T, database *store.Store, table string) {
 	if err != nil {
 		t.Fatalf("connect the build of %s_held: %v", table, err)
 	}
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("lift the role's statement_timeout from the build of %s_held: %v", table, err)
+	}
 	pid := conn.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
@@ -317,8 +320,8 @@ func checkAlertFilters(t *testing.T, line, selects string) {
 		if err != nil {
 			t.Fatalf("read the overdue policy's auto-close %q: %v", filters.OverdueAutoClose, err)
 		}
-		if autoClose <= api.IndexBuildOverdueEvery {
-			t.Errorf("the overdue policy closes %s after a line; want longer than the overdue check's read interval, %s", autoClose, api.IndexBuildOverdueEvery)
+		if autoClose <= platform.IndexBuildOverdueEvery {
+			t.Errorf("the overdue policy closes %s after a line; want longer than the overdue check's read interval, %s", autoClose, platform.IndexBuildOverdueEvery)
 		}
 		for _, policy := range []struct{ name, filter string }{{"failed", filters.Failed}, {"overdue", filters.Overdue}} {
 			text, structured, err := alertFilterSelects(policy.filter, line)

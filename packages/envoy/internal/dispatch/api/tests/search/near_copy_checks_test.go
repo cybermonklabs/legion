@@ -37,7 +37,7 @@ func nearCopyChecksOf(t *testing.T, handler http.Handler, query url.Values) mode
 
 func nearCopyCheckOf(t *testing.T, handler http.Handler, id string) model.NearCopyCheck {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/near-copy-checks/"+id, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/near-copy-checks/"+id, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("near-copy check %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
@@ -503,16 +503,10 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want 400", name, response.Code, response.Body.String())
 		}
 	}
-	for id, want := range map[string]struct {
-		status int
-		code   string
-	}{
-		"6f1e2d3c-4b5a-4978-8a1b-2c3d4e5f6a7b": {http.StatusNotFound, "NEAR_COPY_CHECK_NOT_FOUND"},
-		"TEST-1":                               {http.StatusBadRequest, "NEAR_COPY_CHECK_ID_INPUT"},
-	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/near-copy-checks/"+id, nil, "alice")
-		if response.Code != want.status || !strings.Contains(response.Body.String(), `"code":"`+want.code+`"`) {
-			t.Errorf("near-copy check %s: status=%d body=%s, want %d %s", id, response.Code, response.Body.String(), want.status, want.code)
+	for _, id := range []string{"6f1e2d3c-4b5a-4978-8a1b-2c3d4e5f6a7b", "TEST-1"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/near-copy-checks/"+id, nil, "alice")
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"NEAR_COPY_CHECK_NOT_FOUND"`) {
+			t.Errorf("near-copy check %s: status=%d body=%s, want 404 NEAR_COPY_CHECK_NOT_FOUND", id, response.Code, response.Body.String())
 		}
 	}
 }

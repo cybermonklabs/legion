@@ -1,0 +1,16 @@
+# nats-visible-recorded-event-of-no-project-not-asked: the record of an event that names no project is not judged by what the event asks.
+# package: ./internal/visible/
+# must fail: TestRecordedAsksOfAnEvent/another-session-in-an-event-of-no-project-list-unread
+# must fail: TestRecordedAsksOfAnEvent/uncuttable-event-of-no-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -314,6 +314,9 @@
+ // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
+ // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
+ func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
++	if len(facts.Projects) == 0 && facts.ProjectErr == nil {
++		return Whole, nil
++	}
+ 	worst := private.sightOf(facts.OriginFamily)
+ 	if name := facts.Private; name != nil {
+ 		if name.Err != nil {

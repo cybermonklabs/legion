@@ -1,7 +1,6 @@
 package dispatchread
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token was refused or could not be read")
@@ -37,11 +37,13 @@ func New(program, baseURL string, account ciphertoken.Account, httpClient *http.
 	return NewOn(nil, program, baseURL, account, httpClient, timeout, limit)
 }
 
+// NewOn's reader follows no redirect and gives the redirect itself as the answer: another address could
+// get the account's token, and would say who may see a project in Dispatch's place.
 func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: redirects.Refused(httpClient), clock: clk, timeout: timeout, limit: limit}
 }
 
 func (r Reader) timeouts() clock.Timeouts {
@@ -57,44 +59,32 @@ type Answer struct {
 }
 
 func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) (Answer, error) {
-	target := r.base + path
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
-	return r.request(ctx, commit, http.MethodGet, target, path, nil)
-}
-
-// Post sends JSON with the same configured account and bounded answer rules as Get. It follows no
-// redirect, which would send the body and the account's token to another address: a redirect is the answer.
-func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
-	direct := *r.http
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	r.http = &direct
-	return r.request(ctx, commit, http.MethodPost, r.base+path, path, body)
-}
-
-func (r Reader) request(ctx context.Context, commit, method, target, path string, payload []byte) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
 	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
+	target := r.base + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return Answer{}, fmt.Errorf("dispatchread: build the request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Accept", "application/json")
-	if method == http.MethodPost {
-		request.Header.Set("Content-Type", "application/json")
-	}
 	if commit == "" {
 		commit = "(devel)"
 	}
 	request.Header.Set("User-Agent", r.program+"/"+commit)
 	response, err := r.http.Do(request)
 	if err != nil {
+		var sent *url.Error
+		if errors.As(err, &sent) {
+			err = sent.Err
+		}
 		if transportAnswers(err) {
 			return Answer{}, fmt.Errorf("dispatchread: ask dispatch %s: %w", path, err)
 		}

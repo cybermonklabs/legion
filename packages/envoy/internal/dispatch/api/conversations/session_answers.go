@@ -1,0 +1,301 @@
+package conversations
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+const (
+	sessionAnswersWindow   = sessionanswers.Window
+	sessionAnswersOldest   = 7 * 24 * time.Hour
+	sessionAnswersMaxChars = 100_000
+)
+
+const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
+	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
+	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
+	"Every other session answers every caller, also where an agent reads its own with a personal token, and a session of a private project that nothing places there yet, " +
+	"such as one just started, is one of them: an answer, a decline or a comment on a conversation's file " +
+	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
+	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
+	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
+	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
+	"as one Dispatch holds nothing for; the deployment's shared token and a " +
+	"service-account token name no person and are not judged so."
+
+// refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
+// conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
+// written to the session, which a credential without the person scope reads only as a session of
+// its own person. A refusal says that the session exists and works for somebody else, so where the
+// session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
+// A credential that is neither refused nor recorded gets no hidden for such a session: the list
+// itself leaves everything out.
+//
+// The owner is read before the sight, because a broker's request commits the place of its session
+// before the session's owner: a session whose owner stands is judged with its place. An owner that
+// cannot be read fails the request before the sight is asked, so a hidden session and one that
+// Dispatch does not know fail alike.
+//
+// A personal token is told of a hidden session whether or not it is refused, since a read that lists
+// nothing for that reason is no use of the session (recordAnswersRead).
+func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
+	var refusal error
+	if !caller.Credential.Holds(model.ScopePerson) {
+		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		if refusal != nil && !core.RefusesAnotherPerson(refusal) {
+			return false, refusal
+		}
+	}
+	if refusal == nil && !core.HoldsPersonalToken(caller) {
+		return false, nil
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil {
+		return false, err
+	}
+	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
+		return hidden, err
+	}
+	return false, refusal
+}
+
+// recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
+// query and have not read the list: a refused query is no use, and a list read before the record is
+// judged without it, while its cursor passes over what it left out.
+func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
+	if hidden {
+		return true
+	}
+	if err := s.ReadThroughSession(r, session); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	session, err := core.RequestSessionID(r)
+	hidden := false
+	if err == nil {
+		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	query := r.URL.Query()
+	if _, after := query["after"]; after {
+		s.listSessionAnswerChanges(w, r, caller, session, hidden, query)
+		return
+	}
+	now := s.Clock().Now().UTC()
+	cut, atCut := asof.CutFrom(r.Context())
+	if atCut {
+		now = cut.Time()
+	}
+	since, err := parseSessionAnswersSince(query, now, atCut)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	maxChars, limited, valid := apiform.QueryInt(query, "max_chars", 1, sessionAnswersMaxChars)
+	if limited && !valid {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery,
+			"max_chars must be one integer from 1 to %d", sessionAnswersMaxChars))
+		return
+	}
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
+	if !s.recordAnswersRead(w, r, session, hidden) {
+		return
+	}
+	var cursor string
+	if !atCut && !limited {
+		horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, horizon)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		cursor = position.Cursor()
+	}
+	items := []model.SessionAnswer{}
+	if !hidden && !since.After(now) {
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
+				asof.LeaveOut(r.Context(), "/items", "/total")
+				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				return
+			}
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	within := items
+	if limited {
+		within = sessionAnswersWithin(items, maxChars)
+	}
+	response := displaymodel.SessionAnswersResponse{
+		SessionID: session, Since: since, Total: len(items), Items: displaymodel.SessionAnswersWithTrees(within), Cursor: cursor,
+	}
+	trees := texttrees.Wanted(r)
+	if err := s.sessionAnswersAtTheCut(r.Context(), response.Items, trees); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), trees)
+	shapeSessionAnswers(reader, response.Items)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, response)
+}
+
+func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range items {
+		item := &items[index]
+		reader.TextIn(texttrees.ModeOfKind(item.Kind), &item.TextTree, item.Text)
+		if item.Ask != nil {
+			reader.Text(&item.Ask.QuestionTree, item.Ask.Question)
+		}
+		texttrees.RegisterSelectedLabels(reader, item.Selected, &item.SelectedTrees)
+	}
+}
+
+func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request, caller model.Actor, session string, hidden bool, query url.Values) {
+	values := query["after"]
+	if len(values) != 1 {
+		core.WriteError(w, r, apicode.InvalidQuery, "after must be one cursor an answers read answered")
+		return
+	}
+	for _, parameter := range []string{"since", "max_chars"} {
+		if _, present := query[parameter]; present {
+			core.WriteError(w, r, apicode.InvalidQuery,
+				"after reads everything that changed since the read that answered its cursor, so it takes no since and no max_chars")
+			return
+		}
+	}
+	after, err := sessionanswers.ParseCursor(values[0])
+	if err != nil {
+		core.WriteError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
+		return
+	}
+	commandOutcomes, declared, valid := apiform.QueryBool(query, "command_outcomes", false, false)
+	if declared && !valid {
+		core.WriteError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
+		return
+	}
+	if !s.recordAnswersRead(w, r, session, hidden) {
+		return
+	}
+	answer := displaymodel.SessionAnswersChanges{
+		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		core.WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	since := s.Clock().Now().UTC().Add(-sessionAnswersOldest)
+	viewer, err := s.ViewerAt(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	if errors.Is(err, sessionanswers.ErrCursorStale) {
+		core.WriteError(w, r, apicode.AnswersCursorStale,
+			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
+		return
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		change.Changed, change.Removed = []model.SessionAnswer{}, []model.SessionAnswerRef{}
+	}
+	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	shapeSessionAnswers(reader, answer.Changed)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {
+	values, present := query["since"]
+	if !present {
+		return now.Add(-sessionAnswersWindow), nil
+	}
+	if len(values) != 1 {
+		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be one RFC3339 timestamp")
+	}
+	since, err := time.Parse(time.RFC3339, values[0])
+	if err != nil {
+		return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be an RFC3339 timestamp")
+	}
+	if atCut {
+		since = since.UTC()
+		if since.Before(now.Add(-sessionAnswersOldest)) {
+			return time.Time{}, core.Errorf(apicode.InvalidQuery, "since must be no more than 7 days before the cut")
+		}
+		return since, nil
+	}
+	return sessionAnswersStart("since", since, now)
+}
+
+func sessionAnswersStart(name string, start, now time.Time) (time.Time, error) {
+	start = start.UTC()
+	if start.Before(now.Add(-sessionAnswersOldest)) {
+		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must be no more than 7 days ago", name)
+	}
+	if start.After(now) {
+		return time.Time{}, core.Errorf(apicode.InvalidQuery, "%s must not be in the future", name)
+	}
+	return start, nil
+}
+
+func sessionAnswersWithin(items []model.SessionAnswer, maxChars int) []model.SessionAnswer {
+	sum := 0
+	for index, item := range items {
+		sum += text.Units16(item.Text) + text.Units16(item.DispatchWords)
+		if sum > maxChars {
+			return items[:index+1]
+		}
+	}
+	return items
+}

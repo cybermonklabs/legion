@@ -5,6 +5,8 @@ import {
 import type { SaveOutcome } from "@legion/proof-editor/transport";
 import { useState } from "react";
 
+import { keepHoldOverReload } from "./typing-hold";
+
 export const SAVE_BOUND_MS = 5_000;
 
 function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcome[] | undefined> {
@@ -19,17 +21,22 @@ function afterSave<T>(then: () => T): Promise<T> {
   return answeredWithinBound(saving).then(then);
 }
 
+function reloadThePage(): void {
+  keepHoldOverReload();
+  window.location.reload();
+}
+
 export function reloadAfterSave(stillNeeded: () => boolean = () => true): Promise<void> {
   return afterSave(() => {
     if (!stillNeeded()) return;
-    window.location.reload();
+    reloadThePage();
   });
 }
 
 export function reloadUnlessUnsaved(): Promise<boolean> {
   return afterSave(() => {
     if (anyUnsavedInput()) return false;
-    window.location.reload();
+    reloadThePage();
     return true;
   });
 }

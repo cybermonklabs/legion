@@ -16,7 +16,7 @@ import (
 
 func waitingCountOf(t *testing.T, handler http.Handler, login string) int {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the waiting count as %s: status=%d body=%s", login, response.Code, response.Body.String())
 	}

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `helpers`, optional, on `SearchStep`, and its schema
+  `SearchHelpers`, which `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in each
+  record's `steps`: on the `statement_helpers` step, `asked` is how many helper connections the
+  search asked for and `opened` how many opened. Every other step, and a record an older build
+  stored, leaves it out.
+time: 2026-12-29T15:30:00Z
+custom:
+    Issue: INFRA-7302

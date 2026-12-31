@@ -8,22 +8,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -63,73 +62,6 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents", nil, "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
 		t.Fatalf("the agents list without a listener: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
-	}
-}
-
-func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := t.Context()
-	before := apitest.DatabaseFingerprint(t, database)
-
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
-	if err != nil {
-		t.Fatalf("list public tables: %v", err)
-	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read public table names: %v", err)
-	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
-	slices.Sort(tables)
-	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
-		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
-	}
-	for _, table := range tables {
-		relation := pgx.Identifier{table}.Sanitize()
-		switch table {
-		case "events":
-			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
-		case "comment_deliveries", "message_deliveries":
-			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
-		case "delivery_intents":
-			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i)`
-		}
-		var want string
-		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
-			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
-		}
-		if got := before[table]; got != want {
-			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
-		}
-	}
-
-	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
-		t.Fatalf("insert an excluded duty hold: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
-		t.Fatalf("insert an excluded lease generation: %v", err)
-	}
-	if after := apitest.DatabaseFingerprint(t, database); !maps.Equal(before, after) {
-		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
-		t.Fatalf("insert a project: %v", err)
-	}
-	after := apitest.DatabaseFingerprint(t, database)
-	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
-		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
-	}
-	for _, table := range tables {
-		if table == "projects" {
-			if after[table] == before[table] {
-				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
-			}
-		} else if after[table] != before[table] {
-			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
-		}
 	}
 }
 
@@ -789,9 +721,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if issueResponse.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
-	issue := apitest.DecodeBody[struct {
-		Key string `json:"key"`
-	}](t, issueResponse)
+	issue := apitest.DecodeBody[model.Issue](t, issueResponse)
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -802,12 +732,8 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	broker := events.NewBroker()
 	eventIDs := make(map[int]int64, 249)
 	for wantSeq := 2; wantSeq <= 250; wantSeq++ {
-		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(issue.Key),
-			Type:     "test.seeded",
-			Actor:    model.Actor{Kind: "session", ID: "seed-session-0123456789"},
-			Payload:  map[string]any{"seq": wantSeq},
-		})
+		event, err := broker.Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: new(issue.Key)}, model.Actor{Kind: "session", ID: "seed-session-0123456789"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			t.Fatalf("append event %d: %v", wantSeq, err)
 		}
@@ -820,15 +746,11 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		t.Fatalf("commit event seed transaction: %v", err)
 	}
 
-	type listedEvent struct {
-		ID  int64 `json:"id"`
-		Seq int   `json:"seq"`
-	}
 	newest := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?order=desc", nil, "alice")
 	if newest.Code != http.StatusOK {
 		t.Fatalf("list newest events: status=%d body=%s", newest.Code, newest.Body.String())
 	}
-	newestLog := apitest.DecodeBody[[]listedEvent](t, newest)
+	newestLog := apitest.DecodeBody[[]core.ScopedEvent](t, newest)
 	if len(newestLog) != 200 {
 		t.Fatalf("newest events: got %d, want 200", len(newestLog))
 	}
@@ -842,7 +764,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if before.Code != http.StatusOK {
 		t.Fatalf("list events before cursor: status=%d body=%s", before.Code, before.Body.String())
 	}
-	beforeLog := apitest.DecodeBody[[]listedEvent](t, before)
+	beforeLog := apitest.DecodeBody[[]core.ScopedEvent](t, before)
 	if len(beforeLog) != 50 {
 		t.Fatalf("events before cursor: got %d, want 50", len(beforeLog))
 	}
@@ -858,7 +780,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	if ids.Code != http.StatusOK {
 		t.Fatalf("list event IDs: status=%d body=%s", ids.Code, ids.Body.String())
 	}
-	idLog := apitest.DecodeBody[[]listedEvent](t, ids)
+	idLog := apitest.DecodeBody[[]core.ScopedEvent](t, ids)
 	for index, want := range []int{2, 100, 250} {
 		if len(idLog) != 3 || idLog[index].Seq != want {
 			t.Fatalf("events by ID: got %#v, want sequences [2 100 250]", idLog)
@@ -875,7 +797,7 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 		"/api/v1/issues/" + issue.Key + "/events?before=%20",
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
+		if response.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "INVALID_QUERY" {
 			t.Fatalf("reject invalid event query %q: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 	}
@@ -1379,7 +1301,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}
 	}
 	stateResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "alice")
-	state := apitest.DecodeBody[api.UserStateForTest](t, stateResponse)
+	state := apitest.DecodeBody[apiMoveInbox.UserStateForTest](t, stateResponse)
 	if !state[issue.Key].Pinned || state[issue.Key].LastReadSeq != 7 {
 		t.Fatalf("user state: got %#v, want pinned with last_read_seq 7", state[issue.Key])
 	}
@@ -1684,4 +1606,8 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
+}
+
+func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
+	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
 }

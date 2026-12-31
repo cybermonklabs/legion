@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var Connect = telemetry.Login{User: "legion_connect", Password: "connect"}
@@ -304,6 +306,22 @@ func (s *Store) ReaderLog(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return string(text)
+}
+
+func (s *Store) AwaitCIPullAfter(t testing.TB, at time.Time) {
+	t.Helper()
+	conn := testnats.Connect(t, s.NATSURL)
+	defer conn.Close()
+	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + testnatsstream.CIStream + "." + testnatsstream.CIDurable)
+	if err != nil {
+		t.Fatalf("watch the pulls of the reader's CI input: %v", err)
+	}
+	for asked := (time.Time{}); !asked.After(at); asked = time.Now() {
+		if _, err := pulls.NextMsgWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("the reader's CI input asked its durable for no message later than %s (its last request heard at %s): %v\n%s",
+				at.Format(time.RFC3339Nano), asked.Format(time.RFC3339Nano), err, s.readerLogSummary(t))
+		}
+	}
 }
 
 func (s *Store) readerLogSummary(t testing.TB) string {

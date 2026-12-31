@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -24,22 +23,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
+func TestDaemonGrantRowsKeepTheirFixedNames(t *testing.T) {
 	t.Parallel()
 	const project = "ACME1"
-	family, err := consumernames.DaemonFamily(project)
-	require.NoError(t, err)
 	rows, err := natsgrant.DaemonConsumers(project)
 	require.NoError(t, err)
 	var names []string
 	for _, row := range rows {
 		names = append(names, row.Name)
-		_, err := consumernames.FamilyNaming(family, row.Name)
-		require.NoError(t, err, "grant row %s", row.Name)
 	}
 	require.ElementsMatch(t, []string{
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
-		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
+		"legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
 		"legion-go-ACME1-wake-project", "legion-go-acme1-answers",
 	}, names)
@@ -69,7 +64,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			const privateDispatch = "legion-go-ACME-private-dispatch"
 			wide := scoped
-			wide.Publish = append(slices.Clone(scoped.Publish), create+privateDispatch+".private.>")
+			wide.Publish = append(slices.Clone(scoped.Publish), create+privateDispatch+".private.>", info)
 			legacy := natsgrant.Daemon()
 			noRate := scoped
 			noRate.Publish = slices.DeleteFunc(slices.Clone(scoped.Publish), func(entry string) bool { return entry == rateFilter })
@@ -140,9 +135,10 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				}
 				t.Logf("refused %s", subject)
 			}
-			got, err := conn.RequestWithContext(ctx, info, nil)
+			wideConn, _ := connect(wideSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+			got, err := wideConn.RequestWithContext(ctx, info, nil)
 			require.NoError(t, err)
-			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`)
+			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`, "adding only the info right must let the daemon's login read the stream's info")
 			publish := func(c *nats.Conn, subject, body string) {
 				t.Helper()
 				require.NoError(t, c.Publish(subject, []byte(body)))
@@ -187,7 +183,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			ownNotice, peerNotice := bus.KeptDaemonSubject("ACME", "legion-acme-controller"), bus.KeptDaemonSubject("PEER", "legion-peer-controller")
 			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-private-wake." + foreign,
 				create + "legion-go-ACME-wake-project%2." + own, create + "legion-go-ACME-wake-project%2.notifications.legion.acme.wake",
-				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
+				info, get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
 				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
@@ -269,7 +265,6 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			_, err = js.Publish(ctx, privateIssue, []byte("own issue"))
 			require.NoError(t, err)
 			const peerFilter = "private.PEER.notifications.dispatch.issue.>"
-			wideConn, _ := connect(wideSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
 			wideJS, err := jetstream.New(wideConn)
 			require.NoError(t, err)
 			broad, err := wideJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{

@@ -76,16 +76,16 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 		},
 		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
 	})
-	if err != nil {
-		if c.kept != nil && Unanswered(err) {
-			return c.keptKind(ctx, person, err)
-		}
-		return "", err
+	if err == nil && !knownKind(answer.kind) {
+		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
 	}
-	if !knownKind(answer.kind) {
-		return "", fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
+	switch {
+	case err == nil:
+		return answer.kind, nil
+	case c.kept != nil:
+		return c.keptKind(ctx, person, err)
 	}
-	return answer.kind, nil
+	return "", err
 }
 
 func knownKind(kind string) bool {

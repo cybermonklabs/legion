@@ -315,7 +315,7 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
+	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
 	if closure < 0 {
 		return nil
 	}

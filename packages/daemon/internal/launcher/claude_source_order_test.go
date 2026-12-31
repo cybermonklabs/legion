@@ -72,7 +72,9 @@ func TestClaudeKeeperRestoreRemembersGrowthBeforeTheLocalListIsCutBack(t *testin
 		t.Fatal(err)
 	}
 	k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
-	k.readLocals()
+	if err := k.readLocals(); err != nil {
+		t.Fatal(err)
+	}
 	if err := k.acquire(context.Background(), c.conn); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +277,9 @@ func TestClaudeKeeperAcquisitionMarksAnUnreadableLocalFileIncompleteBeforeRestor
 			}
 			k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
 			t.Cleanup(k.interrupt)
-			k.readLocals()
+			if err := k.readLocals(); err != nil {
+				t.Fatal(err)
+			}
 			wantWords, wantList := original, first+second
 			if unreadable != "" {
 				if err := os.Remove(unreadable); err != nil {
