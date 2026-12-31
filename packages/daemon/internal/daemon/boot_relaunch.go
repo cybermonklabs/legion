@@ -136,7 +136,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err != nil {
 		return true, err
 	}
-	recovering := !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil)
+	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
 	if recovering && !taskProcessSearchOwed(c, launches) {
 		return true, nil
 	}
