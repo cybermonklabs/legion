@@ -482,7 +482,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 			invalidated as (
 				update pull_request_window_facts f
 				set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
-					github_readiness_invalidated_at = clock_timestamp()
+					github_readiness_invalidated_at = f.github_readiness_invalidated_at
 				from owed where f.repo = owed.repo and f.number = owed.number)
 			select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`,
 			MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
