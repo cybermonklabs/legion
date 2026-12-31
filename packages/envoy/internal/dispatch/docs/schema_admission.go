@@ -208,7 +208,7 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	defer a.mu.Unlock()
 	var revoked []*schemaAdmission
 	for admission := range a.sockets {
-		if admission.writable && !admission.revoked && !fleet.admits(admission.page, admission.liveSince) {
+		if admission.writable && !admission.revoked { // PLANT revoke-all
 			admission.revoked = true
 			revoked = append(revoked, admission)
 		}
