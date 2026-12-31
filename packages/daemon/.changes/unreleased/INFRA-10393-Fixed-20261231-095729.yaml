@@ -5,7 +5,7 @@ body: |-
   imported task: the import names the issue's workspace by the issue's branch, or by the task's key
   where the run named no branch, and the daemon took only the issue's key as that workspace. So the
   worker stayed idle and the issue made no progress. The daemon now reads all three names as the
-  issue's own workspace. The notice that lists the nonmerging implementations whose branches a
+  issue's own workspace, also when the worker's next task comes after the imported one. The notice that lists the nonmerging implementations whose branches a
   Verification approval enters now lists such an imported implementation too.
 time: 2026-12-31T09:57:29Z
 custom:
