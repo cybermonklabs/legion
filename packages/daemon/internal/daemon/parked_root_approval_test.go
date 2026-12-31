@@ -16,11 +16,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -418,35 +422,51 @@ func requireNoHistoryRootStart(t *testing.T, r *personHandoverRig, key string) {
 
 func checkHistoryRootAdmissionRead(t *testing.T) {
 	r := newPersonHandoverRig(t, 4)
-	makeRoot := func(title, blocker string) (scratchIssue, scratchEvent) {
+	type approvedRoot struct {
+		issue    scratchIssue
+		review   scratchReview
+		approval scratchEvent
+	}
+	makeParkedRoot := func(title, blocker string) approvedRoot {
 		t.Helper()
 		root := r.create(asSession, title, map[string]any{"labels": []string{dispatch.LegionLabel}})
 		r.setStatus(root.Key, "todo")
-		r.setStatus(root.Key, "backlog")
+		root = r.setStatus(root.Key, "backlog")
 		review := r.approve(root.PrimaryArtifactID)
 		approved := r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
 			return event.Actor == review.Actor && event.version() == review.Version
 		})
 		if blocker != "" {
-			r.patch(root.Key, asPerson, map[string]any{"blocked_by": []string{blocker}})
+			root = r.patch(root.Key, asPerson, map[string]any{"blocked_by": []string{blocker}})
 		}
-		todo := r.setStatus(root.Key, "todo")
+		r.onTheBus(root.Key, approved)
+		if row := readIssue(t, r.pool, root.Key); row != nil {
+			t.Fatalf("premise: %s already has a local row: %+v", root.Key, row)
+		}
+		return approvedRoot{issue: root, review: review, approval: approved}
+	}
+	moveToTodo := func(root approvedRoot) (scratchIssue, scratchEvent) {
+		t.Helper()
+		todo := r.setStatus(root.issue.Key, "todo")
 		resume := r.newestEvent(todo.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
-		if resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" || resume.Seq <= approved.Seq {
+		if resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" || resume.Seq <= root.approval.Seq {
 			t.Fatalf("expected a direct person Todo after the approval: %+v", resume)
 		}
-		r.onTheBus(todo.Key, approved)
 		r.onTheBus(todo.Key, resume)
-		if row := readIssue(t, r.pool, todo.Key); row != nil {
-			t.Fatalf("premise: %s already has a local row: %+v", todo.Key, row)
-		}
-		return todo, approved
+		return todo, resume
 	}
-	closed, _ := makeRoot("Closed after the listing", "")
-	skewed, _ := makeRoot("Closed after the history read", "")
-	retitled, retitledApproval := makeRoot("Retitled after the listing", "")
+	closed, _ := moveToTodo(makeParkedRoot("Closed after the listing", ""))
+	skewed, _ := moveToTodo(makeParkedRoot("Closed after the history read", ""))
+	retitledRoot := makeParkedRoot("Retitled after the listing", "")
+	retitled, _ := moveToTodo(retitledRoot)
 	blocker := r.create(asSession, "Unfinished blocker", nil)
-	blocked, blockedApproval := makeRoot("Blocked before its first admission", blocker.Key)
+	bootBlocked := makeParkedRoot("Archive the quarterly billing records", blocker.Key)
+	blocked, _ := moveToTodo(bootBlocked)
+	liveBlocked := makeParkedRoot("Publish the warehouse inventory report", blocker.Key)
+	livePark := r.newestEvent(liveBlocked.issue.Key, "issue.updated", func(event scratchEvent) bool {
+		return event.Seq == liveBlocked.issue.LastSeq
+	})
+	r.onTheBus(liveBlocked.issue.Key, livePark)
 	client := typedPlanDispatchClient(t, r.cfg)
 	view, err := client.WorkflowSnapshot(t.Context(), blocked.Key)
 	if err != nil || !view.Open || !view.Labeled || view.Status != "todo" || view.Admission.Eligible ||
@@ -525,47 +545,181 @@ func checkHistoryRootAdmissionRead(t *testing.T) {
 	r.cfg.DispatchURL = server.URL
 	r.scratch.acceptProofsAt(server.URL)
 
-	started := make(chan record.SuperviseRequest, 1)
+	starts := map[string]chan record.SuperviseRequest{
+		retitled.Key:          make(chan record.SuperviseRequest, 1),
+		blocked.Key:           make(chan record.SuperviseRequest, 1),
+		liveBlocked.issue.Key: make(chan record.SuperviseRequest, 1),
+	}
 	r.tune = func(o *overrides) {
 		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, start record.SuperviseRequest) {
-			if row.Issue == retitled.Key && start.Role == claim.RoleArchitect {
+			ch := starts[row.Issue]
+			if ch != nil && start.Role == claim.RoleArchitect {
 				select {
-				case started <- start:
+				case ch <- start:
 				default:
 				}
 			}
 		}
 	}
 	r.boot()
-	for _, todo := range []scratchIssue{closed, skewed} {
-		close := r.newestEvent(todo.Key, "issue.closed", nil)
-		if close.Seq <= todo.LastSeq || close.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || close.status() != "done" {
-			t.Fatalf("expected the person's close after captured Todo %d: %+v", todo.LastSeq, close)
+	checkClosed := func() {
+		t.Helper()
+		for _, todo := range []scratchIssue{closed, skewed} {
+			close := r.newestEvent(todo.Key, "issue.closed", nil)
+			if close.Seq <= todo.LastSeq || close.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || close.status() != "done" {
+				t.Fatalf("expected the person's close after captured Todo %d: %+v", todo.LastSeq, close)
+			}
+			requireNoHistoryRootAdmission(t, r, todo.Key, "done")
+			var inserted bool
+			if err := r.pool.QueryRow(t.Context(), `select exists (select from history_admission_written where issue = $1)`,
+				todo.Key).Scan(&inserted); err != nil || inserted {
+				t.Fatalf("the stale Todo of %s created a local row: inserted=%t, err=%v", todo.Key, inserted, err)
+			}
 		}
-		requireNoHistoryRootAdmission(t, r, todo.Key, "done")
-		var inserted bool
-		if err := r.pool.QueryRow(t.Context(), `select exists (select from history_admission_written where issue = $1)`,
-			todo.Key).Scan(&inserted); err != nil || inserted {
-			t.Fatalf("the stale Todo of %s created a local row: inserted=%t, err=%v", todo.Key, inserted, err)
+	}
+	checkClosed()
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the Todo captured at boot to record its first generation and standing approval", func() bool {
+		if readIssue(t, r.pool, blocked.Key) == nil {
+			return false
 		}
-	}
-	var keptSeq int64
-	if err := r.pool.QueryRow(t.Context(), `select seq from parked_decisions where issue = $1 and ref = $2`,
-		blocked.Key, dispatch.DocumentRef(blocked.Key, true, "")).Scan(&keptSeq); err != nil || keptSeq != blockedApproval.Seq {
-		t.Fatalf("the blocked Todo kept approval %d, want %d from preparation before first recording: %v", keptSeq, blockedApproval.Seq, err)
-	}
-	if row := readIssue(t, r.pool, blocked.Key); row == nil || row.Generation != 1 {
-		t.Fatalf("the blocked Todo was not recorded as a first admission: %+v", row)
-	}
-	requireNoHistoryRootStart(t, r, blocked.Key)
+		if err := historyRootPrepared(t.Context(), r, blocked.Key, bootBlocked.approval.Seq); err != nil {
+			t.Fatalf("the blocked Todo %d captured at boot created a row without its prepared approval: %v", blocked.LastSeq, err)
+		}
+		return true
+	})
 	select {
-	case start := <-started:
-		if start.Kept == nil || len(start.Kept.Decisions) != 1 || start.Kept.Decisions[0].Seq != retitledApproval.Seq {
-			t.Fatalf("the retitled Todo started with %+v, want its standing approval %d", start.Kept, retitledApproval.Seq)
+	case start := <-starts[retitled.Key]:
+		if start.Kept == nil || len(start.Kept.Decisions) != 1 || start.Kept.Decisions[0].Seq != retitledRoot.approval.Seq {
+			t.Fatalf("the retitled Todo started with %+v, want its standing approval %d", start.Kept, retitledRoot.approval.Seq)
 		}
 	case <-testwait.Context(t).Done():
 		t.Fatalf("the retitled Todo did not start after the other issues' stale reads:\n%s", r.logs.String())
 	}
+
+	var boot int64
+	if err := r.pool.QueryRow(t.Context(), `select max(id) from daemon_boot where project = $1`, r.cfg.Project).Scan(&boot); err != nil {
+		t.Fatalf("read the first native boot: %v", err)
+	}
+	testwait.Eventually(t, "the native boot's first issue roster pass to finish", func() bool {
+		return r.processed("daemon", bootPassEvent(r.cfg.Project, boot))
+	})
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream, err := js.Stream(testwait.Context(t), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	liveKey := liveBlocked.issue.Key
+	awaitLiveIssueEvent := func(event scratchEvent) {
+		t.Helper()
+		unscoped, _ := historyAdmissionNotification(t, stream, dispatchSubject(liveKey, event.Type), event, 0)
+		scoped, _ := historyAdmissionNotification(t, stream, dispatchSubject(r.cfg.Project+"."+liveKey, event.Type), event, 0)
+		dispatchHandled(t, js, r.cfg.Project, max(unscoped, scoped))
+	}
+	awaitLiveIssueEvent(liveBlocked.approval)
+	awaitLiveIssueEvent(livePark)
+	requireNoHistoryRootAdmission(t, r, liveKey, "backlog")
+
+	_, liveTodo := moveToTodo(liveBlocked)
+	awaitLiveIssueEvent(liveTodo)
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the live blocked Todo to record its first generation and standing approval", func() bool {
+		if readIssue(t, r.pool, liveKey) == nil {
+			return false
+		}
+		if err := historyRootPrepared(t.Context(), r, liveKey, liveBlocked.approval.Seq); err != nil {
+			t.Fatalf("the live blocked Todo %d created a row without its prepared approval: %v", liveTodo.Seq, err)
+		}
+		return true
+	})
+	for _, root := range []approvedRoot{bootBlocked, liveBlocked} {
+		key := root.issue.Key
+		view, err := client.WorkflowSnapshot(t.Context(), key)
+		if err != nil || view.Status != "todo" || view.Admission.Eligible || !slices.Contains(view.Admission.BlockedBy, blocker.Key) {
+			t.Fatalf("Dispatch does not show %s waiting at Todo for %s: %+v, %v", key, blocker.Key, view, err)
+		}
+		requireNoHistoryRootStart(t, r, key)
+	}
+
+	beforeClose, err := stream.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read JetStream's position before closing %s: %v", blocker.Key, err)
+	}
+	finished := r.setStatus(blocker.Key, "done")
+	closeEvent := r.newestEvent(blocker.Key, "issue.closed", func(event scratchEvent) bool { return event.Seq == finished.LastSeq })
+	if closeEvent.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || closeEvent.status() != "done" {
+		t.Fatalf("the person did not close the blocker %s: %+v", blocker.Key, closeEvent)
+	}
+	for _, root := range []approvedRoot{bootBlocked, liveBlocked} {
+		key := root.issue.Key
+		subject := dispatchSubject(r.cfg.Project+"."+key, report.TaskDependencyChangedEvent)
+		_, raw := historyAdmissionNotification(t, stream, subject, closeEvent, beforeClose.State.LastSeq)
+		var wake report.TaskDependencyWake
+		if err := json.Unmarshal([]byte(raw), &wake); err != nil || wake != report.NewTaskDependencyWake(closeEvent.ID, key, r.cfg.Project) {
+			t.Fatalf("the close of %s did not publish the dependency wake for %s: %s, %v", blocker.Key, key, raw, err)
+		}
+		view, err := client.WorkflowSnapshot(t.Context(), key)
+		if err != nil || !view.Admission.Eligible || len(view.Admission.BlockedBy) != 0 {
+			t.Fatalf("Dispatch did not make %s eligible after %s closed: %+v, %v", key, blocker.Key, view, err)
+		}
+		select {
+		case start := <-starts[key]:
+			if start.Kept == nil || len(start.Kept.Decisions) != 1 {
+				t.Fatalf("the first architect of %s got %+v, want one standing approval", key, start.Kept)
+			}
+			got := start.Kept.Decisions[0]
+			if got.Issue != key || got.Ref != dispatch.DocumentRef(key, true, "") || got.Decision != record.DecisionDesignApproved ||
+				got.Actor != "user:smoke" || !got.At.Equal(root.review.CreatedAt) || got.Artifact != root.issue.PrimaryArtifactID ||
+				got.Version != root.review.Version || got.Seq != root.approval.Seq {
+				t.Fatalf("the first architect of %s got approval %+v, want %s version %d at %s by user:smoke, sequence %d",
+					key, got, root.issue.PrimaryArtifactID, root.review.Version, root.review.CreatedAt, root.approval.Seq)
+			}
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the first architect of %s did not start after its blocker %s closed:\n%s", key, blocker.Key, r.logs.String())
+		}
+	}
+	checkClosed()
+}
+
+func historyRootPrepared(ctx context.Context, r *personHandoverRig, key string, approval int64) error {
+	var keptSeq, generation int64
+	if err := r.pool.QueryRow(ctx, `select kept.seq, issue.generation
+		from parked_decisions kept join issues issue on issue.key = kept.issue
+		where kept.issue = $1 and kept.ref = $2`,
+		key, dispatch.DocumentRef(key, true, "")).Scan(&keptSeq, &generation); err != nil {
+		return err
+	}
+	if keptSeq != approval || generation != 1 {
+		return fmt.Errorf("%s kept approval %d in generation %d, want approval %d in generation 1", key, keptSeq, generation, approval)
+	}
+	return nil
+}
+
+func historyAdmissionNotification(t *testing.T, stream jetstream.Stream, subject string, event scratchEvent, after uint64) (uint64, string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	next := after + 1
+	var sequence uint64
+	var payload string
+	testwait.Eventually(t, fmt.Sprintf("Dispatch event %s to publish to %s", event.factID(), subject), func() bool {
+		for {
+			message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if err != nil {
+				return false
+			}
+			next = message.Sequence + 1
+			var envelope struct {
+				EventID string `json:"event_id"`
+				Payload string `json:"payload"`
+			}
+			if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+				sequence, payload = message.Sequence, envelope.Payload
+				return true
+			}
+		}
+	})
+	return sequence, payload
 }
 
 func patchHistoryAdmissionIssue(ctx context.Context, base, key, body string) error {

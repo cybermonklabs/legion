@@ -1234,7 +1234,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
-		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
+		snapshot.Parent == nil && snapshot.Labeled && (snapshot.Admission.Eligible || !fact.UnderParentOfItsProject()) {
 		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
 			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 				return q.work.records.Issue(ctx, tx, snapshot.Issue)
