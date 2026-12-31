@@ -6,6 +6,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,6 +66,7 @@ func (s *Service) droppedPendingEdit(live *crdt.Doc) bool {
 }
 
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
+	defer accesslog.EditOf(ctx).Load()()
 	select {
 	case s.readsBehind <- struct{}{}:
 		defer func() { <-s.readsBehind }()
