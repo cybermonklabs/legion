@@ -14,6 +14,21 @@ func cloneRow(row native.FanoutRow) native.FanoutRow {
 	return row
 }
 
+type rowSource struct {
+	logSeq         uint64
+	logTime, gapAt int64
+}
+
+func sourceNamed(r copywrite.Result) rowSource {
+	switch {
+	case r.Header.Kind != native.SessionLiveGap:
+		return rowSource{logSeq: r.Header.LogSeq, logTime: r.Header.LogTime}
+	case r.Gap.LastLostLogSeq != 0:
+		return rowSource{logSeq: r.Gap.LastLostLogSeq, gapAt: r.At}
+	}
+	return rowSource{}
+}
+
 func applyCopy(row *native.FanoutRow, r copywrite.Result) {
 	if r.Answer.Seq <= row.Copy {
 		return
@@ -26,19 +41,18 @@ func applyCopy(row *native.FanoutRow, r copywrite.Result) {
 		steps = append(steps, r.Before)
 	}
 	gap := r.Header.Kind == native.SessionLiveGap
-	logSeq, logTime := r.Header.LogSeq, r.Header.LogTime
+	source, standing := sourceNamed(r), rowSource{logSeq: row.LogSeq, logTime: row.LogTime, gapAt: row.GapAt}
 	switch {
-	case gap:
-		logSeq = 0
-		if row.Copy == 0 || sameStay(row, r) {
-			logSeq = max(row.LogSeq, r.Gap.LastLostLogSeq)
-		}
-	case r.Header.Kind == native.SessionMailCopyKindProjectRemoved && row.Copy != 0 && sameStay(row, r) && row.LogSeq > logSeq:
-		logSeq, logTime, gap = row.LogSeq, row.LogTime, row.Gap
+	case gap && row.Copy != 0 && !sameStay(row, r):
+		source = rowSource{}
+	case gap && source.logSeq <= standing.logSeq:
+		source = standing
+	case r.Header.Kind == native.SessionMailCopyKindProjectRemoved && row.Copy != 0 && sameStay(row, r) && standing.logSeq > source.logSeq:
+		source, gap = standing, row.Gap
 	}
 	row.Copy, row.StoredAt, row.Steps = r.Answer.Seq, r.At, steps
 	row.MailboxID, row.MessageID = r.Header.MailboxID, r.Header.MessageID
-	row.LogID, row.LogSeq, row.LogTime = r.Header.LogID, logSeq, logTime
+	row.LogID, row.LogSeq, row.LogTime, row.GapAt = r.Header.LogID, source.logSeq, source.logTime, source.gapAt
 	row.Change, row.Gap = r.Header.Change, gap
 	if gap && r.Gap.Reason == native.FanoutGapSubagentMailBeforeList {
 		row.SubagentBeforeList = nil
@@ -50,15 +64,12 @@ func sameStay(row *native.FanoutRow, r copywrite.Result) bool {
 }
 
 func raiseSource(row *native.FanoutRow, r copywrite.Result) bool {
-	reached := max(r.Header.LogSeq, r.Gap.LastLostLogSeq)
-	if !sameStay(row, r) || reached <= row.LogSeq {
+	source := sourceNamed(r)
+	if !sameStay(row, r) || source.logSeq <= row.LogSeq {
 		return false
 	}
 	row.Gap = row.Gap || r.Header.Kind == native.SessionLiveGap
-	row.LogSeq, row.LogTime = reached, r.Header.LogTime
-	if row.Gap {
-		row.LogTime = 0
-	}
+	row.LogSeq, row.LogTime, row.GapAt = source.logSeq, source.logTime, source.gapAt
 	return true
 }
 

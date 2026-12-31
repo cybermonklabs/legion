@@ -73,8 +73,8 @@ func TestAGapKeepsTheSourceThatTheRowReached(t *testing.T) {
 	row := native.FanoutRow{Copy: 5, LogID: "log", LogSeq: 20, LogTime: 7, Change: 2, MessageID: "copy"}
 	gap := copywrite.Result{Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 6}, Header: native.CopyHeader{LogID: "log", MessageID: "gap", Change: 2, Kind: native.SessionLiveGap}}
 	applyCopy(&row, gap)
-	if !row.Gap || row.LogSeq != 20 || row.LogTime != 0 {
-		t.Fatalf("after a gap without a number the row is %+v, want the source 20 of the copy below it", row)
+	if !row.Gap || row.LogSeq != 20 || row.LogTime != 7 || row.GapAt != 0 {
+		t.Fatalf("after a gap without a number the row is %+v, want the source 20 and its time 7 of the copy below it", row)
 	}
 	gap.Answer.Seq, gap.Header.Change = 7, 3
 	if applyCopy(&row, gap); row.LogSeq != 0 {
@@ -96,20 +96,20 @@ func TestALateWordLeavesTheRowAtTheHigherNumber(t *testing.T) {
 	gap := entry(4, 12, native.SessionLiveGap, "bb")
 	word := entry(5, 10, native.SessionMailCopyKindProjectRemoved, "cc")
 	for name, c := range map[string]struct {
-		taken   []copywrite.Result
-		logTime int64
-		source  string
+		taken          []copywrite.Result
+		logTime, gapAt int64
+		source         string
 	}{
-		"the word last":                    {[]copywrite.Result{message, word}, 120, message.Header.MessageID},
-		"the message below it found later": {[]copywrite.Result{word, message}, 120, message.Header.MessageID},
-		"a gap with a number below it":     {[]copywrite.Result{gap, word}, 0, gap.Header.MessageID},
-		"that gap found later":             {[]copywrite.Result{word, gap}, 0, gap.Header.MessageID},
+		"the word last":                    {[]copywrite.Result{message, word}, 120, 0, message.Header.MessageID},
+		"the message below it found later": {[]copywrite.Result{word, message}, 120, 0, message.Header.MessageID},
+		"a gap with a number below it":     {[]copywrite.Result{gap, word}, 0, gap.At, gap.Header.MessageID},
+		"that gap found later":             {[]copywrite.Result{word, gap}, 0, gap.At, gap.Header.MessageID},
 	} {
 		s := &session{row: native.FanoutRow{LogID: "log"}}
 		for _, r := range c.taken {
 			s.take(r)
 		}
-		if _, err := s.row.Encode(); err != nil || s.row.Copy != 5 || s.row.MessageID != word.Header.MessageID || s.row.LogSeq != 12 || s.row.LogTime != c.logTime || s.source != c.source {
+		if _, err := s.row.Encode(); err != nil || s.row.Copy != 5 || s.row.MessageID != word.Header.MessageID || s.row.LogSeq != 12 || s.row.LogTime != c.logTime || s.row.GapAt != c.gapAt || s.source != c.source {
 			t.Errorf("%s: the row is %+v (%v) with source %s, want the word's entry 5 with number 12 of %s", name, s.row, err, s.source, c.source)
 		}
 	}
@@ -119,13 +119,13 @@ func TestACopyFromAboveTheProvenNumberNamesNoMessage(t *testing.T) {
 	old, now := look.Identity{Stream: strings.Repeat("a", 32), Loss: strings.Repeat("b", 32)}, look.Identity{Stream: strings.Repeat("c", 32), Loss: strings.Repeat("d", 32)}
 	c := &core{logID: now.String(), mailboxID: now.String()}
 	c.stores.Log.Ancestry = look.Ancestry{Now: now, StreamBefore: old.Stream, StreamThrough: 9, LossBefore: old.Loss, LossThrough: 9}
-	for source, want := range map[uint64]native.FanoutRow{9: {LogSeq: 9, LogTime: 7}, 10: {LogSeq: 9, Gap: true}} {
+	for source, want := range map[uint64]native.FanoutRow{9: {LogSeq: 9, LogTime: 7}, 10: {LogSeq: 9, Gap: true, GapAt: 8}} {
 		row := native.FanoutRow{LogID: c.logID}
 		applyCopy(&row, c.sourceUnderPresent(copywrite.Result{
 			Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 3}, At: 8,
 			Header: native.CopyHeader{MailboxID: old.String(), LogID: old.String(), LogSeq: source, LogTime: 7, MessageID: strings.Repeat("7c", 32), Change: 1, Kind: native.SessionMailCopyKindMessage},
 		}))
-		if _, err := row.Encode(); err != nil || row.LogSeq != want.LogSeq || row.LogTime != want.LogTime || row.Gap != want.Gap {
+		if _, err := row.Encode(); err != nil || row.LogSeq != want.LogSeq || row.LogTime != want.LogTime || row.GapAt != want.GapAt || row.Gap != want.Gap {
 			t.Fatalf("a copy of the earlier log's message %d gives the row %+v (%v), want source %d at %d, a gap: %t", source, row, err, want.LogSeq, want.LogTime, want.Gap)
 		}
 	}

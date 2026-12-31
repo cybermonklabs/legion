@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -82,6 +83,9 @@ func (s *Server) answerOf(slice int, question Question, sees map[string]bool) An
 	list := s.memory.PrivateList()
 	sight := sight{sees: question.Requester.Sees, projects: sees, private: list.Projects, doubt: list.doubt(s.now())}
 	answer := Answer{V: Version, Slice: slice, LogID: reading.LogID, LogSeq: reading.LogSeq, Followers: []string{}}
+	if mailrules.ClosedLane(question.Topic) {
+		return answer
+	}
 	for _, follower := range reading.Followers {
 		if sight.session(follower.Projects) {
 			answer.Followers = append(answer.Followers, follower.Session)

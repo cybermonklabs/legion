@@ -9,5 +9,5 @@ diff --git a/packages/envoy/internal/fanout/logread/reader.go b/packages/envoy/i
 +		r.next = meta.Sequence.Stream
 +	}
  	r.deliverySeq = meta.Sequence.Consumer
- 	return route.Message{
+ 	return withHeaderFacts(route.Message{
  		LogID: r.logID, Seq: meta.Sequence.Stream, StoredAt: meta.Timestamp.UnixNano(),

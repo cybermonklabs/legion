@@ -92,6 +92,7 @@ go_test(
 
 # keep
 _CONTROLS = [
+    ("first-name-not-written", "TestConditionalCopyAcrossContexts", "the copies' first names:"),
     ("one-copy-in-flight", "TestSessionOrderAndOtherSessionsPass", "one held answer delayed an unrelated session's copy"),
     ("refusal-drops-first-only", "TestRefusalDiscardsBothWaitingCopiesWithoutPublishingAgain", "refusal did not discard both waiting copies: publishes=2 copies=3, want 1 and 2"),
     ("refusal-floor-not-kept", "TestRefusalFloorCoversCopiesQueuedLater", "copy queued after refusal was written again:"),
