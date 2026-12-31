@@ -25,7 +25,8 @@ const (
 // Shifts serves role sends and calls on one connection after another. The hub ends every login, and no
 // connection is made again in place: an answer goes out only where it was judged, and what was read before a
 // loss of a store is not used after it. So a shift has its own connections, stores and engine, and the next
-// one takes the requests before the hub ends the last one.
+// one takes the requests before the hub ends the last one. All of them share what was seen of the leases and of
+// the groups.
 //
 // The first shift waits for its stores. Until then the service takes no request, so each one goes to a replica
 // that stands beside it. A later shift without stores waits too while the last one serves, and then takes the
@@ -40,13 +41,13 @@ const (
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
-	Open    func(ctx context.Context, conn *nats.Conn, seen *rolestore.SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
+	Open    func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
 	Sends   *Sends
 	Options roleservice.Options
 
-	seen     rolestore.SeenLeases
+	seen     *rolestore.Seen
 	on       atomic.Pointer[shift]
 	reported atomic.Pointer[string]
 }
@@ -168,7 +169,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return s.Open(ctx, conn, &s.seen, s.Options.Signals, s.Options.Logger)
+	return s.Open(ctx, conn, s.seen, s.Options.Signals, s.Options.Logger)
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {

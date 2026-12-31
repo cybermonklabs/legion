@@ -309,12 +309,18 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	const operators = "hold.barrier"
 	r.empty(t, leasesStream)
-	want := map[string]string{"ACME.reviewer": string(storetest.Record("one")), "ACME.architect": string(storetest.Record("two")),
-		"ACME.tester": string(storetest.Record("three")), operators: "raised"}
+	leaseOf := func(name string, epoch uint64) string {
+		text, err := rolelease.EncodeLease(rolelease.Lease{Role: rolelease.Role{Project: "ACME", Name: name}, Epoch: epoch, ReleasedAt: time.UnixMilli(1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	want := map[string]string{"ACME.reviewer": leaseOf("reviewer", 1), "ACME.architect": leaseOf("architect", 1), "ACME.tester": leaseOf("tester", 1), operators: "raised"}
 	for key, value := range want {
 		r.put(t, bus.RoleLeasesBucket, key, []byte(value))
 	}
-	seen := &rolestore.SeenLeases{}
+	seen := rolestore.NewSeen(time.Now)
 	follow := func() roleservice.HeldLeases {
 		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
@@ -351,8 +357,9 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	if err := beside.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	rolestoretest.Put(t, beside, bus.RoleLeasesBucket, "ACME.tester", storetest.Record("four"))
-	if again := whole(follow()); string(again["ACME.tester"]) != string(storetest.Record("four")) || len(again) != len(want) {
+	next := leaseOf("tester", 2)
+	rolestoretest.Put(t, beside, bus.RoleLeasesBucket, "ACME.tester", []byte(next))
+	if again := whole(follow()); string(again["ACME.tester"]) != next || len(again) != len(want) {
 		t.Errorf("the next connection's copy is %q", again)
 	}
 	testwait.Until(t, "two questions to the leader", func() (int, bool) {
@@ -370,6 +377,14 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	}
 	if err := reads.Unsubscribe(); err != nil {
 		t.Fatal(err)
+	}
+
+	for range rolestore.KeptValues {
+		r.spoil(t, leasesStream, "ACME.architect", "an error")
+	}
+	left := whole(follow())
+	if value, there := left["ACME.architect"]; !there || value != nil || len(left) != len(want) || string(left["ACME.reviewer"]) != want["ACME.reviewer"] {
+		t.Errorf("beside a lease that nobody can know the copy is %q, want it without a value and the others as they are", left)
 	}
 }
 

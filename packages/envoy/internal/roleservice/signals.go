@@ -50,7 +50,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a lease or a group's record that is older than one that was seen"),
 	}
 }
 
@@ -63,8 +63,9 @@ func (s *Signals) Foreign() {
 	}
 }
 
-// UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left,
-// or that this release cannot decode. The log names the record. Without Signals it counts nothing.
+// UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left, that
+// this release cannot decode, or that is older than one that was seen. The log names the record. Without Signals
+// it counts nothing.
 func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()
