@@ -212,7 +212,7 @@ async function startSession(
         items: [],
       });
     }
-    const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);
+    const accept = url.pathname.match(/^\/api\/v2\/messages\/([^/]+)\/deliveries\/(\d+)\/state$/);
     if (accept !== null) {
       const messageID = accept[1] as string;
       const message = stored.get(messageID);
@@ -399,7 +399,7 @@ async function startSession(
           `Dispatch's accept of ${label}`,
           () =>
             requests.some((request) =>
-              request.path.startsWith(`/api/v1/messages/${messageID}/deliveries/`)
+              request.path.startsWith(`/api/v2/messages/${messageID}/deliveries/`)
             )
               ? true
               : undefined,

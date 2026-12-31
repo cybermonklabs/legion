@@ -1,14 +1,33 @@
 import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { IDEMPOTENCY_KEY_REUSED, legacyAgentSubject } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import {
   DIRECT_POST,
   type DirectReplyStandIn,
   directReplyStandIn,
 } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import {
+  attemptManagedCodexAdmission,
+  codexPhaseNewsDirectory,
+  forgetManagedCodexAcceptance,
+  prepareManagedCodexHandoff,
+  retainManagedCodexAcceptance,
+} from "../src/legion/codex-phase-news"
 import { SESSION, useAnsweringSessions } from "./answering-session"
-import { personPostFrame } from "./dispatch-frames"
+import { sourceIn } from "./codex-lifecycle-fixture"
+import { codexConversations, inputRows } from "./codex-record-fixture"
+import { codexRoleFixture, threadId } from "./codex-role-fixture"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 const { machineOf, passUntil, start } = useAnsweringSessions()
+const open = codexConversations()
+const { scratch } = codexRoleFixture()
 
 const WORDS = "Ship it."
 const POST = personPostFrame({
@@ -113,3 +132,141 @@ for (const refusedBy of ["Codex", "Dispatch"] as const) {
     ])
   })
 }
+
+const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const SEND = "019c0000-0000-7000-8000-000000000001"
+const NEXT_SEND = "019c0000-0000-7000-8000-000000000002"
+
+test.each([
+  ["another address took its key", "KEY_REUSED"],
+  ["the server lost the answer", "KEY_COMMITTED"],
+] as const)(
+  "a take whose answer never came is one turn after two recoveries under new keys and a kill at Codex's queue, where %s",
+  async (_, code) => {
+    const run = open(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    const queue = run.nativeQueue()
+    let generation = 0
+    const startNext = async () => {
+      generation += 1
+      await run.start(journal, { env: { ...run.managedRole(journal, generation), ...queue } })
+    }
+    await startNext()
+    const asked = run.person(SEND, WORDS)
+    await run.killAt(asked, "accept", "with its answer lost")
+    run.dispatch.losesTakes(code)
+
+    await startNext()
+    const underSavedKey = run.holdStep("accept")
+    run.send(asked)
+    const refused = await underSavedKey
+    const underNewKey = run.holdStep("accept")
+    await refused.answer()
+    await (await underNewKey).store()
+    await run.kill()
+
+    await startNext()
+    const cut = run.cutNextAdd(true)
+    run.send(asked)
+    await cut
+    await run.kill()
+    const shown = await run.nextNativeRun()
+    expect(shown.message).toBe(WORDS)
+
+    await startNext()
+    const last = run.send(asked)
+    run.send(run.person(NEXT_SEND, "Tag it."))
+    expect((await run.nextNativeRun()).message).toBe("Tag it.")
+    journal.append(...inputRows(shown.message, shown.clientId))
+    writeFileSync(
+      join(codexPhaseNewsDirectory(run.home, THREAD), `${shown.clientId}.consumed.json`),
+      JSON.stringify({ threadId: THREAD, clientId: shown.clientId }),
+      { mode: 0o600 },
+    )
+    await run.until("the answer of the shown message", () => last.answers().includes("done"))
+
+    const { accepts, takeKeys } = run.dispatch
+    const keys = takeKeys.filter((_, take) => accepts[take] === `${SEND}#1`)
+    const [saved] = keys
+    expect(keys).toEqual([saved, saved, expect.any(String), saved, expect.any(String)] as string[])
+    expect(new Set(keys).size).toBe(3)
+  },
+)
+
+test("two recoveries of one saved take at the same moment, each under its new key, queue one turn", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const inbox = codexInboxDirectory(home, threadId)
+  const saved = crypto.randomUUID()
+  await retainManagedCodexAcceptance(source, SEND, 1, () => ({ key: saved }))
+  const frame = personSendFrame({
+    session: threadId,
+    eventId: "evt-saved",
+    messageId: SEND,
+    body: WORDS,
+  })
+  const newKeys: (string | undefined)[] = []
+  const bothAsked = Promise.withResolvers<void>()
+  const client = {
+    acceptMessageDelivery: async (
+      ...[message_id, attempt, , , , key]: Parameters<DispatchClient["acceptMessageDelivery"]>
+    ) => {
+      if (key === saved) throw new DispatchServiceError(IDEMPOTENCY_KEY_REUSED, 422, "reused")
+      newKeys.push(key)
+      if (newKeys.length === 2) bothAsked.resolve()
+      await bothAsked.promise
+      return {
+        message_id,
+        attempt,
+        body: WORDS,
+        delivery: "steer",
+        session_id: threadId,
+        accepted_at: "2026-09-30T00:00:01Z",
+        accepted_as: "user_turn",
+        already_accepted: true,
+      }
+    },
+  } as unknown as DispatchClient
+  const queued: string[] = []
+  const recover = async (entry: string): Promise<void> => {
+    const accepted = await acceptUserTurn({
+      actorId: threadId,
+      checkRecipient: () => undefined,
+      dispatch: async () => client,
+      handle: () => undefined,
+      handled: () => true,
+      rendered: renderInbound(frame, threadId, legacyAgentSubject(threadId)),
+      retained: {
+        request: ({ id, attempt }, create) =>
+          retainManagedCodexAcceptance(source, id, attempt, create),
+        forget: ({ id, attempt }) => forgetManagedCodexAcceptance(source, id, attempt),
+      },
+      warn: () => undefined,
+    })
+    if (accepted === undefined || accepted === "withdrawn") throw new Error("no turn")
+    const { clientId } = await prepareManagedCodexHandoff(
+      source,
+      inbox,
+      entry,
+      { content: accepted.turn.body, dispatchMessageId: SEND, dispatchAttempt: 1 },
+      1,
+    )
+    await attemptManagedCodexAdmission(
+      source,
+      clientId,
+      () => undefined,
+      () => {
+        queued.push(clientId)
+      },
+    )
+  }
+
+  const ended = await Promise.allSettled([recover("1.json"), recover("2.json")])
+  expect(new Set(newKeys).size).toBe(2)
+  expect(queued).toHaveLength(1)
+  expect(ended.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"])
+  expect(ended).toContainEqual({
+    status: "rejected",
+    reason: new Error("The managed Codex input cannot begin a new queue attempt"),
+  })
+})
