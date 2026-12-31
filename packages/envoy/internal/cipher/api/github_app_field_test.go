@@ -217,10 +217,12 @@ func bodyOf(t *testing.T, run string) oldClientBody {
 }
 
 type oldReleaseAnswer struct {
-	Values    map[string]string `json:"values"`
-	GitHubApp json.RawMessage   `json:"github_app"`
-	Airlock   json.RawMessage   `json:"airlock"`
-	Locations []string          `json:"locations"`
+	Values         map[string]string    `json:"values"`
+	ExpiresAt      *time.Time           `json:"expires_at"`
+	ValueExpiresAt map[string]time.Time `json:"value_expires_at"`
+	GitHubApp      json.RawMessage      `json:"github_app"`
+	Airlock        json.RawMessage      `json:"airlock"`
+	Locations      []string             `json:"locations"`
 }
 
 // If this test fails because it is brittle, delete it.
@@ -254,6 +256,7 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				}
 				s.take()
 
+				grantEnd := s.grantEnd(t, *created.GrantID)
 				status, raw = s.release(t, c, *created.GrantID, body.release)
 				if status != http.StatusOK {
 					t.Fatalf("POST values = %d %s, want 200", status, raw)
@@ -281,8 +284,15 @@ func TestOldClientBodiesAreAnsweredAsBefore(t *testing.T) {
 				if err := json.Unmarshal([]byte(answer.Values[body.name]), &value); err != nil || len(value.Installations) != 1 {
 					t.Fatalf("%s = %s, want the installations object of one account", body.name, answer.Values[body.name])
 				}
-				if one := value.Installations["acme"]; one.InstallationID == nil || one.Token != "ghs_fixture_acme" || one.ExpiresAt == "" {
+				one := value.Installations["acme"]
+				if one.InstallationID == nil || one.Token != "ghs_fixture_acme" || one.ExpiresAt == "" {
 					t.Fatalf("%s = %s, want acme's installation, token and expiry", body.name, answer.Values[body.name])
+				}
+				if end, named := answer.ValueExpiresAt[body.name]; len(answer.ValueExpiresAt) != 1 || !named || end.Format(time.RFC3339) != one.ExpiresAt {
+					t.Errorf("value_expires_at = %v, want the token's own end, %s, under %s alone", answer.ValueExpiresAt, one.ExpiresAt, body.name)
+				}
+				if !sameEnd(answer.ExpiresAt, grantEnd) {
+					t.Errorf("expires_at = %v, want the grant's own end, %v", answer.ExpiresAt, grantEnd)
 				}
 
 				minted := s.take()
