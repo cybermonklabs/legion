@@ -73,9 +73,9 @@ func (tie ProjectTie) Credential(restricted bool) access.Credential {
 }
 
 // TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
-// their projects only a named one is, since a person's token was never bound to its list.
+// their projects a named one and a results one are, since no other was bound to its list.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && token.ProjectScope == ciphertoken.ProjectScopeNamed {
+	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == ciphertoken.ProjectScopeNamed || token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
