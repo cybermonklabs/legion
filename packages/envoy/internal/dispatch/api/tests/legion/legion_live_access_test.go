@@ -5,6 +5,7 @@ package legion_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -220,6 +222,32 @@ func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *tes
 
 	world.hide(t, "VAULT")
 	bob.Refusal(t, "board", "PROJECT_NOT_FOUND")
+}
+
+func TestAPrivateProjectsBoardOpensForAMemberItListsAndNotForAnother(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@example.com"
+	world := newIssueViewWorld(t)
+	apitest.NameLegionDaemon(t, world.rig.Handler, "VAULT", "http://legion-vault.invalid:13370")
+	apitest.SeedLegionObservation(t, world.rig.Database, "VAULT", "VAULT-1", legion.FieldPhase, `"planning"`, world.hub.Clock.Now())
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, carol, "full", "VAULT")
+	world.hide(t, "VAULT")
+	world.notices.Run(t)
+
+	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+	bob.Send(t, testserver.DeliverySubscribe("missing", testserver.LegionView("NOWHERE")))
+	missing := bob.Refusal(t, "missing", "PROJECT_NOT_FOUND")
+	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	if hidden := bob.Refusal(t, "board", "PROJECT_NOT_FOUND"); hidden.Message != missing.Message {
+		t.Errorf("bob's view of the hidden VAULT's board is refused with %q, want the missing NOWHERE's %q", hidden.Message, missing.Message)
+	}
+
+	listed := world.rig.DialBuild(t, "dev", apitest.AsUser(carol))
+	listed.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	if body := listed.Snapshot(t, "board").Body; !strings.Contains(string(body), issueViewBlockerTitle) {
+		t.Errorf("carol's snapshot of VAULT's board is %s, want the card %q", body, issueViewBlockerTitle)
+	}
+	bob.SentNothingUnread(t, "VAULT's board was opened by a member whom it lists")
 }
 
 // TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach: VAULT is private and hidden from bob, so his
