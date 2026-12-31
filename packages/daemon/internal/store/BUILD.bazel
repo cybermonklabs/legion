@@ -49,7 +49,6 @@ go_library(
         "task_workflow_import.go",
         "task_workflow_prepared_basis.go",
         "taskway.go",
-        "tree_fence_rerun.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
