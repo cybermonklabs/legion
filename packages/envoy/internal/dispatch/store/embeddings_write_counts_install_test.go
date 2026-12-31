@@ -90,7 +90,7 @@ func (*installLockTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (timer *installLockTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if started, ok := ctx.Value(installLockStarted{}).(time.Time); ok {
-		timer.waited = time.Since(started)
+		timer.waited += time.Since(started)
 	}
 }
 
@@ -340,9 +340,9 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	}
 }
 
-// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: the lock request
-// gives up within 1.5 seconds. The attempt answers ErrEmbeddingsWriteCountsTriggersHeld and adds
-// no trigger. Once the holder commits, the install adds the three.
+// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: one attempt spends
+// at most 1.5 seconds waiting for the lock. It answers ErrEmbeddingsWriteCountsTriggersHeld and
+// adds no trigger. Once the holder commits, the install adds the three.
 func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -352,7 +352,7 @@ func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeave
 	started := time.Now()
 	_, _, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
 	const lockBound = 1500 * time.Millisecond
-	t.Logf("lock statement took %v, full install attempt took %v", timer.waited, time.Since(started))
+	t.Logf("lock requests took %v in total, full install attempt took %v", timer.waited, time.Since(started))
 	if !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || timer.waited <= 0 || timer.waited > lockBound {
 		t.Fatalf("the install behind a holder answered %v with a lock wait of %v; want ErrEmbeddingsWriteCountsTriggersHeld and a lock wait within %v", err, timer.waited, lockBound)
 	}
