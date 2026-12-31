@@ -29,7 +29,6 @@ internal/dispatch/api/core.(*Server).WriteDecisionKeep
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).writeIssueAttempt
-internal/dispatch/api/core.waitRankOrderOwners
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
 internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry

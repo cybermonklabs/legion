@@ -93,7 +93,8 @@ def plan(packages):
             ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
     three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
-    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
+    listener_with_scripts = dispatch and PROGRAMS + '/listener' in packages and parts == ['scripts', 'programs']
+    if listener_with_scripts or (API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY}))):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
@@ -157,6 +158,7 @@ def divide(labels, parts):
     buckets = {name: [] for name in parts}
     share_tools = (set(rest) == {'layout', 'web', 'scripts', 'tools', 'other'} and
                    any(label.startswith('//tests/models:') for label in labels))
+    share_root = share_tools and any(label.startswith('//tools/') for label in labels)
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
@@ -164,6 +166,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif share_root and label.startswith(('//:ci_', '//:release_')):
+            part = 'layout'
         elif share_api and inside(match[1], API):
             part = 'programs'
         else:

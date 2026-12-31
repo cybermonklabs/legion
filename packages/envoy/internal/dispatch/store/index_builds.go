@@ -42,11 +42,13 @@ const SmallIndexBuildBudget = 30 * time.Second
 // with which pgmigrate gives the session's settings back, and statement_timeout reads 0 as no bound.
 const indexBuildBudgetFloor = 100 * time.Millisecond
 
-// IndexBuildApplication is the application_name of the one session on which the background job
-// builds an owed index or drops an INVALID leftover of one, set on that session alone and never on
-// a pooled one. A migration run cancels such a session where one of its statements waits for a
-// relation lock that session holds, and tries again a marked build or drop that deadlocks with it
-// (pgmigrate.Locking.GiveWayTo), so no release waits for the job. The other build of a roll reads
+// IndexBuildApplication is the application_name of each session on which a background task of this
+// server builds or drops an index: the owed index job, the search build, the retirement, and the
+// meaning vector task with each of its graph builds. A task sets it on that session alone and closes
+// the session at its end, so no pooled one carries it. A migration run cancels such a session where
+// it also holds the key of its task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements
+// waits for a relation lock it holds, and tries again a marked build or drop that deadlocks with it
+// (pgmigrate.Locking.GiveWayTo), so no release waits for the tasks. The other build of a roll reads
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 

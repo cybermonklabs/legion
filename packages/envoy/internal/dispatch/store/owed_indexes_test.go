@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const thingsRows = "create table things (id integer, kind text); insert into things select i, 'kind ' || i % 7 from generate_series(1, 100) i"
@@ -376,6 +377,32 @@ func TestOwedIndexesReadsNoneOnADatabaseThatWasNeverMigrated(t *testing.T) {
 	}
 }
 
+// The owed set's read on a connection that its caller holds takes no other one of the pool, as the
+// meaning graph pass reads it between two builds: a pass that waited for a second connection while
+// it holds one could wait for good. The control is OwedIndexes under the same context, which reads
+// through the pool and is refused.
+func TestTheOwedReadOnAHeldConnectionTakesNoOther(t *testing.T) {
+	t.Parallel()
+	database, _ := owedStore(t, map[string]string{
+		"0001_things.up.sql":      thingsRows,
+		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
+	})
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	ctx, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	owed, err := database.owedIndexesOn(ctx, conn.Conn())
+	if err != nil || len(owed) != 1 || owed[0].Index != "things_kind" {
+		t.Errorf("on the held connection the read answered %+v, %v; want things_kind alone", owed, err)
+	}
+	if owed, err := database.OwedIndexes(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Errorf("through the pool the read answered %+v, %v; want %v", owed, err, poolguard.ErrNestedAcquire)
+	}
+}
+
 // A marked build recorded as owed is owed: OwedIndexes answers things_kind, owed since its version's
 // applied_at, with its version, table and migration, and not building. A marked build whose version
 // is not recorded, things_id of 0003 beyond MigrateThrough(2), is not owed. The control is an owed
@@ -715,16 +742,16 @@ func TestAMeaningVectorIndexBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit, answered := queueTheJobsBuild(t, ctx, db)
-	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx)
+	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
 		t.Fatalf("the pass beside the queued job answered %v, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
 	}
 	var exists bool
-	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists); err != nil || exists {
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_issue_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("LABL's graph stands %t (%v) after the deferred pass, want no build started", exists, err)
 	}
 	requireTheJobBuilt(t, commit, answered)
-	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_issue_hnsw") {
 		t.Fatalf("the pass once the job ended built %v (%v), want LABL's graph", built, err)
 	}
 }

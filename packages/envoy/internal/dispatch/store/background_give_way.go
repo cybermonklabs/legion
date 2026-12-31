@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -17,7 +19,8 @@ import (
 const SearchBM25BuildApplication = "dispatch-search-bm25-build"
 
 // ErrIndexBuildGaveWay marks a background search, meaning-vector or retirement statement that a
-// migration run cancelled. The next pass starts the work again.
+// migration run cancelled, a plain statement of the meaning vector task's coordinator included. The
+// next pass starts the work again.
 var ErrIndexBuildGaveWay = errors.New("a migration run cancelled the background index work")
 
 type gaveWayError struct{ err error }
@@ -31,6 +34,30 @@ func backgroundGiveWay(err error) error {
 		return err
 	}
 	return gaveWayError{err}
+}
+
+func coordinatorStatement(ctx context.Context, conn *pgx.Conn, bound time.Duration, run func() error) error {
+	started := time.Now()
+	err := run()
+	elapsed := time.Since(started)
+	if ctx.Err() != nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		return err
+	}
+	if bound == 0 {
+		var milliseconds int64
+		if readErr := conn.QueryRow(ctx, `select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); readErr != nil {
+			return err
+		}
+		bound = time.Duration(milliseconds) * time.Millisecond
+	}
+	if bound != 0 && elapsed >= bound {
+		return err
+	}
+	return gaveWayError{err}
+}
+
+func endsIndexPass(err error) bool {
+	return errors.Is(err, ErrIndexBuildDeferred) || errors.Is(err, ErrIndexBuildGaveWay)
 }
 
 var deferBM25ToMigrationSQL = `select exists (select from pg_locks l

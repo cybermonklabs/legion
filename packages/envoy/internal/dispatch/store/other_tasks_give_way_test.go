@@ -56,10 +56,11 @@ func TestAMeaningVectorBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	release, _ := holdSnapshot(t, database)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := database.BuildMeaningVectorIndexes(ctx)
+		_, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 		answered <- err
 	}()
-	awaitIndexBuildPhase(t, database, "meaning_vectors_p_labl_hnsw", "waiting for old snapshots")
+	graph := MeaningGraphName("meaning_vectors_p_labl", MeaningGraphKinds[0].Key)
+	awaitIndexBuildPhase(t, database, graph, "waiting for old snapshots")
 	migrateBesideOtherTask(t, database, "alter table meaning_vectors add column give_way_test integer")
 	err := testwait.Receive(t, "the meaning-vector build to give way", answered)
 	if !errors.Is(err, ErrIndexBuildGaveWay) || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -68,8 +69,8 @@ func TestAMeaningVectorBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	if built, err := database.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
-		t.Fatalf("the next vector pass built %v (%v), want LABL's graph", built, err)
+	if built, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != len(MeaningGraphKinds) || !slices.Contains(built, graph) {
+		t.Fatalf("the next vector pass built %v (%v), want LABL's %d graphs", built, err, len(MeaningGraphKinds))
 	}
 }
 

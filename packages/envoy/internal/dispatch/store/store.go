@@ -38,6 +38,7 @@ type Store struct {
 	searchItemsQueueRows       atomic.Int64
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
+	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -371,6 +372,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
+	on.searchIndexesMissing.Store(s.missingSince())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
 	on.locking.IndexBuildTimeout = lockTimeout
@@ -572,7 +574,7 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
-	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, IndexRetirementLockKey}
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
 	return run
 }
 

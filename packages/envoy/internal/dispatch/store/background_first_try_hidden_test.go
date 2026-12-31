@@ -15,7 +15,7 @@ import (
 
 func (p partitionedProject) heldPass(t *testing.T) {
 	t.Helper()
-	if _, err := p.db.BuildMeaningVectorIndexes(t.Context()); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
+	if _, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
 		t.Fatalf("the held pass = %v, want ErrMeaningVectorIndexBuildHeld", err)
 	}
 }
@@ -49,7 +49,7 @@ func TestAHiddenProjectsPartitionHasNoFirstTry(t *testing.T) {
 			requireNoFirstTry(t, p.db, p.partition+"_hnsw")
 			free()
 			for range 2 {
-				if _, err := p.db.BuildMeaningVectorIndexes(t.Context()); err != nil {
+				if _, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -192,7 +192,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	endStatementSnapshot(t, tx)
-	built, err := p.db.BuildMeaningVectorIndexes(t.Context())
+	built, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
 	if want := []string{"meaning_vectors_p_labl_hnsw"}; err != nil || !slices.Equal(built, want) {
 		t.Fatalf("a pass beside a write of %s built %q, %v; want %q, and %s left to the next pass", p.key, built, err, want, graph)
 	}
@@ -200,7 +200,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	built, err = p.db.BuildMeaningVectorIndexes(t.Context())
+	built, err = p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{})
 	if want := []string{graph}; err != nil || !slices.Equal(built, want) {
 		t.Fatalf("the pass after the write built %q, %v; want %q", built, err, want)
 	}

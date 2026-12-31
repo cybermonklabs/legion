@@ -2,7 +2,12 @@ kind: Changed
 body: |-
   Dispatch's background search index builds, meaning-vector index builds and retired-index drops
   give way to release migrations that need their table, then retry at a later pass. The migration
-  watch requires the build application name and any of the four background-task advisory keys.
+  watch requires the build application name and the advisory key of a background task or of a meaning
+  graph build. It cancels the graph build that holds the partition a migration waits for, or the
+  statement of the graph pass's own session that does, and no other build of the pass; the pass then
+  starts no more graphs until its next round, a minute later. Every index build's session now has the
+  application name `dispatch-index-build`, and a BM25 scan's `dispatch-search-bm25-build`, in place of
+  `dispatch-maintenance:index-build`.
   A BM25 scan uses its own application name and is never cancelled by the watch. Every migration
   run holds a shared advisory key on a dedicated connection through its retry pauses, so no next
   BM25 build starts while it tries. The session renews every 20 seconds and expires after 60 idle

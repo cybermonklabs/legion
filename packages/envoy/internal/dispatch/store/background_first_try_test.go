@@ -61,7 +61,7 @@ func TestAMeaningVectorFirstTryRecordsEveryMissingGraphBeforeTheKey(t *testing.T
 	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
 	free := holdKey(t, database, meaningVectorsIndexLockKey, false)
 	defer free()
-	if _, err := database.BuildMeaningVectorIndexes(ctx); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) {
 		t.Fatalf("the held vector pass = %v, want ErrMeaningVectorIndexBuildHeld", err)
 	}
 	for _, name := range []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_late_hnsw"} {
