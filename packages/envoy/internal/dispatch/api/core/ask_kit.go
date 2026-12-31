@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -36,6 +37,11 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
+func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	k.Log().Warn("dispatch: "+what+" could not be read",
+		append([]any{"operation", RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
+}
+
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -55,15 +61,23 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	if !ok {
 		return model.Actor{}, "", ErrNoAdmittedCaller
 	}
-	return k.resolveRecordedActor(r, caller, human, supplied)
+	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
-func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) {
-	noteActorSession(r, session, supplied)
+func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.writeAsSession(r, caller, session, supplied)
 }
 
-func (k AskKit) ChargeActing(r *http.Request, session string) {
-	accesslog.NoteActingSession(r.Context(), session)
+func (k AskKit) ChargeActing(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.actThroughSession(r, caller, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {

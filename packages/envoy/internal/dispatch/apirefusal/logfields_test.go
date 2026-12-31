@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -148,6 +149,13 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 			}
 			if !slices.Equal(fields["sentinels"].([]string), []string{"context.DeadlineExceeded"}) {
 				t.Errorf("sentinels = %v, want the deadline", fields["sentinels"])
+			}
+		}},
+		{"a sign-in issuer's refusal", fmt.Errorf("exchange: %w", &oauth2.RetrieveError{ErrorCode: "invalid_client", ErrorDescription: "the client is not registered"}), func(t *testing.T, fields map[string]any) {
+			for key := range fields {
+				if key != "error_types" && key != "site" {
+					t.Errorf("the fields hold %s=%v, want the error's types and the site alone", key, fields[key])
+				}
 			}
 		}},
 		{"a cancelled context", fmt.Errorf("read: %w", context.Canceled), func(t *testing.T, fields map[string]any) {

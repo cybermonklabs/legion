@@ -16,9 +16,9 @@ const (
 type State = listenerwire.SessionState
 
 const (
-	Live         State = "live"
-	Unresponsive State = "unresponsive"
-	Gone         State = "gone"
+	Live         State = listenerwire.SessionLive
+	Unresponsive State = listenerwire.SessionUnresponsive
+	Gone         State = listenerwire.SessionGone
 )
 
 func StateOf(entry SessionEntry, now time.Time, live, horizon time.Duration) State {
