@@ -139,6 +139,7 @@ func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 
 func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
+	time.Sleep(50 * time.Second) // plant pCap: the case runs past the 60 s default cap and under the removed 120 s row
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
