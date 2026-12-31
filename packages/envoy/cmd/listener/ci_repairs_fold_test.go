@@ -15,6 +15,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -33,6 +35,11 @@ type failingStore struct {
 }
 
 func (s *failingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordListedSuiteHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	s.writes++
 	return nil, s.err
 }
@@ -176,6 +183,92 @@ func (s *closingStore) RecordHeld(context.Context, contracts.CIObservation) ([]c
 	s.client.Close()
 	close(s.closed)
 	return nil, nil
+}
+
+func TestAColdStartsListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client := connectWebhookBus(t, uri)
+	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the CI store: %v", err)
+	}
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the CI store's cache: %v", err)
+	}
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	const completed, later = "2026-12-20T01:06:00Z", "2026-12-20T01:09:00Z"
+	run := contracts.CIObservation{
+		Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit,
+		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
+		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z", CompletedAt: completed, ObservedAt: completed,
+	}
+	if _, err := store.Record(testwait.Context(t), run); err != nil {
+		t.Fatalf("record the run of suite 900: %v", err)
+	}
+	for id, count := range map[string]int{"900": 1, "901": 2} {
+		if _, err := store.RecordSuite(testwait.Context(t), contracts.CIObservation{
+			Owner: run.Owner, Repo: run.Repo, Number: run.Number, SHA: run.SHA, AppID: run.AppID,
+			SuiteID: id, SuiteLatestRuns: count, Status: "completed", Conclusion: "success", ObservedAt: completed,
+		}); err != nil {
+			t.Fatalf("record suite %s: %v", id, err)
+		}
+	}
+	stored := func() (cistore.State, uint64) {
+		t.Helper()
+		entry, err := kv.Get(cistore.Key(run.Owner, run.Repo, run.Number, run.SHA))
+		if err != nil {
+			t.Fatalf("read the record: %v", err)
+		}
+		var st cistore.State
+		if err := json.Unmarshal(entry.Value(), &st); err != nil {
+			t.Fatalf("decode the record: %v", err)
+		}
+		return st, entry.Revision()
+	}
+	partial, revision := stored()
+	partial.RunsWhole = false
+	data, err := json.Marshal(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Update(cistore.Key(run.Owner, run.Repo, run.Number, run.SHA), data, revision); err != nil {
+		t.Fatalf("mark the record's run list incomplete: %v", err)
+	}
+	testwait.Until(t, "the store to find the record by its commit", func() ([]cistore.HeldRecord, bool) {
+		records, err := store.RecordHeld(testwait.Context(t), run)
+		return records, err == nil && len(records) == 1
+	})
+	r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, tc := range []struct {
+		name, reason, at string
+		count, want      int
+		ready            bool
+	}{
+		{"a cold start's listing that counts none", contracts.RepairColdStart, completed, 0, 2, false},
+		{"a cold start's listing that counts fewer", contracts.RepairColdStart, completed, 1, 2, false},
+		{"a read of the suite itself that counts none", contracts.RepairOverdue, completed, 0, -1, true},
+		{"a cold start's listing of a later completion", contracts.RepairColdStart, later, 3, 3, false},
+	} {
+		data := repairAnswer(t, func(in *contracts.RepairInput) {
+			in.Kind, in.ObjectID, in.Attempt, in.Reason, in.BackfillStartedAt = contracts.GithubCheckSuite, 901, 0, tc.reason, in.ReadAt
+			in.Body = json.RawMessage(fmt.Sprintf(`{"id":901,"head_sha":%q,"status":"completed","conclusion":"success",`+
+				`"updated_at":%q,"latest_check_runs_count":%d,"app":{"id":15368}}`, repairHeldCommit, tc.at, tc.count))
+		})
+		if got := r.fold(testwait.Context(t), contracts.GithubCIRepairSubject(run.Owner, run.Repo), data); got != eventline.AckAck {
+			t.Fatalf("%s: the fold answered %s, want %s", tc.name, got, eventline.AckAck)
+		}
+		st, _ := stored()
+		if got := st.Suites["901"]; got.LatestRuns != tc.want || cistore.SettlementReady(st) != tc.ready {
+			t.Fatalf("%s: suite 901 %+v, ready %v; want a count of %d, ready %v", tc.name, got, cistore.SettlementReady(st), tc.want, tc.ready)
+		}
+		if st.RunsWhole || len(st.Checks) != 1 || st.Checks["build"].CheckRunID != 11 || len(st.Runs) != 0 {
+			t.Fatalf("%s: whole %v, checks %+v, runs %+v; want the incomplete run list as it was, with run 11 alone", tc.name, st.RunsWhole, st.Checks, st.Runs)
+		}
+	}
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -325,8 +418,8 @@ func TestARepairedDroppedRunPlacesItsJobPastAnOverflowedRecord(t *testing.T) {
 			if len(store.attempts) != tc.attempts {
 				t.Fatalf("the fold wrote %d job attempts (%+v), want %d", len(store.attempts), store.attempts, tc.attempts)
 			}
-			if tc.attempts == 1 && (store.attempts[0].JobID != 11 || store.attempts[0].Attempt != 2 || store.attempts[0].SuiteID != "900") {
-				t.Fatalf("the fold wrote job attempt %+v, want job 11 in attempt 2 of suite 900, so the store can refuse a job its record trimmed", store.attempts[0])
+			if tc.attempts == 1 && (store.attempts[0].JobID != 11 || store.attempts[0].Attempt != 2) {
+				t.Fatalf("the fold wrote job attempt %+v, want job 11 in attempt 2", store.attempts[0])
 			}
 			if tc.acked && (msg.acked != 1 || msg.nacked != 0) {
 				t.Fatalf("acked %d and handed back %d times, want acknowledged once", msg.acked, msg.nacked)

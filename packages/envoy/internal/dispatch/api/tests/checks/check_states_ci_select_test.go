@@ -338,10 +338,10 @@ func TestTheSettlerReadsUnreadWhereTheRunsAreNotWholeInLegacyMode(t *testing.T) 
 		RunStartedAt: apitest.CiAttemptStartedAt}}, []string{"901"}); err != nil {
 		t.Fatalf("the whole read's workflow runs: %v", err)
 	}
-	if _, err := writer.RecordHeadRuns(testnats.Context(t), head, []contracts.CIObservation{{Owner: owner, Repo: name, Number: "70",
+	if _, err := writer.RecordHeadRuns(testnats.Context(t), head, cirecord.HeadListing{Runs: []contracts.CIObservation{{Owner: owner, Repo: name, Number: "70",
 		SHA: apitest.EachHeadH1, CheckName: apitest.CheckStatesJob, CheckRunID: 901, Status: "completed", Conclusion: "success",
 		ObservedAt: apitest.CiRunCompletedAt, StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt,
-		AppID: contracts.GithubActionsAppID, SuiteID: "901"}}); err != nil {
+		AppID: contracts.GithubActionsAppID, SuiteID: "901"}}}); err != nil {
 		t.Fatalf("the whole read's check runs: %v", err)
 	}
 	rig.Owe(t, rig.Issue)
