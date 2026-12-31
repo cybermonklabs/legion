@@ -230,7 +230,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 			if c.change != nil {
 				c.change(t, r, moved)
 			}
-			got, err := delivery.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, producer)
+			got, err := delivery.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, r.base, "main", producer)
 			if err != nil || got != (c.change != nil) {
 				t.Fatalf("the write under the lock answered moved=%t, %v; want moved=%t", got, err, c.change != nil)
 			}
@@ -327,7 +327,7 @@ type approvalCommitRig struct {
 	f                                   testserver.TaskSettlementFixture
 	h                                   *mergewindowtest.Harness
 	worktree, base, reported            string
-	forward, tip                        string
+	forward, tip, release               string
 	gate                                *delivery.GateReader
 	settler, publisher                  *delivery.CheckStatesSettlerForTest
 	join, review, test, accept          string
@@ -357,11 +357,16 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 
 	transport := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
 	deps := (*api.ServerDepsForTest(f.Served))
-	branches := approvalBranchTransport{next: transport, tip: func() string {
-		if r.tip != "" {
-			return r.tip
+	branches := approvalBranchTransport{next: transport, tip: func(branch string) (string, bool) {
+		switch {
+		case branch == "release":
+			return r.release, true
+		case branch != "main":
+			return "", false
+		case r.tip != "":
+			return r.tip, true
 		}
-		return r.base
+		return r.base, true
 	}}
 	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: branches}))
 	deps.ConflictWorker = r.h.Evaluator.Worker
@@ -415,20 +420,28 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	return r
 }
 
-// approvalBranchTransport answers GitHub's exact branch read of main with the rig's tip (the
-// recorded base unless a case moved main past it) and passes every other request on.
+// approvalBranchTransport answers GitHub's exact branch reads of main, with the rig's tip (the
+// recorded base unless a case moved main past it), and of release, with the rig's release, and
+// passes every other request on. A read whose answer is empty fails with 502, as a read GitHub
+// does not answer.
 type approvalBranchTransport struct {
 	next http.RoundTripper
-	tip  func() string
+	tip  func(branch string) (sha string, served bool)
 }
 
 func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.Method != http.MethodGet || !strings.HasSuffix(request.URL.Path, "/repos/"+mergewindowtest.Repo+"/git/ref/heads/main") {
+	_, branch, found := strings.Cut(request.URL.Path, "/repos/"+mergewindowtest.Repo+"/git/ref/heads/")
+	tip, served := b.tip(branch)
+	if request.Method != http.MethodGet || !found || !served {
 		return b.next.RoundTrip(request)
 	}
 	answer := httptest.NewRecorder()
+	if tip == "" {
+		answer.WriteHeader(http.StatusBadGateway)
+		return answer.Result(), nil
+	}
 	answer.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(answer, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, b.tip())
+	fmt.Fprintf(answer, `{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, tip)
 	return answer.Result(), nil
 }
 

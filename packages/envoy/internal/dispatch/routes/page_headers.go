@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"golang.org/x/net/html"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 const (
@@ -24,7 +26,7 @@ const (
 	compileWebAssembly = "'wasm-unsafe-eval'"
 )
 
-var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
+var conversationPagePath = regexp.MustCompile(`^/issues/` + keyshape.IssueKeyShape + `/conversation$`)
 
 var policyHost = regexp.MustCompile(`^([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::[0-9]+)?$`)
 

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -394,10 +395,11 @@ type prodRenderEngine struct {
 	mocks   *pulumitest.Mocks
 	mu      sync.Mutex
 	invokes []pulumi.MockCallArgs
+	hooks   chan *pulumirpc.RegisterResourceHookRequest
 }
 
 func newProdRenderEngine() *prodRenderEngine {
-	e := &prodRenderEngine{}
+	e := &prodRenderEngine{hooks: make(chan *pulumirpc.RegisterResourceHookRequest, 1)}
 	e.mocks = &pulumitest.Mocks{Computed: prodRenderComputed, CallResult: e.call}
 	return e
 }
@@ -474,7 +476,7 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 			t.Errorf("close the fake engine's client: %v", err)
 		}
 	}()
-	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
+	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks, hooks: engine.hooks}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")
 	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(host)
@@ -506,6 +508,12 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 type prodRenderMonitor struct {
 	*fake.ResourceMonitorServer
 	mocks pulumi.MockResourceMonitor
+	hooks chan<- *pulumirpc.RegisterResourceHookRequest
+}
+
+func (m *prodRenderMonitor) RegisterResourceHook(_ context.Context, in *pulumirpc.RegisterResourceHookRequest) (*emptypb.Empty, error) {
+	m.hooks <- in
+	return &emptypb.Empty{}, nil
 }
 
 func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadResourceRequest) (*pulumirpc.ReadResourceResponse, error) {

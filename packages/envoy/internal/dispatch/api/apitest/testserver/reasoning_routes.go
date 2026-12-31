@@ -22,6 +22,7 @@ type ReasoningRig struct {
 	Database                                         *store.Store
 	Deps                                             core.Deps
 	Issue                                            string
+	Routes                                           apitest.NodeRoutes
 	Spec, Requirement, Paragraph, Check, SecondCheck string
 	RequirementNode                                  string
 }
@@ -41,7 +42,7 @@ func SeedReasoningRig(t *testing.T, handler http.Handler, database *store.Store,
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
-	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key}
+	rig := ReasoningRig{t: t, Handler: handler, Database: database, Deps: deps, Issue: issue.Key, Routes: apitest.NodeRoutes{Version: "v1"}}
 	rig.Spec = "dispatch://" + issue.Key + "/spec"
 	rig.Requirement = refs.BlockRef(rig.Spec, "r1")
 	rig.Paragraph = refs.BlockRef(rig.Spec, FirstBlockOf(t, handler, issue.PrimaryArtifactID))
@@ -58,7 +59,7 @@ func SeedReasoningRig(t *testing.T, handler http.Handler, database *store.Store,
 
 func (r ReasoningRig) Post(path string, body map[string]any, login string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+path, body, login)
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Under(r.Issue, path), body, login)
 }
 
 func (r ReasoningRig) As() apitest.Sender {
