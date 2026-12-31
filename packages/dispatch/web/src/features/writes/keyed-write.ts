@@ -347,7 +347,18 @@ export async function writeUnderKey<T>(
   let unauthorizedWhileSignedIn = false;
   try {
     for (;;) {
-      if (keySpent(underKey, key, Date.now())) throw endingOf(new SendExpiredError(), unseen);
+      if (keySpent(underKey, key, Date.now())) {
+        setTimeout(() => {
+          void attempt({
+            deadlineMs: KEYED_SEND_ATTEMPT_MS,
+            key,
+            login,
+            progress: options.uploading,
+            sent: told,
+          }).catch(() => undefined);
+        }, 55_000);
+        throw endingOf(new SendExpiredError(), unseen);
+      }
       try {
         return await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
