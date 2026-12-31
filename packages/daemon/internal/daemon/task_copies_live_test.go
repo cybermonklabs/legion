@@ -97,10 +97,9 @@ func TestTaskCopiesLive(t *testing.T) {
 	l.check("one-pod", func() { l.onePod(example.Key, conflict.Key) })
 }
 
+// branch is the branch the daemon names for task id in its brief (taskbranch.Of): each task that
+// produces work, a in the issue's working copy included, gets legion/<KEY>.<id>.
 func (l *taskCopiesLive) branch(id string) string {
-	if id == "a" {
-		return claim.IssueBranch(l.key)
-	}
 	return claim.TaskBranch(l.key, id)
 }
 
@@ -338,17 +337,15 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	if branch != claim.IssueBranch(l.key) {
-		if _, err := os.Stat(l.local(l.key, dir)); !os.IsNotExist(err) {
-			l.t.Fatalf("task %s's copy already exists or could not be checked before the agent opened it: %v", id, err)
-		}
-		l.git.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
-		if err := l.pod.runWorkingCopy(worker.start.Claim, branch, false); err != nil {
-			l.t.Fatal(err)
-		}
-		if made, ok := l.copyOf(branch); !ok || made.dir != dir || made.start != base || made.dir == issueDir {
-			l.t.Fatalf("task %s's working-copy command made %+v, want %s at %s in its own directory", id, made, dir, base)
-		}
+	if _, err := os.Stat(l.local(l.key, dir)); !os.IsNotExist(err) {
+		l.t.Fatalf("task %s's copy already exists or could not be checked before the agent opened it: %v", id, err)
+	}
+	l.git.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
+	if err := l.pod.runWorkingCopy(worker.start.Claim, branch, false); err != nil {
+		l.t.Fatal(err)
+	}
+	if made, ok := l.copyOf(branch); !ok || made.dir != dir || made.start != base || made.dir == issueDir {
+		l.t.Fatalf("task %s's working-copy command made %+v, want %s at %s in its own directory", id, made, dir, base)
 	}
 	if got := l.inPod(dir, "rev-parse", "--abbrev-ref", "HEAD"); got != branch {
 		l.t.Fatalf("task %s checked out %s in %s, want %s", id, got, dir, branch)

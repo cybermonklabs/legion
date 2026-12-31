@@ -32,9 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // TestOwnerStepsClientLive drives the Legion client through two paths. The current path is this
@@ -419,7 +421,13 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	for _, issue := range r.issues {
 		branch := claim.IssueBranch(issue.key)
 		head := r.repo.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
-		dir := filepath.Join(home, "workspaces", issue.key)
+		// The daemon's layout under the state directory home: the client derives a task's own
+		// copy from it (workspace.TaskDir) and refuses a LEGION_WORKSPACE elsewhere.
+		located, err := workspace.Location(home, ghrepo.MustParse(liveRepo), issue.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := located.Dir
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -541,7 +549,34 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	} else {
 		task.worker.startTurn(received)
 	}
+	if task.start.Branch != "" {
+		l.openTaskCopy(task)
+	}
 	return task
+}
+
+// openTaskCopy does what the brief's working-copy command does for a task the daemon names its
+// own branch (taskbranch.Choice.Brief): it puts the branch on origin at the issue's head and opens
+// the branch's copy beside the issue's working copy, where the client reads the task's work.
+func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
+	t := l.t
+	t.Helper()
+	branch := task.start.Branch
+	if got, _, ok := workingCopyStart(task.message); !ok || got != branch {
+		t.Fatalf("the brief names the task's branch %s with no working-copy command for it: %q", branch, task.message)
+	}
+	dir, err := workspace.TaskDir(l.workspaces[l.key], branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		return
+	}
+	l.fixture.Run(l.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, l.heads[l.key])
+	l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", l.repo.Dir(), dir)
+	l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
+	l.fixture.Run(dir, "jj", "new", branch+"@origin")
+	l.note("the daemon names %s's own branch %s: its copy %s stands on %s at %s@origin", task.start.Run, branch, dir, l.heads[l.key], branch)
 }
 
 // receiptOf reads Dispatch's receipt from the client's answer and checks that Dispatch holds it on
