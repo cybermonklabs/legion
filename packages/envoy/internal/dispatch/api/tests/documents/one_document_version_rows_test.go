@@ -101,8 +101,9 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	plans := &apitest.ReportedPlans{}
+	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
+		EnvoyURL: envoyURL, Store: apitest.ExplainedSessions(t, database, plans.Notice), SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true},
 	})
 	short, long := newVersionRowsDocuments(t, handler, database, "SHORT", 1), newVersionRowsDocuments(t, handler, database, "LONG", longDocumentVersions)
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum analyze artifact_versions`); err != nil {
@@ -115,7 +116,9 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		if response.Code != status {
 			t.Errorf("%s %s: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), status)
 		}
-		testserver.AwaitSettledDocuments(t, database)
+		if method != http.MethodGet {
+			testserver.AwaitSettledDocuments(t, database)
+		}
 		return versionRowsOf(t, plans.TakeStatements(t)), response
 	}
 
