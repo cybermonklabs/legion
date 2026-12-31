@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,7 +47,7 @@ func TestASubscriptionEndingMidScanNeverPanics(t *testing.T) {
 			timers := &pending{}
 			logger, logged := jsonLogger(t)
 			w := kvwatch.New("test cache", scripted(kv, reader(subscribing(creator), consuming)).handle(), into,
-				kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithLogger(logger))
+				kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()

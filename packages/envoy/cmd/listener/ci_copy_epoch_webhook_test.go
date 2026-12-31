@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,6 +33,11 @@ type copyEpochRig struct {
 func newCopyEpochRig(t *testing.T) *copyEpochRig {
 	t.Helper()
 	_, url := testnats.Start(t)
+	return newCopyEpochRigOver(t, url, url)
+}
+
+func newCopyEpochRigOver(t *testing.T, url, listenerURL string, options ...bus.ConnectOption) *copyEpochRig {
+	t.Helper()
 	operator := testnats.Connect(t, url)
 	t.Cleanup(operator.Close)
 	js, err := operator.JetStream(testnats.MaxWait(t))
@@ -43,7 +49,7 @@ func newCopyEpochRig(t *testing.T) *copyEpochRig {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	client := connectWebhookBus(t, url)
+	client := connectWebhookBus(t, listenerURL, options...)
 	rig.listener = client.Conn
 	if err := rig.identity.bind(testnats.Context(t), client.Conn); err != nil {
 		t.Fatal(err)
@@ -205,6 +211,20 @@ func TestCICopyWebhookReceiptKeepsTheEpochOfAnUnchangedStream(t *testing.T) {
 		}
 		rig.wantReceiptNamesLiveCopy(t, delivery)
 	}
+}
+
+func TestCICopyWebhookAsksAgainForTheLeaderOfTheCopyStream(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	member := testnats.StartLeaderlessMember(t, url, "ENVOY_CI_COPIES")
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	rig := newCopyEpochRigOver(t, url, member.URL(), heldClient(t)...)
+	member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
+	delivery := uuid.NewString()
+	if code := rig.deliver(t, delivery); code != http.StatusOK {
+		t.Fatalf("delivery %s answered HTTP %d where a server that knows no leader of ENVOY_CI_COPIES answers before the leader, want 200", delivery, code)
+	}
+	rig.wantReceiptNamesLiveCopy(t, delivery)
 }
 
 // In GRAPH's run at 8b7787b9 (INFRA-9991), right after ENVOY_CI_COPIES was recreated, 1 of 16
