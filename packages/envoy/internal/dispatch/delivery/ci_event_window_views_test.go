@@ -216,7 +216,9 @@ func TestAHeadWhoseViewIsBehindPermitsNoMerge(t *testing.T) {
 // A head that was only noted when its process ended has its view from the next process, with no
 // new event and no pass of the window. The process ends while its worker cannot write. The next
 // one binds one of the three durables, a different one in each row, and that bind alone finds the
-// head. Mutant: the bind looks for no head whose view is behind (the view stays missing).
+// head. A head permits no merge until then, so the view is current at most a minute after the
+// take-over. Mutants: the bind looks for no head whose view is behind (the view stays missing), and
+// the bind looks after 61 s (the view comes too late).
 func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
 	t.Parallel()
 	for i, durable := range []string{envoybustest.DispatchCIDurable, cievidence.ReceiptsDurable, cievidence.NotificationsDurable} {
@@ -237,8 +239,12 @@ func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
 				t.Fatalf("the process that ended wrote the view %+v, want the head only noted", view)
 			}
 			r.options.window = window
+			taken := time.Now()
 			r.startLane(durable)
 			awaitCIOK(t, ctx, r.pool, head, seq)
+			if took := time.Since(taken); took > time.Minute {
+				t.Errorf("the view was current %s after the take-over, want at most %s", took, time.Minute)
+			}
 		})
 	}
 }
