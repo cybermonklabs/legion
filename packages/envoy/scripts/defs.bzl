@@ -72,11 +72,12 @@ _WRAPPER = "//bazel/go:wrapper.sh"
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
 
-def dispatch_build_inner(name, of, gotags, data):
-    """Compile a scenario's inner with the servers' whole build tag set.
+def dispatch_build_inner(name, of, gotags, local_test_tags, data):
+    """Compile a scenario's inner with the server fixtures' dependency tags.
 
-    This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
-    all Go targets.
+    The test inventory reads `gotags` to find the scenario's cases. Tags also listed in
+    `local_test_tags` select sources in the test package and its generated test list.
+    They reach dependencies only when the build configuration also enables them.
     """
     build = native.existing_rule(of + "_inner")
     if not build:
@@ -91,6 +92,7 @@ def dispatch_build_inner(name, of, gotags, data):
         x_defs = dict(build.get("x_defs", {})),
         gc_goopts = build.get("gc_goopts", []),
         gotags = gotags,
+        local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner"],
         testonly = True,
