@@ -14,6 +14,8 @@ type blockParts struct {
 
 type blockPart struct {
 	size           int
+	ids            []string
+	idsRead        bool
 	holdsText      bool
 	textRead       bool
 	value          string
@@ -99,6 +101,29 @@ func (d ValidDocument) blockStarts() []int {
 		starts[index+1] = starts[index] + nodeSize(block)
 	}
 	return starts
+}
+
+func (d ValidDocument) blockIDs(index int) []string {
+	if d.parts == nil {
+		return heldBlockIDs(d.doc.Children[index])
+	}
+	part := d.parts.parts[index]
+	if !part.idsRead {
+		part.idsRead = true
+		part.ids = heldBlockIDs(d.doc.Children[index])
+	}
+	return part.ids
+}
+
+func heldBlockIDs(block *Node) []string {
+	var ids []string
+	Walk(block, func(node *Node) bool {
+		if id, held := node.Attrs.BlockID.Get(); held && !isInlineNodeType(node.Type) {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
 }
 
 func (d ValidDocument) near(r Range) treeWalk {

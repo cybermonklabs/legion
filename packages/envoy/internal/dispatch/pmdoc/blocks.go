@@ -25,13 +25,8 @@ func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
 }
 
 func (d ValidDocument) findBlock(blockID string) ([]int, Range, bool) {
-	for index, block := range d.doc.Children {
-		held := false
-		Walk(block, func(node *Node) bool {
-			held = node.ID() == blockID
-			return !held
-		})
-		if !held {
+	for index := range d.doc.Children {
+		if !slices.Contains(d.blockIDs(index), blockID) {
 			continue
 		}
 		start := d.blockStarts()[index]
