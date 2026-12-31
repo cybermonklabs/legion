@@ -70,8 +70,9 @@ body: |-
   The line `checks held a head` names such a head with `event_refused`.
   A listener that has just recorded a result of a head waits before it records more
   of that head: three times as long as the winning try took, at most one second, and
-  never into the last two seconds of a waiting result. So another listener, or
-  Dispatch, whose write of a large record takes longer gets a chance to write.
+  it ends two seconds before the time of the result that leads the next write runs
+  out. So another listener, or Dispatch, whose write of a large record takes longer
+  gets a chance to write.
   Dispatch itself does not wait. A listener records the repair answers for one
   commit together.
   Workflow-event folding preserves the workflow name for every listed pull request.
