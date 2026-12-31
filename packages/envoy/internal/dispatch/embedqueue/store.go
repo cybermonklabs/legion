@@ -35,9 +35,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	if !on {
 		return errQueueGateOff
 	}
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
 }
 
