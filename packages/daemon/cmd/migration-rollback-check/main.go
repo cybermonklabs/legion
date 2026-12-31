@@ -142,7 +142,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	// A previous release's function can write a new column's name without a table name, after any
 	// migration, each of which PostgreSQL commits on its own. An error reading the previous release's
 	// functions joins the candidate's other problems.
-	scan := len(targets) > 0
+	scan := true
 	named, err := functionNameChanges(previous, filenames, sqls)
 	if err != nil {
 		problems = append(problems, err)
@@ -216,7 +216,7 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 			reads, err = previousReads(sources, targets)
 		}
 		if err != nil {
-			problems = append(problems, err)
+			return err
 		}
 	}
 	for _, m := range loaded {
