@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -152,16 +153,195 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 		p.startAs(conversation)
 		p.startProgram(t)
 		testwait.Eventually(t, "the program to be connected", func() bool { return p.described(t).Connected })
-		// The answer comes after the registration, which claims the role again.
-		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
-		require.NotContains(t, said, "registration_error")
+		testwait.Eventually(t, conversation+" to have the role", func() bool { return p.holder(t, "lead").Holder == conversation })
 		require.Equal(t, "lead", p.described(t).Role, "the role is lost in %s", conversation)
-		status, answer := p.call(t, http.MethodGet, "/v1/roles/lead", nil)
-		require.Equal(t, http.StatusOK, status, "%s", answer)
-		var holder listenerwire.RoleHolder
-		require.NoError(t, json.Unmarshal(answer, &holder))
-		require.Equal(t, conversation, holder.Holder)
 	}
+}
+
+// holder is empty for a role that nobody has.
+func (p *pod) holder(t *testing.T, role string) listenerwire.RoleHolder {
+	t.Helper()
+	status, answer := p.call(t, http.MethodGet, "/v1/roles/"+role, nil)
+	var holder listenerwire.RoleHolder
+	if status != http.StatusNotFound {
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+		require.NoError(t, json.Unmarshal(answer, &holder))
+	}
+	return holder
+}
+
+// The agent slept for more than an hour, and nothing of its pod starts again.
+func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
+	t.Parallel()
+	const role, plugin = "infra-lead", "plugin-1"
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	claim := func() {
+		status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: role, Soft: true, ClientInstanceID: plugin})
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+	}
+	claim()
+	cut := func() {
+		p.wire.Cut()
+		testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
+	}
+	// A registration begins when the one before it has seen the role.
+	for range 2 {
+		before := p.registered(t).UpdatedAt
+		cut()
+		p.wire.Restore()
+		testwait.Eventually(t, "the next registration", func() bool { return p.registered(t).UpdatedAt > before })
+	}
+
+	cut()
+	require.NoError(t, p.server.ReleaseRole(role))
+	p.server.EndSession(t, hubSession)
+	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, role).Holder == "" })
+	p.wire.Restore()
+	testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+		Role: role, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: "session-2", Message: "for the role", IdempotencyKey: "for the role"},
+	})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.awaitWaiting(t, 1)
+	// To the listener it is still the plugin's, so the plugin gets it when it asks.
+	require.Equal(t, plugin, p.holder(t, role).ClientInstanceID)
+	claim()
+}
+
+func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		leaving []string
+		listed  [][]string
+		want    []string
+	}{
+		{"one that the listener lost", nil, [][]string{{"lead"}, {}}, []string{"lead"}},
+		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}}, []string{"second"}},
+		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var now, claimed []string
+			l, told := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+				switch path {
+				case "/v1/interests/subscribe":
+					return http.StatusOK, registeredAnswer()
+				case "/v1/interests/unsubscribe":
+					return http.StatusOK, listenerwire.UnsubscribeResponse{}
+				case "/v1/registry/" + ownSession:
+					return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: now}
+				case "/v1/roles/set":
+					claimed = append(claimed, body["role"].(string))
+					require.Equal(t, "plugin-1", body["client_instance_id"])
+					return http.StatusOK, registeredAnswer()
+				}
+				if role := strings.TrimPrefix(path, "/v1/roles/"); slices.Contains(now, role) {
+					return http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: ownSession, ClientInstanceID: "plugin-1"}
+				}
+				return http.StatusNotFound, listenerwire.APIError{Error: "nobody has it"}
+			})
+			require.NoError(t, l.change(func(a *asked) { a.Leaving = row.leaving }))
+			for _, now = range row.listed {
+				require.NoError(t, l.register(t.Context()))
+			}
+			require.Equal(t, row.want, claimed)
+			require.Empty(t, *told)
+		})
+	}
+}
+
+func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
+	t.Parallel()
+	roles, holder := []string{"lead"}, ownSession
+	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		switch path {
+		case "/v1/registry/" + ownSession:
+			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: roles}
+		case "/v1/roles/lead":
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: holder, ClientInstanceID: "plugin-1"}
+		case "/v1/roles/set":
+			return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.NoError(t, l.register(t.Context()))
+	require.Empty(t, *told)
+	roles, holder = nil, "session-2"
+	for range 2 {
+		require.NoError(t, l.register(t.Context()))
+	}
+	require.Len(t, *told, 1)
+	require.True(t, (*told)[0].Quiet)
+	require.Contains(t, text((*told)[0]), "lead is held by session session-2")
+}
+
+// Without it, an agent that is registered could not send until the next try.
+func TestAFailedLookAtARoleIsNoFailedRegistration(t *testing.T) {
+	t.Parallel()
+	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if strings.HasPrefix(path, "/v1/roles/") {
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", ownSession }))
+	require.ErrorContains(t, l.register(t.Context()), "away", "the role is not looked up again soon")
+	require.Empty(t, l.describe(t.Context()).RegistrationError)
+	require.Equal(t, "lead", l.wants().Role)
+	require.Empty(t, *told)
+}
+
+// The envoy command asks for the session before each request, and gives up after ten seconds.
+func TestTheSessionIsDescribedWhileEnvoyHangs(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		<-done
+		return http.StatusOK, nil
+	})
+	t.Cleanup(func() { close(done) })
+	asked := time.Now()
+	said := l.describe(t.Context())
+	require.Less(t, time.Since(asked), 8*time.Second)
+	require.Contains(t, said.RegistrationError, "Envoy does not answer")
+	require.Equal(t, ownSession, said.Session)
+}
+
+func TestAShortTopicIsTheFullOne(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	short := map[string]any{"topics": []string{"team.infra.all", team}}
+	var said struct{ Added, Already, Removed []string }
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", short, &said))
+	require.Equal(t, []string{team}, said.Added)
+	p.publish(t, team, "for the team")
+	p.awaitWaiting(t, 1)
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/unsubscribe", short, &said))
+	require.Equal(t, []string{team}, said.Removed)
+	require.Equal(t, []string{contracts.AgentTopicPrefix + hubSession}, p.registered(t).Topics)
+}
+
+func TestATopicThatEnvoyDoesNotRegisterIsRefused(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	const typo = "notification.team.infra.all"
+	// The second time, the first request must have left nothing of it.
+	for range 2 {
+		var said struct {
+			Added, Already []string
+			Refused        []TopicRefusal
+		}
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{typo}}, &said))
+		require.Empty(t, said.Added)
+		require.Empty(t, said.Already)
+		require.Len(t, said.Refused, 1)
+		require.Equal(t, typo, said.Refused[0].Topic)
+		require.Contains(t, said.Refused[0].Reason, "begin with notifications.")
+	}
+	require.Equal(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}}, p.described(t).Topics)
 }
 
 func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
@@ -186,11 +366,16 @@ func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
 func TestARequestThatCannotBeRead(t *testing.T) {
 	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
+	var added map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &added))
 	for _, row := range []struct {
 		path string
 		body map[string]any
 	}{
 		{"/role", map[string]any{}},
+		{"/role", map[string]any{"role": "lead", "soft": true}},
+		{"/subscribe", map[string]any{"topics": []string{team}, "title": "infra"}},
+		{"/unsubscribe", map[string]any{"topic": []string{"notifications.team.other"}}},
 		{"/subscribe", map[string]any{"topics": []string{}}},
 		{"/unsubscribe", map[string]any{"topics": []string{""}}},
 		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
@@ -201,7 +386,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)
 		require.Equal(t, "invalid", said["code"], "%v", row)
 	}
-	require.Equal(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}}, p.described(t).Topics)
+	require.ElementsMatch(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}, {team, "both"}}, p.described(t).Topics)
 }
 
 // startLink registers at a stand-in for the listener, where a test needs an answer that the real one

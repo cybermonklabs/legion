@@ -152,9 +152,12 @@ type link struct {
 
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
-	mu       sync.Mutex
-	asked    asked
-	trouble  error
+	// given is the role from Legion. It is not on the disk: with the agent's programs, whoever claimed it
+	// starts again too, and must find it free.
+	given   claimed
+	mu      sync.Mutex
+	asked   asked
+	trouble error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -189,7 +192,7 @@ func (l *link) keepRegistered(ctx context.Context) {
 		if err := l.register(ctx); err != nil {
 			// Every agent asks again after a fault of the listener, so not all at the same moment.
 			wait = 20*time.Second + rand.N(20*time.Second)
-			l.Log.Warn("the session is not registered", "error", err, "again_after", wait)
+			l.Log.Warn("the session or its role is not registered", "error", err, "again_after", wait)
 		}
 		next = time.After(wait)
 	}
@@ -204,17 +207,24 @@ type registration struct {
 func (l *link) register(ctx context.Context) error {
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	_, err := l.registerNow(ctx, nil)
-	return err
+	own := l.wants()
+	if _, err := l.registerNow(ctx, nil); err != nil {
+		return err
+	}
+	// Without an answer about a role, the session is registered all the same: it can send and receive.
+	if err := l.keepRoles(ctx, own); err != nil {
+		return fmt.Errorf("the session's role: %w", err)
+	}
+	return nil
 }
 
 // registerAsked registers for a request of the agent. After a fault it does not wait for the heartbeat.
-func (l *link) registerAsked(ctx context.Context, asking []string) ([]string, error) {
-	warnings, err := l.registerNow(ctx, asking)
+func (l *link) registerAsked(ctx context.Context, asking []string) (listenerwire.SubscribeResponse, error) {
+	answer, err := l.registerNow(ctx, asking)
 	if err != nil {
 		l.again()
 	}
-	return warnings, err
+	return answer, err
 }
 
 // fault is why the session is not registered as the agent asked, or empty.
@@ -230,22 +240,21 @@ func (l *link) fault() string {
 // registerNow keeps the topics that the listener knows of the session, adds those that the agent asked
 // for and takes off those that it left. asking are the topics of the agent's request, which hears of a
 // refusal by the answer. The caller holds l.changing.
-func (l *link) registerNow(ctx context.Context, asking []string) (warnings []string, err error) {
+func (l *link) registerNow(ctx context.Context, asking []string) (answer listenerwire.SubscribeResponse, err error) {
 	defer func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.trouble = err
 	}()
 	if !l.hub.IsConnected() {
-		return nil, errNotConnected
+		return answer, errNotConnected
 	}
 	// The listener sends as soon as it answers, so the hub must have the subscription before.
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
 	if err := l.hub.FlushWithContext(flushed); err != nil {
-		return nil, err
+		return answer, err
 	}
-	var answer listenerwire.SubscribeResponse
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
 		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: abilities,
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
@@ -254,16 +263,13 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 		return l.registerNow(ctx, asking)
 	}
 	if err != nil {
-		return nil, err
+		return answer, err
 	}
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
-		return nil, errors.New("the listener gives the session no consumer")
+		return answer, errors.New("the listener gives the session no consumer")
 	}
 	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
-	if err := l.leave(ctx); err != nil {
-		return nil, err
-	}
-	return answer.Warnings, l.keepRole(ctx)
+	return answer, l.leave(ctx)
 }
 
 // refusedText says to the sender why a message never goes in.

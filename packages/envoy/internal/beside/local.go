@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -22,6 +23,8 @@ import (
 const (
 	conversationWait = 10 * time.Second
 	recentMost       = 50
+	// The envoy command asks for the session before each of its requests, and gives up after 10 seconds.
+	sessionWait = 3 * time.Second
 )
 
 var errNotConnected = errors.New("not connected to Envoy: this holds from the next connection")
@@ -58,7 +61,7 @@ func (s *local) serve(ctx context.Context, socket string) error {
 		var body struct {
 			Role string `json:"role"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Role == "" {
+		if err := read(r, &body); err != nil || body.Role == "" {
 			return nil, &fault{http.StatusBadRequest, "invalid", `the request must be {"role":"<name>"}`}
 		}
 		return l.takeRole(ctx, body.Role)
@@ -83,16 +86,36 @@ func topics(act func(*link, context.Context, []string) (any, error)) func(contex
 		var body struct {
 			Topics []string `json:"topics"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := read(r, &body); err != nil {
 			return nil, &fault{http.StatusBadRequest, "invalid", `the request must be {"topics":["<topic>"]}`}
 		}
+		var named []string
 		for _, topic := range body.Topics {
 			if !wellFormed(topic) {
 				return nil, &fault{http.StatusBadRequest, "invalid", fmt.Sprintf("%q is not a topic", topic)}
 			}
+			if topic = fullTopic(topic); !slices.Contains(named, topic) {
+				named = append(named, topic)
+			}
 		}
-		return act(l, ctx, body.Topics)
+		return act(l, ctx, named)
 	}
+}
+
+// read refuses a field that the request does not have. To unsubscribe, a wrong name for "topics" would be
+// a request without topics, which ends every subscription.
+func read(r *http.Request, into any) error {
+	body := json.NewDecoder(r.Body)
+	body.DisallowUnknownFields()
+	return body.Decode(into)
+}
+
+// fullTopic completes a short name as the plugins do: "team.infra.all" is "notifications.team.infra.all".
+func fullTopic(topic string) string {
+	if first, _, _ := strings.Cut(topic, "."); slices.Contains(contracts.ShortTopicNamespaces, first) {
+		return bus.NotificationTopicPrefix + topic
+	}
+	return topic
 }
 
 // wellFormed is for the listener, which takes any text as a topic and then registers nothing.
@@ -146,7 +169,9 @@ type sessionAnswer struct {
 }
 
 func (l *link) describe(ctx context.Context) sessionAnswer {
-	listed, unsure := l.listed(ctx)
+	asking, stop := context.WithTimeout(ctx, sessionWait)
+	defer stop()
+	listed, unsure := l.listed(asking)
 	trouble := l.fault()
 	if unsure != nil && trouble == "" {
 		trouble = "Envoy does not answer: " + unsure.Error()
@@ -217,22 +242,53 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	warnings, _ := l.registerAsked(ctx, topics)
+	registered, err := l.registerAsked(ctx, topics)
+	if err == nil {
+		if err := l.leftOut(topics, registered); err != nil {
+			return nil, err
+		}
+	}
 	answer := struct {
 		Added             []string       `json:"added"`
 		Already           []string       `json:"already"`
 		Refused           []TopicRefusal `json:"refused"`
 		Warnings          []string       `json:"warnings"`
 		RegistrationError string         `json:"registration_error,omitempty"`
-	}{Already: already, Refused: []TopicRefusal{}, Warnings: append([]string{}, warnings...), RegistrationError: l.fault()}
+	}{Refused: []TopicRefusal{}, Warnings: append([]string{}, registered.Warnings...), RegistrationError: l.fault()}
 	for _, r := range l.wants().Refused {
 		if slices.Contains(topics, r.Topic) {
 			answer.Refused = append(answer.Refused, r)
-			added = without(added, []string{r.Topic})
+			added, already = without(added, []string{r.Topic}), without(already, []string{r.Topic})
 		}
 	}
-	answer.Added = added
+	answer.Added, answer.Already = added, already
 	return answer, nil
+}
+
+// leftOut takes the topics of a request that the listener did not register out of what the agent follows.
+// The listener answers such a request with 200, and says why only in a warning.
+func (l *link) leftOut(asking []string, registered listenerwire.SubscribeResponse) error {
+	missing := slices.DeleteFunc(without(asking, registered.Topics), func(topic string) bool { return !slices.Contains(l.wants().Topics, topic) })
+	if len(missing) == 0 {
+		return nil
+	}
+	// One topic can keep others out, which come back without it.
+	defer l.again()
+	return l.change(func(a *asked) {
+		a.Topics = without(a.Topics, missing)
+		for _, topic := range missing {
+			reason := "not registered"
+			for _, warning := range registered.Warnings {
+				if why, ok := strings.CutPrefix(warning, topic+" was "); ok {
+					reason = why
+				}
+			}
+			a.Refused = append(a.Refused, TopicRefusal{topic, reason})
+			if listedAs(topic, registered.Topics) {
+				a.Leaving = append(a.Leaving, topic)
+			}
+		}
+	})
 }
 
 func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
@@ -304,7 +360,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 			return nil, err
 		}
 	}
-	answer, err := l.claim(ctx, asking, false)
+	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance})
 	if err == nil {
 		err = l.change(func(a *asked) {
 			a.Role, a.Session, a.Leaving = role, l.session, without(a.Leaving, topic)
@@ -333,21 +389,14 @@ type roleAnswer struct {
 	Warnings []string `json:"warnings"`
 }
 
-// claim asks the listener for a role. A soft claim, of the role that the agent has, takes none from
-// another agent, but from the earlier conversation of this one.
-func (l *link) claim(ctx context.Context, role string, soft bool) (roleAnswer, error) {
+// claim asks the listener for a role. A soft claim takes it from no other agent, but from the earlier
+// conversation that it names.
+func (l *link) claim(ctx context.Context, request listenerwire.RoleSetRequest) (roleAnswer, error) {
 	var answer roleAnswer
-	was, previous := l.wants(), ""
-	if soft && was.Session != l.session {
-		previous = was.Session
-	}
-	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/roles/set", listenerwire.RoleSetRequest{
-		SessionID: l.session, Role: role, Soft: soft, PreviousSessionID: previous, ClientInstanceID: was.Instance,
-	}, &answer)
+	request.SessionID = l.session
+	err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/roles/set", request, &answer)
 	var refused *refusal
 	switch {
-	case err == nil && previous != "":
-		return answer, l.change(func(a *asked) { a.Session = l.session })
 	case err == nil:
 		return answer, nil
 	case !errors.As(err, &refused):
@@ -359,7 +408,7 @@ func (l *link) claim(ctx context.Context, role string, soft bool) (roleAnswer, e
 	case http.StatusForbidden:
 		return answer, &fault{http.StatusForbidden, "refused", refused.text()}
 	case http.StatusConflict:
-		return answer, &fault{http.StatusConflict, "role_held", refused.held(role)}
+		return answer, &fault{http.StatusConflict, "role_held", refused.held(request.Role)}
 	}
 	return answer, &fault{http.StatusServiceUnavailable, "not_connected", refused.text()}
 }

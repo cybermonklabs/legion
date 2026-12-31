@@ -221,29 +221,71 @@ func (l *link) unfollowed(topics []string) {
 	l.again()
 }
 
-// keepRole claims the agent's role again where the listener lost it. Another agent that has it keeps it.
-func (l *link) keepRole(ctx context.Context) error {
-	role := l.wants().Role
-	if role == "" {
+// claimed is a role of the session with the process that claimed it.
+type claimed struct{ role, instance string }
+
+// keepRoles claims the session's roles again where the listener lost them, as it does an hour after it last
+// heard of the session. Another agent that has one keeps it. own is what the agent asked before the
+// registration: a role that went back in it can still be listed, and Legion did not give it.
+func (l *link) keepRoles(ctx context.Context, own asked) error {
+	listed, err := l.listed(ctx)
+	if err != nil {
+		return err
+	}
+	given := own.given(listed.Roles)
+	if len(given) > 0 && given[0] != l.given.role {
+		l.given = claimed{role: given[0]}
+	}
+	if l.given.role != "" && (len(given) == 0 || l.given.instance == "") {
+		holder, err := l.holder(ctx, l.given.role)
+		switch {
+		case err != nil:
+			return err
+		case holder.Holder == l.session:
+			l.given.instance = holder.ClientInstanceID
+		default:
+			// Under this program's own name, which each registration renews, the plugin's next start would not get it.
+			request := listenerwire.RoleSetRequest{Role: l.given.role, ClientInstanceID: l.given.instance}
+			if err := l.keepRole(ctx, request, func(*asked) { l.given = claimed{} }); err != nil {
+				return err
+			}
+		}
+	}
+	if own.Role == "" {
 		return nil
 	}
+	holder, err := l.holder(ctx, own.Role)
+	if err != nil || holder.Holder == l.session && holder.ClientInstanceID == own.Instance {
+		return err
+	}
+	request := listenerwire.RoleSetRequest{Role: own.Role, ClientInstanceID: own.Instance}
+	if own.Session != l.session {
+		request.PreviousSessionID = own.Session
+	}
+	if err := l.keepRole(ctx, request, func(a *asked) { a.Role = "" }); err != nil || request.PreviousSessionID == "" {
+		return err
+	}
+	return l.change(func(a *asked) { a.Session = l.session })
+}
+
+// holder is empty for a role that nobody has.
+func (l *link) holder(ctx context.Context, role string) (listenerwire.RoleHolder, error) {
 	var holder listenerwire.RoleHolder
 	err := l.call(ctx, http.MethodGet, l.ListenerURL+"/v1/roles/"+url.PathEscape(role), nil, &holder)
 	var refused *refusal
-	switch {
-	case err == nil && holder.Holder == l.session && holder.ClientInstanceID == l.wants().Instance:
-		return nil
-	case err != nil && (!errors.As(err, &refused) || refused.status != http.StatusNotFound):
-		return err
+	if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+		return listenerwire.RoleHolder{}, nil
 	}
-	_, err = l.claim(ctx, role, true)
+	return holder, err
+}
+
+// keepRole forgets a role that another agent has, and the agent hears of it.
+func (l *link) keepRole(ctx context.Context, request listenerwire.RoleSetRequest, forget func(*asked)) error {
+	request.Soft = true
+	_, err := l.claim(ctx, request)
 	var lost *fault
-	if !errors.As(err, &lost) {
+	if !errors.As(err, &lost) || lost.Code != "role_held" && lost.Code != "refused" {
 		return err
 	}
-	if lost.Code != "role_held" && lost.Code != "refused" {
-		return err
-	}
-	return l.lose(func(a *asked) { a.Role = "" },
-		"This session no longer has the role "+role+", and the role's mail does not come here any more: "+lost.Text+".")
+	return l.lose(forget, "This session no longer has the role "+request.Role+", and the role's mail does not come here any more: "+lost.Text+".")
 }
