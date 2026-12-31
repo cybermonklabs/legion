@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -93,11 +95,12 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	message    string
+	sent       sending
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	jobs       []shownJob
 }
 
 type part struct {
@@ -203,6 +206,8 @@ func (f *fold) add(l line) {
 		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
+	case legionacp.UpdateShellStarted, legionacp.UpdateShellEnded:
+		f.shell(l)
 	case legionacp.UpdateTurnStarted:
 		f.closeReply(l)
 		f.turn(l.number, u.Turn)
@@ -305,20 +310,29 @@ func (f *fold) closeReply(l line) {
 
 func (f *fold) userMessage(l line, saved bool) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
+	unnamed := u.Meta.DeliveryID+u.Meta.ActingFor == ""
+	if unnamed && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
+		}
+		if unnamed {
+			text := wordsOf(readBlocks(u.Content))
+			if jobs := endedJobs(text); jobs != nil {
+				r = f.jobsEnded(l, text, jobs)
+				r.message, f.writing = u.MessageID, r
+				return
+			}
 		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.message = u.MessageID
+		r.sent = u.sending()
 		f.writing = r
 	}
 	r.touch(l)
@@ -373,6 +387,24 @@ func (f *fold) messageState(l line) {
 		r.state = &sendState{l.at, name, capText(cmp.Or(reason, u.Reason), contracts.AgentStreamStopReasonChars)}
 	}
 	r.touch(l)
+}
+
+func (f *fold) dropSent(id string) {
+	sent := f.sent[id]
+	delete(f.sent, id)
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r == sent })
+}
+
+func (f *fold) shell(l line) {
+	u := l.update
+	f.dropSent(u.MessageID)
+	text := "!" + u.Command
+	if u.Kind == legionacp.UpdateShellEnded {
+		text = u.Report(text)
+	}
+	r := f.sentRow(l, u.MessageID)
+	r.id = "u:" + u.MessageID
+	r.add(textPart, "", text)
 }
 
 func (f *fold) event(l line, key, kind, heading, body string) *row {
@@ -663,14 +695,14 @@ func (f *fold) planChange(l line, entries []planEntry) {
 }
 
 func (f *fold) settings(l line) {
-	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Models: []string{}}
+	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Settable: true, Models: []string{}}
 	for _, option := range l.update.ConfigOptions {
 		current, _ := option.CurrentValue.(string)
 		switch option.Category {
-		case "model":
+		case acp.SessionConfigOptionCategoryModel:
 			frame.Model, frame.Models = current, values(option.Options)
 			f.learnModel(current)
-		case "thought_level":
+		case acp.SessionConfigOptionCategoryThoughtLevel:
 			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
 		}
 	}

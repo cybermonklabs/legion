@@ -210,6 +210,7 @@ import {
   ASKED_FILE_VAR,
   type SavedFollows,
   savedFollows,
+  saveRepeatedAsk,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
@@ -5071,7 +5072,8 @@ function installDelivery(
   const heldBy = (sessionID: string): HeldMessages =>
     heldMessagesOf({
       sessionID,
-      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      dispatch: async (timeoutMs) =>
+        hostSessionID() === sessionID ? timedDispatchClient(timeoutMs, () => sessionID) : undefined,
       log: (message, detail) => logger.warn(message, detail),
       startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
     });
@@ -5963,9 +5965,7 @@ function installDelivery(
   const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
     const since = saved?.position?.follows[subject] ?? 0;
     followOnly(subject, since);
-    const askedAt = saved?.lastAskAt.get(subject);
-    if (askedAt !== undefined)
-      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+    topicTurns.restoreAsk(subject, saved?.lastAskAt.get(subject), since);
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
@@ -6130,12 +6130,18 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
+  const asksOfSubagents = (topic: string): readonly number[] =>
+    openTargets().flatMap(({ topics }) =>
+      topicForms(topic).flatMap((form) => topics.get(form)?.askedAt ?? [])
+    );
+
   const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      Math.max(topicTurns.lastAskAt(topic) ?? 0, ...asksOfSubagents(topic)) || undefined,
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
@@ -6178,6 +6184,7 @@ function installDelivery(
     followsBack: Promise<void>
   ): RemovalHost => ({
     ...nativeRemovals(id),
+    lastAskAt: topicTurns.lastAskAt,
     sessionID: id,
     signal,
     followsBack,
@@ -6985,6 +6992,7 @@ function installDelivery(
       throw error;
     }
     if (vars.relay !== owner || owner.subscription !== undefined) return;
+    // arch: receives id=listener-agent-mail at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;
@@ -7011,7 +7019,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
-    if (owner.held !== vars.way?.held) void owner.held.end();
+    if (owner.held !== vars.way?.held) owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -7035,6 +7043,7 @@ function installDelivery(
   ): Promise<void> => {
     let failure: unknown;
     try {
+      // arch: receives id=listener-session-delivery at="Agents (their plugins and worker shim)"
       for await (const message of subscription) {
         owner.delivery.receive(message);
       }
@@ -7162,6 +7171,7 @@ function publishOnConnection(scope: {
 }): ReturnType<SessionInbound["publish"]> | undefined {
   const { vars, subject, payload } = scope;
   const { way } = vars;
+  // arch: sends id=agent-dispatch-stream-frames in="Agents (their plugins and worker shim)" to="Dispatch server" via="NATS (Core)" crosses="Live agent messages, plans, and work status" when="ENVOY_NATS_URL or envoy.natsUrls"
   if (nativeOf(vars) === undefined) return vars.connection?.publish(subject, codec.encode(payload));
   if (way !== undefined && subject === agentStreamFramesSubject(way.sessionID)) {
     way.transport.sendFrame(codec.encode(payload));
@@ -7925,9 +7935,15 @@ function installAgentStream(
       else parent.subagentEvent(channel, data);
     })
   );
+  const settledHostJobs = () =>
+    (vars.activeSessionContext?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
+    for (const [id, ring] of agentStreams) {
+      ring.hostJobs(agentStreamFramesSubject(id), settledHostJobs);
+      ring.endWork(agentStreamFramesSubject(id));
+    }
   };
 
   const CONTEXT_FRAME_INTERVAL_MS =
@@ -7960,8 +7976,9 @@ function installAgentStream(
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
     const context = vars.activeSessionContext;
-    const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
-    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
+    for (const [id, ring] of agentStreams) {
+      ring.hostJobs(agentStreamFramesSubject(id), settledHostJobs);
+    }
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
@@ -8648,6 +8665,7 @@ function installAgentStream(
     if (nativeOf(vars) !== undefined) return;
     const connected = await connect();
     if (vars.agentStreamControlSession !== session || vars.agentStreamControl !== undefined) return;
+    // arch: receives id=dispatch-agent-stream-control at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(agentStreamControlSubject(session));
     vars.agentStreamControl = subscription;
     void pumpAgentStreamControl(subscription, session, connected);
@@ -9655,7 +9673,8 @@ function installSessionWays(
     serverClock,
     sendNotice,
     within,
-    followNew,
+    topicTurns,
+    followOnly,
     dropFollow,
     drainingFollows,
     childTopicHeld,
@@ -9701,6 +9720,7 @@ function installSessionWays(
       manager,
       log: (message, detail) => logger.warn(message, detail),
       outage: outageOf(host),
+      lastAskAt: topicTurns.lastAskAt,
     });
     const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
     let startsFirst: boolean | undefined;
@@ -9827,7 +9847,9 @@ function installSessionWays(
         clock: systemClock,
         began: (topics) =>
           changedElsewhere(() => {
-            for (const topic of topics) if (!childTopicHeld(topic)) followNew(topic);
+            for (const topic of expandSubscriptionTopics(topics)) {
+              if (!childTopicHeld(topic)) followOnly(topic, 0);
+            }
           }),
         ended: (topics) =>
           changedElsewhere(() => {
@@ -9985,7 +10007,7 @@ function installSessionWays(
     const { way, nativeMail } = vars;
     if (way === undefined) return;
     if (way.relay !== undefined) endRelay();
-    void way.held.end();
+    way.held.end();
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
@@ -10059,6 +10081,7 @@ function installSessionWays(
 
   const leaveWay = async (): Promise<void> => {
     if (vars.way === undefined) return;
+    vars.way.held.end();
     await within(vars.way.leave(), WAY_LEAVES_WITHIN_MS, "the end of the session's mail").catch(
       (error: unknown) => {
         logger.warn("envoy: the session's mail had not stopped before the switch", {
@@ -12555,6 +12578,7 @@ function installSessionLifecycle(
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    vars.way?.held.end();
     later.checkIns.stop();
     const saved = lastFollowsSaved();
     cancelStopAtExit?.();
@@ -12614,10 +12638,9 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
-      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([shells, replies, closed, heldEnded]), deadline.promise]),
+        Promise.race([Promise.all([shells, replies, closed]), deadline.promise]),
         saved,
       ]);
     } finally {
@@ -13480,6 +13503,16 @@ function installEnvoyToolExecute(
                 pending.claimed.add(subject);
               }
             }
+            const { relay } = vars;
+            const native = relay === undefined ? nativeOf(vars) : undefined;
+            const askedAgain = followed.askedAmong(
+              named.filter((topic) => !waiting.isOvertaken(topic))
+            );
+            if (native !== undefined && askedAgain.length > 0) {
+              void saveRepeatedAsk(native.records, askedAgain, askedAt).catch((error: unknown) =>
+                logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
+              );
+            }
             const isNewlyAsked = followed.ask(
               named.filter((topic) => !waiting.isOvertaken(topic)),
               waiting.turn
@@ -13494,7 +13527,6 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
-            const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
             ).then(() => {

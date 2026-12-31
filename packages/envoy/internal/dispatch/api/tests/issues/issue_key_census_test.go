@@ -551,7 +551,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	var unclassified, unread, walkable []string
 	writes := 0
 	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
-		return !testserver.MadeUp(route) && len(issueKeyWrites([]core.ApiRouteForTest{route})) == 1
+		return !testserver.MadeUp(route) && issueKeyWrite(route)
 	})
 	for _, route := range issueKeyWrites(slices.DeleteFunc(testserver.ServedRoutes(served), testserver.MadeUp)) {
 		name := route.Method + " " + route.Pattern
@@ -624,8 +624,12 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 
 func issueKeyWrites(table []core.ApiRouteForTest) []core.ApiRouteForTest {
 	return slices.DeleteFunc(core.RoutesAndEntries(table), func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodGet || route.AtSecondAddress()
+		return !issueKeyWrite(route)
 	})
+}
+
+func issueKeyWrite(route core.ApiRouteForTest) bool {
+	return route.Method != http.MethodGet && !route.AtSecondAddress()
 }
 
 func TestTheIssueKeyCensusReadsAWriteThatOnlyACaseServes(t *testing.T) {
@@ -895,7 +899,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				apitest.DrainSearchItems(t, context.Background(), database)
 			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
-			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+			values ('invented_plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
 		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
 		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},

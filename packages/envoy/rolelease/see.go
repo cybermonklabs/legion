@@ -24,7 +24,7 @@ func (h Held) LiveSees(m Mentions, public Public) Answer {
 func holderSees(m Mentions, h Holder, public Public) Answer {
 	switch {
 	case h.Sees.Known:
-		return MaySee(m, Caller{Projects: h.Sees.Projects}, public)
+		return MaySee(m, Caller{Projects: h.Sees.Projects, Limited: h.Sees.Limited}, public)
 	case !m.Placed:
 		return No
 	case m.Login != "":

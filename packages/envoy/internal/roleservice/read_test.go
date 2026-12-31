@@ -56,6 +56,62 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 	}
 }
 
+func TestALimitedHolderReadsOnlyWhatItsLoginNames(t *testing.T) {
+	const (
+		blockers = `{"blocked_by":["OPEN-7","ACME-1"]}`
+		step     = `{"step":"spec","session":"` + sessionB + `"}`
+		quote    = `{"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":"a word","quote":"a word"}}`
+		noQuote  = `{"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":""}}`
+	)
+	for _, row := range []struct {
+		what    string
+		limited bool
+		sees    []string
+		want    []string
+	}{
+		{"a full member", false, []string{"ACME"}, []string{"m-1 " + blockers, "m-2 {}", "m-3 " + step, "m-4 " + quote}},
+		{"a limited member without the public project", true, []string{"ACME"}, []string{`m-1 {"blocked_by":["ACME-1"]}`, `m-3 {"step":"spec","session":""}`, "m-4 " + noQuote}},
+		{"a limited member with it", true, []string{"ACME", "OPEN"}, []string{"m-1 " + blockers, "m-2 {}", `m-3 {"step":"spec","session":""}`, "m-4 " + noQuote}},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, by := plainScene(t), agent(sessionA)
+			by.Limited, by.Projects = row.limited, row.sees
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "issue.updated", blockers))
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "OPEN-1", "comment.created", `{}`))
+			s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "step.recorded", step))
+			s.send(dispatch, "m-4", eventIn(t, "m-4", "ACME-2", "comment.updated", quote))
+			s.holds(by)
+			s.read(by)
+			var got []string
+			for _, c := range s.copies {
+				got = append(got, strings.TrimPrefix(eventOf(t, c.Body), "event-of-")+" "+string(frameprojects.Read([]byte(c.Body)).Event["payload"]))
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the holder reads %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAHolderThatBecomesLimitedReadsNothingMoreOfARoleOutsideEveryProject(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.world.Seen(a.Session, "p")
+	role := native.RoleClaimRequest{Role: "reviewer", Project: "_", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}
+	s.send(sender, "m-1", func(ask *roleservice.SendRequest) {
+		ask.Project = "_"
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role.reviewer" })
+	})
+	held := s.engine.Claim(t.Context(), a, role)
+	a.Limited = true
+	if got := s.engine.Claim(t.Context(), a, role); got.Result != native.RoleClaimResultRefused || got.Reason != native.RoleClaimRefusalNotAllowed {
+		t.Errorf("the limited holder's next claim: %+v, want not_allowed", got)
+	}
+	page := s.engine.Page(t.Context(), a, native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "_", HolderEpoch: held.HolderEpoch}})
+	if page.Result != native.RoleCatchupResultNotAllowed || len(page.Copies) != 0 {
+		t.Errorf("the limited holder's page = %+v, want not_allowed", page)
+	}
+}
+
 func protectedEventIn(t *testing.T, id, list string) func(*roleservice.SendRequest) {
 	return func(ask *roleservice.SendRequest) {
 		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {

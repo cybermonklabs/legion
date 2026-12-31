@@ -145,6 +145,9 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"it is too large, and the holder is away", sending(t, away, fromDaemon, func(in *rolelease.SendInput) { in.TooLarge = true }), "refused", "holder_lapsed", false, true},
 		{"no such mode", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.Mode = "later" }), "refused", "forbidden_mode", false, true},
 		{"the sender does not see the role's project", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, true},
+		{"the role's project is public, and a limited sender's login does not name it", sending(t, atWork, fromSession, func(in *rolelease.SendInput) {
+			in.By, in.Public = limited(session("s2", "CORE")), everyoneSees
+		}), "refused", "topic_not_in_project", false, true},
 		{"nobody can say whether it does", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.By.Projects, in.Public = nil, nobodyKnows }), "unavailable", "", false, false},
 		{"the holder does not see a project that it names", sending(t, atWork, fromSession, names("ACME", "CORE")), "stored", "", true, true},
 		{"nobody can say whether the holder sees it", sending(t, atWork, fromSession, names("ACME", "CORE"), func(in *rolelease.SendInput) { in.Public = nobodyKnows }), "stored", "", true, true},

@@ -235,6 +235,11 @@ started on one server completes on whichever server the issuer sends the browser
 what it needs travels in a signed cookie, as long as every server has the same
 `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
+Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
+what happened and links to a new start: a sign-in that ends on the page the person wanted, or the
+GitHub section of Settings. The page has the status and the code of the refusal. A program, whose
+`Accept` header names no `text/html`, gets the refusal as JSON.
+
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
 which Google never reuses) that signed in to each address: when another account signs in to the
@@ -317,7 +322,7 @@ No two addresses of Dispatch share a host name: the canonical address, the serve
 Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise, on either list without a canonical address, and on either list with `DISPATCH_DEV_SIGNIN=1`.
 It also refuses a former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry.
 The web app reads the list from `GET /auth/whoami`, which names the canonical address, each served address and each former address, in that order.
-The `dispatch` command reads the same list from `GET /api/v1/whoami`, so a link at any of them is the same reference.
+The `dispatch` command reads the same list from `GET /api/v2/me`, so a link at any of them is the same reference.
 Each line of the access log names the `Host` of its request in `host`, so you see which addresses callers still use before you remove one.
 
 To move from one address to another, such as from a tailnet address to a load balancer's, serve both for a while and then the new one alone:
@@ -1831,7 +1836,7 @@ Send document socket requests to processes that include `rooms`, and every other
 Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` act only there, and only their logs hold the lines of a pause.
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
-The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
+The keyword fill, the BM25 counts fill and the file text extractor's backlog lane pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
 A running build of the meaning graphs, a running step of the search index compaction and a running write-out of a keyword index do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.
@@ -2155,6 +2160,7 @@ This version does none of the work that they finish, and reads what that work wr
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
    If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs this work done has already served the database, so go on with step 5 too.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2341,7 +2347,6 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    ```sql
    begin;
    insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
-   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
 
@@ -2651,10 +2656,10 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
+`retire-plain-refresh-tokens` and then `rewrite-links` run on one lease-pool reservation, each under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
@@ -2677,6 +2682,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
+- The link repair, `rewrite-links`, gives each stored link of an issue the address that Dispatch stores for it now
+  ([Links to GitHub](/legion/dispatch/issues-and-projects/#links-to-github)).
+  It waits until every live server serves one build, since an earlier one still stores a link as it was typed, and logs that it waits.
+  It changes only the address of such a link, removes none, and logs `dispatch: stored the links to GitHub by their usual address` with the count `rewritten`.
 - The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
@@ -2760,9 +2769,8 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
-whose row names only the key and so holds the column's default, so the table's drop ships no
-earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
+drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under

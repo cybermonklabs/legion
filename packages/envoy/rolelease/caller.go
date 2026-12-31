@@ -58,6 +58,8 @@ const (
 //
 // Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
 // listener of every project, and for a caller that calls the service itself.
+//
+// Limited is set for a session whose person sees only the projects that name them, public ones too.
 type Caller struct {
 	Kind      CallerKind
 	Principal string
@@ -66,19 +68,31 @@ type Caller struct {
 	Owner     string
 	Projects  []string
 	SeesAll   bool
+	Limited   bool
 	Ceiling   Visibility
 }
 
-// Sees says whether the caller sees project: one that its token names, a public one, or
-// contracts.NoProject. What its ceiling leaves out it never sees, and a ceiling leaves out contracts.NoProject.
+// Sees says whether the caller sees project: one that its token names, a public one unless the caller is Limited,
+// or contracts.NoProject. What its ceiling leaves out it never sees, and a ceiling leaves out contracts.NoProject.
 func (c Caller) Sees(project string, public Public) Answer {
 	switch {
 	case !c.Reaches(project):
 		return No
 	case c.SeesAll:
 		return Yes
+	case c.Limited:
+		public = func(string) Answer { return No }
 	}
 	return sees(project, c.Projects, public)
+}
+
+// MayHold says whether the caller may hold a role of project: any that it sees, but a Limited one no role of
+// contracts.NoProject. The messages of such a role name no project, so nobody can say what they speak of.
+func (c Caller) MayHold(project string, public Public) Answer {
+	if c.Limited && project == contracts.NoProject {
+		return No
+	}
+	return c.Sees(project, public)
 }
 
 // Reaches says whether the listener that passed the call on serves project. A caller that calls the service itself
@@ -95,7 +109,7 @@ func (c Caller) sight() Visibility {
 	if c.SeesAll {
 		return Visibility{}
 	}
-	return Visibility{Known: true, Projects: distinct(c.Projects)}
+	return Visibility{Known: true, Projects: distinct(c.Projects), Limited: c.Limited}
 }
 
 func (c Caller) hearsHolders() Caller {
@@ -107,7 +121,7 @@ func (c Caller) seesSession(h Holder, public Public) Answer {
 	switch {
 	case c.SeesAll, h.Session == c.Session && c.Session != "":
 		return Yes
-	case !h.Sees.Known:
+	case c.Limited, !h.Sees.Known:
 		return No
 	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known:
 		return Yes

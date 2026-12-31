@@ -91,6 +91,9 @@ func (s *service) speaker(t *testing.T, kind, identity, contextID string, author
 
 func (s *service) session(t *testing.T, id string, scope native.CanonicalScope) speaker {
 	t.Helper()
+	if scope.Member == "" {
+		scope = fullMember(scope)
+	}
 	return s.speaker(t, native.RoleCallerSession, id, sessionContext(t, id, scope), native.RoleRequestAuthority{Scope: &scope},
 		func(inbox nats.Option) *nats.Conn { return s.connect(t, inbox) })
 }
@@ -664,7 +667,7 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 	epoch := s.session(t, "ses_c", named("ACME")).takes(t, own)
 	first := s.holderOf(t, own)
 	require.NotEmpty(t, first.Principal)
-	require.Equal(t, sessionContext(t, "ses_c", named("ACME")), first.Context)
+	require.Equal(t, sessionContext(t, "ses_c", fullMember(named("ACME"))), first.Context)
 	require.Equal(t, epoch, hub.forSession("ses_c", unverified).takes(t, own), "the holder claims again without its own sign-in")
 	again := s.holderOf(t, own)
 	require.Equal(t, first.Principal, again.Principal, "the lease forgets whom its holder's own sign-in named")
@@ -790,7 +793,7 @@ func TestAListenerSaysWhoHoldsARoleThatItServes(t *testing.T) {
 		speaker
 		verified native.VerifiedDelegatedCaller
 	}{
-		{s.session(t, "ses_a", acmeOnly), native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: "ses_a", Session: "ses_a", Scope: acmeOnly}},
+		{s.session(t, "ses_a", acmeOnly), native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: "ses_a", Session: "ses_a", Scope: fullMember(acmeOnly)}},
 		{s.signedIn(t, native.RoleCallerDaemon, "acme", ofDaemon), native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "acme", Scope: ofDaemon}},
 		{s.signedIn(t, native.RoleCallerDispatch, "dispatch-a", everywhere), native.VerifiedDelegatedCaller{Kind: native.RoleCallerDispatch, Identity: "dispatch-a", Scope: everywhere}},
 	}

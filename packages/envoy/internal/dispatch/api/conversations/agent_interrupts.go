@@ -123,12 +123,8 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	ctx := core.OutlivingTheClient(r)
-	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
-	if problem == "" && len(sessionID) != 36 {
-		problem = "session_id must be a session uuid"
-	}
-	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
+	sessionID, ok := agentSessionUUID(w, r)
+	if !ok {
 		return
 	}
 	input := core.V2Body[agentInterruptInput](r)
@@ -141,13 +137,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	_, seen, err := s.SeesAgent(r.Context(), w, sessionID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !seen {
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+	if !s.showsAgent(w, r, sessionID, noStopResponder) {
 		return
 	}
 
@@ -236,6 +226,10 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+	s.answerIfSeen(ctx, w, r, sessionID, noStopResponder, answer)
+}
+
+func (s *Server) answerIfSeen(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID, unseen string, answer func()) {
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
@@ -245,10 +239,22 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !seen:
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
+		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
 	default:
 		answer()
 	}
+}
+
+func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
+	if problem == "" && len(sessionID) != 36 {
+		problem = "session_id must be a session uuid"
+	}
+	if problem != "" {
+		core.WriteError(w, r, apicode.SessionIDInput, problem)
+		return "", false
+	}
+	return sessionID, true
 }
 
 const noStopResponder = "no session is listening for the stop request"
@@ -358,6 +364,17 @@ func (s *Server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 type withdrawalCounts struct{ recorded, skipped int }
 
 func (s *Server) logAgentStop(ctx context.Context, message string, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
+	attrs := []slog.Attr{
+		slog.String("turn_id", turnID),
+		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
+	}
+	if recordError {
+		attrs = append(attrs, slog.Bool("record_error", true))
+	}
+	s.logAgentRequest(ctx, message, actor, sessionID, outcome, cause, elapsed, attrs...)
+}
+
+func (s *Server) logAgentRequest(ctx context.Context, message string, actor model.Actor, sessionID, outcome, cause string, elapsed time.Duration, attrs ...slog.Attr) {
 	callerKind, actingSession := "person", ""
 	if actor.Act != nil {
 		callerKind, actingSession = "agent", actor.Act.Session
@@ -375,22 +392,17 @@ func (s *Server) logAgentStop(ctx context.Context, message string, actor model.A
 			pluginError = "registry read failed"
 		}
 	}
-	attrs := []slog.Attr{
+	attrs = append(attrs,
 		slog.String("session_id", sessionID), slog.String("caller_kind", callerKind),
 		slog.String("person", actor.ID), slog.String("acting_session", actingSession),
 		slog.String("session_plugin", plugin), slog.String("session_plugin_version", version),
-		slog.String("turn_id", turnID), slog.String("outcome", outcome),
-		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
-		slog.Int64("elapsed_ms", elapsed.Milliseconds()),
-	}
+		slog.String("outcome", outcome), slog.Int64("elapsed_ms", elapsed.Milliseconds()),
+	)
 	if cause != "" {
 		attrs = append(attrs, slog.String("cause", cause))
 	}
 	if pluginError != "" {
 		attrs = append(attrs, slog.String("session_plugin_error", pluginError))
-	}
-	if recordError {
-		attrs = append(attrs, slog.Bool("record_error", true))
 	}
 	s.Log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
@@ -507,6 +519,9 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 	if len(changes) == 0 {
 		return withdrawn, 0, nil
 	}
+	if err := lockWithdrawnAttempts(ctx, tx, changeIDs, targets, attempts); err != nil {
+		return nil, 0, fmt.Errorf("lock withdrawn attempts: %w", err)
+	}
 	updated, err := tx.Exec(ctx, `
 		update comment_deliveries d set withdrawn_at = now()
 		from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
@@ -536,5 +551,13 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 }
 
 func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
-	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by reply_to is null, id for no key update`, ids)
+}
+
+func lockWithdrawnAttempts(ctx context.Context, tx pgx.Tx, ids, targets []string, attempts []int32) error {
+	return store.ExecLockWait(ctx, tx, `
+		select 1 from comment_deliveries d
+		join unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
+		  on d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt
+		order by d.comment_id, d.target, d.attempt for update of d`, ids, targets, attempts)
 }

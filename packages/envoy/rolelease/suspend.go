@@ -61,6 +61,7 @@ type suspendedWire struct {
 	Principal *string   `json:"principal"`
 	Owner     string    `json:"owner"`
 	Sees      *[]string `json:"sees"`
+	Limited   bool      `json:"limited,omitzero"`
 	Epoch     uint64    `json:"epoch"`
 	Mark      string    `json:"mark"`
 }
@@ -78,7 +79,7 @@ func (s SuspendedRole) check() error {
 // EncodeSuspendedRole is the stored text of s.
 func EncodeSuspendedRole(s SuspendedRole) ([]byte, error) {
 	wire := suspendedWire{
-		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: orNull(s.Principal), Owner: s.Owner, Epoch: s.Epoch, Mark: s.Mark,
+		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: orNull(s.Principal), Owner: s.Owner, Limited: s.Sees.Limited, Epoch: s.Epoch, Mark: s.Mark,
 	}
 	if s.Sees.Known {
 		wire.Sees = &s.Sees.Projects
@@ -92,7 +93,7 @@ func DecodeSuspendedRole(role Role, raw []byte) (SuspendedRole, error) {
 	return decodeRecord("the key of the suspended role "+role.Key(), raw, func(wire suspendedWire) SuspendedRole {
 		return SuspendedRole{
 			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: orZero(wire.Principal), Owner: wire.Owner,
-			Sees: Visibility{Known: wire.Sees != nil, Projects: orZero(wire.Sees)}, Epoch: wire.Epoch, Mark: wire.Mark,
+			Sees: Visibility{Known: wire.Sees != nil, Projects: orZero(wire.Sees), Limited: wire.Limited}, Epoch: wire.Epoch, Mark: wire.Mark,
 		}
 	}, func(s SuspendedRole) ([]byte, error) {
 		if s.Role != role {

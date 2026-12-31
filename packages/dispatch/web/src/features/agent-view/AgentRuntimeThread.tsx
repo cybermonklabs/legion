@@ -394,6 +394,7 @@ function mergeTranscript(
   }
 
   const taken = new Set<string>();
+  const replaced = new Set<string>();
   for (const frame of stream) {
     const waiting = deferred.get(frame.id);
     if (waiting !== undefined) {
@@ -411,7 +412,10 @@ function mergeTranscript(
         holders.set(frame.id, storedRowKey(source));
         continue;
       }
-      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) continue;
+      if (unreadStates.get(waits.dispatchMessageId) !== waits.state) {
+        replaced.add(frame.id);
+        continue;
+      }
     }
     const turn = turns.get(frame.id);
     const id = streamId(frame.id);
@@ -496,6 +500,16 @@ function mergeTranscript(
       },
       source
     );
+  }
+
+  if (replaced.size > 0) {
+    let next: string | undefined;
+    for (let at = stream.length - 1; at >= 0; at--) {
+      const id = stream[at]?.id ?? "";
+      const holder = holders.get(id);
+      if (holder !== undefined) next = holder;
+      else if (next !== undefined && replaced.has(id)) holders.set(id, next);
+    }
   }
 
   const messagesOfReads = posted.length === 0 ? stored : [...stored, ...posted];

@@ -80,6 +80,9 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 			"no mark":               changed(func(s *rolelease.SuspendedRole) { s.Mark = "" }),
 			"projects out of order": changed(func(s *rolelease.SuspendedRole) { s.Sees = seeing("CORE", "ACME") }),
 		})
+	storesLimited(t, rolelease.EncodeSuspendedRole, func(raw []byte) (rolelease.SuspendedRole, error) {
+		return rolelease.DecodeSuspendedRole(architect, raw)
+	}, good, changed(func(s *rolelease.SuspendedRole) { s.Sees.Limited = true }))
 	if key := rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}); key != "suspended.ACME.reviewer" {
 		t.Errorf("the key is %q", key)
 	}

@@ -39,7 +39,7 @@ type ClaimDecision struct {
 // whether the sessions that it names belong to one of those projects. Its principal in the lease is a digest
 // of the caller's and of those projects, so no later claim on another way counts the two as one person.
 func Claim(in ClaimInput) ClaimDecision {
-	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
+	switch in.By.MayHold(in.Lease.Role.Project, in.Public) {
 	case No:
 		return ClaimDecision{Answer: native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}}
 	case Unknown:
@@ -130,7 +130,8 @@ func (in ClaimInput) grant() ClaimDecision {
 func (in ClaimInput) keep() ClaimDecision {
 	d := in.won(in.Lease.Epoch)
 	h, principal, sight := *in.Lease.Holder, in.principal(), in.By.sight()
-	if h.Principal == principal && h.Context == in.By.Context && h.Owner == in.By.Owner && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
+	if h.Principal == principal && h.Context == in.By.Context && h.Owner == in.By.Owner &&
+		h.Sees.Known == sight.Known && h.Sees.Limited == sight.Limited && slices.Equal(h.Sees.Projects, sight.Projects) {
 		return d
 	}
 	h.Principal, h.Context, h.Owner, h.Sees = principal, in.By.Context, in.By.Owner, sight

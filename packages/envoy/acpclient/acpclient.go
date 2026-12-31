@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -233,6 +234,15 @@ func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 // Steers reports whether the agent offers steering, without which Steer fails with ErrNoSteering.
 func (c *Conn) Steers() bool { return c.steering }
 
+// Forks reports whether the agent offers session/fork.
+func (c *Conn) Forks() bool { return c.agent.AgentCapabilities.SessionCapabilities.Fork != nil }
+
+// Offers reports whether the agent names method among its extensions (legionacp.KeyExtensions).
+func (c *Conn) Offers(method string) bool {
+	var offered legionacp.ExtensionSet
+	return c.agent.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered) == nil && slices.Contains(offered.Methods, method)
+}
+
 // Done closes when the connection ends. What the agent wrote before still comes, until its output ends
 // or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
@@ -265,6 +275,20 @@ func (c *Conn) CancelTurn(ctx context.Context, sessionID, turn string) error {
 	return c.tell(ctx, func(ctx context.Context) error {
 		return c.csc.Cancel(ctx, acp.CancelNotification{SessionId: acp.SessionId(sessionID), Meta: meta})
 	})
+}
+
+// SetOption sets one configuration option, such as the model, of a session that Attach joined.
+func (c *Conn) SetOption(ctx context.Context, sessionID string, id acp.SessionConfigId, value string) error {
+	_, err := request(ctx, c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
+		return c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+			ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: acp.SessionId(sessionID),
+				ConfigId:  id,
+				Value:     acp.SessionConfigValueId(value),
+			},
+		})
+	})
+	return err
 }
 
 // Authenticate is called after Connect and before a session is used, where the agent asks for it.

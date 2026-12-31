@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The CI refresh (`events.issue_ci_rows_refresh`) no longer stops storing every issue's CI when the
+  stale issues at the head of its queue have much CI. A run took the oldest stale issues, at most
+  250, whatever their CI, so a batch of issues with many pull requests, heads, attempts or matrix jobs passed the
+  4,000,000,000 bytes its definer (`legion_schema`) may use for one query; the run failed with
+  ClickHouse Code 241, stored nothing and kept its mark, and every later run failed the same way. A
+  run now takes stale issues while their CI rows fit a budget, and an issue heavier than the budget
+  goes to a new parts refresh (`events.issue_ci_parts_refresh`), which computes it in bounded parts of
+  its heads (`events.issue_ci_parts`); the CI refresh stores it in one step once every part is done
+  for its inputs now, no part is past its due time, and it is at most the publish ceiling. Until then
+  the issue has no new CI row, and `events.issue_ci_parts_state` names its state. `ci_claims` now holds the union of the issue's
+  claims, which cuts each stage visit as the raw claims did, so the segment refresh
+  (`events.visit_segment_rows_refresh`) stays under its own 1,000,000,000-byte limit, which raw claims
+  of a heavy issue passed (migration `20261231190000_issue_ci_rows_in_parts`).
+time: 2026-12-31T18:40:49Z
+custom:
+  Issue: INFRA-979

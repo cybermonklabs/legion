@@ -43,6 +43,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
 
+- The editor and the Go parser follow one rule for the ends of lines (`src/line-feeds.ts`), for the link definitions that stay as text because nothing uses them, and for the spacing of a list item that holds a definition (both in `src/link-definitions.ts`).
+  The server reads what the editor wrote and the editor reads what the server stored, so a change to one of these rules changes both sides.
+
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
 

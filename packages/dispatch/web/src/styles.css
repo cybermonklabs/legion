@@ -499,7 +499,6 @@ html[data-issue-page-drawn] {
     margin-inline: 0;
     border-width: 0;
     background: linear-gradient(var(--color-line), var(--color-line)) center / 1px 100% no-repeat;
-    touch-action: none;
   }
 
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
@@ -807,6 +806,11 @@ html[data-issue-page-drawn]
 
 .dispatch-doc .milkdown [data-markdown-table-resting]:not([hidden]) {
   flex-wrap: wrap;
+}
+
+.dispatch-doc .milkdown [data-markdown-table-columns]:empty,
+.dispatch-doc .milkdown [data-markdown-table-resize] {
+  display: none;
 }
 
 .dispatch-doc .milkdown [data-markdown-table-count] {

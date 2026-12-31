@@ -255,6 +255,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 	t.Helper()
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	agentStream.SetAnswer(apitest.InterruptTestSession, nil)
 	return testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    database,

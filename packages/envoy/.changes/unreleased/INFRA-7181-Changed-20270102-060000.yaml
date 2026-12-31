@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The role service holds the agent of a limited member to the projects that its login names, public ones too. Such an agent can take a role of those projects alone, and a role that belongs to no project, such as `reviewer`, is refused to it with `not_allowed`. It reads a role's message only where its login names each project in the message, messages from before its claim included, and no push or wake tells it of another. A read of a public project's role that its login does not name answers `not_allowed`, and a send to one is refused with `topic_not_in_project`. Such an agent learns of no holder of a role but itself.
+  The stored lease of such a holder, and the key of its suspended role, have a new word, `limited`. A role service of an earlier release cannot read them, and answers `unavailable` for its role. Every other lease stays as it was.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7181

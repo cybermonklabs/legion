@@ -3,7 +3,7 @@
  *  read, also after a session has moved another row above it, Tab and Shift+Tab move a requirement,
  *  and Delete takes away her own post while Ctrl+Z writes it again */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { answerAsk, baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { selectWords } from "./ask-card";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -76,12 +76,7 @@ async function ask(key: string, under: string, question: string): Promise<string
 }
 
 async function answer(id: string): Promise<void> {
-  const response = await send(
-    `/api/v1/asks/${id}/answer`,
-    { expected_edited_at: null, selected: [], text: "The first, for now." },
-    "alice"
-  );
-  expect(response.ok, `an answer: ${await response.clone().text()}`).toBe(true);
+  await answerAsk(id, { expected_edited_at: null, selected: [], text: "The first, for now." });
 }
 
 function propose(key: string, under: string, text: string): Promise<Written> {

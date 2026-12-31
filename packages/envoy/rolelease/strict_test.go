@@ -38,6 +38,30 @@ func codec[T any](t *testing.T, encode func(T) ([]byte, error), decode func([]by
 	}
 }
 
+func storesLimited[T any](t *testing.T, encode func(T) ([]byte, error), decode func([]byte) (T, error), full, limited T) {
+	t.Helper()
+	plain, err := encode(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := encode(limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without := strings.Replace(string(raw), `"limited":true,`, "", 1); without != string(plain) || without == string(raw) {
+		t.Errorf("a limited member's record is %s, want that of a full one's with the word limited: %s", raw, plain)
+	}
+	if back, err := decode(raw); err != nil || !reflect.DeepEqual(back, limited) {
+		t.Errorf("a limited member's record comes back as %+v, %v\nfrom %s", back, err, raw)
+	}
+	for _, word := range []string{"false", "null", "1"} {
+		text := strings.Replace(string(raw), `"limited":true`, `"limited":`+word, 1)
+		if back, err := decode([]byte(text)); !errors.Is(err, rolelease.ErrUnreadable) {
+			t.Errorf("read as %+v, %v\nfrom %s", back, err, text)
+		}
+	}
+}
+
 func damaged(t *testing.T, raw []byte) map[string]string {
 	t.Helper()
 	texts := map[string]string{
@@ -108,6 +132,8 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 			"what is no project":                         heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("acme") }),
 			"a time before 1970":                         {Role: architect, GapAt: time.UnixMilli(-1)},
 		})
+	storesLimited(t, rolelease.EncodeLease, func(raw []byte) (rolelease.Lease, error) { return rolelease.DecodeLease(architect, raw) },
+		heldBy(), heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Limited = true }))
 	raw, err := rolelease.EncodeLease(heldBy())
 	if err != nil {
 		t.Fatal(err)

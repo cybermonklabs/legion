@@ -41,7 +41,7 @@ type privateList struct {
 // done, so that it has nothing to repeat.
 func (r *reader) MayAct(ctx context.Context) error {
 	if r.page != nil {
-		switch r.by.Sees(r.facts.Lease.Role.Project, r.public(ctx)) {
+		switch r.by.MayHold(r.facts.Lease.Role.Project, r.public(ctx)) {
 		case rolelease.No:
 			return refused(native.RoleCatchupResultNotAllowed)
 		case rolelease.Unknown:
@@ -102,8 +102,8 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	sure = true
 	read := frameprojects.Read(body)
 	seesEvery := func() bool {
-		if r.by.SeesAll {
-			return true
+		if r.by.SeesAll || r.by.Limited {
+			return r.by.SeesAll
 		}
 		list := r.private(ctx)
 		sure = sure && list.known
@@ -122,7 +122,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		},
 		KeepsUnsourced: r.by.SeesAll,
 	})
-	if err != nil || !bytes.Equal(text, body) {
+	if !r.by.Limited && (err != nil || !bytes.Equal(text, body)) {
 		switch list := r.private(ctx); {
 		case !list.known:
 			return nil, false, nil

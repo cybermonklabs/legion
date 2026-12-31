@@ -67,7 +67,7 @@ func runsRights(session string) map[string]nativeclient.Rights {
 		"other":  {Projects: []string{"ACME", "OPS", "SECRET"}, BindingGeneration: 1},
 		"narrow": {Projects: []string{"ACME"}},
 	} {
-		scope.Scope, scope.OnBehalfOf = native.RoleScopeNamed, "service:runs"
+		scope.Scope, scope.OnBehalfOf, scope.Member = native.RoleScopeNamed, "service:runs", native.TokenMemberFull
 		rights, err := nativeclient.NewRights(session, scope)
 		if err != nil {
 			panic(err)

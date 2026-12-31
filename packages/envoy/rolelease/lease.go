@@ -13,11 +13,14 @@ const CopyAge = 72 * time.Hour
 
 const maxEpoch = native.JSONSequenceMax
 
-// Visibility is the projects that a session sees, each once and in bytewise order, where Known, and
-// unknown otherwise.
+// Visibility is the projects that a session's token names, each once and in bytewise order, where Known, and
+// unknown otherwise. The session sees the public ones besides, unless it is Limited. A stored record says so only
+// where it is, so a build that does not know the word reads every other record, and that one not at all
+// (ErrUnreadable).
 type Visibility struct {
 	Known    bool
 	Projects []string
+	Limited  bool
 }
 
 // Holder is the session that holds a role. Principal is the last one that a claim of it named, as Claim
@@ -55,6 +58,7 @@ type holderWire struct {
 	Context      string    `json:"context"`
 	Owner        string    `json:"owner"`
 	Sees         *[]string `json:"sees"`
+	Limited      bool      `json:"limited,omitzero"`
 	ClaimedAt    *int64    `json:"claimed_at"`
 	HandedBackAt *int64    `json:"handed_back_at"`
 }
@@ -126,7 +130,7 @@ func EncodeLease(l Lease) ([]byte, error) {
 	}
 	if h := l.Holder; h != nil {
 		wire.Holder = &holderWire{
-			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Owner: h.Owner,
+			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Owner: h.Owner, Limited: h.Sees.Limited,
 			ClaimedAt: millis(h.ClaimedAt), HandedBackAt: millis(h.HandedBackAt),
 		}
 		if h.Sees.Known {
@@ -146,7 +150,7 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
 				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context, Owner: h.Owner,
-				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
+				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees), Limited: h.Limited},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}
 		}

@@ -28,6 +28,9 @@ type Source interface {
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
+	// Set changes the model or the thinking level of the session, in the writer's name. A change that the
+	// session refuses answers a *Refused.
+	Set(ctx context.Context, sessionID, setting, value, writer string) error
 	Watch(sessionID string) error
 	Disconnected(sessionID string) <-chan struct{}
 }
@@ -38,6 +41,17 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
+
+// The settings that Source.Set changes.
+const (
+	Model    = "model"
+	Thinking = "thinking"
+)
+
+// Refused is a session's answer that it does not change a setting.
+type Refused struct{ Reason string }
+
+func (r *Refused) Error() string { return "the session refused the change: " + r.Reason }
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -122,6 +136,7 @@ func (n *NATS) Disconnected(string) <-chan struct{} {
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {
+	// arch: receives id=agent-dispatch-stream-frames at="Dispatch server"
 	subscription, err := n.conn.Subscribe(contracts.AgentStreamFramesSubject(sessionID), func(message *nats.Msg) {
 		frame := make(Frame, len(message.Data))
 		copy(frame, message.Data)
@@ -210,6 +225,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	return frame, nil
 }
 
+// Set answers ErrNoResponder: a session with a plugin takes such a change as a message.
+func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	answers, stop, err := n.sendOrder(send, sessionID, bus.SessionReplySubject(nats.NewInbox(), sessionID), body, requireConnected)
 	if err != nil {
@@ -253,6 +271,7 @@ func (n *NATS) sendOrder(send context.Context, sessionID, reply string, body []b
 		stop()
 		return nil, nil, err
 	}
+	// arch: sends id=dispatch-agent-stream-control in="Dispatch server" to="Agents (their plugins and worker shim)" via="NATS (Core)" crosses="Agent history requests, action controls, and replies" direction="two-way" when="ENVOY_NATS_URL or envoy.natsUrls on the agent"
 	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
 		stop()
 		return nil, nil, err
