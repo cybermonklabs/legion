@@ -4,12 +4,12 @@
 # must fail: TestARestoredListIsReadOnceTheLastReadingHasRunOut
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -157,8 +157,6 @@
+@@ -156,8 +156,6 @@
  	switch {
  	case !counts:
  		r.last = outcome{connection: r.last.connection}
 -	case at.store == r.shown.store && at.last < r.shown.last:
 -		return false
- 	case at == r.shown.version && r.shown.asked.After(asked):
- 		asked = r.shown.asked
+ 	case r.shown.asked.After(asked) && (at.store != r.shown.store || at.last == r.shown.last):
+ 		return false
  	}

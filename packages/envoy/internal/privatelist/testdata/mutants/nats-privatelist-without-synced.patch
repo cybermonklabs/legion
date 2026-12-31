@@ -4,12 +4,12 @@
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/nothing_in_a_new_bucket
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -87,7 +87,7 @@
- 	case unproved != nil:
- 		got.State = visible.ListPartial
- 		return got, unproved
--	case !synced:
-+	case !synced && len(whole.Projects) < 0:
- 		got.State = visible.ListPartial
- 		return got, ErrUnsynced
+@@ -89,7 +89,7 @@
+ 		whole.Projects = append(whole.Projects, key)
+ 		whole.Channels[key] = entry.SlackChannels
  	}
+-	if !synced {
++	if !synced && len(whole.Projects) < 0 {
+ 		unfinished = append(unfinished, ErrUnsynced)
+ 	}
+ 	switch {

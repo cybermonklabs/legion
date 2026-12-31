@@ -3,14 +3,15 @@
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_synced
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/extra_synced_header
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/plain_delete
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_proof
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -68,7 +68,7 @@
+@@ -76,7 +76,7 @@
  		stored(index.ID, value)
  		last = max(last, value.Seq)
  		if value.Marker || key == bus.PrivateProjectsSyncedKey {
--			if err := checkProvenance(value); err != nil && unproved == nil {
-+			if err := checkProvenance(value); err != nil && unproved != nil {
- 				unproved = err
+-			if err := checkProvenance(value); err != nil {
++			if err := checkProvenance(value); err != nil && value.Seq == 0 {
+ 				unfinished = append(unfinished, fmt.Errorf("the key %s: %w", key, err))
  			}
  			synced = synced || !value.Marker

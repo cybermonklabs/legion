@@ -4,7 +4,7 @@
 # must fail: TestAListCountsForAMinuteWithoutAnAnswer
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -78,7 +78,7 @@
+@@ -76,7 +76,7 @@
  	}()
  	for {
  		asked := r.clock.Now()

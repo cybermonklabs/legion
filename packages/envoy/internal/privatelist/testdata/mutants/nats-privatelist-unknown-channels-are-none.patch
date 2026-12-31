@@ -3,12 +3,12 @@
 # must fail: TestTheChannelsOfAPrivateProjectAreRead
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -79,7 +79,7 @@
- 			unknown = fmt.Errorf("privatelist: the private project %s has an unknown value", key)
+@@ -87,7 +87,7 @@
+ 			unknown = append(unknown, fmt.Errorf("the key %s: %w", key, ErrUnknownValue))
  		}
  		whole.Projects = append(whole.Projects, key)
 -		whole.Channels[key] = entry.SlackChannels
 +		whole.Channels[key] = append([]string{}, entry.SlackChannels...)
  	}
- 	switch {
- 	case unknown != nil:
+ 	if !synced {
+ 		unfinished = append(unfinished, ErrUnsynced)

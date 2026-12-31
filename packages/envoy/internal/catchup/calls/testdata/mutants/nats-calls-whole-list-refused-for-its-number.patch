@@ -12,4 +12,4 @@
 +	}
  	var verdicts []mailrules.TopicVerdict
  	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
- 		private := c.settings.Private.List(ctx, c.conn, c.store)
+ 		private := c.settings.Private.List(ctx, c.conn)

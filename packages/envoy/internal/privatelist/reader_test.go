@@ -80,12 +80,12 @@ func TestAReadingCountsForAMinuteByEachOfTwoClocks(t *testing.T) {
 		want List
 	}{
 		{"at_once", func(began time.Time) time.Time { return began }, whole("AA")},
-		{"after_a_minute", func(began time.Time) time.Time { return began.Add(CountsFor) }, whole("AA")},
-		{"after_more_than_a_minute", func(began time.Time) time.Time { return began.Add(CountsFor + 1) }, List{}},
-		{"after_a_minute_of_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, CountsFor) }, whole("AA")},
-		{"after_a_longer_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, CountsFor+1) }, List{}},
-		{"after_a_minute_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, CountsFor) }, whole("AA")},
-		{"after_more_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, CountsFor+1) }, List{}},
+		{"after_a_minute", func(began time.Time) time.Time { return began.Add(countsFor) }, whole("AA")},
+		{"after_more_than_a_minute", func(began time.Time) time.Time { return began.Add(countsFor + 1) }, List{}},
+		{"after_a_minute_of_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, countsFor) }, whole("AA")},
+		{"after_a_longer_sleep", func(began time.Time) time.Time { return clocktest.AfterSleep(t, began, countsFor+1) }, List{}},
+		{"after_a_minute_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, countsFor) }, whole("AA")},
+		{"after_more_with_the_wall_clock_set_back", func(began time.Time) time.Time { return setBack(began, countsFor+1) }, List{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := newDesk(t)
@@ -103,9 +103,9 @@ func TestTheAgeCountsFromTheSendingOfTheLastAnsweredQuestion(t *testing.T) {
 	d.answers(10*time.Second, state(t, "private-a", 9))
 	d.at(16 * time.Second)
 	d.answers(5*time.Second, state(t, "private-a", 9))
-	d.at(10*time.Second + CountsFor)
+	d.at(10*time.Second + countsFor)
 	d.requireList(whole("AA"), "a late answer to an earlier question makes the reading no older")
-	d.at(10*time.Second + CountsFor + 1)
+	d.at(10*time.Second + countsFor + 1)
 	d.requireList(List{}, "the answer came five seconds after its question")
 }
 
@@ -113,9 +113,9 @@ func TestAReadingCountsFromItsLastQuestion(t *testing.T) {
 	d := newDesk(t)
 	d.values.before = func() { d.at(20 * time.Second) }
 	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
-	d.at(20*time.Second + CountsFor)
+	d.at(20*time.Second + countsFor)
 	d.requireList(whole("AA"), "its last question found the list as it was read")
-	d.at(20*time.Second + CountsFor + 1)
+	d.at(20*time.Second + countsFor + 1)
 	d.requireList(List{}, "its last question went out after twenty seconds")
 }
 
@@ -124,12 +124,12 @@ func TestALowerNumberIsNoAnswerWhileTheReadingCounts(t *testing.T) {
 	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA", "BB")...)
 	d.at(time.Second)
 	d.answers(time.Second, state(t, "private-a", 8))
-	d.at(CountsFor)
-	d.answers(CountsFor, state(t, "private-a", 8))
+	d.at(countsFor)
+	d.answers(countsFor, state(t, "private-a", 8))
 	d.requireList(whole("AA", "BB"), "a server that is behind brings no older list")
-	d.at(CountsFor + 1)
+	d.at(countsFor + 1)
 	d.requireList(List{}, "and does not renew the reading")
-	d.answers(CountsFor+1, state(t, "private-a", 8), listOf(t, "private-a", 8, "AA")...)
+	d.answers(countsFor+1, state(t, "private-a", 8), listOf(t, "private-a", 8, "AA")...)
 	d.requireList(whole("AA"), "a restored list, once the reading has run out")
 	require.Equal(t, []error{nil, nil}, d.endings)
 }
@@ -137,8 +137,8 @@ func TestALowerNumberIsNoAnswerWhileTheReadingCounts(t *testing.T) {
 func TestAReadingThatRanOutIsMadeAnewAlsoForTheSameNumber(t *testing.T) {
 	d := newDesk(t)
 	d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
-	d.at(CountsFor + 1)
-	d.answers(CountsFor+1, state(t, "private-a", 9), listOf(t, "private-a", 9, "BB")...)
+	d.at(countsFor + 1)
+	d.answers(countsFor+1, state(t, "private-a", 9), listOf(t, "private-a", 9, "BB")...)
 	d.requireList(whole("BB"), "a restored list can have come to the same number")
 }
 
@@ -152,11 +152,11 @@ func TestAQuestionWithoutAnAnswerRenewsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := newDesk(t)
 			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
-			d.at(CountsFor)
+			d.at(countsFor)
 			d.questions.answers = answers
 			d.ask(t.Context(), d.now)
 			d.requireList(whole("AA"), "the last answer is a minute old")
-			d.at(CountsFor + 1)
+			d.at(countsFor + 1)
 			d.requireList(List{}, "the last answer is older than a minute")
 			require.Equal(t, []error{nil}, d.endings)
 		})
@@ -177,6 +177,55 @@ func TestAServerBehindAShownChangeBringsNoOldListBack(t *testing.T) {
 	d.requireList(whole("AA", "BB"), "the values are read")
 }
 
+func TestALateAnswerBringsNoOldListBack(t *testing.T) {
+	t.Parallel()
+	another := append([]string{state(t, "private-b", 3)}, listOf(t, "private-b", 3, "AA", "BB")...)
+	again := lastWritten(t, afterRestore, append([]string{state(t, "private-a", 9)}, listOf(t, "private-a", 9, "AA", "BB")...)...)
+	for _, row := range []struct {
+		name        string
+		change      []string
+		asked       time.Duration
+		during, end List
+	}{
+		{"another_store_and_an_earlier_question", another, time.Second, List{}, whole("AA", "BB")},
+		{"another_store_and_a_later_question", another, 3 * time.Second, whole("AA"), List{}},
+		{"the_same_number_and_an_earlier_question", again, time.Second, List{}, whole("AA", "BB")},
+		{"the_same_number_and_a_later_question", again, 3 * time.Second, whole("AA"), List{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDesk(t)
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			d.at(2 * time.Second)
+			d.values.before = func() {
+				d.requireList(List{}, "the leader has shown another list, and its values are not read yet")
+				require.False(t, d.answered(version{store: "private-a", last: 9}, d.began.Add(row.asked)), "one reading at a time")
+				d.requireList(row.during, "an answer that names the list from before")
+			}
+			d.answers(2*time.Second, row.change[0], row.change[1:]...)
+			d.requireList(row.end, "the values are read")
+		})
+	}
+}
+
+func TestAListThatComesBackToItsNumberAtAnotherTimeIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for name, last := range map[string]uint64{"the_same_number": 9, "one_number_higher": 10} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newDesk(t)
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA", "BB")...)
+			d.at(time.Second)
+			d.answers(time.Second, state(t, "private-a", 8))
+			d.requireList(whole("AA", "BB"), "a lower number is no answer yet")
+			d.at(2 * time.Second)
+			restored := lastWritten(t, afterRestore, append([]string{state(t, "private-a", last)}, listOf(t, "private-a", last, "AA", "CC")...)...)
+			d.answers(2*time.Second, restored[0], restored[1:]...)
+			d.requireList(whole("AA", "CC"), "a project that became private after the restore")
+		})
+	}
+}
+
 func TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -184,11 +233,13 @@ func TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd(t *testing.T) {
 		later time.Duration
 		want  List
 	}{
-		{"the_same", version{"private-a", 9}, time.Second, whole("AA")},
-		{"an_older_number", version{"private-a", 8}, time.Second, whole("AA")},
-		{"a_newer_number", version{"private-a", 10}, time.Second, List{}},
-		{"another_store", version{"private-b", 9}, time.Second, List{}},
-		{"another_store_before_the_last_question", version{"private-b", 9}, -time.Second, whole("AA")},
+		{"the_same", version{store: "private-a", last: 9}, time.Second, whole("AA")},
+		{"the_same_number_at_another_time", version{"private-a", 9, afterRestore}, time.Second, List{}},
+		{"the_same_number_at_another_time_before_the_last_question", version{"private-a", 9, afterRestore}, -time.Second, whole("AA")},
+		{"an_older_number", version{store: "private-a", last: 8}, time.Second, whole("AA")},
+		{"a_newer_number", version{store: "private-a", last: 10}, time.Second, List{}},
+		{"another_store", version{store: "private-b", last: 9}, time.Second, List{}},
+		{"another_store_before_the_last_question", version{store: "private-b", last: 9}, -time.Second, whole("AA")},
 		{"no_store", version{}, time.Second, List{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -230,12 +281,12 @@ func TestAReadingIsMadeAgainOnlyWhereThatCanHelp(t *testing.T) {
 	d.requireList(whole("AA"), "synced")
 	require.Len(t, d.endings, 4)
 	require.ErrorContains(t, d.endings[0], "the script has no more answers")
-	require.ErrorContains(t, d.endings[1], "the private project AA has an unknown value")
+	require.ErrorIs(t, d.endings[1], ErrUnknownValue)
 	require.ErrorIs(t, d.endings[2], ErrUnsynced)
 	require.NoError(t, d.endings[3])
 }
 
-func TestEachEntryIsHeardOnceForEachNumber(t *testing.T) {
+func TestEachEntryIsHeardOnceForEachNumberAndTime(t *testing.T) {
 	d := newDesk(t)
 	hears := func(ending string, heard ...string) {
 		t.Helper()
@@ -249,7 +300,12 @@ func TestEachEntryIsHeardOnceForEachNumber(t *testing.T) {
 
 	d.answers(0, state(t, "private-a", 5), state(t, "private-a", 5, "AA", "BB", "CC", "synced"),
 		stored(t, "AA", 1, plainDelete, ""), stored(t, "BB", 2, "", "123 committed"), stored(t, "CC", 5, "", "private"), stored(t, "synced", 4, "", "by hand"))
-	hears("the private project CC has an unknown value", "CC 5")
+	hears("the key CC: "+ErrUnknownValue.Error(), "CC 5")
+
+	index := lastWritten(t, afterRestore, state(t, "private-a", 5), state(t, "private-a", 5, "AA", "BB", "CC", "synced"))
+	d.answers(0, index[0], index[1], stored(t, "AA", 1, plainDelete, ""), stored(t, "BB", 2, "", "123 committed"),
+		lastWritten(t, afterRestore, stored(t, "CC", 5, "", "126 committed"))[0], stored(t, "synced", 4, "", "by hand"))
+	hears("no valid conditional-write proof", "CC 5")
 
 	d.answers(0, state(t, "private-b", 1), state(t, "private-b", 1, "AA"), stored(t, "AA", 1, plainDelete, ""))
 	hears("no valid conditional-write proof", "AA 1")

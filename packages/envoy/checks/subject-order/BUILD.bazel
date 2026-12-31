@@ -20,6 +20,7 @@ _PACKAGES = [
     "./internal/cistore/...",
     "./internal/contracts/...",
     "./internal/dispatch/...",
+    "./internal/privatelist/...",
     "./internal/tests3/...",
     "./internal/visible/...",
     "./loadtest/...",

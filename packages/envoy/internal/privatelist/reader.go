@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
-// larger one by two clocks: the monotonic one stands still while the machine sleeps, and the wall clock can be set back.
-const CountsFor = 60 * time.Second
-
 const (
+	countsFor  = 60 * time.Second
 	askEvery   = time.Second
 	answerWait = 2 * time.Second
 )
@@ -52,8 +49,9 @@ type outcome struct {
 }
 
 // New makes a Reader that has no list until Run runs. ended hears how each reading of the whole list ended: nil for a
-// whole list, ErrUnsynced or ErrProvenance for a partial one, and another error for none. stored may be nil. It hears each
-// entry of the list, synced and deletes among them, once for each stream number, also where the list does not count. Its
+// whole list, ErrUnsynced or ErrProvenance for a partial one, and another error for none, such as ErrUnknownValue. One
+// error holds all faults that the reading found, and the key of each. stored may be nil. It hears each entry of the list,
+// synced and deletes among them, once for each stream number and stored time, also where the list does not count. Its
 // Header is the stored header block, byte for byte. A reading waits for both, and no two calls of them overlap.
 func New(conn *nats.Conn, c clock.Clock, ended func(error), stored func(bus.StreamValue)) *Reader {
 	if stored == nil {
@@ -85,8 +83,9 @@ func (r *Reader) Run(ctx context.Context) {
 	}
 }
 
-// Now returns the list that counts at this moment. It never waits. A list whose reading is older than CountsFor, or older
-// than a change that the leader has shown, is unread.
+// Now returns the list that counts at this moment. It never waits. The list is unread while it is behind a change that the
+// leader has shown, and once the last question that the leader answered went out more than 60 seconds ago. It goes by the
+// larger age of two clocks: the monotonic one stands still while the machine sleeps, and the wall clock can be set back.
 func (r *Reader) Now() List {
 	connection, now := r.connection(), r.clock.Now()
 	r.mu.Lock()
@@ -122,7 +121,7 @@ func (r *Reader) counting(connection uint64, now time.Time) List {
 }
 
 func ranOut(asked, now time.Time) bool {
-	return max(now.Sub(asked), now.Round(0).Sub(asked.Round(0))) > CountsFor
+	return max(now.Sub(asked), now.Round(0).Sub(asked.Round(0))) > countsFor
 }
 
 func (r *Reader) ask(ctx context.Context, asked time.Time) {
@@ -130,7 +129,7 @@ func (r *Reader) ask(ctx context.Context, asked time.Time) {
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
 		r.answered(version{}, asked)
-	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, asked):
+	case err == nil && r.answered(versionOf(info), asked):
 		r.readWhole(ctx)
 	}
 }
@@ -159,8 +158,8 @@ func (r *Reader) shows(connection uint64, at version, asked, now time.Time) bool
 		r.last = outcome{connection: r.last.connection}
 	case at.store == r.shown.store && at.last < r.shown.last:
 		return false
-	case at == r.shown.version && r.shown.asked.After(asked):
-		asked = r.shown.asked
+	case r.shown.asked.After(asked) && (at.store != r.shown.store || at.last == r.shown.last):
+		return false
 	}
 	r.shown = shown{connection, at, asked}
 	return true
@@ -173,8 +172,7 @@ func (r *Reader) readWhole(ctx context.Context) {
 	connection, now := r.connection(), r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	outdated := got.store != r.shown.store && r.shown.asked.After(got.asked)
-	if began == connection && got.version != (version{}) && !outdated {
+	if began == connection && got.version != (version{}) {
 		r.shows(connection, got.version, got.asked, now)
 	}
 	r.reading = false
@@ -188,7 +186,7 @@ func (r *Reader) ends(last outcome) {
 }
 
 func (r *Reader) tell(store string, value bus.StreamValue) {
-	if at := (version{store, value.Seq}); r.told[value.Subject] != at {
+	if at := (version{store, value.Seq, value.StoredAt.UTC()}); r.told[value.Subject] != at {
 		r.told[value.Subject] = at
 		r.stored(value)
 	}

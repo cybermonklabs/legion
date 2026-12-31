@@ -123,7 +123,7 @@ func TestAMessageWrittenThreeSecondsAfterTheKeyIsJudgedByIt(t *testing.T) {
 	require.Equal(t, "private_project", verdict(), "the next message of the same read")
 }
 
-func TestASyncedWrittenByHandIsLogged(t *testing.T) {
+func TestAKeyWrittenByHandIsLogged(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	h.hide("AA")
@@ -132,13 +132,22 @@ func TestASyncedWrittenByHandIsLogged(t *testing.T) {
 	t.Cleanup(private.Follow(conn))
 	h.awaits(private, conn, clock, partial, "Dispatch has not written the list yet")
 	require.Empty(t, logs.String())
-	_, err := kvpublish.Put(testnats.Context(t), h.admin, syncedSubject, []byte("2026-12-30T00:00:00Z"))
-	require.NoError(t, err)
-	clock.AwaitArmedAt(t, "the next question", clock.Now().Add(time.Second))
-	clock.Advance(time.Second)
-	testwait.Until(t, "the line", func() (string, bool) {
-		return logs.String(), strings.Contains(logs.String(), "Dispatch did not write one of its keys")
-	})
+	byHand := func(subject, value string, names ...string) {
+		t.Helper()
+		_, err := kvpublish.Put(testnats.Context(t), h.admin, subject, []byte(value))
+		require.NoError(t, err)
+		clock.AwaitArmedAt(t, "the next question", clock.Now().Add(time.Second))
+		clock.Advance(time.Second)
+		testwait.Until(t, "the line", func() (string, bool) {
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			newest := lines[len(lines)-1]
+			return logs.String(), !slices.ContainsFunc(names, func(name string) bool { return !strings.Contains(newest, "the key "+name+": ") })
+		})
+	}
+	byHand(syncedSubject, "2026-12-30T00:00:00Z", "synced")
+	byHand(privateSubjects+"BB", "no entry", "synced", "BB")
+	require.NotContains(t, logs.String(), "no entry")
+	h.hide("BB")
 	h.finishList()
-	h.awaits(private, conn, clock, whole("AA"), "Dispatch has written the list")
+	h.awaits(private, conn, clock, whole("AA", "BB"), "Dispatch has written the list")
 }

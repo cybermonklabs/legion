@@ -1,13 +1,13 @@
 # nats-privatelist-unproved-entry-ends-the-hearing: the entries behind an unproved one are not heard.
 # package: ./internal/privatelist/
-# must fail: TestEachEntryIsHeardOnceForEachNumber
+# must fail: TestEachEntryIsHeardOnceForEachNumberAndTime
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -69,7 +69,7 @@
+@@ -77,7 +77,7 @@
  		last = max(last, value.Seq)
  		if value.Marker || key == bus.PrivateProjectsSyncedKey {
- 			if err := checkProvenance(value); err != nil && unproved == nil {
--				unproved = err
+ 			if err := checkProvenance(value); err != nil {
+-				unfinished = append(unfinished, fmt.Errorf("the key %s: %w", key, err))
 +				return got, err
  			}
  			synced = synced || !value.Marker

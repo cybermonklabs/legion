@@ -1,14 +1,14 @@
 # nats-topics-whole-list-leaves-the-fault-said: a fault that comes back after a whole list brings no line.
 # package: ./internal/catchup/topics/
-# must fail: TestAListThatDispatchDidNotWriteIsLoggedOncePerFault
+# must fail: TestAFaultOfTheListIsLoggedOnce
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -68,7 +68,7 @@
+@@ -69,7 +69,7 @@
  }
  
  func (p *Private) ended(err error) {
--	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
-+	if !errors.Is(err, privatelist.ErrProvenance) {
+-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
++	if !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
  		return
  	}
  	why := ""

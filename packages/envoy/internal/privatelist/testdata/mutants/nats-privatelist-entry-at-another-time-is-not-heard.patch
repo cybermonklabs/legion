@@ -1,0 +1,14 @@
+# nats-privatelist-entry-at-another-time-is-not-heard: a value that a restored list has at the same number as the one before is never heard.
+# package: ./internal/privatelist/
+# must fail: TestEachEntryIsHeardOnceForEachNumberAndTime
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -186,7 +186,7 @@
+ }
+ 
+ func (r *Reader) tell(store string, value bus.StreamValue) {
+-	if at := (version{store, value.Seq, value.StoredAt.UTC()}); r.told[value.Subject] != at {
++	if at := (version{store: store, last: value.Seq}); r.told[value.Subject] != at {
+ 		r.told[value.Subject] = at
+ 		r.stored(value)
+ 	}

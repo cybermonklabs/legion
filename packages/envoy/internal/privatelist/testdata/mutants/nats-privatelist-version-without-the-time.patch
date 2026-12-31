@@ -1,0 +1,17 @@
+# nats-privatelist-version-without-the-time: a restored list that has come back to the same number passes for the one that was read, and its new private projects stay open.
+# package: ./internal/privatelist/
+# must fail: TestAListThatComesBackToItsNumberAtAnotherTimeIsReadAgain/the_same_number
+# must fail: TestARestoredListThatComesToTheSameNumberIsRead/the_same_number
+# must fail: TestALateAnswerBringsNoOldListBack/the_same_number_and_an_earlier_question
+# must fail: TestAReadingEndsAtTheLeaderThatItBeganWith/the_same_number_at_another_time
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -42,7 +42,7 @@
+ }
+ 
+ func versionOf(info bus.StreamInfo) version {
+-	return version{info.ID, info.State.LastSeq, info.State.LastTime.UTC()}
++	return version{info.ID, info.State.LastSeq, time.Time{}}
+ }
+ 
+ type reading struct {

@@ -1,0 +1,14 @@
+# nats-topics-unknown-value-is-not-logged: a value that nobody can read keeps topics and mail waiting, and no line says so.
+# package: ./internal/catchup/topics/
+# must fail: TestAFaultOfTheListIsLoggedOnce
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -69,7 +69,7 @@
+ }
+ 
+ func (p *Private) ended(err error) {
+-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
++	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
+ 		return
+ 	}
+ 	why := ""

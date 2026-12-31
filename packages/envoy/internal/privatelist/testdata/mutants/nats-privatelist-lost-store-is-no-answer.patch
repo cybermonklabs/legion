@@ -4,12 +4,12 @@
 # must fail: TestACallWaitsOnlyForTheFirstReadingOfItsConnection/no_store
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -128,7 +128,7 @@
+@@ -127,7 +127,7 @@
  func (r *Reader) ask(ctx context.Context, asked time.Time) {
  	info, err := bus.ReadStreamInfo(ctx, r.questions, stream)
  	switch {
 -	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
 +	case errors.Is(err, bus.ErrStreamUnnamed), errors.Is(err, jetstream.ErrStreamNotFound) && ctx.Err() != nil:
  		r.answered(version{}, asked)
- 	case err == nil && r.answered(version{info.ID, info.State.LastSeq}, asked):
+ 	case err == nil && r.answered(versionOf(info), asked):
  		r.readWhole(ctx)

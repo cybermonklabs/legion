@@ -158,8 +158,9 @@ On any other build the call is `unavailable`, the mail is `unknown`, nothing is 
 Where the auth service does not grant one of the calls yet, the replica writes the error `the NATS server refuses catch-up the calls of` with its name for each connection, and goes on with the heartbeats and the other calls.
 
 Which projects are private stands in `envoy_private_projects`. Each replica asks its leader once a second whether that list has changed, and reads it again if it has.
-While the leader answers, a session that may not see a project gets none of its messages that were stored three seconds or more after the project's key.
-Without an answer, the last list counts for 60 seconds. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
+While the leader answers at once, a session that may not see a project gets none of its messages that were stored three seconds or more after the project's key.
+A question waits up to ten seconds for its answer, and where the leader answers late, the project is hidden that much later.
+Without an answer, the last list counts for 60 seconds from the sending of the last question that was answered. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
 After a lost connection they wait too, until the replica has read the whole list on the new one.
 
 ## The mail of a session
@@ -332,8 +333,9 @@ All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
 It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty.
-It writes `catch-up takes the list of private projects as unfinished` where somebody other than Dispatch wrote or deleted a key of `envoy_private_projects`, once for each fault, and again if the list was whole in between.
-The `error` says what the key's header lacks; until Dispatch has written the list, topics and mail that name a project wait.
+It writes `catch-up takes the list of private projects as unfinished` where somebody other than Dispatch wrote or deleted a key of `envoy_private_projects`, or where nobody can read the value of a project's key.
+The `error` names each of these keys with what is wrong, and never the value; until Dispatch has written them again, topics and mail that name a project wait.
+There is one line for as long as these faults stay the same, and the next one comes with another fault, or after the list was whole in between.
 Dispatch not having written the list at all brings no line.
 No line names a topic, or a text or a header of a message.
 One lasting state can bring a line with every call and every heartbeat.

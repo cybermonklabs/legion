@@ -4,7 +4,7 @@
 # must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/a_newer_number
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -145,7 +145,7 @@
+@@ -144,7 +144,7 @@
  	case at == version{}:
  		r.ends(outcome{connection: connection})
  		return false

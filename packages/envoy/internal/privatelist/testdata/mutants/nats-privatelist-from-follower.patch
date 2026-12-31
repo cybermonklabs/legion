@@ -1,0 +1,16 @@
+# nats-privatelist-from-follower: a follower's answer is accepted as a leader reading.
+# package: ./internal/privatelist/
+# must fail: TestAReadingEndsAtTheLeaderThatItBeganWith/index_of_a_follower
+# must fail: TestAReadingEndsAtTheLeaderThatItBeganWith/end_of_a_follower
+# must fail: TestAQuestionWithoutAnAnswerRenewsNothing/a_follower
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -221,7 +221,7 @@
+ 	if err != nil {
+ 		return leaderAnswer{}, err
+ 	}
+-	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
++	if page.Cluster == nil || page.Cluster.Leader == "" {
+ 		return leaderAnswer{}, errNotLeader
+ 	}
+ 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil

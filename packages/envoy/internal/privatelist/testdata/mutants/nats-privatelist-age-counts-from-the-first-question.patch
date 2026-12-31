@@ -3,9 +3,9 @@
 # must fail: TestAReadingCountsFromItsLastQuestion
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -91,7 +91,6 @@
- 		got.State = visible.ListPartial
- 		return got, ErrUnsynced
+@@ -99,7 +99,6 @@
+ 	case len(unknown) != 0:
+ 		return got, errors.Join(unknown...)
  	}
 -	got.asked = now()
  	settled, err := bus.ReadStreamInfo(ctx, api, stream)

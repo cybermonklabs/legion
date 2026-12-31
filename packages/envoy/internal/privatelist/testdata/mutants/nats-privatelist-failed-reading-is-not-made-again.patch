@@ -3,7 +3,7 @@
 # must fail: TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -60,7 +60,7 @@
+@@ -68,7 +68,7 @@
  		}
  		value, err := bus.LastValue(ctx, api, stream, subject, "privatelist")
  		if err != nil {

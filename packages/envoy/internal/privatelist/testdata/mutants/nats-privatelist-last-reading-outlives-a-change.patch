@@ -5,7 +5,7 @@
 # must fail: TestAServerBehindAShownChangeBringsNoOldListBack
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -115,7 +115,7 @@
+@@ -114,7 +114,7 @@
  func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
  
  func (r *Reader) counting(connection uint64, now time.Time) List {

@@ -1,14 +1,14 @@
 # nats-privatelist-entry-heard-at-each-reading: an entry is heard again with each reading of the list.
 # package: ./internal/privatelist/
-# must fail: TestEachEntryIsHeardOnceForEachNumber
+# must fail: TestEachEntryIsHeardOnceForEachNumberAndTime
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -188,7 +188,7 @@
+@@ -186,7 +186,7 @@
  }
  
  func (r *Reader) tell(store string, value bus.StreamValue) {
--	if at := (version{store, value.Seq}); r.told[value.Subject] != at {
-+	if at := (version{store, value.Seq}); r.told[value.Subject] != at || r.stored != nil {
+-	if at := (version{store, value.Seq, value.StoredAt.UTC()}); r.told[value.Subject] != at {
++	if at := (version{store, value.Seq, value.StoredAt.UTC()}); r.told[value.Subject] != at || r.stored != nil {
  		r.told[value.Subject] = at
  		r.stored(value)
  	}

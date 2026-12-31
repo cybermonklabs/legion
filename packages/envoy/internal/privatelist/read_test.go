@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,25 @@ func stored(t *testing.T, key string, seq uint64, header, value string) string {
 	return string(body)
 }
 
+var afterRestore = time.Date(2026, 12, 31, 5, 1, 7, 0, time.UTC)
+
+func lastWritten(t *testing.T, at time.Time, answers ...string) []string {
+	t.Helper()
+	for i, answer := range answers {
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(answer), &body))
+		if message, ok := body["message"].(map[string]any); ok {
+			message["time"] = at
+		} else {
+			body["state"].(map[string]any)["last_ts"] = at
+		}
+		text, err := json.Marshal(body)
+		require.NoError(t, err)
+		answers[i] = string(text)
+	}
+	return answers
+}
+
 func TestTheListIsWholeOnlyByWhatDispatchWrote(t *testing.T) {
 	for name, row := range map[string]struct {
 		keys     []string
@@ -111,6 +131,43 @@ func TestTheListIsWholeOnlyByWhatDispatchWrote(t *testing.T) {
 	}
 }
 
+func TestAReadingNamesTheKeyOfEachFault(t *testing.T) {
+	t.Parallel()
+	type entry struct{ key, header, value string }
+	for _, row := range []struct {
+		name    string
+		entries []entry
+		want    List
+		faults  []error
+		keys    []string
+	}{
+		{"no_proof", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "123 committed"}, {"synced", conditional, ""}}, partial, []error{ErrProvenance}, []string{"OLD"}},
+		{"an_unknown_value", []entry{{"OLD", deleted, ""}, {"PRJ", "", "by hand"}, {"synced", conditional, ""}}, List{}, []error{ErrUnknownValue}, []string{"PRJ"}},
+		{"no_proof_and_an_unknown_value", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", conditional, ""}}, partial, []error{ErrProvenance, ErrUnknownValue}, []string{"OLD", "PRJ"}},
+		{"no_synced_and_an_unknown_value", []entry{{"PRJ", "", "by hand"}}, partial, []error{ErrUnsynced, ErrUnknownValue}, []string{"PRJ"}},
+		{"no_synced_and_no_proof", []entry{{"OLD", plainDelete, ""}}, partial, []error{ErrUnsynced, ErrProvenance}, []string{"OLD"}},
+		{"two_of_each", []entry{{"NEW", "", "by hand"}, {"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", "", "by hand"}}, partial, []error{ErrProvenance, ErrUnknownValue}, []string{"NEW", "OLD", "PRJ", "synced"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var keys, values []string
+			for i, entry := range row.entries {
+				keys = append(keys, entry.key)
+				values = append(values, stored(t, entry.key, uint64(i+1), entry.header, entry.value))
+			}
+			got, err := readScript(t, append([]string{state(t, "private-a", 9, keys...)}, values...)...)
+			require.Equal(t, row.want, got)
+			for _, fault := range []error{ErrProvenance, ErrUnknownValue, ErrUnsynced} {
+				require.Equal(t, slices.Contains(row.faults, fault), errors.Is(err, fault), "%v in %v", fault, err)
+			}
+			for _, key := range keys {
+				require.Equal(t, slices.Contains(row.keys, key), strings.Contains(err.Error(), "the key "+key+": "), "%s in %v", key, err)
+			}
+			require.NotContains(t, err.Error(), "by hand", "the value of a key")
+		})
+	}
+}
+
 func TestAProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
 	got, err := readScript(t, state(t, "private-a", 9, "PRJ", "synced"), noMessage, state(t, "private-a", 9),
 		stored(t, "synced", 8, conditional, ""), state(t, "private-a", 9))
@@ -146,6 +203,7 @@ func TestAReadingEndsAtTheLeaderThatItBeganWith(t *testing.T) {
 		{"older_end", index, 7, 8, state(t, "private-a", 8), bus.ErrStreamWentBack, ""},
 		{"another_store", index, 7, 9, state(t, "private-b", 9), bus.ErrStreamIdentityChanged, ""},
 		{"changed_in_between", index, 7, 9, state(t, "private-a", 10), nil, "the list changed during the reading"},
+		{"the_same_number_at_another_time", index, 7, 9, lastWritten(t, afterRestore, state(t, "private-a", 9))[0], nil, "the list changed during the reading"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, err := readScript(t, row.index, stored(t, "PRJ", row.project, "", "123 preparing"), stored(t, "synced", row.synced, conditional, ""), row.settled)
@@ -185,7 +243,8 @@ func TestPrivateProjectsUseTheCanonicalPrivacyEntry(t *testing.T) {
 			got, err := readScript(t, state(t, "private-a", 9, "PRJ", "synced"), stored(t, "PRJ", 7, "", row.value),
 				stored(t, "synced", 8, conditional, ""), state(t, "private-a", 9))
 			if !row.valid {
-				require.ErrorContains(t, err, fmt.Sprintf("the private project %s has an unknown value", "PRJ"))
+				require.ErrorIs(t, err, ErrUnknownValue)
+				require.ErrorContains(t, err, "the key PRJ")
 				require.Equal(t, List{}, got)
 				return
 			}

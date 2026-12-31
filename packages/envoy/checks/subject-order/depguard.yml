@@ -48,6 +48,14 @@ linters:
             - "slices$"
             - "strings$"
             - "github.com/sjawhar/envoy/listenerwire/native$"
+        privatelist:
+          list-mode: lax
+          files:
+            - "**/internal/privatelist/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup$", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup/", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
         visible:
           list-mode: strict
           files:

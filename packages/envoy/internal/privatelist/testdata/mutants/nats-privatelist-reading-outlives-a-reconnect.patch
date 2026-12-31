@@ -3,7 +3,7 @@
 # must fail: TestARestoredConnectionHasNoListUntilItHasReadIt
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -112,7 +112,7 @@
+@@ -111,7 +111,7 @@
  	}
  }
  

@@ -1,9 +1,9 @@
 # nats-topics-unproved-list-logged-at-each-reading: a list that Dispatch did not write brings a line with every reading.
 # package: ./internal/catchup/topics/
-# must fail: TestAListThatDispatchDidNotWriteIsLoggedOncePerFault
+# must fail: TestAFaultOfTheListIsLoggedOnce
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -76,10 +76,9 @@
+@@ -77,10 +77,9 @@
  		why = err.Error()
  	}
  	p.mu.Lock()
@@ -12,6 +12,6 @@
  	p.mu.Unlock()
 -	if !told && err != nil {
 +	if err != nil {
- 		p.logger.Warn("catch-up takes the list of private projects as unfinished, since Dispatch did not write one of its keys: topics and mail that name a project wait until Dispatch has written the list", "error", err)
+ 		p.logger.Warn("catch-up takes the list of private projects as unfinished, since one of its keys is not as Dispatch writes it: topics and mail that name a project wait until Dispatch has written the list", "error", err)
  	}
  }

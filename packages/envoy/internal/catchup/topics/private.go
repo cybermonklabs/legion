@@ -24,7 +24,8 @@ type Private struct {
 }
 
 // NewPrivate follows no connection yet. Where the stored header of synced or of a delete does not show that Dispatch wrote it,
-// logger gets one line, and another only for another fault or after a whole list in between.
+// or nobody can read the value of a project, logger gets one line, and another only for another fault or after a whole list
+// in between.
 func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
 	return &Private{clock: c, logger: logger, readers: map[*nats.Conn]*privatelist.Reader{}}
 }
@@ -68,7 +69,7 @@ func (p *Private) List(ctx context.Context, conn *nats.Conn) privatelist.List {
 }
 
 func (p *Private) ended(err error) {
-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
+	if err != nil && !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
 		return
 	}
 	why := ""
@@ -80,6 +81,6 @@ func (p *Private) ended(err error) {
 	p.said = why
 	p.mu.Unlock()
 	if !told && err != nil {
-		p.logger.Warn("catch-up takes the list of private projects as unfinished, since Dispatch did not write one of its keys: topics and mail that name a project wait until Dispatch has written the list", "error", err)
+		p.logger.Warn("catch-up takes the list of private projects as unfinished, since one of its keys is not as Dispatch writes it: topics and mail that name a project wait until Dispatch has written the list", "error", err)
 	}
 }

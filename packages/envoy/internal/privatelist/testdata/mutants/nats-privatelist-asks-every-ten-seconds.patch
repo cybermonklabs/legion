@@ -3,10 +3,10 @@
 # must fail: TestAChangeShowsWithinThreeSeconds
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -18,7 +18,7 @@
- const CountsFor = 60 * time.Second
+@@ -15,7 +15,7 @@
  
  const (
+ 	countsFor  = 60 * time.Second
 -	askEvery   = time.Second
 +	askEvery   = 10 * time.Second
  	answerWait = 2 * time.Second

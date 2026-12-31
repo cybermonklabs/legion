@@ -32,9 +32,17 @@ var ErrUnsynced = errors.New("privatelist: the private projects have no synced k
 // ErrProvenance means that the stored header of synced or of a delete does not show that Dispatch wrote it.
 var ErrProvenance = errors.New("privatelist: a private project's completion or deletion has no valid conditional-write proof")
 
+// ErrUnknownValue means that nobody can read the value of a private project.
+var ErrUnknownValue = errors.New("privatelist: a private project has an unknown value")
+
 type version struct {
-	store string
-	last  uint64
+	store   string
+	last    uint64
+	written time.Time
+}
+
+func versionOf(info bus.StreamInfo) version {
+	return version{info.ID, info.State.LastSeq, info.State.LastTime.UTC()}
 }
 
 type reading struct {
@@ -49,9 +57,9 @@ func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, store
 	if err != nil {
 		return reading{}, err
 	}
-	got := reading{version: version{index.ID, index.State.LastSeq}, asked: asked}
+	got := reading{version: versionOf(index), asked: asked}
 	whole := List{visible.PrivateList{State: visible.ListWhole}, make(map[string][]string, len(subjects))}
-	var unknown, unproved error
+	var unfinished, unknown []error
 	synced, last := false, index.State.LastSeq
 	for _, subject := range subjects {
 		key, ok := strings.CutPrefix(subject, prefix)
@@ -68,28 +76,28 @@ func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, store
 		stored(index.ID, value)
 		last = max(last, value.Seq)
 		if value.Marker || key == bus.PrivateProjectsSyncedKey {
-			if err := checkProvenance(value); err != nil && unproved == nil {
-				unproved = err
+			if err := checkProvenance(value); err != nil {
+				unfinished = append(unfinished, fmt.Errorf("the key %s: %w", key, err))
 			}
 			synced = synced || !value.Marker
 			continue
 		}
 		entry, ok := privacyentry.Decode(value.Data)
-		if !ok && unknown == nil {
-			unknown = fmt.Errorf("privatelist: the private project %s has an unknown value", key)
+		if !ok {
+			unknown = append(unknown, fmt.Errorf("the key %s: %w", key, ErrUnknownValue))
 		}
 		whole.Projects = append(whole.Projects, key)
 		whole.Channels[key] = entry.SlackChannels
 	}
+	if !synced {
+		unfinished = append(unfinished, ErrUnsynced)
+	}
 	switch {
-	case unknown != nil:
-		return got, unknown
-	case unproved != nil:
+	case len(unfinished) != 0:
 		got.State = visible.ListPartial
-		return got, unproved
-	case !synced:
-		got.State = visible.ListPartial
-		return got, ErrUnsynced
+		return got, errors.Join(append(unfinished, unknown...)...)
+	case len(unknown) != 0:
+		return got, errors.Join(unknown...)
 	}
 	got.asked = now()
 	settled, err := bus.ReadStreamInfo(ctx, api, stream)
@@ -100,7 +108,7 @@ func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, store
 		return reading{}, bus.ErrStreamIdentityChanged
 	case settled.State.LastSeq < last:
 		return reading{}, bus.ErrStreamWentBack
-	case settled.State.LastSeq != got.last:
+	case versionOf(settled) != got.version:
 		return reading{}, errors.New("privatelist: the list changed during the reading")
 	}
 	got.List = whole

@@ -2,13 +2,15 @@
 # package: ./internal/privatelist/
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/project_without_synced
 # must fail: TestTheListIsWholeOnlyByWhatDispatchWrote/nothing_in_a_new_bucket
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_synced_and_an_unknown_value
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -88,7 +88,6 @@
- 		got.State = visible.ListPartial
- 		return got, unproved
- 	case !synced:
--		got.State = visible.ListPartial
- 		return got, ErrUnsynced
+@@ -90,7 +90,7 @@
+ 		whole.Channels[key] = entry.SlackChannels
  	}
- 	got.asked = now()
+ 	if !synced {
+-		unfinished = append(unfinished, ErrUnsynced)
++		unknown = append(unknown, ErrUnsynced)
+ 	}
+ 	switch {
+ 	case len(unfinished) != 0:

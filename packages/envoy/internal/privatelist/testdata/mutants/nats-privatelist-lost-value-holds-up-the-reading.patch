@@ -3,9 +3,9 @@
 # must fail: TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -19,7 +19,7 @@
- 
+@@ -16,7 +16,7 @@
  const (
+ 	countsFor  = 60 * time.Second
  	askEvery   = time.Second
 -	answerWait = 2 * time.Second
 +	answerWait = 10 * time.Second

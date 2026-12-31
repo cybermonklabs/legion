@@ -3,7 +3,7 @@
 # must fail: TestAChangeShowsWithinThreeSeconds
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -74,7 +74,6 @@
+@@ -72,7 +72,6 @@
  		open.Wait()
  		r.mu.Lock()
  		defer r.mu.Unlock()

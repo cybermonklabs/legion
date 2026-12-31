@@ -10,8 +10,8 @@
 +	"github.com/sjawhar/envoy/internal/visible"
  )
  
- // CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
-@@ -145,7 +146,7 @@
+ const (
+@@ -144,7 +145,7 @@
  	case at == version{}:
  		r.ends(outcome{connection: connection})
  		return false

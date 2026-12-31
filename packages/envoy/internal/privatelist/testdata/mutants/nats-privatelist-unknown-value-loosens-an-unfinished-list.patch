@@ -1,0 +1,16 @@
+# nats-privatelist-unknown-value-loosens-an-unfinished-list: a value that nobody can read makes an unfinished list an unread one, so mail of the session's own projects goes out.
+# package: ./internal/privatelist/
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_proof_and_an_unknown_value
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_synced_and_an_unknown_value
+# must fail: TestAReadingNamesTheKeyOfEachFault/two_of_each
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -93,7 +93,7 @@
+ 		unfinished = append(unfinished, ErrUnsynced)
+ 	}
+ 	switch {
+-	case len(unfinished) != 0:
++	case len(unfinished) != 0 && len(unknown) == 0:
+ 		got.State = visible.ListPartial
+ 		return got, errors.Join(append(unfinished, unknown...)...)
+ 	case len(unknown) != 0:

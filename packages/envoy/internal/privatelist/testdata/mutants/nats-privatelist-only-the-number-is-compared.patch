@@ -1,9 +1,11 @@
 # nats-privatelist-only-the-number-is-compared: the list of another store with the same number of messages passes for the one that was read.
 # package: ./internal/privatelist/
 # must fail: TestAListBehindAShownChangeIsUnreadAtOnce/another_store_with_the_same_number
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/another_store
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/the_same_number_at_another_time
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -115,7 +115,7 @@
+@@ -114,7 +114,7 @@
  func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
  
  func (r *Reader) counting(connection uint64, now time.Time) List {

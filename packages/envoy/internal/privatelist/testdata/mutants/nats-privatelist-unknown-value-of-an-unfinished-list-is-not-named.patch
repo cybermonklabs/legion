@@ -1,0 +1,16 @@
+# nats-privatelist-unknown-value-of-an-unfinished-list-is-not-named: where a list is unfinished, nobody hears of a value in it that nobody can read.
+# package: ./internal/privatelist/
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_proof_and_an_unknown_value
+# must fail: TestAReadingNamesTheKeyOfEachFault/no_synced_and_an_unknown_value
+# must fail: TestAReadingNamesTheKeyOfEachFault/two_of_each
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -95,7 +95,7 @@
+ 	switch {
+ 	case len(unfinished) != 0:
+ 		got.State = visible.ListPartial
+-		return got, errors.Join(append(unfinished, unknown...)...)
++		return got, errors.Join(unfinished...)
+ 	case len(unknown) != 0:
+ 		return got, errors.Join(unknown...)
+ 	}

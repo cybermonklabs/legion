@@ -2,7 +2,6 @@ package mailrules
 
 import (
 	"cmp"
-	"math"
 	"slices"
 )
 
@@ -54,7 +53,7 @@ func TakeNames(own string, n Names, taken []Name, unfinished []string) (next Nam
 	for _, name := range n.Sessions {
 		add(name)
 	}
-	stated, newest := make(map[string]bool, len(taken)), int64(math.MaxInt64)
+	stated, newest := make(map[string]bool, len(taken)), int64(1<<63-1)
 	for _, name := range taken {
 		newest = min(newest, name.Since)
 		name.Since = newest

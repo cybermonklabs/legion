@@ -1,0 +1,19 @@
+# nats-privatelist-late-answer-brings-the-old-list-back: a late answer of the old store, or with the time from before a restore, makes the old list count again.
+# package: ./internal/privatelist/
+# must fail: TestALateAnswerBringsNoOldListBack/another_store_and_an_earlier_question
+# must fail: TestALateAnswerBringsNoOldListBack/the_same_number_and_an_earlier_question
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/another_store
+# must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/no_store
+--- a/packages/envoy/internal/privatelist/reader.go
++++ b/packages/envoy/internal/privatelist/reader.go
+@@ -158,8 +158,8 @@
+ 		r.last = outcome{connection: r.last.connection}
+ 	case at.store == r.shown.store && at.last < r.shown.last:
+ 		return false
+-	case r.shown.asked.After(asked) && (at.store != r.shown.store || at.last == r.shown.last):
+-		return false
++	case at == r.shown.version && r.shown.asked.After(asked):
++		asked = r.shown.asked
+ 	}
+ 	r.shown = shown{connection, at, asked}
+ 	return true

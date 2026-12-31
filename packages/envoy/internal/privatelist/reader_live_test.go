@@ -101,6 +101,19 @@ func (h hub) deleteList() {
 	})
 }
 
+func (h hub) restoreList(snapshot testnats.StreamSnapshot) {
+	h.t.Helper()
+	var members []*nats.Conn
+	for _, url := range h.cluster.URLs() {
+		member := testnats.Connect(h.t, url)
+		h.t.Cleanup(member.Close)
+		members = append(members, member)
+	}
+	h.deleteList()
+	require.NoError(h.t, testnats.RestoreStream(testnats.Context(h.t), h.admin, stream, snapshot, members...))
+	h.cluster.AwaitBucket(h.t, bus.PrivateProjectsBucket)
+}
+
 func (h hub) lastNumber() uint64 {
 	h.t.Helper()
 	js, err := h.admin.JetStream(testnats.MaxWait(h.t))
@@ -229,15 +242,7 @@ func TestARestoredListIsReadOnceTheLastReadingHasRunOut(t *testing.T) {
 	f := h.follow(h.cluster.URL())
 	f.awaitList(whole("AA", "BB").PrivateList, "the first reading")
 
-	var members []*nats.Conn
-	for _, url := range h.cluster.URLs() {
-		member := testnats.Connect(t, url)
-		t.Cleanup(member.Close)
-		members = append(members, member)
-	}
-	h.deleteList()
-	require.NoError(t, testnats.RestoreStream(testnats.Context(t), h.admin, stream, snapshot, members...))
-	h.cluster.AwaitBucket(t, bus.PrivateProjectsBucket)
+	h.restoreList(snapshot)
 	require.Equal(t, last, h.lastNumber())
 
 	before := f.questions.answered.Load()
@@ -250,6 +255,46 @@ func TestARestoredListIsReadOnceTheLastReadingHasRunOut(t *testing.T) {
 	f.seconds(1)
 	f.awaitList(whole("AA").PrivateList, "the restored list to be read")
 	require.Zero(t, f.conn.Stats().Reconnects, "all of this on one connection")
+}
+
+func TestARestoredListThatComesToTheSameNumberIsRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		after []string
+	}{
+		{"the_same_number", []string{"CC"}},
+		{"one_number_higher", []string{"CC", "DD"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.createList("private-a")
+			h.hide("AA", "123 committed")
+			h.finishList()
+			snapshot, err := testnats.SnapshotStream(testnats.Context(t), h.admin, stream)
+			require.NoError(t, err)
+			last := h.hide("BB", "124 preparing")
+			f := h.follow(h.cluster.URL())
+			f.awaitList(whole("AA", "BB").PrivateList, "the first reading")
+
+			h.restoreList(snapshot)
+			before := f.questions.answered.Load()
+			f.seconds(1)
+			testwait.Until(t, "an answer with the lower number", func() (int64, bool) {
+				answered := f.questions.answered.Load() - before
+				return answered, answered == 1
+			})
+			require.Equal(t, whole("AA", "BB").PrivateList, f.Now().PrivateList, "a lower number is no answer yet")
+
+			for i, project := range row.after {
+				require.Equal(t, last+uint64(i), h.hide(project, "125 committed"))
+			}
+			f.seconds(3)
+			f.awaitList(whole(append([]string{"AA"}, row.after...)...).PrivateList, "what became private after the restore")
+			require.Zero(t, f.conn.Stats().Reconnects, "all of this on one connection")
+		})
+	}
 }
 
 func TestARestoredConnectionHasNoListUntilItHasReadIt(t *testing.T) {

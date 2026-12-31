@@ -32,26 +32,40 @@ func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
 	})
 }
 
-func TestAListThatDispatchDidNotWriteIsLoggedOncePerFault(t *testing.T) {
+func TestAFaultOfTheListIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
 	private := NewPrivate(clock.Real(), slog.New(slog.NewTextHandler(logs, nil)))
-	synced := fmt.Errorf("%w: synced", privatelist.ErrProvenance)
+	synced := fmt.Errorf("the key synced: %w", privatelist.ErrProvenance)
+	unknown := fmt.Errorf("the key AA: %w", privatelist.ErrUnknownValue)
 	for i, step := range []struct {
 		ended error
 		lines int
+		names []string
 	}{
-		{privatelist.ErrUnsynced, 0},
-		{synced, 1},
-		{synced, 1},
-		{errors.New("no answer"), 1},
-		{privatelist.ErrUnsynced, 1},
-		{synced, 1},
-		{nil, 1},
-		{synced, 2},
-		{fmt.Errorf("%w: AA", privatelist.ErrProvenance), 3},
+		{privatelist.ErrUnsynced, 0, nil},
+		{synced, 1, []string{"synced"}},
+		{synced, 1, nil},
+		{errors.New("no answer"), 1, nil},
+		{privatelist.ErrUnsynced, 1, nil},
+		{synced, 1, nil},
+		{nil, 1, nil},
+		{synced, 2, []string{"synced"}},
+		{fmt.Errorf("the key AA: %w", privatelist.ErrProvenance), 3, []string{"AA"}},
+		{unknown, 4, []string{"AA"}},
+		{unknown, 4, nil},
+		{errors.New("no answer"), 4, nil},
+		{unknown, 4, nil},
+		{errors.Join(synced, unknown), 5, []string{"synced", "AA"}},
+		{errors.Join(synced, unknown), 5, nil},
+		{nil, 5, nil},
+		{unknown, 6, []string{"AA"}},
 	} {
 		private.ended(step.ended)
-		require.Equal(t, step.lines, strings.Count(logs.String(), "Dispatch did not write one of its keys"), "after reading %d: %s", i, logs)
+		require.Equal(t, step.lines, strings.Count(logs.String(), "one of its keys is not as Dispatch writes it"), "after reading %d: %s", i, logs)
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		for _, name := range step.names {
+			require.Contains(t, lines[len(lines)-1], "the key "+name+": ", "after reading %d", i)
+		}
 	}
 }

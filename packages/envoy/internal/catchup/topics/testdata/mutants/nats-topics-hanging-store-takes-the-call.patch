@@ -3,7 +3,7 @@
 # must fail: TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -61,7 +61,7 @@
+@@ -62,7 +62,7 @@
  	}
  	if deadline, limited := ctx.Deadline(); limited {
  		var cancel context.CancelFunc

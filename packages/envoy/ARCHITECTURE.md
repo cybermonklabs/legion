@@ -39,20 +39,23 @@ The four share one module, which pins their dependency versions, and one image; 
   A write without an answer counts as neither stored nor refused: each key keeps one value, so a later write can hide it, and another value there proves no failure.
   All connections of one replica share 1,000 places for reads, divided among the kinds of request, so no kind keeps out another.
   The bound exists because a NATS server drops every JetStream request that waits there once 10,000 do, those of other programs too.
-  The questions about the list of private projects take none of these places: there is one a second for each connection.
+  The list of private projects takes none of these places, neither for its questions nor for its readings: each connection sends one question a second, and has one reading at a time.
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused, and the topology step does not write one for `envoy_session_records` yet.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
-  It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number or the store has changed.
+  It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
   No question waits for the one before, so one lost answer hides no change.
   A list that the leader has shown to be out of date is unread at once, until the values are read.
+  An answer that names another store or the same number counts only if its question went out after the last one that counted, so a late answer brings no old list back.
   Without an answer, the last reading counts for at most 60 seconds from the sending of the last question that was answered, by the monotonic clock and by the wall clock: the first stands still while a machine sleeps, and the second can be set back.
   A lower number of the same store is no answer while a reading counts, since a server that is behind gives it.
   After the 60 seconds it leads to a new reading, since a stream that was restored from a backup keeps its identity and has a lower number.
+  A restored stream that has come back to the same number shows by the time of its last message.
   A lost and restored connection has no list until it has read the whole one.
-  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
+  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have, and each project has a value that can be read.
+  A list with several faults has the stricter state, which is unfinished and not unread, since an unread list still lets out the mail of a session's own projects.
 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.

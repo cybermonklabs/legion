@@ -3,12 +3,12 @@
 # must fail: TestAReadingOfTheLostConnectionSaysNothingOfTheNewOne
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -174,7 +174,7 @@
+@@ -172,7 +172,7 @@
+ 	connection, now := r.connection(), r.clock.Now()
  	r.mu.Lock()
  	defer r.mu.Unlock()
- 	outdated := got.store != r.shown.store && r.shown.asked.After(got.asked)
--	if began == connection && got.version != (version{}) && !outdated {
-+	if got.version != (version{}) && !outdated {
+-	if began == connection && got.version != (version{}) {
++	if got.version != (version{}) {
  		r.shows(connection, got.version, got.asked, now)
  	}
  	r.reading = false

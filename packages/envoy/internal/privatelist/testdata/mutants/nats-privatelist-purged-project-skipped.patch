@@ -3,7 +3,7 @@
 # must fail: TestAProjectPurgedDuringTheReadingLeavesNoShortList
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -63,7 +63,7 @@
+@@ -71,7 +71,7 @@
  			return reading{}, err
  		}
  		if value.Seq == 0 {

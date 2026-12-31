@@ -11,8 +11,8 @@
 +	"github.com/sjawhar/envoy/internal/visible"
  )
  
- // CountsFor is how long a reading counts after the sending of the last question that the leader answered. Its age is the
-@@ -101,7 +102,7 @@
+ const (
+@@ -100,7 +101,7 @@
  		r.mu.Lock()
  		list, read, next := r.counting(connection, now), r.last.connection == connection, r.next
  		r.mu.Unlock()
