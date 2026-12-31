@@ -201,7 +201,7 @@ follow() {
           continue
           ;;
       esac
-      kubectl --context "$ctx" -n "$PREVIEW_NAMESPACE" logs -f "pod/$pod" > "$log" 2>&1 &
+      kubectl --context "$manager" -n "$PREVIEW_NAMESPACE" logs -f "pod/$pod" > "$log" 2>&1 &
       follower=$!
       tail -n +1 -f --pid="$follower" "$log" >&2 &
     fi
