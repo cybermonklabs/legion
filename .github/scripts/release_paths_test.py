@@ -204,9 +204,23 @@ class ReleasePathsTest(unittest.TestCase):
         directories = [pattern.removesuffix("**") for pattern in patterns if pattern.endswith("/**")]
         release = [path for path in FAMILIES["legion_cli"]["paths"] if not path.startswith(":(exclude)")]
         self.assertEqual([path for path in release if not literal.fullmatch(path.removesuffix("/"))], [])
-        uncovered = [path for path in release if path not in patterns
-                     and not any(path.startswith(directory) for directory in directories)]
-        self.assertEqual(uncovered, [])
+        built = go_sources("legion_cli_tool") | (go_sources("legion_cli") if (ROOT / "legion_cli_release_sources").exists() else set())
+        self.assertGreater(len(built), 0)
+        for paths in (release, sorted(built)):
+            uncovered = [path for path in paths if path not in patterns
+                         and not any(path.startswith(directory) for directory in directories)]
+            self.assertEqual(uncovered, [])
+
+    def test_no_exclude_cancels_a_path_its_list_names(self):
+        for family, entry in FAMILIES.items():
+            if not isinstance(entry, dict):
+                continue
+            for key in ("paths", "patch_paths"):
+                entries = entry.get(key, [])
+                named = {path.rstrip("/") for path in entries if not path.startswith(":(exclude)")}
+                with self.subTest(family=family, key=key):
+                    self.assertEqual([path for path in entries if path.startswith(":(exclude)")
+                                      and path.removeprefix(":(exclude)").rstrip("/") in named], [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (
