@@ -92,8 +92,9 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (CaptureLog, logtest.SetDefault).
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
-	t.Parallel()
+	logged := apitest.CaptureLog(t)
 	registry := metrics.New()
 	live := true
 	var sent []map[string]any
@@ -103,19 +104,27 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
-	cases := []struct {
+	type timedAccept struct {
 		name       string
 		apiVersion string
 		timing     map[string]any
-	}{
-		{"with timing", "v1", map[string]any{
-			"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
-		}},
-		{"invalid timing", "v1", map[string]any{
-			"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
-		}},
-		{"partial timing", "v1", map[string]any{"envoy_stored_at": storedAt}},
-		{"without timing", "v2", nil},
+		recorded   bool
+	}
+	var cases []timedAccept
+	for _, apiVersion := range []string{"v1", "v2"} {
+		cases = append(cases,
+			timedAccept{"with timing", apiVersion, map[string]any{
+				"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
+			}, true},
+			timedAccept{"with an invalid elapsed time", apiVersion, map[string]any{
+				"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
+			}, false},
+			timedAccept{"with an invalid store time", apiVersion, map[string]any{
+				"envoy_stored_at": map[string]any{"at": storedAt}, "plugin_receipt_to_accept_ms": 12.5,
+			}, false},
+			timedAccept{"with partial timing", apiVersion, map[string]any{"envoy_stored_at": storedAt}, false},
+			timedAccept{"without timing", apiVersion, nil, false},
+		)
 	}
 	for _, row := range cases {
 		apiVersion := row.apiVersion
@@ -145,16 +154,27 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		} else {
 			path += "accept"
 		}
+		before := len(apitest.AccessLines(t, logged))
 		accepted := apitest.BearerRequest(t, handler, method, path, state)
 		if accepted.Code != http.StatusOK {
 			t.Fatalf("the %s accept %s answered %d, want 200: %s", apiVersion, row.name, accepted.Code, accepted.Body.String())
 		}
+		wantStoredAt, wantElapsed := "", ""
+		if row.recorded {
+			wantStoredAt, wantElapsed = storedAt, "12.5"
+		}
+		t.Logf("the %s accept %s", apiVersion, row.name)
+		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
+			"message_id="+root.ID, "envoy_stored_at="+wantStoredAt, "plugin_receipt_to_accept_ms="+wantElapsed)
 		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
 		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
+		before = len(apitest.AccessLines(t, logged))
 		repeat := apitest.BearerRequest(t, handler, method, path, state)
+		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
+			"message_id=", "envoy_stored_at=", "plugin_receipt_to_accept_ms=")
 		if repeat.Code != repeatStatus {
 			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
 		} else if apiVersion == "v2" {

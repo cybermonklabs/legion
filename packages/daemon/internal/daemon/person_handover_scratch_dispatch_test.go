@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -167,14 +165,6 @@ func (e scratchEvent) status() string {
 	return payload.Status
 }
 
-func (e scratchEvent) version() int {
-	var payload struct {
-		Version int `json:"version"`
-	}
-	_ = json.Unmarshal(e.Payload, &payload)
-	return payload.Version
-}
-
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
@@ -257,17 +247,7 @@ type handoverHold struct {
 type heldHandover struct {
 	generation uint64
 	read       chan struct{}
-	once       sync.Once
 	row        int64
-}
-
-func (h *handoverHold) hold(issue string, generation uint64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.held == nil {
-		h.held = map[string]*heldHandover{}
-	}
-	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
 }
 
 func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
@@ -290,87 +270,6 @@ func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload
 	case <-held.read:
 	case <-ctx.Done():
 	}
-}
-
-func (h *handoverHold) readOnce(issue string) {
-	h.mu.Lock()
-	held := h.held[issue]
-	h.mu.Unlock()
-	if held != nil {
-		held.once.Do(func() { close(held.read) })
-	}
-}
-
-func (h *handoverHold) row(issue string) int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if held := h.held[issue]; held != nil {
-		return held.row
-	}
-	return 0
-}
-
-func (h *handoverHold) generation(issue string) uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if held := h.held[issue]; held != nil {
-		return held.generation
-	}
-	return 0
-}
-
-type storedTask struct {
-	ID         string
-	Generation int64
-	Kept       record.KeptDecisions
-}
-
-func (r *personHandoverRig) storedTask(token claim.Token) storedTask {
-	t := r.t
-	t.Helper()
-	var task storedTask
-	var kept []byte
-	err := r.pool.QueryRow(t.Context(), `select delivery_id, generation, kept_decisions from pending_task_deliveries where claim_token = $1`,
-		string(token)).Scan(&task.ID, &task.Generation, &kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storedTask{}
-	}
-	if err != nil {
-		t.Fatalf("read the task claim %s holds: %v", token, err)
-	}
-	if len(kept) > 0 {
-		if err := json.Unmarshal(kept, &task.Kept); err != nil {
-			t.Fatalf("decode the kept decisions of the task claim %s holds: %v", token, err)
-		}
-	}
-	return task
-}
-
-func (r *personHandoverRig) heldStartTask(key string) storedTask {
-	t := r.t
-	t.Helper()
-	generation := r.handovers.generation(key)
-	if generation == 0 {
-		t.Fatalf("the rig holds no architect start of %s", key)
-	}
-	if recorded := r.record(key).Generation; recorded != generation {
-		t.Fatalf("%s stands at generation %d, want %d, the generation whose architect start the rig holds", key, recorded, generation)
-	}
-	token := r.architectToken(key)
-	task := testwait.Until(t, fmt.Sprintf("the claim of the architect of %s to hold the start task of generation %d", key, generation), func() (storedTask, bool) {
-		held := r.storedTask(token)
-		r.handovers.readOnce(key)
-		return held, held.Generation == int64(generation)
-	})
-	switch row := r.handovers.row(key); {
-	case row == 0:
-		t.Errorf("no architect start of generation %d of %s had reached the hand-over when its claim was read, and the claim holds delivery %q of generation %d",
-			generation, key, task.ID, task.Generation)
-	case task.ID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, row):
-		t.Errorf("the claim of the architect of %s holds delivery %q of generation %d, want %s%d, the start row the hand-over held",
-			key, task.ID, task.Generation, outboxDeliveryPrefix, row)
-	}
-	return task
 }
 
 const personHandoverSpec = "# Plan\n\nThe service ships behind a flag.\n"
@@ -595,151 +494,6 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 	return uploaded.Artifact.ID
 }
 
-func (r *personHandoverRig) requestChanges(artifactID, reason string) scratchReview {
-	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
-		map[string]any{"state": "changes_requested", "reason": reason}, signedInAsThePerson)
-	var review scratchReview
-	if status == http.StatusCreated {
-		if err := json.Unmarshal(answer, &review); err != nil {
-			r.t.Fatalf("decode the changes request on %s from %s: %v", artifactID, answer, err)
-		}
-	}
-	if status != http.StatusCreated || review.State != "changes_requested" || review.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
-		r.t.Fatalf("the person's changes request on %s = %d %s; want 201 and a changes request in the person's name", artifactID, status, answer)
-	}
-	return review
-}
-
-func (r *personHandoverRig) requestApproval(artifactID, summary string) string {
-	r.t.Helper()
-	return r.approvalRequest(artifactID, map[string]any{"summary": summary})
-}
-
-func (r *personHandoverRig) approvalRequest(artifactID string, request map[string]any) string {
-	r.t.Helper()
-	var requested struct {
-		Ask *struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", request, &requested, asSession)
-	if requested.Ask == nil || requested.Ask.ID == "" {
-		r.t.Fatalf("Dispatch opened no ask for the approval request %v of %s", request, artifactID)
-	}
-	return requested.Ask.ID
-}
-
-func (r *personHandoverRig) writeDocument(key, name, content string) string {
-	t := r.t
-	t.Helper()
-	var uploaded struct {
-		Artifact struct {
-			ID      string `json:"id"`
-			Primary bool   `json:"primary"`
-		} `json:"artifact"`
-	}
-	upload := map[string]any{"name": name, "content": content}
-	if token := r.documentToken(key, name); token != "" {
-		upload["precondition"] = map[string]string{"document": token}
-	}
-	var last []byte
-	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, asPerson)
-		last = answer
-		switch {
-		case status == http.StatusOK || status == http.StatusCreated:
-			if err := json.Unmarshal(answer, &uploaded); err != nil {
-				t.Fatalf("decode the upload of %s to %s from %s: %v", name, key, answer, err)
-			}
-			return true
-		case strings.Contains(string(answer), "which no document holds"):
-			return false
-		}
-		t.Fatalf("Dispatch refused %s on %s: %d %s", name, key, status, answer)
-		return false
-	})
-	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
-		t.Fatalf("Dispatch took %s on %s as %+v (%s); want a document with an id, not the primary one", name, key, uploaded.Artifact, last)
-	}
-	return uploaded.Artifact.ID
-}
-
-func (r *personHandoverRig) documentToken(key, name string) string {
-	r.t.Helper()
-	path := "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape(name) + "/text"
-	status, answer := dispatchAnswerAs(r.t, r.baseURL, http.MethodGet, path, nil, asSession)
-	switch status {
-	case http.StatusOK:
-		var text struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(answer, &text); err != nil {
-			r.t.Fatalf("decode the text read of %s's document %s from %s: %v", key, name, answer, err)
-		}
-		if text.Token == "" {
-			r.t.Fatalf("the text read of %s's document %s names no token: %s", key, name, answer)
-		}
-		return text.Token
-	case http.StatusNotFound:
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(answer, &refusal); err == nil && refusal.Code == "ARTIFACT_NOT_FOUND" {
-			return ""
-		}
-	}
-	r.t.Fatalf("GET %s as %s = %d: %s, want 200 with the document's token or 404 ARTIFACT_NOT_FOUND", path, asSession, status, answer)
-	return ""
-}
-
-func requirementsMarkdown(title string, ids ...string) string {
-	return fmt.Sprintf("# %s\n\nWhat this issue states, one requirement to a block.\n\n", title) + requirementBlocks(ids...)
-}
-
-func requirementBlocks(ids ...string) string {
-	var text strings.Builder
-	for _, id := range ids {
-		text.WriteString(requirementBlock(id) + "\n")
-	}
-	return text.String()
-}
-
-func requirementBlock(id string) string {
-	return fmt.Sprintf(":::requirement{#%s}\n**%s.** The change delivers %s.\n:::\n", id, id, id)
-}
-
-type verificationCheck struct {
-	id     string
-	serves []string
-}
-
-func checksMarkdown(checks ...verificationCheck) string {
-	var text strings.Builder
-	text.WriteString("# Verification\n\n")
-	for _, check := range checks {
-		if len(check.serves) == 0 {
-			fmt.Fprintf(&text, ":::check{#%s surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, check.id)
-			continue
-		}
-		fmt.Fprintf(&text, ":::check{#%s serves=\"%s\" surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, strings.Join(check.serves, " "), check.id)
-	}
-	return text.String()
-}
-
-func specBlock(key, id string) string {
-	var encoded strings.Builder
-	for i := range len(id) {
-		c := id[i]
-		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' {
-			encoded.WriteByte(c)
-			continue
-		}
-		fmt.Fprintf(&encoded, "%%%02X", c)
-	}
-	return "dispatch://" + key + "/spec#b-" + encoded.String()
-}
-
 type scratchAsk struct {
 	ID      string  `json:"id"`
 	Kind    string  `json:"kind"`
@@ -752,29 +506,6 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	var asks []scratchAsk
 	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
 	return asks
-}
-
-func (r *personHandoverRig) daemonPosts(key string) []string {
-	r.t.Helper()
-	var bodies []string
-	for _, event := range r.issueEvents(key) {
-		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
-			continue
-		}
-		var payload struct {
-			Body string `json:"body"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
-		}
-		bodies = append(bodies, payload.Body)
-	}
-	return bodies
-}
-
-func (r *personHandoverRig) notices(key, kind string) []record.Notice {
-	r.t.Helper()
-	return noticesOfKind(r.t, r.pool, key, record.NoticeKind(kind))
 }
 
 func (r *personHandoverRig) processed(source, id string) bool {
@@ -794,47 +525,6 @@ func (r *personHandoverRig) record(key string) record.Issue {
 	r.t.Helper()
 	return recordOf(r.t, r.pool, record.NewStore(), key)
 }
-
-func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.DesignGate {
-	r.t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	if err := store.Transact(r.t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesOf(r.t.Context(), tx, key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the design gates of %s: %v", key, err)
-	}
-	return gates
-}
-
-func (r *personHandoverRig) quiet(keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		events := r.issueEvents(key)
-		for i := len(events) - 1; i >= 0; i-- {
-			if factEvent(events[i].Type) {
-				r.applied(events[i])
-				break
-			}
-		}
-	}
-}
-
-func factEvent(kind string) bool {
-	switch kind {
-	case "issue.created", "issue.updated", "issue.closed", "artifact.approved", "artifact.changes_requested", "artifact.version",
-		"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back":
-		return true
-	}
-	return false
-}
-
-const (
-	personHandoverBlock   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
-	personHandoverAnswer  = "Two"
-	personHandoverReading = "The answer reads as the two quietest regions first."
-)
 
 func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()

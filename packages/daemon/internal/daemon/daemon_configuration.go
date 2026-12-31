@@ -99,6 +99,10 @@ type overrides struct {
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -229,6 +233,10 @@ type plan struct {
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -331,7 +339,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
+		beforeStartRecord:       o.beforeStartRecord,
+		beforeStartCut:          o.beforeStartCut,
+		beforeProcessStart:      o.beforeProcessStart,
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

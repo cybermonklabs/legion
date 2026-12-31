@@ -59,8 +59,8 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"Use your managing architect session to move an active child to backlog. " +
+	"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
@@ -356,8 +356,6 @@ type LineFacts struct {
 	ReadyTaskWork       map[string]bool
 	StoppedIssues       map[string]bool
 	NativeTaskIssues    map[string]bool
-	// TaskTrees names the roots whose work Dispatch shows running as tasks. Dispatch's approval
-	// decides their work, so no local design gate holds their trees.
 	TaskTrees           map[string]bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
@@ -377,10 +375,20 @@ func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
 	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
 }
 
-// DesignGateHolds reports whether the root's local design gate holds the work of its tree. A root of
-// the earlier kind keeps that gate; the tree of a root whose work runs as tasks has none.
-func (f LineFacts) DesignGateHolds(tree string) bool {
-	return !f.TaskTrees[tree] && !f.Gates[tree].Open()
+// MembersEnter reports whether the members of a tree may take their first phase. They may once the
+// root's local design gate opens, or at once when Dispatch shows the root's work running as tasks
+// (TaskTrees): Dispatch's approval then decides the tree's tasks, and no local gate row comes.
+func (f LineFacts) MembersEnter(tree string) bool {
+	return f.TaskTrees[tree] || f.Gates[tree].Open()
+}
+
+// DesignGateHolds reports whether a local design gate holds the issue's first phase. A root's own
+// first phase still waits on its gate, as its architect holds the tree's work until it opens.
+func (f LineFacts) DesignGateHolds(issue Issue) bool {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return !f.Gates[issue.Tree].Open()
+	}
+	return !f.MembersEnter(issue.Tree)
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -770,7 +778,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			continue
 		}
 		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
-			(issue.Key == issue.Tree || !facts.DesignGateHolds(issue.Tree)) {
+			(issue.Key == issue.Tree || facts.MembersEnter(issue.Tree)) {
 			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
@@ -808,14 +816,11 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
+		gate := facts.Gates[issue.Tree]
 		_, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
-			at := facts.Gates[issue.Tree].OpenedAt()
-			if at.IsZero() {
-				at = issue.MovedAt
-			}
-			returned = append(returned, timed{entry: entry, at: at})
+			returned = append(returned, timed{entry: entry, at: gate.OpenedAt()})
 			continue
 		}
 		starting = append(starting, entry)
@@ -868,7 +873,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || line.Facts.DesignGateHolds(issue.Tree) {
+	if root.AwaitingPerson() || line.Facts.DesignGateHolds(issue) {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {

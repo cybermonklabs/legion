@@ -37,7 +37,6 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 	h := newHarness(t)
 	for _, route := range []string{
 		"/legion/v1/plans/register",
-		"/legion/v1/tasks/stop",
 		"/legion/v1/phase/backward",
 		"/legion/v1/signoff",
 	} {
@@ -146,13 +145,6 @@ type statusRecorder struct {
 
 func planVersion(artifactID string, version int) string {
 	return fmt.Sprintf("%s@%d", artifactID, version)
-}
-
-func (r *statusRecorder) withVersion(document string, version int, blocks ...dispatch.DocumentBlock) {
-	if r.plans == nil {
-		r.plans = map[string]dispatch.DocumentVersion{}
-	}
-	r.plans[planVersion(document, version)] = dispatch.DocumentVersion{ArtifactID: document, IssueKey: r.documents[document], Version: version, Blocks: blocks}
 }
 
 func (r *statusRecorder) versionRead(artifactID string, version int) (dispatch.DocumentVersion, error) {
@@ -707,22 +699,6 @@ func (c liveClaim) grant(t *testing.T) string {
 	var response GrantResponse
 	decodeInto(t, recorder, &response)
 	return response.GrantID
-}
-
-func assertProcessedEvent(t *testing.T, h *harness, eventID string) {
-	t.Helper()
-	var count int
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(context.Background(),
-			"select count(*) from processed_events where source = 'api' and event_id = $1", eventID,
-		).Scan(&count)
-	})
-	if err != nil {
-		t.Fatalf("read processed event: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("processed event %q count = %d, want 1", eventID, count)
-	}
 }
 
 func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {

@@ -1293,7 +1293,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
 	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus &&
-		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0)
+		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0) || workflow.ParkNotTaken(*stored, summary)
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
@@ -2869,7 +2869,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !takes {
 					a.readTaskAfterCommit(ctx, issue.Key)
 				}
-				opened = opened || !facts.DesignGateHolds(issue.Tree)
+				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
@@ -2905,7 +2905,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						}
 					}
 				}
-				opened = opened || !facts.DesignGateHolds(issue.Tree)
+				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineFirstPhase:
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
 					issue.Status = "in_progress"

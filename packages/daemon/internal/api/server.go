@@ -108,6 +108,10 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
+	WakeTaskIssue        func(ctx context.Context, issue string) error
+	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
+	ReconcilesTaskIssue  func(issue string) bool
+	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	ClaimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
@@ -196,6 +200,10 @@ type server struct {
 	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
+	wakeTaskIssue            func(ctx context.Context, issue string) error
+	taskRetryIssues          func(ctx context.Context, token claim.Token) ([]string, error)
+	reconcilesTaskIssue      func(issue string) bool
+	endStoppedTaskLaunch     func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	claimTaskWorkingCopy     func(context.Context, supervise.Claim, string) (string, error)
@@ -299,6 +307,10 @@ func newServer(opts Options) *server {
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
+		wakeTaskIssue:            opts.WakeTaskIssue,
+		taskRetryIssues:          opts.TaskRetryIssues,
+		reconcilesTaskIssue:      opts.ReconcilesTaskIssue,
+		endStoppedTaskLaunch:     opts.EndStoppedTaskLaunch,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		claimTaskWorkingCopy:     opts.ClaimTaskWorkingCopy,
@@ -394,7 +406,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
-		{"POST /legion/v1/tasks/stop", s.stopTask},
+		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},

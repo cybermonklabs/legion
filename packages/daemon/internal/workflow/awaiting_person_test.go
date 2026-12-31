@@ -695,7 +695,7 @@ func TestAGateWaitIsDecidedOnceTheGateIsSwitchedOff(t *testing.T) {
 			}
 			task := resumeTask("LEGION-208", *got.Awaiting, record.DesignStepSpec,
 				specGates(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3}), nil, false)
-			for _, want := range []string{"no approval of your primary document version 3 is asked for", "needs no approval at version 3", "there is nothing to register"} {
+			for _, want := range []string{"no approval of your primary document version 3 is asked for", "closed at version 3", "there is nothing to register"} {
 				if !strings.Contains(task, want) {
 					t.Errorf("resume task = %q, want it to name %q", task, want)
 				}

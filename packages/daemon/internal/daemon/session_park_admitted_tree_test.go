@@ -1,0 +1,1381 @@
+package daemon
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	admittedParkSession = "ses-other"
+	admittedParkProven  = "ses-proven-park"
+	admittedParkExit    = 60 * time.Second
+	admittedParkQuiet   = 10 * time.Second
+	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
+)
+
+type admittedParkRig struct {
+	*idleWakeRig
+	board *scratchDispatch
+	pids  string
+	trees []admittedParkTree
+	other *idleWakeRig
+	holds map[string][]admittedParkHold
+}
+
+type admittedParkTree struct {
+	name, root, child string
+	grandchild        string
+	outside           string
+}
+
+type admittedParkHold struct {
+	source, task, attempt string
+	worker                admittedParkWorker
+}
+
+type admittedParkWorker struct {
+	issue, role string
+	pid         int
+	started     string
+}
+
+type admittedParkEvent struct {
+	ID        int64  `json:"id"`
+	Seq       int64  `json:"seq"`
+	Type      string `json:"type"`
+	CreatedAt string `json:"created_at"`
+	Actor     struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
+	} `json:"actor"`
+	Payload struct {
+		Status     string   `json:"status"`
+		Changed    []string `json:"changed"`
+		StatusRole string   `json:"status_role"`
+	} `json:"payload"`
+}
+
+func (e admittedParkEvent) actor() string { return e.Actor.Kind + ":" + e.Actor.ID }
+
+type admittedParkRow struct {
+	stoppedBy, stopActor string
+	stopSeq              int64
+}
+
+func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	parked := []string{"compatibility", "proven", "reverse", "person"}
+	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked, outsiders: parked},
+		"compatibility", "proven", "reverse", "person", "title", "protected", "withheld")
+	compatibility, proven, reverse, person, title, protected, withheld := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5], p.trees[6]
+	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
+	p.step("session-park-compatibility-mode", func(t *testing.T) {
+		p.setting(t, false)
+		p.park(t, compatibility, func(t *testing.T) (int, []byte) {
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+compatibility.root,
+				map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken))
+		}, "session:"+admittedParkSession, false, true)
+	})
+	p.step("proven-session-park", func(t *testing.T) {
+		p.setting(t, false)
+		p.park(t, proven, p.provenPark(proven.root), "session:"+admittedParkProven, true, false)
+	})
+	p.step("lawful-resume-then-replay", func(t *testing.T) {
+		p.resumeThenReplay(t, proven)
+	})
+	p.step("proven-session-park-notice-first", func(t *testing.T) {
+		p.setting(t, false)
+		p.parkInOrder(t, reverse, p.provenPark(reverse.root), "session:"+admittedParkProven, true, false, true)
+	})
+	p.step("person-park", func(t *testing.T) {
+		p.park(t, person, func(t *testing.T) (int, []byte) {
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+person.root,
+				map[string]any{"status": "backlog"}, signedInAsThePerson)
+		}, "", false, false)
+	})
+	p.step("withheld-stop-recovered-from-history-across-a-restart", func(t *testing.T) {
+		p.setting(t, false)
+		p.withheld(t, withheld, []admittedParkTree{compatibility, proven, reverse, person})
+	})
+	p.step("session-title-edit-stops-nothing", func(t *testing.T) {
+		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
+	})
+	p.step("session-park-refused-with-proven-sessions", func(t *testing.T) {
+		dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
+		p.setting(t, true)
+		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
+	})
+	t.Logf("wall time %s", time.Since(began))
+}
+
+func (p *admittedParkRig) provenPark(root string) func(t *testing.T) (int, []byte) {
+	return func(t *testing.T) (int, []byte) {
+		t.Helper()
+		for attempt := 1; ; attempt++ {
+			var read struct {
+				Status  string `json:"status"`
+				LastSeq int64  `json:"last_seq"`
+			}
+			dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+root, nil, &read)
+			if read.Status != "in_progress" || read.LastSeq == 0 {
+				t.Fatalf("premise: %s stands %q at sequence %d before the session's move, want in_progress at a known sequence", root, read.Status, read.LastSeq)
+			}
+			status, answer := p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v1/issues/"+root,
+				map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
+			t.Logf("session %s, proven by the scratch broker's DPoP token and holding no controller, architect, daemon or person authority, PATCHed %s from in_progress to backlog at expected sequence %d with no actor: %d %s",
+				admittedParkProven, root, read.LastSeq, status, answerNote(answer))
+			if status != http.StatusConflict || refusalCode(answer) != "ISSUE_CHANGED" || attempt == 5 {
+				return status, answer
+			}
+		}
+	}
+}
+
+func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	parked := p.committed(t, tree.root, "status")
+	if parked.Payload.Status != "backlog" || p.row(t, tree.root).stopSeq != parked.Seq {
+		t.Fatalf("premise: %s's newest status change is %s at sequence %d and its stop_seq is %d, want its park to backlog", tree.root, parked.Payload.Status, parked.Seq, p.row(t, tree.root).stopSeq)
+	}
+	starts := p.starts(tree.child)
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
+		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
+	}
+	settled(t, p.api, "readmit "+tree.root+" after the person's resume", func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.root) })
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts }) {
+		t.Fatalf("the root %s's resume alone started %s (%d role processes, was %d)", tree.root, tree.child, p.starts(tree.child), starts)
+	}
+	p.openGate(t, p.idleWakeRig, tree.root)
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.child,
+		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
+		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.child, status, answerNote(answer))
+	}
+	idleRigEventually(t, "a fresh worker of "+tree.child+" after its own resume", func() bool { return p.starts(tree.child) > starts })
+	worker := p.worker(t, tree.child)
+	t.Logf("after a person resumed %s and then %s, %s's fresh %s worker is pid %d (%d role processes, was %d); replaying %s's park at sequence %d",
+		tree.root, tree.child, tree.child, worker.role, worker.pid, p.starts(tree.child), starts, tree.root, parked.Seq)
+	p.replay(t, tree, parked.Seq)
+	p.unstopped(t, tree, worker)
+}
+
+func (p *admittedParkRig) withheld(t *testing.T, tree admittedParkTree, parked []admittedParkTree) {
+	t.Helper()
+	type mark struct {
+		seen   map[string]record.StopSeen
+		row    admittedParkRow
+		starts int
+	}
+	before := map[string]mark{}
+	for _, other := range parked {
+		for _, key := range []string{other.root, other.child, other.grandchild} {
+			if key != "" {
+				before[key] = mark{p.stopsSeen(t, key), p.row(t, key), p.starts(key)}
+			}
+		}
+	}
+	child := p.worker(t, tree.child)
+	since := p.holdDispatch(t)
+	if status, answer := p.provenPark(tree.root)(t); status != http.StatusOK {
+		t.Fatalf("the move of %s to backlog = %d %s, want 200", tree.root, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, "status")
+	_, notices, others := p.heldMove(t, tree, event.Seq, since)
+	var rest []*jetstream.RawStreamMsg
+	withheld := len(notices)
+	for _, msg := range others {
+		if key := admittedParkDecode(msg.Data).IssueKey; key == tree.root || key == tree.child {
+			withheld++
+			continue
+		}
+		rest = append(rest, msg)
+	}
+	p.deliver(t, rest)
+	early := testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.row(t, tree.root).stopSeq != 0 })
+	t.Logf("withheld %d held messages of %s and %s, %s's event %d and the notices among them, and delivered %d others; the daemon recorded the stop before its restart: %t; %s %+v",
+		withheld, tree.root, tree.child, tree.root, event.Seq, len(rest), early, tree.root, p.row(t, tree.root))
+	p.restart()
+	idleRigEventually(t, fmt.Sprintf("the daemon to recover %s's withheld stop at sequence %d from Dispatch", tree.root, event.Seq), func() bool {
+		return p.row(t, tree.root).stopSeq == event.Seq
+	})
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool { runs, _ := child.runs(); return !runs }) {
+		_, how := child.runs()
+		t.Fatalf("%s's %s worker process %d still runs (%s) after the daemon recovered %s's withheld stop", tree.child, child.role, child.pid, how, tree.root)
+	}
+	row, seen := p.row(t, tree.root), p.stopsSeen(t, tree.child)[tree.root]
+	t.Logf("recovered: %s stop_seq %d, stop_actor %q; %s's receipt by %s %+v", tree.root, row.stopSeq, row.stopActor, tree.child, tree.root, seen)
+	if row.stopActor != "session:"+admittedParkProven || seen.BySeq != event.Seq {
+		t.Fatalf("the recovered stop names %q with %s's receipt %+v, want session:%s and the receipt at %d", row.stopActor, tree.child, seen, admittedParkProven, event.Seq)
+	}
+	for key, was := range before {
+		now := mark{p.stopsSeen(t, key), p.row(t, key), p.starts(key)}
+		same := now.row == was.row && now.starts == was.starts && len(now.seen) == len(was.seen)
+		for by, receipt := range was.seen {
+			same = same && now.seen[by].BySeq == receipt.BySeq && now.seen[by].At.Equal(receipt.At)
+		}
+		if !same {
+			t.Fatalf("across the restart %s moved from %+v to %+v", key, was, now)
+		}
+	}
+	t.Logf("across the restart %d parked issues kept their receipts, stop marks and role-process counts", len(before))
+}
+
+type admittedParkOptions struct {
+	dispatchEnv   func(project string) []string
+	afterProject  func(t *testing.T, board *scratchDispatch, project string)
+	tokenBroker   bool
+	grandchildren []string
+	outsiders     []string
+}
+
+func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
+	t.Helper()
+	return newAdmittedParkRigWith(t, admittedParkOptions{}, names...)
+}
+
+func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
+	t.Helper()
+	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}}
+	launchTools, wrap := p.wrapped(t, "legion")
+	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
+		configure: func(cfg *config.Config) {
+			cfg.AdmissionCap = 4 * len(names)
+			if options.tokenBroker {
+				cfg.DispatchTokenBroker = true
+			}
+		},
+		launchTools: launchTools,
+		BeforeBoot: func(r *idleWakeRig) {
+			wrap(r)
+			env := append([]string{"ENVOY_URL=" + r.listener.url}, createsStaged...)
+			if options.dispatchEnv != nil {
+				env = append(env, options.dispatchEnv(r.cfg.Project)...)
+			}
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: env})
+			p.onBoard(t, r, "Admitted park")
+			if options.afterProject != nil {
+				options.afterProject(t, p.board, r.cfg.Project)
+			}
+			for i, name := range names {
+				tree := admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1),
+					child: r.cfg.Project + "-" + strconv.Itoa(len(names)+i+1)}
+				p.trees = append(p.trees, tree)
+				for _, key := range []string{tree.root, tree.child} {
+					p.seat(t, r, key, tree.root)
+				}
+			}
+			n := 2 * len(names)
+			for i := range p.trees {
+				if slices.Contains(options.outsiders, p.trees[i].name) {
+					n++
+					p.trees[i].outside = r.cfg.Project + "-" + strconv.Itoa(n)
+					p.seat(t, r, p.trees[i].outside, p.trees[i].outside)
+				}
+			}
+		},
+	})
+	if len(options.grandchildren) > 0 {
+		launchTools, wrap := p.wrapped(t, "legion-other")
+		p.other = newIdleRigWith(t, idleRigOptions{
+			natsURL:      p.natsURL,
+			listenerName: "idlerigother",
+			configure: func(cfg *config.Config) {
+				cfg.AdmissionCap = 4 * len(options.grandchildren)
+			},
+			launchTools: launchTools,
+			BeforeBoot: func(r *idleWakeRig) {
+				wrap(r)
+				p.onBoard(t, r, "Admitted park, other project")
+				n := 0
+				for i := range p.trees {
+					if !slices.Contains(options.grandchildren, p.trees[i].name) {
+						continue
+					}
+					n++
+					p.trees[i].grandchild = r.cfg.Project + "-" + strconv.Itoa(n)
+					p.seat(t, r, p.trees[i].grandchild, p.trees[i].grandchild)
+				}
+			},
+		})
+	}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	for _, r := range p.rigs() {
+		go func() {
+			mirrored := map[string]string{}
+			for {
+				admittedParkMirror(r.agents, mirrored)
+				select {
+				case <-stop:
+					return
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}()
+	}
+	for _, tree := range p.trees {
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.cfg.Project, "title": "Admitted root " + tree.name, "labels": []string{"legion"},
+		}, asPerson); key != tree.root {
+			t.Fatalf("Dispatch made %s, want the root %s", key, tree.root)
+		}
+		setDispatchStatus(t, p.board.base, tree.root, "todo")
+	}
+	settled(t, p.api, "admit each labelled root", func(s api.State) bool {
+		for _, tree := range p.trees {
+			if !slices.Contains(s.Admission.Active, tree.root) {
+				return false
+			}
+		}
+		return true
+	})
+	for _, tree := range p.trees {
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.cfg.Project, "title": "Open child " + tree.name, "parent": tree.root, "labels": []string{"legion"},
+		}, asPerson); key != tree.child {
+			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
+		}
+		p.release(t, tree)
+		setDispatchStatus(t, p.board.base, tree.child, "todo")
+	}
+	for _, tree := range p.trees {
+		worker := p.worker(t, tree.child)
+		state := p.api.state()
+		t.Logf("admitted tree %s: root %s active %t; child %s in tree %q at %s; its %s worker is pid %d",
+			tree.name, tree.root, slices.Contains(state.Admission.Active, tree.root), tree.child,
+			state.Issues[tree.child].Tree, state.Issues[tree.child].Phase, worker.role, worker.pid)
+	}
+	for _, tree := range p.trees {
+		if tree.grandchild == "" {
+			continue
+		}
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.other.cfg.Project, "title": "Open grandchild " + tree.name, "parent": tree.child, "labels": []string{"legion"},
+		}, asPerson); key != tree.grandchild {
+			t.Fatalf("Dispatch made %s, want the grandchild %s", key, tree.grandchild)
+		}
+		setDispatchStatus(t, p.board.base, tree.grandchild, "todo")
+		settled(t, p.other.api, "admit the labelled grandchild "+tree.grandchild+" in its own project", func(s api.State) bool {
+			return slices.Contains(s.Admission.Active, tree.grandchild)
+		})
+		p.openGate(t, p.other, tree.grandchild)
+	}
+	for _, tree := range p.trees {
+		if tree.grandchild == "" {
+			continue
+		}
+		grandchild, child := p.worker(t, tree.grandchild), p.worker(t, tree.child)
+		state := p.other.api.state()
+		t.Logf("admitted tree %s: grandchild %s under %s, served by the daemon of project %s, in tree %q at %s; its %s worker is pid %d; %s's %s worker is pid %d",
+			tree.name, tree.grandchild, tree.child, p.other.cfg.Project, state.Issues[tree.grandchild].Tree, state.Issues[tree.grandchild].Phase,
+			grandchild.role, grandchild.pid, tree.child, child.role, child.pid)
+	}
+	for _, tree := range p.trees {
+		if tree.outside != "" {
+			p.holdOutside(t, tree)
+		}
+	}
+	return p
+}
+
+func (p *admittedParkRig) wrapped(t *testing.T, name string) (func(*sandbox.Options), func(*idleWakeRig)) {
+	wrapper := filepath.Join(p.pids, name)
+	var standIn string
+	return func(o *sandbox.Options) {
+			if o.Tools.Legion == standIn {
+				o.Tools.Legion = wrapper
+			}
+		}, func(r *idleWakeRig) {
+			standIn = filepath.Join(r.toolsDir(), "legion")
+			script := "#!/bin/sh\nprintf '%s\\n' \"$$\" >>" + shellQuote(p.pids) + "/\"$LEGION_ISSUE.$LEGION_ROLE\"\nexec " +
+				shellQuote(standIn) + " \"$@\"\n"
+			if err := execfile.Write(wrapper, []byte(script), 0o755); err != nil {
+				t.Fatalf("write the legion wrapper that records each role process's pid: %v", err)
+			}
+		}
+}
+
+func (p *admittedParkRig) onBoard(t *testing.T, r *idleWakeRig, name string) {
+	t.Helper()
+	r.cfg.DispatchURL = p.board.base
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the scratch Dispatch bearer: %v", err)
+	}
+	dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": name}, nil)
+	dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+}
+
+func (p *admittedParkRig) seat(t *testing.T, r *idleWakeRig, key, tree string) {
+	t.Helper()
+	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.issues = append(r.issues, idleRigIssue{name: key, key: key, tree: tree, pod: sandbox.SandboxName(token),
+		role: claim.RoleArchitect, roles: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}})
+}
+
+func (p *admittedParkRig) rigs() []*idleWakeRig {
+	if p.other == nil {
+		return []*idleWakeRig{p.idleWakeRig}
+	}
+	return []*idleWakeRig{p.idleWakeRig, p.other}
+}
+
+func (p *admittedParkRig) rigOf(key string) *idleWakeRig {
+	if p.other != nil && strings.HasPrefix(key, p.other.cfg.Project+"-") {
+		return p.other
+	}
+	return p.idleWakeRig
+}
+
+func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (idleRigRole, func() string) {
+	t.Helper()
+	var architect idleRigRole
+	idleRigEventually(t, "the architect of "+key+" to register its role process", func() bool {
+		architect = r.agents.role(key, string(claim.RoleArchitect))
+		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
+	})
+	grant := sessionGrants(t, r.api, architect.Session, architect.Secret, key)
+	document := dispatchPrimaryArtifact(t, p.board.base, key)
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPost, "/api/v1/artifacts/"+document+"/reviews",
+		map[string]any{"state": "approved"}, signedInAsThePerson)
+	var review scratchReview
+	if status != http.StatusCreated || json.Unmarshal(answer, &review) != nil {
+		var listed []scratchReview
+		dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/artifacts/"+document+"/reviews", nil, &listed)
+		for _, standing := range listed {
+			if standing.State == "approved" && standing.Version > review.Version {
+				review = standing
+			}
+		}
+		t.Logf("the person's approval of %s's spec %s = %d %s; the approval standing on it is %+v", key, document, status, answerNote(answer), review)
+	}
+	if review.State != "approved" || review.Version == 0 {
+		t.Fatalf("the person's approval of %s's spec %s = %d %s, and no approved version stands on it", key, document, status, answerNote(answer))
+	}
+	return architect, grant
+}
+
+const admittedParkHeldTask = ":::plan_task{#held role=\"tester\" merges=\"false\"}\nOriginal work an outside team holds.\n:::\n"
+
+func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	architect, grant := p.openGate(t, p.idleWakeRig, tree.root)
+	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+	if tree.outside != "" {
+		markdown += admittedParkHeldTask
+	}
+	plan := p.registerPlan(t, p.idleWakeRig, tree.root, architect, grant, markdown)
+	var snapshot dispatch.WorkflowSnapshot
+	dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+tree.child+"/workflow", nil, &snapshot, asPerson)
+	if snapshot.Parent == nil || snapshot.Parent.Issue != tree.root || snapshot.Parent.TaskKey == "" || !snapshot.Open {
+		t.Fatalf("Dispatch's workflow of %s has parent %+v and open %t, want it bound to a task of %s's plan", tree.child, snapshot.Parent, snapshot.Open, tree.root)
+	}
+	t.Logf("released %s: a person approved %s's spec, whose architect session %s registered it, which opens the tree's design gate, and then registered plan %s, which binds the child to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
+		tree.child, tree.root, architect.Session, plan, snapshot.Parent.TaskKey)
+}
+
+func (p *admittedParkRig) registerPlan(t *testing.T, r *idleWakeRig, key string, architect idleRigRole, grant func() string, markdown string) string {
+	t.Helper()
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	dispatchCallAs(t, p.board.base, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]any{"name": "plan.md", "content": markdown}, &uploaded, asPerson)
+	if uploaded.Artifact.ID == "" {
+		t.Fatalf("Dispatch answered the upload of %s's plan with no artifact id", key)
+	}
+	var status int
+	var body []byte
+	idleRigEventually(t, "register_plan of "+key+"'s plan "+uploaded.Artifact.ID, func() bool {
+		status, body = r.api.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: grant(), Issue: key, ArtifactID: uploaded.Artifact.ID, Version: 1}, false)
+		return refusalCode(body) != "VERSION_NOT_IN_DISPATCH"
+	})
+	if status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan by its architect session %s = %d %s, want 200", key, architect.Session, status, answerNote(body))
+	}
+	return uploaded.Artifact.ID
+}
+
+func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+		"project": p.cfg.Project, "title": "Outside team " + tree.name, "labels": []string{"legion"},
+	}, asPerson); key != tree.outside {
+		t.Fatalf("Dispatch made %s, want the outside team's issue %s", key, tree.outside)
+	}
+	setDispatchStatus(t, p.board.base, tree.outside, "todo")
+	settled(t, p.api, "admit the outside team's issue "+tree.outside, func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.outside) })
+	outside, grant := p.openGate(t, p.idleWakeRig, tree.outside)
+	var architect idleRigRole
+	idleRigEventually(t, "the architect of "+tree.child+" to register its role process", func() bool {
+		architect = p.agents.role(tree.child, string(claim.RoleArchitect))
+		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
+	})
+	p.registerPlan(t, p.idleWakeRig, tree.child, architect, sessionGrants(t, p.api, architect.Session, architect.Secret, tree.child), admittedParkHeldTask)
+	before := p.liveWorkers(tree.outside)
+	for _, source := range []string{tree.root, tree.child} {
+		var status int
+		var body []byte
+		testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+			status, body = p.api.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: grant(), Issue: source, Task: "held"}, false)
+			return status != http.StatusConflict
+		})
+		var taken api.TaskTakeResponse
+		if status != http.StatusOK || json.Unmarshal(body, &taken) != nil || taken.Attempt == "" {
+			t.Fatalf("the outside team %s's architect session %s took %s's original task held = %d %s, want 200 and an attempt", tree.outside, outside.Session, source, status, answerNote(body))
+		}
+		p.holds[tree.name] = append(p.holds[tree.name], admittedParkHold{source: source, task: taken.Task, attempt: taken.Attempt})
+	}
+	idleRigEventually(t, fmt.Sprintf("the outside team %s to run a worker on each of its %d original tasks", tree.outside, len(p.holds[tree.name])), func() bool {
+		return len(p.outsideWorkers(tree, before)) >= len(p.holds[tree.name])
+	})
+	workers := p.outsideWorkers(tree, before)
+	for i := range p.holds[tree.name] {
+		p.holds[tree.name][i].worker = workers[i]
+	}
+	claims := []string{}
+	for _, c := range p.api.claims() {
+		if c.Issue == tree.outside {
+			claims = append(claims, fmt.Sprintf("%s (team %s, role %s, %s)", c.Token, c.Issue, c.Role, c.State))
+		}
+	}
+	t.Logf("outside team %s holds %+v; its claims %v", tree.outside, p.holds[tree.name], claims)
+}
+
+func (p *admittedParkRig) outsideWorkers(tree admittedParkTree, before []admittedParkWorker) []admittedParkWorker {
+	var fresh []admittedParkWorker
+	for _, worker := range p.liveWorkers(tree.outside) {
+		if worker.role == string(claim.RoleArchitect) || slices.Contains(before, worker) || p.agents.role(tree.outside, worker.role).Registered == 0 {
+			continue
+		}
+		fresh = append(fresh, worker)
+	}
+	return fresh
+}
+
+func (p *admittedParkRig) outsideKept(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	for _, hold := range p.holds[tree.name] {
+		if runs, how := hold.worker.runs(); !runs {
+			t.Fatalf("(o) the outside team %s's original %s worker process %d on %s's task %s (attempt %s) is %s after the stop of %s",
+				tree.outside, hold.worker.role, hold.worker.pid, hold.source, hold.task, hold.attempt, how, tree.root)
+		}
+		var snapshot dispatch.WorkflowSnapshot
+		dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+hold.source+"/workflow", nil, &snapshot, asPerson)
+		held := false
+		for _, slot := range snapshot.Tasks {
+			held = held || slot.Key == hold.task && slot.Attempt == hold.attempt && slot.ClosedAt == nil && !slot.Cancelled
+		}
+		if !held {
+			t.Fatalf("(o) Dispatch no longer holds %s's task %s at the outside team's attempt %s after the stop of %s: %+v", hold.source, hold.task, hold.attempt, tree.root, snapshot.Tasks)
+		}
+	}
+	t.Logf("(o) the outside team %s kept its original processes and attempts %+v", tree.outside, p.holds[tree.name])
+}
+
+func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay bool) {
+	t.Helper()
+	p.parkInOrder(t, tree, write, want, proven, replay, false)
+}
+
+func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay, noticeFirst bool) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	var roots []admittedParkWorker
+	for _, worker := range p.liveWorkers(tree.root) {
+		if !slices.ContainsFunc(p.holds[tree.name], func(hold admittedParkHold) bool { return hold.worker.pid == worker.pid }) {
+			roots = append(roots, worker)
+		}
+	}
+	if slices.ContainsFunc(p.holds[tree.name], func(hold admittedParkHold) bool { return hold.worker.pid == child.pid }) {
+		t.Fatalf("premise: the worker process %d found for %s is the outside team's", child.pid, tree.child)
+	}
+	var grand []admittedParkWorker
+	logged := 0
+	if tree.grandchild != "" {
+		grand = append(grand, p.worker(t, tree.grandchild))
+		logged = len(strings.Split(p.rigOf(tree.grandchild).logs.String(), "\n"))
+		if seen := p.stopsSeen(t, tree.grandchild); len(seen) != 0 {
+			t.Fatalf("premise: %s holds stop receipts %v before the move", tree.grandchild, seen)
+		}
+	}
+	starts, prompts := p.starts(tree.child), p.prompts(tree.child)
+	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 {
+		t.Fatalf("premise: %s holds stop receipts %v before the move", tree.child, seen)
+	}
+	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes %+v; grandchild workers %+v",
+		tree.child, child.role, child.pid, tree.root, len(roots), roots, grand)
+	since := p.holdDispatch(t)
+	status, answer := write(t)
+	if status != http.StatusOK {
+		t.Fatalf("the move of %s to backlog = %d %s, want 200", tree.root, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, "status")
+	if want == "" {
+		want, proven = event.actor(), event.Actor.Proven
+	}
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s at %s: actor %s proven %t, changed %v, status %s, status_role %q",
+		event.ID, event.Type, event.Seq, tree.root, event.CreatedAt, event.actor(), event.Actor.Proven, event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
+	if event.actor() != want || event.Actor.Proven != proven || event.Payload.Status != "backlog" || event.Payload.StatusRole != "" {
+		t.Fatalf("premise: the committed move is %s proven %t to %s with status_role %q, want %s proven %t to backlog with none",
+			event.actor(), event.Actor.Proven, event.Payload.Status, event.Payload.StatusRole, want, proven)
+	}
+	source, notices, others := p.heldMove(t, tree, event.Seq, since)
+	notice := admittedParkDecode(notices[0].Data)
+	t.Logf("held every Dispatch issue event after stream message %d: %s's event %d as stream messages %v; %s's issue.stopped at its own sequence %d by %s at by_seq %d (cause %s) as stream messages %v; %d others",
+		since, tree.root, event.Seq, admittedParkSequences(source), tree.child, notice.Seq, notice.Payload.By, notice.Payload.BySeq, notice.Payload.Cause,
+		admittedParkSequences(notices), len(others))
+	if notice.Payload.By != tree.root || notice.Payload.BySeq != event.Seq {
+		t.Fatalf("Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", tree.child, notice.Payload.By, notice.Payload.BySeq, tree.root, event.Seq)
+	}
+	exited := func() bool {
+		for _, worker := range append(append([]admittedParkWorker{child}, roots...), grand...) {
+			if runs, _ := worker.runs(); runs {
+				return false
+			}
+		}
+		return true
+	}
+	ended := func(held string) {
+		t.Helper()
+		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, exited) {
+			_, how := child.runs()
+			left := []string{}
+			for _, worker := range append(append([]admittedParkWorker{child}, roots...), grand...) {
+				if runs, state := worker.runs(); runs {
+					left = append(left, fmt.Sprintf("%s %s pid %d %s", worker.issue, worker.role, worker.pid, state))
+				}
+			}
+			t.Fatalf("(a) %s's %s worker process %d still runs %s after the daemon took %s's move to backlog at sequence %d by %s, %s (%s); still running: %v; "+
+				"receipts of %s %v; %s %+v; %s %+v\n%s",
+				tree.child, child.role, child.pid, admittedParkExit, tree.root, event.Seq, event.actor(), held, how, left, tree.child, p.stopsSeen(t, tree.child),
+				tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+		}
+		read := readIssue(t, p.pool, tree.child)
+		if read.StoppedBy != tree.root || record.InWorkflow(*read) {
+			t.Fatalf("(b) %s stands %s at %s stopped by %q (%s), want out of the workflow and stopped by %s", tree.child, read.Status, read.Phase, read.StoppedBy, held, tree.root)
+		}
+	}
+	first, second := others, notices
+	if noticeFirst {
+		first, second = notices, others
+	}
+	p.deliver(t, first)
+	if !noticeFirst {
+		p.taken(t, tree.root, event.Seq)
+		ended("with its issue.stopped notice still held")
+	}
+	mid := p.stopsSeen(t, tree.child)[tree.root]
+	_, how := child.runs()
+	t.Logf("before the second delivery: %s's receipt by %s %+v; %s %+v; %s %+v; %s's worker %d %s",
+		tree.child, tree.root, mid, tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), tree.child, child.pid, how)
+	p.deliver(t, second)
+	p.taken(t, tree.root, event.Seq)
+	if noticeFirst {
+		ended("its issue.stopped notice delivered first")
+	}
+	childSeen, rootSeen, row := p.stopsSeen(t, tree.child), p.stopsSeen(t, tree.root), p.row(t, tree.root)
+	t.Logf("receipts: issue_stops_seen %s by %s = %+v; %s by %s = %+v; %s stop_seq %d, stop_actor %q; %s stop_actor %q",
+		tree.child, tree.root, childSeen[tree.root], tree.root, tree.root, rootSeen[tree.root], tree.root, row.stopSeq, row.stopActor,
+		tree.child, p.row(t, tree.child).stopActor)
+	if childSeen[tree.root].BySeq != event.Seq || rootSeen[tree.root].BySeq != event.Seq || row.stopSeq != event.Seq {
+		t.Fatalf("(c) the stop is recorded at %s's receipt %d, %s's receipt %d and stop_seq %d, want each at sequence %d",
+			tree.child, childSeen[tree.root].BySeq, tree.root, rootSeen[tree.root].BySeq, row.stopSeq, event.Seq)
+	}
+	if mid.BySeq != 0 && (!childSeen[tree.root].At.Equal(mid.At) || childSeen[tree.root].BySeq != mid.BySeq) {
+		t.Fatalf("(c) the second delivery moved %s's receipt from %+v to %+v: the stop applied twice", tree.child, mid, childSeen[tree.root])
+	}
+	if row.stopActor != want {
+		t.Fatalf("(d) %s's stop_actor is %q, want %q", tree.root, row.stopActor, want)
+	}
+	idleRigEventually(t, "no start owed to "+tree.child, func() bool { return len(startRowsOf(t, p.pool, tree.child)) == 0 })
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts || p.prompts(tree.child) > prompts }) {
+		t.Fatalf("(e) after the stop %s started %d role processes (was %d) and took %d prompts (was %d)",
+			tree.child, p.starts(tree.child), starts, p.prompts(tree.child), prompts)
+	}
+	if tree.grandchild != "" {
+		p.grandchildStopped(t, tree, event.Seq, others, logged)
+	}
+	if tree.outside != "" {
+		p.outsideKept(t, tree)
+	}
+	if replay {
+		p.replay(t, tree, event.Seq)
+	}
+}
+
+func (p *admittedParkRig) grandchildStopped(t *testing.T, tree admittedParkTree, seq int64, held []*jetstream.RawStreamMsg, logged int) {
+	t.Helper()
+	key, r := tree.grandchild, p.rigOf(tree.grandchild)
+	var notice admittedParkEnvelope
+	for _, msg := range held {
+		if strings.HasSuffix(msg.Subject, "."+key+".issue.stopped") {
+			notice = admittedParkDecode(msg.Data)
+		}
+	}
+	if notice.Payload.By != tree.root || notice.Payload.BySeq != seq {
+		t.Fatalf("(g) Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", key, notice.Payload.By, notice.Payload.BySeq, tree.root, seq)
+	}
+	p.taken(t, key, notice.Seq)
+	seen, row, read := p.stopsSeen(t, key), p.row(t, key), readIssue(t, r.pool, key)
+	lines := strings.Split(r.logs.String(), "\n")
+	trace := []string{}
+	for _, line := range lines[min(logged, len(lines)):] {
+		if strings.Contains(line, key) || strings.Contains(line, strings.ToLower(key)) {
+			trace = append(trace, line)
+		}
+	}
+	t.Logf("(g) the daemon of project %s took %s's issue.stopped at its sequence %d by %s at by_seq %d: receipt %+v, stopped_by %q, stop_seq %d, status %s at %s; its log since the move:\n%s",
+		r.cfg.Project, key, notice.Seq, notice.Payload.By, notice.Payload.BySeq, seen[tree.root], row.stoppedBy, row.stopSeq, read.Status, read.Phase, strings.Join(trace, "\n"))
+	if seen[tree.root].BySeq != seq || read.StoppedBy != tree.root || record.InWorkflow(*read) {
+		t.Fatalf("(g) %s holds receipt %+v and stands %s at %s stopped by %q, want the receipt of %s at %d and out of the workflow, stopped by it",
+			key, seen[tree.root], read.Status, read.Phase, read.StoppedBy, tree.root, seq)
+	}
+}
+
+const admittedParkHeldPrefix = "notifications.held.dispatch.issue."
+
+func (p *admittedParkRig) holdDispatch(t *testing.T) uint64 {
+	t.Helper()
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	info, err := stream.Info(t.Context())
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	p.transform(t, &jetstream.SubjectTransformConfig{Source: "notifications.dispatch.issue.>", Destination: admittedParkHeldPrefix + ">"})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := p.setTransform(ctx, nil); err != nil {
+			t.Errorf("clear the hold of Dispatch's issue events: %v", err)
+		}
+	})
+	return info.State.LastSeq
+}
+
+func (p *admittedParkRig) heldMove(t *testing.T, tree admittedParkTree, seq int64, since uint64) (source, notices, others []*jetstream.RawStreamMsg) {
+	t.Helper()
+	var held []*jetstream.RawStreamMsg
+	grand := 0
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+		held, source, notices, others, grand = p.heldSince(t, since), nil, nil, nil, 0
+		for _, msg := range held {
+			switch decoded := admittedParkDecode(msg.Data); {
+			case strings.HasSuffix(msg.Subject, "."+tree.child+".issue.stopped"):
+				notices = append(notices, msg)
+			case decoded.IssueKey == tree.root && decoded.Seq == seq:
+				source = append(source, msg)
+				others = append(others, msg)
+			default:
+				if tree.grandchild != "" && strings.HasSuffix(msg.Subject, "."+tree.grandchild+".issue.stopped") {
+					grand++
+				}
+				others = append(others, msg)
+			}
+		}
+		return len(source) >= 2 && len(notices) >= 2 && (tree.grandchild == "" || grand >= 2)
+	}) {
+		subjects := make([]string, 0, len(held))
+		for _, msg := range held {
+			subjects = append(subjects, fmt.Sprintf("%d %s", msg.Sequence, msg.Subject))
+		}
+		t.Fatalf("Dispatch's two copies of %s's event %d and of %s's issue.stopped notice are not all held after stream message %d; held: %v",
+			tree.root, seq, tree.child, since, subjects)
+	}
+	p.transform(t, nil)
+	return source, notices, others
+}
+
+func (p *admittedParkRig) heldSince(t *testing.T, since uint64) []*jetstream.RawStreamMsg {
+	t.Helper()
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var held []*jetstream.RawStreamMsg
+	for next := since + 1; ; {
+		msg, err := stream.GetMsg(t.Context(), next, jetstream.WithGetMsgSubject(admittedParkHeldPrefix+">"))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return held
+		}
+		if err != nil {
+			t.Fatalf("read the held messages from stream message %d: %v", next, err)
+		}
+		held = append(held, msg)
+		next = msg.Sequence + 1
+	}
+}
+
+func (p *admittedParkRig) deliver(t *testing.T, held []*jetstream.RawStreamMsg) {
+	t.Helper()
+	if len(held) == 0 {
+		return
+	}
+	var last uint64
+	for _, stored := range held {
+		msg := &nats.Msg{Subject: "notifications.dispatch.issue." + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
+		for key, values := range stored.Header {
+			if !strings.EqualFold(key, "Nats-Msg-Id") {
+				msg.Header[key] = values
+			}
+		}
+		ack, err := p.js.PublishMsg(t.Context(), msg)
+		if err != nil {
+			t.Fatalf("deliver held stream message %d on %s: %v", stored.Sequence, msg.Subject, err)
+		}
+		last = ack.Sequence
+	}
+	dispatchHandled(t, p.js, p.cfg.Project, last)
+}
+
+func admittedParkSequences(msgs []*jetstream.RawStreamMsg) []uint64 {
+	sequences := make([]uint64, 0, len(msgs))
+	for _, msg := range msgs {
+		sequences = append(sequences, msg.Sequence)
+	}
+	return sequences
+}
+
+type admittedParkEnvelope struct {
+	IssueKey string `json:"issue_key"`
+	Seq      int64  `json:"seq"`
+	Type     string `json:"type"`
+	Payload  struct {
+		By    string `json:"by"`
+		BySeq int64  `json:"by_seq"`
+		Cause string `json:"cause"`
+	} `json:"payload"`
+}
+
+func admittedParkDecode(data []byte) admittedParkEnvelope {
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	var event admittedParkEnvelope
+	if json.Unmarshal(data, &envelope) != nil {
+		return event
+	}
+	_ = json.Unmarshal(admittedParkUnquoted(envelope.Payload), &event)
+	var inner struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(admittedParkUnquoted(envelope.Payload), &inner) == nil && len(inner.Payload) > 0 {
+		_ = json.Unmarshal(admittedParkUnquoted(inner.Payload), &event.Payload)
+	}
+	return event
+}
+
+func admittedParkUnquoted(raw json.RawMessage) []byte {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []byte(text)
+	}
+	return raw
+}
+
+func (p *admittedParkRig) transform(t *testing.T, transform *jetstream.SubjectTransformConfig) {
+	t.Helper()
+	if err := p.setTransform(t.Context(), transform); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *admittedParkRig) setTransform(ctx context.Context, transform *jetstream.SubjectTransformConfig) error {
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		return fmt.Errorf("open the notification stream: %w", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("read the notification stream's configuration: %w", err)
+	}
+	config := info.Config
+	config.SubjectTransform = transform
+	if _, err := p.js.UpdateStream(ctx, config); err != nil {
+		return fmt.Errorf("set the notification stream's subject transform to %+v: %w", transform, err)
+	}
+	return nil
+}
+
+func (p *admittedParkRig) provenWrite(t *testing.T, session, method, path string, body any) (int, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, p.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return dispatchAnswerWithClient(t, client, p.board.base, method, path, body, func(request *http.Request) {
+		request.Header.Set("Authorization", "DPoP "+token)
+	})
+}
+
+func (p *admittedParkRig) titleEdit(t *testing.T, tree admittedParkTree, body map[string]any) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, "title")
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s, changed %v, status %s",
+		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Payload.Changed, event.Payload.Status)
+	p.taken(t, tree.root, event.Seq)
+	p.unstopped(t, tree, child)
+}
+
+func (p *admittedParkRig) refusedPark(t *testing.T, tree admittedParkTree, body map[string]any) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	before := len(p.events(t, tree.root))
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	var read struct {
+		Status string `json:"status"`
+	}
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+tree.root, nil, &read)
+	after := len(p.events(t, tree.root))
+	t.Logf("with proven_sessions on, PATCH %s %v = %d %s; %s stands %s with %d events, %d before", tree.root, body, status, answerNote(answer), tree.root, read.Status, after, before)
+	if status != http.StatusForbidden || refusalCode(answer) != "STATUS_WRITE_NOT_PERMITTED" || read.Status == "backlog" || after != before {
+		t.Fatalf("Dispatch answered %d %s and %s stands %s with %d events, %d before; want 403 STATUS_WRITE_NOT_PERMITTED and nothing committed",
+			status, answerNote(answer), tree.root, read.Status, after, before)
+	}
+	p.unstopped(t, tree, child)
+}
+
+func (p *admittedParkRig) unstopped(t *testing.T, tree admittedParkTree, child admittedParkWorker) {
+	t.Helper()
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
+		runs, _ := child.runs()
+		return !runs || p.row(t, tree.child).stoppedBy != "" || p.row(t, tree.root).stoppedBy != ""
+	}) {
+		_, how := child.runs()
+		t.Fatalf("%s's worker process %d (%s) or a stop mark changed: %s %+v, %s %+v\n%s", tree.child, child.pid, how,
+			tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+	}
+	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 || !record.InWorkflow(*readIssue(t, p.pool, tree.child)) {
+		t.Fatalf("%s holds stop receipts %v or left the workflow", tree.child, seen)
+	}
+}
+
+func (p *admittedParkRig) setting(t *testing.T, want bool) {
+	t.Helper()
+	var projects []struct {
+		Key            string `json:"key"`
+		ProvenSessions bool   `json:"proven_sessions"`
+	}
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/projects", nil, &projects)
+	rule := "unset"
+	for _, entry := range p.board.command.Env {
+		if value, ok := strings.CutPrefix(entry, admittedParkRule); ok {
+			rule = strconv.Quote(value)
+		}
+	}
+	for _, project := range projects {
+		if project.Key != p.cfg.Project {
+			continue
+		}
+		t.Logf("GET /api/v1/projects lists %s with proven_sessions %t; scratch Dispatch runs with %s%s", project.Key, project.ProvenSessions, admittedParkRule, rule)
+		if project.ProvenSessions != want || slices.Contains(strings.Split(strings.Trim(rule, `"`), ","), p.cfg.Project) {
+			t.Fatalf("%s has proven_sessions %t and the parent status rule lists %s, want proven_sessions %t and %s not listed", project.Key, project.ProvenSessions, rule, want, project.Key)
+		}
+		return
+	}
+	t.Fatalf("GET /api/v1/projects lists no project %s", p.cfg.Project)
+}
+
+func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64) {
+	t.Helper()
+	ctx := t.Context()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var stored *jetstream.RawStreamMsg
+	for _, subject := range []string{
+		"notifications.dispatch.issue." + p.cfg.Project + "." + tree.root + ".issue.updated",
+		"notifications.dispatch.issue." + tree.root + ".issue.updated",
+	} {
+		for next := uint64(1); stored == nil; {
+			msg, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("read %s from stream message %d: %v", subject, next, err)
+			}
+			if admittedParkEnvelopeSeq(msg.Data, tree.root) == seq {
+				stored = msg
+			}
+			next = msg.Sequence + 1
+		}
+	}
+	if stored == nil {
+		t.Fatalf("the notification stream holds no envelope of %s's event at sequence %d", tree.root, seq)
+	}
+	before := map[string]record.StopSeen{tree.root: p.stopsSeen(t, tree.root)[tree.root], tree.child: p.stopsSeen(t, tree.child)[tree.root]}
+	applied := p.loggedWhere("workflow: a stop reached an issue", func(entry map[string]any) bool { return entry["issue"] == tree.root })
+	starts := p.starts(tree.child)
+	ack, err := p.js.Publish(ctx, stored.Subject, stored.Data)
+	if err != nil {
+		t.Fatalf("republish stream message %d on %s: %v", stored.Sequence, stored.Subject, err)
+	}
+	dispatchHandled(t, p.js, p.cfg.Project, ack.Sequence)
+	after := map[string]record.StopSeen{tree.root: p.stopsSeen(t, tree.root)[tree.root], tree.child: p.stopsSeen(t, tree.child)[tree.root]}
+	again := p.loggedWhere("workflow: a stop reached an issue", func(entry map[string]any) bool { return entry["issue"] == tree.root })
+	t.Logf("replayed stream message %d as %d: receipts %v then %v; applied %d then %d; role processes of %s %d then %d",
+		stored.Sequence, ack.Sequence, before, after, applied, again, tree.child, starts, p.starts(tree.child))
+	for key, seen := range before {
+		if !after[key].At.Equal(seen.At) || after[key].BySeq != seen.BySeq {
+			t.Fatalf("the replay moved %s's receipt from %+v to %+v", key, seen, after[key])
+		}
+	}
+	if again != applied || p.starts(tree.child) != starts {
+		t.Fatalf("the replay applied the stop again (%d, was %d) or started %s (%d role processes, was %d)", again, applied, tree.child, p.starts(tree.child), starts)
+	}
+}
+
+func admittedParkEnvelopeSeq(data []byte, key string) int64 {
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return 0
+	}
+	raw := []byte(envelope.Payload)
+	var text string
+	if json.Unmarshal(envelope.Payload, &text) == nil {
+		raw = []byte(text)
+	}
+	var event struct {
+		IssueKey string `json:"issue_key"`
+		Seq      int64  `json:"seq"`
+	}
+	if json.Unmarshal(raw, &event) != nil || event.IssueKey != key {
+		return 0
+	}
+	return event.Seq
+}
+
+func (p *admittedParkRig) events(t *testing.T, key string) []admittedParkEvent {
+	t.Helper()
+	var events []admittedParkEvent
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events)
+	return events
+}
+
+func (p *admittedParkRig) committed(t *testing.T, key, field string) admittedParkEvent {
+	t.Helper()
+	events := p.events(t, key)
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == "issue.updated" && slices.Contains(events[i].Payload.Changed, field) {
+			return events[i]
+		}
+	}
+	t.Fatalf("%s's event log holds no issue.updated that changed %s: %+v", key, field, events)
+	return admittedParkEvent{}
+}
+
+func (p *admittedParkRig) taken(t *testing.T, key string, seq int64) {
+	t.Helper()
+	idleRigEventually(t, fmt.Sprintf("the daemon to take %s's event at sequence %d", key, seq), func() bool {
+		read := readIssue(t, p.rigOf(key).pool, key)
+		return read != nil && int64(read.LastDispatchSeq) >= seq
+	})
+}
+
+func admittedParkMirror(agents *idleRigAgents, mirrored map[string]string) {
+	agents.mu.Lock()
+	defer agents.mu.Unlock()
+	newest := map[string]string{}
+	for key, dir := range agents.private {
+		pod, role, ok := strings.Cut(key, "/")
+		if !ok || !strings.HasPrefix(role, "task-") {
+			continue
+		}
+		if held, seen := newest[pod]; !seen || admittedParkDirNumber(dir) > admittedParkDirNumber(held) {
+			newest[pod] = dir
+		}
+	}
+	for pod, dir := range newest {
+		planner := idleRigKey(pod, string(claim.RolePlanner))
+		if held, ok := agents.private[planner]; !ok || mirrored[planner] == held {
+			agents.private[planner], mirrored[planner] = dir, dir
+		}
+	}
+}
+
+func admittedParkDirNumber(dir string) int {
+	number, _ := strconv.Atoi(filepath.Base(dir))
+	return number
+}
+
+func (p *admittedParkRig) roles(key string) []string {
+	files, _ := filepath.Glob(filepath.Join(p.pids, key+".*"))
+	roles := make([]string, 0, len(files))
+	for _, file := range files {
+		roles = append(roles, strings.TrimPrefix(filepath.Base(file), key+"."))
+	}
+	return roles
+}
+
+func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
+	t.Helper()
+	r := p.rigOf(key)
+	var found admittedParkWorker
+	last := "no working claim"
+	if !testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
+		if !slices.ContainsFunc(r.api.claims(), func(c api.OperatorClaim) bool { return c.Issue == key && idleRigWorking(c) }) {
+			return false
+		}
+		last = "a working claim, and no registered role process"
+		for _, role := range p.roles(key) {
+			if r.agents.role(key, role).Registered == 0 {
+				continue
+			}
+			worker, err := admittedParkProcess(p.pids, key, role)
+			if err != nil {
+				last = err.Error()
+				continue
+			}
+			found = worker
+			return true
+		}
+		return false
+	}) {
+		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s\n%s",
+			key, last, r.api.claims(), key, p.logLines(key, 200), p.admissionReading(t, key), r.diagnose())
+	}
+	return found
+}
+
+func (p *admittedParkRig) logLines(key string, most int) string {
+	var named []string
+	for _, line := range strings.Split(p.rigOf(key).logs.String(), "\n") {
+		if strings.Contains(line, `"`+key+`"`) || strings.Contains(line, "-"+strings.ToLower(key)+"-") || strings.Contains(line, "-"+strings.ToLower(key)+`"`) {
+			named = append(named, line)
+		}
+	}
+	if len(named) > most {
+		named = append(named[:most/2], append([]string{fmt.Sprintf("… %d lines left out …", len(named)-most)}, named[len(named)-most/2:]...)...)
+	}
+	return strings.Join(named, "\n")
+}
+
+func (p *admittedParkRig) admissionReading(t *testing.T, key string) string {
+	t.Helper()
+	r := p.rigOf(key)
+	var out strings.Builder
+	for _, tree := range p.trees {
+		if tree.child == key || tree.root == key || tree.grandchild == key {
+			fmt.Fprintf(&out, "the same filter finds %d daemon log lines naming %s and %d naming %s\n",
+				admittedParkLines(p.logLines(tree.root, 1<<30)), tree.root, admittedParkLines(p.logLines(tree.child, 1<<30)), tree.child)
+		}
+	}
+	if read := readIssue(t, r.pool, key); read != nil {
+		parent := "none"
+		if read.Parent != nil {
+			parent = *read.Parent
+		}
+		fmt.Fprintf(&out, "the daemon records %s: tree %q, parent %s, status %s, dispatch status %s, phase %s, last dispatch seq %d, handed over %t, stopped by %q\n",
+			key, read.Tree, parent, read.Status, read.DispatchStatus, read.Phase, read.LastDispatchSeq, read.HandedOver, read.StoppedBy)
+	} else {
+		fmt.Fprintf(&out, "the daemon holds no record of %s\n", key)
+	}
+	var slotted bool
+	_ = r.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted)
+	fmt.Fprintf(&out, "%s holds an admission slot: %t\n", key, slotted)
+	state := r.api.state()
+	for _, tree := range p.trees {
+		if tree.child != key && tree.root != key && tree.grandchild != key {
+			continue
+		}
+		for _, member := range []string{tree.root, tree.child, tree.grandchild} {
+			if member == "" {
+				continue
+			}
+			issue, _ := json.Marshal(p.rigOf(member).api.state().Issues[member])
+			fmt.Fprintf(&out, "the state of %s on the daemon of its project: %s\n", member, issue)
+		}
+	}
+	admission, _ := json.Marshal(state.Admission)
+	fmt.Fprintf(&out, "the daemon's admission: %s\n", admission)
+	status, workflow := dispatchAnswerAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, asPerson)
+	if len(workflow) > 4000 {
+		workflow = workflow[:4000]
+	}
+	fmt.Fprintf(&out, "Dispatch's workflow of %s (%d): %s\n", key, status, workflow)
+	if stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS"); err == nil {
+		consumers := stream.ListConsumers(t.Context())
+		for info := range consumers.Info() {
+			fmt.Fprintf(&out, "consumer %s: pending %d, ack pending %d, redelivered %d, delivered stream seq %d, ack floor stream seq %d, filters %v\n",
+				info.Name, info.NumPending, info.NumAckPending, info.NumRedelivered, info.Delivered.Stream, info.AckFloor.Stream, info.Config.FilterSubjects)
+		}
+		if err := consumers.Err(); err != nil {
+			fmt.Fprintf(&out, "list the notification stream's consumers: %v\n", err)
+		}
+	}
+	return out.String()
+}
+
+func admittedParkLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
+}
+
+func (p *admittedParkRig) liveWorkers(key string) []admittedParkWorker {
+	var live []admittedParkWorker
+	for _, role := range p.roles(key) {
+		if worker, err := admittedParkProcess(p.pids, key, role); err == nil {
+			live = append(live, worker)
+		}
+	}
+	return live
+}
+
+func admittedParkProcess(dir, key, role string) (admittedParkWorker, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, key+"."+role))
+	if err != nil {
+		return admittedParkWorker{}, err
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 {
+		return admittedParkWorker{}, fmt.Errorf("no pid recorded for %s/%s", key, role)
+	}
+	pid, err := strconv.Atoi(lines[len(lines)-1])
+	if err != nil {
+		return admittedParkWorker{}, err
+	}
+	proc := "/proc/" + strconv.Itoa(pid)
+	cmdline, err := os.ReadFile(proc + "/cmdline")
+	if err != nil || !strings.Contains(string(cmdline), "TestIdleRigRoleProcess") {
+		return admittedParkWorker{}, fmt.Errorf("pid %d of %s/%s runs %q (%v), not the role process", pid, key, role, cmdline, err)
+	}
+	environ, err := os.ReadFile(proc + "/environ")
+	vars := strings.Split(string(environ), "\x00")
+	if err != nil || !slices.Contains(vars, "LEGION_ISSUE="+key) || !slices.Contains(vars, "LEGION_ROLE="+role) {
+		return admittedParkWorker{}, fmt.Errorf("pid %d carries no LEGION_ISSUE=%s and LEGION_ROLE=%s (%v)", pid, key, role, err)
+	}
+	state, started, err := admittedParkStat(pid)
+	if err != nil || state == "Z" || state == "X" {
+		return admittedParkWorker{}, fmt.Errorf("pid %d of %s/%s stands %q (%v)", pid, key, role, state, err)
+	}
+	return admittedParkWorker{issue: key, role: role, pid: pid, started: started}, nil
+}
+
+func admittedParkStat(pid int) (state, started string, err error) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "", "", err
+	}
+	at := strings.LastIndexByte(string(raw), ')')
+	if at < 0 {
+		return "", "", fmt.Errorf("unreadable stat of pid %d: %q", pid, raw)
+	}
+	fields := strings.Fields(string(raw)[at+1:])
+	if len(fields) < 20 {
+		return "", "", fmt.Errorf("unreadable stat of pid %d: %q", pid, raw)
+	}
+	return fields[0], fields[19], nil
+}
+
+func (w admittedParkWorker) runs() (bool, string) {
+	state, started, err := admittedParkStat(w.pid)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, "gone"
+	case err != nil:
+		return true, err.Error()
+	case started != w.started:
+		return false, "gone, its pid reused"
+	case state == "Z" || state == "X":
+		return false, "exited, state " + state
+	}
+	return true, "running, state " + state
+}
+
+func (p *admittedParkRig) starts(key string) int {
+	count := 0
+	for _, role := range p.roles(key) {
+		raw, _ := os.ReadFile(filepath.Join(p.pids, key+"."+role))
+		count += len(strings.Fields(string(raw)))
+	}
+	return count
+}
+
+func (p *admittedParkRig) prompts(key string) int {
+	count := 0
+	for _, role := range p.roles(key) {
+		count += len(p.rigOf(key).agents.prompts(key, role))
+	}
+	return count
+}
+
+func (p *admittedParkRig) stopsSeen(t *testing.T, key string) map[string]record.StopSeen {
+	t.Helper()
+	rows, err := p.rigOf(key).pool.Query(t.Context(), "select by_key, by_seq, seen_at from issue_stops_seen where issue = $1", key)
+	if err != nil {
+		t.Fatalf("read the stop receipts of %s: %v", key, err)
+	}
+	defer rows.Close()
+	seen := map[string]record.StopSeen{}
+	for rows.Next() {
+		var by string
+		var one record.StopSeen
+		if err := rows.Scan(&by, &one.BySeq, &one.At); err != nil {
+			t.Fatalf("read a stop receipt of %s: %v", key, err)
+		}
+		seen[by] = one
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stop receipts of %s: %v", key, err)
+	}
+	return seen
+}
+
+func (p *admittedParkRig) row(t *testing.T, key string) admittedParkRow {
+	t.Helper()
+	var row admittedParkRow
+	if err := p.rigOf(key).pool.QueryRow(t.Context(), "select stopped_by, stop_actor, stop_seq from issues where key = $1", key).
+		Scan(&row.stoppedBy, &row.stopActor, &row.stopSeq); err != nil {
+		t.Fatalf("read the stop mark of %s: %v", key, err)
+	}
+	return row
+}

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -219,22 +218,14 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
-		"POST /legion/v1/children/park":  {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/escalations":    {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
-		"POST /legion/v1/stall/stopped":  {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
-		"POST /legion/v1/phase/retry":    {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/gates/register": {none: "a removed route's refusal; " + noFact},
-		"POST /legion/v1/plans/register": {none: "it selects the plan in Dispatch; " + noFact},
-		"POST /legion/v1/tasks/take":     {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
-		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
-			}}}
-		}},
+		"POST /legion/v1/children/park":                          {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":                            {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped":                          {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
+		"POST /legion/v1/phase/retry":                            {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/gates/register":                         {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/plans/register":                         {none: "it selects the plan in Dispatch; " + noFact},
+		"POST /legion/v1/tasks/take":                             {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
+		"POST /legion/v1/tasks/stop":                             {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},
