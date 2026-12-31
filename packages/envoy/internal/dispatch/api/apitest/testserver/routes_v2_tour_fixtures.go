@@ -153,7 +153,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	principals := &apitest.OnePrincipalIdentity{LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal}
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+	options := TestServerOptions{
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -178,7 +178,9 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
-	})
+	}
+	options.RepositorySettings = apitest.TestReportSettings()
+	handler, database, _, served := NewRegisteredTestServer(t, options)
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
 		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),

@@ -1,0 +1,469 @@
+package api
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testreport"
+	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
+)
+
+// The run kinds of a test report (testreportwire.TestReportInput.RunKind).
+const (
+	testReportPullRequest = "pull_request"
+	testReportGroup       = "group"
+	testReportMain        = "main"
+)
+
+// mergeBotStagingRef is the branch prefix of the merge bot's staging pushes
+// (automation/merge-bot/<staging>/<n>).
+const mergeBotStagingRef = "refs/heads/automation/merge-bot/"
+
+var pullRequestMergeRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]{0,9})/merge$`)
+
+// testReportSource is what Dispatch proved about the run that sent a report: the identity it
+// stores, the commit the report is bound to and the branch its bindings apply to.
+type testReportSource struct {
+	project  string
+	run      oauthwire.Run
+	settings reposettings.Repository
+	kind     string
+	// commit is the commit the report decides checks at: the pull request's head H for a
+	// pull_request run, and the tested commit otherwise.
+	commit string
+	// branch is the branch of the repository the bindings apply to: the pull request's head
+	// branch (none for a fork's) or the default branch.
+	branch string
+}
+
+// postTestReport takes one test report from the publisher job of a CI run (INFRA-4843 R11a). It
+// reads the report's identity from the results token's GitHub claims and from Dispatch's own
+// records alone, refuses a report whose words differ from those claims, and stores nothing for any
+// refusal.
+func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
+	actor, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	if !core.ProvesResultsToken(actor.Credential) {
+		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
+		return
+	}
+	run := *actor.Credential.CI
+	input, err := readTestReportInput(core.V2BodyBytes(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tests, err := input.Tests()
+	if err != nil {
+		core.WriteError(w, r, apicode.DeclarationsIncomplete, fmt.Sprintf(
+			"the report's declaration list is incomplete or unreadable, so Dispatch stored nothing from it: %v", err))
+		return
+	}
+	if err := testReportClaims(input, run); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	source, err := s.testReportSource(r, run, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	receipt, err := s.storeTestReport(ctx, source, input, tests)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusCreated, receipt)
+}
+
+// readTestReportInput decodes the body strictly: a member that the report's schema does not
+// declare, at any depth, is 400 RESULT_INPUT, since a report's words are its evidence.
+func readTestReportInput(body []byte) (testreportwire.TestReportInput, error) {
+	var input testreportwire.TestReportInput
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return input, core.Errorf(apicode.ResultInput, "the test report does not hold to its schema: %v", err)
+	}
+	if _, _, err := refs.SplitGitHubRepo(input.Repository); err != nil {
+		return input, core.Errorf(apicode.ResultInput, "repository %q is not a GitHub owner/name", input.Repository)
+	}
+	if !commitid.Valid(input.Commit) {
+		return input, core.Errorf(apicode.ResultInput, "commit is the tested commit: %s", commitid.Words)
+	}
+	for _, parent := range input.Parents {
+		if !commitid.Valid(parent) {
+			return input, core.Errorf(apicode.ResultInput, "each of parents is a parent of the tested commit: %s", commitid.Words)
+		}
+	}
+	if input.RunID <= 0 || input.RunAttempt <= 0 || input.RunAttempt > math.MaxInt32 {
+		return input, core.Errorf(apicode.ResultInput, "run_id and run_attempt name a positive GitHub Actions run and attempt")
+	}
+	switch input.RunKind {
+	case testReportPullRequest, testReportGroup, testReportMain:
+	default:
+		return input, core.Errorf(apicode.ResultInput, "run_kind is pull_request, group or main")
+	}
+	if strings.TrimSpace(input.Event) == "" {
+		return input, core.Errorf(apicode.ResultInput, "event names the event that started the run")
+	}
+	if input.RunKind == testReportPullRequest && len(input.Parents) != 2 {
+		return input, core.Errorf(apicode.ResultInput,
+			"a pull_request report names both parents of the tested merge commit, the base and the pull request's head, and this one names %d", len(input.Parents))
+	}
+	return input, nil
+}
+
+// testReportClaims refuses a report whose own words differ from the claims of the token that sent
+// it: a publisher sends only its own attempt's report.
+func testReportClaims(input testreportwire.TestReportInput, run oauthwire.Run) error {
+	if !strings.EqualFold(input.Repository, run.Repository) || input.RunID != run.ID ||
+		int64(input.RunAttempt) != run.Attempt || input.Event != run.EventName {
+		return core.Errorf(apicode.ReportNotTheRuns,
+			"the report names %s run %d attempt %d of a %s event, and this token is for %s run %d attempt %d of a %s event: a publisher sends only its own attempt's report",
+			input.Repository, input.RunID, input.RunAttempt, input.Event, run.Repository, run.ID, run.Attempt, run.EventName)
+	}
+	if input.Commit != run.SHA {
+		return core.Errorf(apicode.CommitNotTheRuns,
+			"the report is for commit %s, and this token's run tested commit %s: a report names only the commit that its run tested", input.Commit, run.SHA)
+	}
+	return nil
+}
+
+func reportSourceRefused(format string, args ...any) error {
+	return core.Errorf(apicode.ReportSourceRefused, format, args...)
+}
+
+// testReportSource holds the run to the repository's settings and to Dispatch's records, and
+// answers the commit and branch the report is bound to.
+func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input testreportwire.TestReportInput) (testReportSource, error) {
+	ctx, project := r.Context(), r.PathValue("key")
+	pool := s.Deps.Store.Pool
+	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, pool, project, run.Repository)
+	if err != nil {
+		return testReportSource{}, err
+	}
+	if !isDefault {
+		return testReportSource{}, core.Errorf(apicode.RepositoryNotTheProjects,
+			"%s, the repository of this token's run, is not the default repository of project %s", run.Repository, project)
+	}
+	settings, held := s.Deps.RepositorySettings.Of(run.Repository)
+	switch {
+	case !held:
+		return testReportSource{}, reportSourceRefused("Dispatch's repository settings (DISPATCH_REPOSITORY_SETTINGS) do not name %s, so no run of it reports", run.Repository)
+	case run.RepositoryID == 0:
+		return testReportSource{}, reportSourceRefused("this token carries no repository_id claim, and a report is taken only from a token that names the repository's GitHub ID")
+	case run.RepositoryID != settings.ID:
+		return testReportSource{}, reportSourceRefused("this token's repository ID is %d, and the settings of %s name %d", run.RepositoryID, run.Repository, settings.ID)
+	}
+	publisher := run.Repository + "/" + settings.Publisher + "@refs/heads/" + settings.DefaultBranch
+	if run.WorkflowRef != publisher {
+		return testReportSource{}, reportSourceRefused("this token's job runs %s, and only the publisher %s at the default branch %s sends reports",
+			run.WorkflowRef, settings.Publisher, settings.DefaultBranch)
+	}
+	producer, isProducer := settings.Producer(run.CallingWorkflow)
+	if !isProducer {
+		return testReportSource{}, reportSourceRefused("this token's run is of the workflow %s, which the settings of %s do not name as a producer", run.CallingWorkflow, run.Repository)
+	}
+	source := testReportSource{project: project, run: run, settings: settings, commit: run.SHA, branch: settings.DefaultBranch}
+	switch {
+	case run.EventName == "pull_request" && pullRequestMergeRef.MatchString(run.Ref):
+		source.kind = testReportPullRequest
+		number, _ := strconv.Atoi(pullRequestMergeRef.FindStringSubmatch(run.Ref)[1])
+		err = s.bindPullRequestReport(r, &source, number, input.Parents[1])
+	case run.EventName == "push" && run.Ref == "refs/heads/"+settings.DefaultBranch:
+		source.kind = testReportMain
+	case run.EventName == "push" && strings.HasPrefix(run.Ref, mergeBotStagingRef):
+		source.kind = testReportGroup
+		err = bindStagingReport(ctx, pool, run)
+	case run.EventName == "merge_group":
+		source.kind = testReportGroup
+		err = bindMergeGroupReport(ctx, pool, run, producer)
+	default:
+		return testReportSource{}, reportSourceRefused(
+			"a %s run at %s does not report: only a pull request's merge ref, a push to %s, a merge bot staging push or a merge group run does",
+			run.EventName, run.Ref, settings.DefaultBranch)
+	}
+	if err != nil {
+		return testReportSource{}, err
+	}
+	if input.RunKind != source.kind {
+		return testReportSource{}, core.Errorf(apicode.ReportNotTheRuns,
+			"the report says run_kind %s, and this token's %s run at %s is a %s run", input.RunKind, run.EventName, run.Ref, source.kind)
+	}
+	return source, nil
+}
+
+// bindPullRequestReport binds a pull_request run's report to the head H of pull request number:
+// the tested merge commit's second parent, which must be the commit of the token's check run in
+// Dispatch's CI record and a head, current or former, of that pull request.
+func (s *server) bindPullRequestReport(r *http.Request, source *testReportSource, number int, head string) error {
+	ctx, run := r.Context(), source.run
+	_, recorded, err := cievents.ReadCheckRunIdentity(ctx, s.Deps.Store.Pool, run.Repository, run.CheckRun)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			args := []any{"error", docs.LoggedFault(err)}
+			if route := accesslog.RouteOf(ctx); route != "" {
+				args = append(args, "route", route)
+			}
+			s.Log().Warn("dispatch: cannot read the recorded check run of a test report", args...)
+		}
+		return core.Errorf(apicode.CheckRunUnreadable,
+			"Dispatch does not yet have a readable record of check run %d of %s. Send the same report again.", run.CheckRun, run.Repository)
+	}
+	if recorded != head {
+		return core.Errorf(apicode.CheckRunNotTheRuns,
+			"Dispatch recorded check run %d at commit %s, and the tested merge commit's second parent is %s: the report is bound only to the head its check run is on",
+			run.CheckRun, recorded, head)
+	}
+	var headRef string
+	var inRepo bool
+	err = s.Deps.Store.Pool.QueryRow(ctx, `
+		select h.head_ref, coalesce(pull_request_head_in_repo(h.repo, h.number), false)
+		from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = $2 and (h.head_sha = $3 or exists (
+			select 1 from pull_request_former_heads f
+			where f.repo = h.repo and f.number = h.number and f.head_sha = $3))
+		limit 1`, run.Repository, number, head).Scan(&headRef, &inRepo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.Errorf(apicode.ReportNotBound,
+			"Dispatch has not recorded commit %s as a head of pull request %d of %s. Send the same report again.", head, number, run.Repository)
+	}
+	if err != nil {
+		return fmt.Errorf("read the heads of pull request %d of %s: %w", number, run.Repository, err)
+	}
+	source.commit, source.branch = head, ""
+	if inRepo {
+		source.branch = headRef
+	}
+	return nil
+}
+
+// bindStagingReport takes a push to a merge bot staging branch only when the bot recorded that
+// push and the staging commit it pushed before it pushed it: the branch name alone proves nothing.
+func bindStagingReport(ctx context.Context, q store.Queryer, run oauthwire.Run) error {
+	var recorded bool
+	if err := q.QueryRow(ctx, `select exists (
+		select 1 from merge_bot_staging_pushes p
+		join merge_bot_stagings s on s.repo = p.repo and s.id = p.staging
+		where lower(p.repo) = lower($1) and p.ref = $2 and s.sha = $3)`,
+		run.Repository, strings.TrimPrefix(run.Ref, "refs/heads/"), run.SHA).Scan(&recorded); err != nil {
+		return fmt.Errorf("read the merge bot's staging pushes of %s: %w", run.Repository, err)
+	}
+	if !recorded {
+		return reportSourceRefused("the merge bot recorded no staging push of %s at %s, so the push's run does not report", run.SHA, run.Ref)
+	}
+	return nil
+}
+
+// bindMergeGroupReport takes a merge_group run only from a producer the settings allow to report
+// merge groups, at a merge group commit Dispatch recorded from GitHub's merge_group event.
+func bindMergeGroupReport(ctx context.Context, q store.Queryer, run oauthwire.Run, producer reposettings.Producer) error {
+	if !producer.MergeGroup {
+		return reportSourceRefused("the settings of %s do not let %s report merge group runs", run.Repository, producer.Workflow)
+	}
+	var recorded bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from merge_window_merge_groups where lower(repo) = lower($1) and head_sha = $2)`,
+		run.Repository, run.SHA).Scan(&recorded); err != nil {
+		return fmt.Errorf("read the merge groups of %s: %w", run.Repository, err)
+	}
+	if !recorded {
+		return core.Errorf(apicode.ReportNotBound,
+			"Dispatch has not recorded %s as a merge group commit of %s. Send the same report again.", run.SHA, run.Repository)
+	}
+	return nil
+}
+
+// testReportChecks is one issue's check blocks a report may bind to, by block ID. It is nil for an
+// issue that does not exist, that has no Verification document, or that is in another private
+// project.
+type testReportChecks map[string]displaymodel.CheckBlock
+
+func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project, issue string) (testReportChecks, error) {
+	var visible bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues i join projects p on p.key = i.project_key
+		where i.key = $1 and (p.key = $2 or p.visibility <> 'private'))`, issue, project).Scan(&visible); err != nil {
+		return nil, fmt.Errorf("read issue %s: %w", issue, err)
+	}
+	if !visible {
+		return nil, nil
+	}
+	artifact, held, err := verificationOf(ctx, q, issue)
+	if err != nil || !held {
+		return nil, err
+	}
+	blocks, err := core.CheckBlocksOf(ctx, q, s.Deps.Docs, artifact, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read the checks of %s: %w", issue, err)
+	}
+	checks := make(testReportChecks, len(blocks))
+	for _, block := range blocks {
+		if _, twice := checks[block.BlockID]; !twice {
+			checks[block.BlockID] = block
+		}
+	}
+	return checks, nil
+}
+
+// reportRepositoryInCheckScope answers whether a check's repository scope (ci_repo and the
+// repositories its branches name) holds the report's repository.
+func reportRepositoryInCheckScope(block displaymodel.CheckBlock, repository string) bool {
+	repo, valid := checkapply.RepoScope(block.CIRepo)
+	if !valid || (repo != "" && !strings.EqualFold(repo, repository)) {
+		return false
+	}
+	if len(block.Branches) == 0 {
+		return true
+	}
+	for branch := range docs.CheckBranchScope(block.Branches) {
+		if branch.Repo == "" || strings.EqualFold(branch.Repo, repository) {
+			return true
+		}
+	}
+	return false
+}
+
+// testReportBindings binds each declaration of the report to its check. A declaration of a check
+// that does not exist, that CI proves by a job (ci_check), or whose repository scope leaves out the
+// report's repository is refused; one at an older revision than the check's is kept and named
+// stale.
+func (s *server) testReportBindings(ctx context.Context, q core.Queryer, source testReportSource, tests []testreportwire.ReportedTest,
+	receipt *testreportwire.TestReportReceipt,
+) ([]testreport.Binding, error) {
+	checks := map[string]testReportChecks{}
+	var bindings []testreport.Binding
+	for _, test := range tests {
+		for _, declared := range test.Checks {
+			set, loaded := checks[declared.Issue]
+			if !loaded {
+				var err error
+				if set, err = s.testReportChecksOf(ctx, q, source.project, declared.Issue); err != nil {
+					return nil, err
+				}
+				checks[declared.Issue] = set
+			}
+			block, exists := set[declared.Block]
+			if !exists || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) || !reportRepositoryInCheckScope(block, source.run.Repository) {
+				receipt.Refused = append(receipt.Refused, testreportwire.TestReportRefusal{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID})
+				continue
+			}
+			bindings = append(bindings, testreport.Binding{Issue: declared.Issue, Block: declared.Block, Revision: declared.Revision,
+				TestID: test.TestID, Outcome: test.Outcome, Branch: source.branch})
+			if declared.Revision != block.Version {
+				receipt.Stale = append(receipt.Stale, testreportwire.TestReportStale{Issue: declared.Issue, Block: declared.Block, TestID: test.TestID,
+					Revision: declared.Revision, CurrentRevision: block.Version})
+			}
+		}
+	}
+	return bindings, nil
+}
+
+// canonicalTestReport is the report's payload in one form for one content: its lists sorted, so the
+// same report sent again has the same digest and is not stored twice.
+func canonicalTestReport(input testreportwire.TestReportInput) ([]byte, string, error) {
+	inventory := *input.Inventory
+	inventory.Files = slices.Clone(inventory.Files)
+	slices.SortFunc(inventory.Files, func(a, b testreportwire.DeclarationFile) int { return cmp.Compare(a.Path, b.Path) })
+	inventory.Declarations = slices.Clone(inventory.Declarations)
+	for i := range inventory.Declarations {
+		checks := slices.Clone(inventory.Declarations[i].Checks)
+		slices.SortFunc(checks, func(a, b testreportwire.TestReportCheck) int {
+			return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Block, b.Block), cmp.Compare(a.Revision, b.Revision))
+		})
+		inventory.Declarations[i].Checks = checks
+	}
+	slices.SortFunc(inventory.Declarations, func(a, b testreportwire.TestDeclaration) int { return cmp.Compare(a.TestID, b.TestID) })
+	input.Inventory = &inventory
+	input.Outcomes = slices.Clone(input.Outcomes)
+	slices.SortFunc(input.Outcomes, func(a, b testreportwire.TestOutcome) int { return cmp.Compare(a.TestID, b.TestID) })
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return nil, "", fmt.Errorf("encode the test report: %w", err)
+	}
+	digest := sha256.Sum256(payload)
+	return payload, hex.EncodeToString(digest[:]), nil
+}
+
+// storeTestReport stores the report and its bindings in one transaction, under a lock of its
+// repository, or answers the receipt of the same report stored before.
+func (s *server) storeTestReport(ctx context.Context, source testReportSource, input testreportwire.TestReportInput,
+	tests []testreportwire.ReportedTest,
+) (testreportwire.TestReportReceipt, error) {
+	payload, digest, err := canonicalTestReport(input)
+	if err != nil {
+		return testreportwire.TestReportReceipt{}, err
+	}
+	run := source.run
+	report := testreport.Report{
+		Project: source.project, Repository: strings.ToLower(run.Repository), RepositoryID: run.RepositoryID, RepositoryOwnerID: run.RepositoryOwnerID,
+		Commit: source.commit, TestedCommit: input.Commit, Workflow: run.CallingWorkflow, Publisher: run.Workflow,
+		Event: run.EventName, Ref: run.Ref, CheckRunID: run.CheckRun, RunID: run.ID, RunAttempt: input.RunAttempt,
+		RunKind: source.kind, Branch: source.branch, PayloadSHA256: digest, Payload: payload,
+	}
+	receipt := testreportwire.TestReportReceipt{Refused: []testreportwire.TestReportRefusal{}}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return receipt, err
+	}
+	defer tx.Rollback(ctx)
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, run.Repository); err != nil {
+		return receipt, err
+	}
+	replayed, stored, err := testreport.ReplayReceipt(ctx, tx, report)
+	if err != nil {
+		return receipt, err
+	}
+	if replayed != 0 {
+		if err := json.Unmarshal(stored, &receipt); err != nil {
+			return receipt, fmt.Errorf("read the receipt of test report %d: %w", replayed, err)
+		}
+		receipt.ReportID = replayed
+		return receipt, nil
+	}
+	bindings, err := s.testReportBindings(ctx, tx, source, tests, &receipt)
+	if err != nil {
+		return receipt, err
+	}
+	if report.Receipt, err = json.Marshal(receipt); err != nil {
+		return receipt, fmt.Errorf("encode the test report's receipt: %w", err)
+	}
+	id, _, err := testreport.Insert(ctx, tx, report, bindings)
+	if err != nil {
+		return receipt, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return receipt, err
+	}
+	receipt.ReportID = id
+	return receipt, nil
+}

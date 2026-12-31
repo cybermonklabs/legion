@@ -133,6 +133,7 @@ go_test(
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
+        "test_reports_test.go",
         "verification_browser_authority_test.go",
     ],
     args = skipped_tests(),  # keep

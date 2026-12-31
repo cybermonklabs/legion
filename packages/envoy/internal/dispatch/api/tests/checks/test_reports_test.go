@@ -1,0 +1,389 @@
+//go:build testhooks
+
+package checks_test
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	// testReportMerge is the merge commit M that a pull request's run tests.
+	testReportMerge = "1111111111111111111111111111111111111111"
+	// testReportBase is M's first parent, the base branch's commit.
+	testReportBase = "2222222222222222222222222222222222222222"
+	// testReportPull is the pull request whose merge ref the pull_request run is on.
+	testReportPull = 12
+)
+
+type testReportReceipt struct {
+	ReportID int64 `json:"report_id"`
+	Refused  []struct {
+		Issue  string `json:"issue"`
+		Block  string `json:"block"`
+		TestID string `json:"test_id"`
+	} `json:"refused"`
+	Stale []struct {
+		Issue           string `json:"issue"`
+		Block           string `json:"block"`
+		TestID          string `json:"test_id"`
+		Revision        int    `json:"revision"`
+		CurrentRevision int    `json:"current_revision"`
+	} `json:"stale"`
+}
+
+type testReportRig struct {
+	*testserver.SpecResultsRig
+}
+
+// newTestReportRig is the spec results rig (project ACME, whose default repository is
+// apitest.SpecResultsRepository, with check run 97 recorded at apitest.SpecResultsCommit) on a
+// server that holds apitest.TestReportSettings.
+func newTestReportRig(t *testing.T) *testReportRig {
+	t.Helper()
+	serving := testserver.TestServerOptions{}
+	serving.RepositorySettings = apitest.TestReportSettings()
+	return &testReportRig{SpecResultsRig: testserver.NewSpecResultsRigOn(t, serving)}
+}
+
+// token is the publisher's results token of a push of commit to main, changed by change.
+func (r *testReportRig) token(commit string, change func(*ciphertoken.Introspection)) string {
+	return r.Token(func(answer *ciphertoken.Introspection) {
+		*answer = apitest.TestReportToken(r.Caller.Jkt, apitest.SpecResultsProject, commit)
+		if change != nil {
+			change(answer)
+		}
+	})
+}
+
+func (r *testReportRig) send(t *testing.T, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	return r.Serve(r.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.SpecResultsProject+"/test-reports", token, body))
+}
+
+func (r *testReportRig) count(t *testing.T, table string) int {
+	t.Helper()
+	var count int
+	if err := r.Database.Pool.QueryRow(context.Background(), `select count(*) from `+table).Scan(&count); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return count
+}
+
+// requireNothingStored fails unless the refused report left no report and no binding.
+func (r *testReportRig) requireNothingStored(t *testing.T, why string) {
+	t.Helper()
+	if reports, bindings := r.count(t, "test_reports"), r.count(t, "test_report_bindings"); reports != 0 || bindings != 0 {
+		t.Fatalf("%s stored %d reports and %d bindings, want none", why, reports, bindings)
+	}
+}
+
+// issueWithCheck creates an issue of ACME whose Verification document holds check k1, and answers
+// its key and k1's current revision.
+func (r *testReportRig) issueWithCheck(t *testing.T) (string, int) {
+	t.Helper()
+	created := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.SpecResultsProject, "title": "A check a test proves"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create an issue: %d %s", created.Code, created.Body.String())
+	}
+	key := apitest.DecodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+	uploaded := r.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md", "content": apitest.TourChecks})
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload the Verification document of %s: %d %s", key, uploaded.Code, uploaded.Body.String())
+	}
+	document := apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploaded).Artifact
+	testserver.AwaitSettled(t, r.Database, document.ID)
+	var revision int
+	if err := r.Database.Pool.QueryRow(context.Background(),
+		`select changed_version from document_blocks where artifact_id = $1 and block_id = 'k1'`, document.ID).Scan(&revision); err != nil {
+		t.Fatalf("read the revision of %s's check k1: %v", key, err)
+	}
+	return key, revision
+}
+
+func pushReport(declared ...apitest.TestReportDeclared) map[string]any {
+	return apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil, declared...)
+}
+
+// A complete report of a push to main is stored with a binding for each declaration of a check it
+// may prove; a declaration of no check is refused, and one at another revision of its check is
+// kept and named stale. The same report sent again answers its first receipt and stores nothing
+// more; another report of the same attempt is stored beside it.
+func TestATestReportOfAPushToTheDefaultBranchIsStoredWithItsBindings(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	body := pushReport(
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:missing_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k9", Revision: 1, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//other:stale_test", File: "other/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision + 1},
+	)
+	token := rig.token(apitest.SpecResultsCommit, nil)
+	answer := rig.send(t, token, body)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
+	if receipt.ReportID <= 0 || len(receipt.Refused) != 1 || receipt.Refused[0].Block != "k9" || receipt.Refused[0].TestID != "//pkg:missing_test" ||
+		len(receipt.Stale) != 1 || receipt.Stale[0].TestID != "//other:stale_test" || receipt.Stale[0].CurrentRevision != revision {
+		t.Fatalf("the receipt is %s, want a report that refuses k9 and names //other:stale_test stale at %d", answer.Body.String(), revision)
+	}
+	var commit, tested, kind, branch, workflow, publisher string
+	var repositoryID int64
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch, workflow, publisher, repository_id
+		from test_reports where id = $1`, receipt.ReportID).Scan(&commit, &tested, &kind, &branch, &workflow, &publisher, &repositoryID); err != nil {
+		t.Fatalf("read the stored report: %v", err)
+	}
+	if commit != apitest.SpecResultsCommit || tested != apitest.SpecResultsCommit || kind != "main" || branch != apitest.TestReportDefaultBranch ||
+		workflow != apitest.TestReportProducer || publisher != apitest.TestReportPublisher || repositoryID != apitest.TestReportRepositoryID {
+		t.Fatalf("stored commit %s tested %s kind %s branch %s workflow %s publisher %s repository %d, want the token's push to main",
+			commit, tested, kind, branch, workflow, publisher, repositoryID)
+	}
+	var bound int
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*) from test_report_bindings
+		where report_id = $1 and issue_key = $2 and block_id = 'k1' and branch = $3`, receipt.ReportID, issue, apitest.TestReportDefaultBranch).Scan(&bound); err != nil || bound != 2 {
+		t.Fatalf("the report holds %d bindings of k1 on main (%v), want 2", bound, err)
+	}
+
+	again := rig.send(t, token, body)
+	if again.Code != http.StatusCreated || apitest.DecodeBody[testReportReceipt](t, again).ReportID != receipt.ReportID {
+		t.Fatalf("the same report again answered %d %s, want 201 with report %d", again.Code, again.Body.String(), receipt.ReportID)
+	}
+	if reports := rig.count(t, "test_reports"); reports != 1 {
+		t.Fatalf("the same report sent twice is stored %d times, want once", reports)
+	}
+	other := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "fail"})
+	if conflicting := rig.send(t, token, other); conflicting.Code != http.StatusCreated ||
+		apitest.DecodeBody[testReportReceipt](t, conflicting).ReportID == receipt.ReportID {
+		t.Fatalf("another report of the same attempt answered %d %s, want 201 with a report of its own", conflicting.Code, conflicting.Body.String())
+	}
+	if reports := rig.count(t, "test_reports"); reports != 2 {
+		t.Fatalf("two different reports of one attempt are stored as %d, want 2", reports)
+	}
+}
+
+// A report for another commit than the token's run tested is 403 COMMIT_NOT_THE_RUNS and stores
+// nothing.
+func TestATestReportOfAnotherCommitIsRefusedAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	body := apitest.TestReportBody(specResultsOtherCommit, "main", "push", nil,
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	rig.RefusedWith(t, rig.send(t, rig.token(apitest.SpecResultsCommit, nil), body), http.StatusForbidden, "COMMIT_NOT_THE_RUNS")
+	rig.requireNothingStored(t, "a report of another commit")
+}
+
+// A report whose run, attempt, event or repository differs from its token's claims is 403
+// REPORT_NOT_THE_RUNS: a publisher never sends another attempt's report.
+func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	token := rig.token(apitest.SpecResultsCommit, nil)
+	for name, change := range map[string]func(map[string]any){
+		"attempt 2 under attempt 1's token": func(body map[string]any) { body["run_attempt"] = 2 },
+		"another run":                       func(body map[string]any) { body["run_id"] = 8 },
+		"another event":                     func(body map[string]any) { body["event"] = "workflow_dispatch" },
+		"another repository":                func(body map[string]any) { body["repository"] = "example-org/other" },
+		"another kind of run":               func(body map[string]any) { body["run_kind"] = "group" },
+	} {
+		body := pushReport()
+		change(body)
+		answer := rig.send(t, token, body)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusForbidden || refusal.Code != "REPORT_NOT_THE_RUNS" {
+			t.Errorf("%s: answered %d %s, want 403 REPORT_NOT_THE_RUNS", name, answer.Code, answer.Body.String())
+		}
+	}
+	rig.requireNothingStored(t, "a report of another attempt")
+}
+
+// A report with no declaration list, or one whose counts, tree or files do not hold, is 400
+// DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list.
+func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	token := rig.token(apitest.SpecResultsCommit, nil)
+	inventory := func(body map[string]any) map[string]any { return body["inventory"].(map[string]any) }
+	for name, change := range map[string]func(map[string]any){
+		"no declaration list":         func(body map[string]any) { delete(body, "inventory") },
+		"a declaration count too low": func(body map[string]any) { inventory(body)["declaration_count"] = 0 },
+		"a file count too high":       func(body map[string]any) { inventory(body)["file_count"] = 2 },
+		"no tree":                     func(body map[string]any) { delete(inventory(body), "tree") },
+		"no file list":                func(body map[string]any) { delete(inventory(body), "files") },
+		"an outcome of no declared test": func(body map[string]any) {
+			body["outcomes"] = []map[string]string{{"test_id": "//pkg:undeclared_test", "outcome": "pass"}}
+		},
+	} {
+		body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+		change(body)
+		answer := rig.send(t, token, body)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusBadRequest || refusal.Code != "DECLARATIONS_INCOMPLETE" {
+			t.Errorf("%s: answered %d %s, want 400 DECLARATIONS_INCOMPLETE", name, answer.Code, answer.Body.String())
+		}
+	}
+	rig.requireNothingStored(t, "an incomplete report")
+}
+
+// Only the repository's publisher at its default branch, called by a producer the repository's
+// settings name, under the repository's GitHub ID, reports; and only from a push to the default
+// branch, a recorded merge bot staging push, a pull request's merge ref or a merge group the
+// settings allow. Every other run is 403 REPORT_SOURCE_REFUSED and stores nothing.
+func TestOnlyTheRepositorysPublisherReportsTheRunsTheSettingsName(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	repo := apitest.SpecResultsRepository
+	for name, row := range map[string]struct {
+		change      func(*ciphertoken.Introspection)
+		kind, event string
+	}{
+		"the publisher's copy on another branch": {change: func(token *ciphertoken.Introspection) {
+			token.CI.WorkflowRef = repo + "/" + apitest.TestReportPublisher + "@refs/heads/topic"
+		}},
+		"another reusable workflow": {change: func(token *ciphertoken.Introspection) {
+			token.Session = "ci-results:" + repo + "/.github/workflows/ci-results.yaml"
+			token.CI.WorkflowRef = repo + "/.github/workflows/ci-results.yaml@refs/heads/main"
+		}},
+		"a calling workflow that is no producer": {change: func(token *ciphertoken.Introspection) {
+			token.CI.CallingWorkflowRef = repo + "/.github/workflows/nightly.yaml@refs/heads/main"
+		}},
+		"another repository ID": {change: func(token *ciphertoken.Introspection) { token.CI.RepositoryID = "4243" }},
+		"a token with no repository ID": {change: func(token *ciphertoken.Introspection) {
+			token.CI.RepositoryID, token.CI.RepositoryOwnerID, token.CI.CallingWorkflowRef = "", "", ""
+		}},
+		"a workflow_dispatch run on main": {change: func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "workflow_dispatch", "refs/heads/main", apitest.TestReportProducer)
+		}, event: "workflow_dispatch"},
+		"a push to another branch": {change: func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "push", "refs/heads/topic", apitest.TestReportProducer)
+		}},
+		"a merge group run of a producer the settings keep from merge groups": {change: func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "merge_group", "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, apitest.TestReportProducer)
+		}, kind: "group", event: "merge_group"},
+		"a push to a merge bot staging branch the bot did not record": {change: func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "push", "refs/heads/automation/merge-bot/00000000-0000-4000-8000-000000000001/1", apitest.TestReportProducer)
+		}, kind: "group"},
+	} {
+		body := apitest.TestReportBody(apitest.SpecResultsCommit, cmp.Or(row.kind, "main"), cmp.Or(row.event, "push"), nil)
+		answer := rig.send(t, rig.token(apitest.SpecResultsCommit, row.change), body)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusForbidden || refusal.Code != "REPORT_SOURCE_REFUSED" {
+			t.Errorf("%s: answered %d %s, want 403 REPORT_SOURCE_REFUSED", name, answer.Code, answer.Body.String())
+		}
+	}
+	rig.requireNothingStored(t, "a report of a run the settings do not name")
+}
+
+// A report of a repository that is not the project's default one is 403
+// REPOSITORY_NOT_THE_PROJECTS, and a credential that is no results token is 403
+// RESULTS_SCOPE_REQUIRED.
+func TestATestReportComesFromTheProjectsRepositoryAndAResultsToken(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	if set := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.SpecResultsProject+"/default-repository",
+		map[string]any{"repo": "example-org/other"}); set.Code != http.StatusOK {
+		t.Fatalf("move ACME's default repository: %d %s", set.Code, set.Body.String())
+	}
+	rig.RefusedWith(t, rig.send(t, rig.token(apitest.SpecResultsCommit, nil), pushReport()), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
+	person := rig.AsPerson(t, http.MethodPost, "/api/v2/projects/"+apitest.SpecResultsProject+"/test-reports", pushReport())
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, person); person.Code != http.StatusForbidden || refusal.Code != "RESULTS_SCOPE_REQUIRED" {
+		t.Fatalf("a person's report answered %d %s, want 403 RESULTS_SCOPE_REQUIRED", person.Code, person.Body.String())
+	}
+	rig.requireNothingStored(t, "a report from outside the project's repository")
+}
+
+// A pull request's report is bound to H, the tested merge commit's second parent, only when
+// Dispatch recorded the token's check run on H and H as a head of the pull request: until the
+// check run is recorded it is 503 CHECK_RUN_UNREADABLE, a check run on another commit is 403
+// CHECK_RUN_NOT_THE_RUNS, and a head Dispatch has not recorded is 503 REPORT_NOT_BOUND.
+func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	pullToken := func(checkRun string) string {
+		return rig.token(testReportMerge, func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+			token.CI.CheckRunID = checkRun
+		})
+	}
+	report := func(head string) map[string]any {
+		return apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, head},
+			apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	}
+
+	rig.RefusedWith(t, rig.send(t, pullToken("98"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(specResultsOtherCommit)), http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
+	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{apitest.SpecResultsCommit})),
+		http.StatusBadRequest, "RESULT_INPUT")
+	rig.requireNothingStored(t, "a pull request's report that is not bound")
+
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', now(), now())`, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit); err != nil {
+		t.Fatalf("record the head of pull request %d: %v", testReportPull, err)
+	}
+	answer := rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit))
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the bound report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	var commit, tested, kind, branch string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, tested_sha, run_kind, branch from test_reports where id = $1`,
+		apitest.DecodeBody[testReportReceipt](t, answer).ReportID).Scan(&commit, &tested, &kind, &branch); err != nil {
+		t.Fatalf("read the stored report: %v", err)
+	}
+	if commit != apitest.SpecResultsCommit || tested != testReportMerge || kind != "pull_request" || branch != "legion/work" {
+		t.Fatalf("stored commit %s tested %s kind %s branch %s, want H %s tested at M %s on legion/work",
+			commit, tested, kind, branch, apitest.SpecResultsCommit, testReportMerge)
+	}
+}
+
+// A push to a merge bot staging branch reports only at the staging commit the bot recorded for
+// that push, and a merge group run only at a merge group commit Dispatch recorded.
+func TestAGroupReportNeedsTheCommitDispatchRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	const staging = "00000000-0000-4000-8000-000000000002"
+	ref := "automation/merge-bot/" + staging + "/1"
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
+		values ($1, $2, $2, $3, '[]', $4, '[]')`, apitest.SpecResultsRepository, staging, testReportBase, apitest.SpecResultsCommit); err != nil {
+		t.Fatalf("record the staging: %v", err)
+	}
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_bot_staging_pushes (repo, staging, n, ref, reason) values ($1, $2, 1, $3, 'first')`,
+		apitest.SpecResultsRepository, staging, ref); err != nil {
+		t.Fatalf("record the staging push: %v", err)
+	}
+	stagingPush := func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "push", "refs/heads/"+ref, apitest.TestReportProducer)
+	}
+	rig.RefusedWith(t, rig.send(t, rig.token(specResultsOtherCommit, stagingPush),
+		apitest.TestReportBody(specResultsOtherCommit, "group", "push", nil)), http.StatusForbidden, "REPORT_SOURCE_REFUSED")
+	if answer := rig.send(t, rig.token(apitest.SpecResultsCommit, stagingPush), apitest.TestReportBody(apitest.SpecResultsCommit, "group", "push", nil)); answer.Code != http.StatusCreated {
+		t.Fatalf("the staging commit's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+
+	mergeGroup := func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "merge_group", "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, apitest.TestReportMergeGroupProducer)
+		token.CI.RunID = "8"
+	}
+	groupReport := apitest.TestReportBody(testReportMerge, "group", "merge_group", nil)
+	groupReport["run_id"] = 8
+	rig.RefusedWith(t, rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)`,
+		apitest.SpecResultsRepository, testReportMerge, "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, testReportBase); err != nil {
+		t.Fatalf("record the merge group: %v", err)
+	}
+	if answer := rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport); answer.Code != http.StatusCreated {
+		t.Fatalf("the recorded merge group's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+}

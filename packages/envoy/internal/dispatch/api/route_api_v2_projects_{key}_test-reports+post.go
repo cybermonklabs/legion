@@ -1,0 +1,51 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/testreportwire"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/projects/{key}/test-reports", Caller: core.CallerRule{Kind: core.CallerResultsTokenForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightPathForAPI,
+		Resource: "test-reports", Kind: core.KindCollectionForAPI,
+		Description: "Record the test report of one GitHub Actions run attempt (INFRA-4843 R11a): the tested commit, the complete declaration list of the tested tree, and one outcome for each declaring test. " +
+			"Only the publisher job's results token may send it (403 RESULTS_SCOPE_REQUIRED). Dispatch reads the report's identity from the token's GitHub claims alone and reads nothing from GitHub: " +
+			"a repository, run, attempt or event that the body names and the token does not is 403 REPORT_NOT_THE_RUNS, another commit is 403 COMMIT_NOT_THE_RUNS, and a repository that is not the project's default one is 403 REPOSITORY_NOT_THE_PROJECTS. " +
+			"The repository's settings (DISPATCH_REPOSITORY_SETTINGS) must name its GitHub ID, its publisher at the default branch and the calling workflow as a producer, and the run must be a pull request's merge ref, a push to the default branch, a merge bot staging push the bot recorded, or a merge group the settings allow; any other run is 403 REPORT_SOURCE_REFUSED. " +
+			"A pull request's report is bound to the merge commit's second parent, which must be the commit of the token's check run in Dispatch's CI record (503 CHECK_RUN_UNREADABLE until it is recorded, 403 CHECK_RUN_NOT_THE_RUNS for another commit) and a head of the pull request; a head or merge group commit Dispatch has not recorded is 503 REPORT_NOT_BOUND. " +
+			"A report with no declaration list, or one that is not complete, is 400 DECLARATIONS_INCOMPLETE. Every refusal stores nothing. " +
+			"The receipt names the stored report and lists each declared check it refused and each it took at a revision older than the check's. The same report sent again answers its first receipt.",
+		Handler: (&server{Server: s}).postTestReport,
+		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: testreportwire.TestReportInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: testreportwire.TestReportReceipt{},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusBadRequest, Body: core.ErrorBody{}},
+				{Status: http.StatusForbidden, Body: core.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+			},
+		},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
+		ResultsScope: true,
+		NoCommand:    "The publisher job of a CI run sends this operation with its results token.",
+		GoingExempt:  "only a CI job's results token writes it, and the going loop acts as an agent session",
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal,
+			{Condition: apicode.TestReportNeedsResultsToken, Code: apicode.ResultsScopeRequired},
+			{Condition: apicode.TestReportInputInvalid, Code: apicode.ResultInput},
+			{Condition: apicode.TestReportListIncomplete, Code: apicode.DeclarationsIncomplete},
+			{Condition: apicode.TestReportRunNotTheTokens, Code: apicode.ReportNotTheRuns},
+			{Condition: apicode.TestReportCommitNotTheTokens, Code: apicode.CommitNotTheRuns},
+			{Condition: apicode.TestReportRepositoryElsewhere, Code: apicode.RepositoryNotTheProjects},
+			{Condition: apicode.TestReportSourceNotAllowed, Code: apicode.ReportSourceRefused},
+			{Condition: apicode.TestReportCheckRunUnrecorded, Code: apicode.CheckRunUnreadable},
+			{Condition: apicode.TestReportCheckRunElsewhere, Code: apicode.CheckRunNotTheRuns},
+			{Condition: apicode.TestReportUnbound, Code: apicode.ReportNotBound},
+		},
+	}
+})
