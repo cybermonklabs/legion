@@ -216,6 +216,14 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
+// StampedTitle is the title that an act of a session records for that session.
+func (a Actor) StampedTitle() string {
+	if a.Kind != "session" || a.ID == "" || a.Origin == nil {
+		return ""
+	}
+	return a.Origin.SessionTitle
+}
+
 type socketReaderKey struct{}
 
 // WithSocketReader binds an authenticated reader to a socket read without

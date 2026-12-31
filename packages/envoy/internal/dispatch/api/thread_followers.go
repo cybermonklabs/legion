@@ -96,13 +96,6 @@ func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, 
 
 type threadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error
 
-func titleStoredAtCommit(actor model.Actor, sessionID string) string {
-	if actor.Kind != "session" || actor.ID != sessionID || actor.Origin == nil {
-		return ""
-	}
-	return actor.Origin.SessionTitle
-}
-
 func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read threadFollowRead) bool {
 	ctx := r.Context()
 	var comment model.Comment
@@ -146,7 +139,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err == nil && read != nil {
-		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
+		stamped := ""
+		if actor.ID == sessionID {
+			stamped = actor.StampedTitle()
+		}
+		err = read(ctx, tx, root, sessionID, stamped)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

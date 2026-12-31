@@ -207,12 +207,7 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 			h.dirtyBoardsShowingLocked(g, access.Project, now)
 		}
 	}
-	if event.Actor.Kind == "session" && event.Actor.ID != "" {
-		origin := event.Actor.Origin
-		if origin == nil || origin.SessionTitle == "" {
-			return
-		}
-		title := origin.SessionTitle
+	if title := event.Actor.StampedTitle(); title != "" {
 		for _, view := range g.views {
 			if view.showsSessionRetitled(event.Actor.ID, title) {
 				h.markDirtyLocked(g, view, now, deliveryMarkEvent)
