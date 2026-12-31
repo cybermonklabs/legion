@@ -7,6 +7,7 @@ import {
   AnswerNotKeptError,
   ApiError,
   apiErrorMessage,
+  askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
@@ -1201,8 +1202,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v2/asks/ask-1/rewrites"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1254,19 +1255,45 @@ test("API client names a stale If-Match refusal of a comment body save", async (
   }).toEqual({ named: true, other: false });
 });
 
-test("API client sends project default repository requests to their route", async () => {
-  const stub = stubFetch(() => Response.json({ project: "CORE", repo: "owner/repo" }));
+test("API client patches a project's default repository and default assignee under the write's key", async () => {
+  const stub = stubFetch(() => Response.json({ key: "CORE" }));
   const settingsApi = createApiClient(stub.fetch);
 
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: "owner/repo" }, keyed("put-1"));
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: null }, keyed("put-2"));
+  await settingsApi.patchProject("CORE", { default_repository: "owner/repo" }, keyed("patch-1"));
+  await settingsApi.patchProject("CORE", { default_repository: null }, keyed("patch-2"));
+  await settingsApi.patchProject(
+    "CORE",
+    { default_assignee: "alice@example.com" },
+    keyed("patch-3")
+  );
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { default_repository: "owner/repo" },
+      key: "patch-1",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
+    {
+      body: { default_repository: null },
+      key: "patch-2",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
+    {
+      body: { default_assignee: "alice@example.com" },
+      key: "patch-3",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
   ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ repo: "owner/repo" });
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ repo: null });
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -1275,7 +1302,6 @@ test("API client sends architecture source requests to their routes", async () =
   );
   const settingsApi = createApiClient(stub.fetch);
 
-  await settingsApi.listArchitectureSources();
   await settingsApi.listProjectArchitectureSources("CORE");
   await settingsApi.putArchitectureSource(
     "CORE",
@@ -1289,33 +1315,44 @@ test("API client sends architecture source requests to their routes", async () =
   await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/settings/architecture-sources"],
     ["GET", "/api/v1/projects/CORE/architecture-sources"],
-    ["PUT", "/api/v1/projects/CORE/architecture-sources/legion/arch"],
-    ["POST", "/api/v1/projects/CORE/architecture-sources/legion/arch/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/acme/infra"],
-    ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
+    ["PUT", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs"],
+    ["DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs"],
+    ["DELETE", "/api/v2/projects/CORE/architecture-sources/owner/x.git.git"],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
+  expect([1, 2, 4].map((request) => JSON.parse(stub.requests[request]?.body as string))).toEqual([
+    { branch: "main" },
+    { repos: ["legion/arch"] },
+    { repos: ["owner/x.git.git"] },
+  ]);
 });
 
-test("API client sends project default assignee requests to their routes", async () => {
-  const stub = stubFetch(() => Response.json({ assignee: "alice@example.com", project: "CORE" }));
-  const settingsApi = createApiClient(stub.fetch);
+test("API client reads the default assignee of every project, page by page", async () => {
+  const projects = Array.from({ length: 201 }, (_, index) => ({
+    default_assignee: `person-${index}@example.com`,
+    key: `P${index}`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: projects.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: projects.length,
+    });
+  });
 
-  await settingsApi.listProjectDefaultAssignees();
-  await settingsApi.putProjectDefaultAssignee(
-    "CORE",
-    { assignee: "alice@example.com" },
-    keyed("put-1")
+  expect(await createApiClient(stub.fetch).listProjectDefaultAssignees()).toEqual(
+    projects.map((row) => ({ assignee: row.default_assignee, project: row.key }))
   );
-
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/settings/project-default-assignees"],
-    ["PUT", "/api/v1/projects/CORE/default-assignee"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=200"],
   ]);
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ assignee: "alice@example.com" });
 });
 
 test("API client sends inline artifacts as JSON", async () => {
@@ -1909,7 +1946,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
@@ -1950,8 +1987,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v1/settings/delivery"],
-    ["PUT", "/api/v1/settings/delivery"],
+    ["GET", "/api/v2/settings/delivery"],
+    ["PUT", "/api/v2/settings/delivery"],
   ]);
 });
 
@@ -2283,9 +2320,18 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   await api.revokeAgentToken("token-1", keyed("delete-1"));
   await api.createAgentToken({ name: "planner" }, keyed("write-1"));
   await api.putIssueState("CORE-1", { dismissed: oversizedDismissed }, keyed("put-3"));
+  await api.send(askSnoozeRequest("ask-1", "2027-06-01T09:00:00.000Z"), keyed("patch-1"));
+  await api.send(askSnoozeRequest("ask-1", null), keyed("patch-2"));
 
-  const [smallIssueState, agentState, revokedToken, createdToken, oversizedIssueState] =
-    stub.requests;
+  const [
+    smallIssueState,
+    agentState,
+    revokedToken,
+    createdToken,
+    oversizedIssueState,
+    snooze,
+    unsnooze,
+  ] = stub.requests;
   expect(smallIssueState?.init?.keepalive).toBe(true);
   expect(agentState?.init?.keepalive).toBe(true);
   expect(revokedToken?.init?.keepalive).toBe(true);
@@ -2295,6 +2341,8 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
     64 * 1024
   );
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
+  expect(snooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
+  expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
 test("API client sends an unsubscribe to v2 under its key, and every other DELETE without one", async () => {
