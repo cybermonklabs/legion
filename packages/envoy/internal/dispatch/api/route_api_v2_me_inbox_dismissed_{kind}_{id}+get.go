@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,13 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: inboxMuteStatus{}},
 		IDs:   &core.IdRoute{Reason: "the caller's visible Reply mark or own direct Agent mark"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, threadMissingRefusal,
+			core.UndeclaredKeyRefusal, apiinbox.ThreadMissingRefusal,
 			{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 		},
 	}
 })
 
-var inboxReplyMuteStatus = `select t.muted from (` + inboxDismissNamedThreads + `) visible
+var inboxReplyMuteStatus = `select t.muted from (` + apiinbox.InboxDismissNamedThreads + `) visible
 	join user_threads t on t.login = $1 and t.thread_id = visible.thread_id::uuid`
 
 var inboxAgentMuteStatus = `select d.muted from user_agent_thread_dismissed d
@@ -57,14 +58,14 @@ func (s *server) getInboxMuteStatus(w http.ResponseWriter, r *http.Request) {
 	login := model.CanonicalLogin(actor.ID)
 	var row pgx.Row
 	switch r.PathValue("kind") {
-	case myReplyKindReply:
+	case apiinbox.MyReplyKindReply:
 		credential, err := s.RequestCredentialArgument(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		row = s.Deps.Store.Pool.QueryRow(r.Context(), inboxReplyMuteStatus, login, []string{id}, credential)
-	case myReplyKindAgent:
+	case apiinbox.MyReplyKindAgent:
 		row = s.Deps.Store.Pool.QueryRow(r.Context(), inboxAgentMuteStatus, login, id, nil)
 	default:
 		core.WriteError(w, r, apicode.InvalidKind, "kind is reply or agent")

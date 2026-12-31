@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -142,7 +143,7 @@ func meTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/me/inbox/mute", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				id := thread(t, tour)
-				rows := []string{api.InboxDismissReplyPrefixForTest + id}
+				rows := []string{inbox.InboxDismissReplyPrefixForTest + id}
 				return TourRequest{Body: DismissBody(t, tour.Database, "alice", rows), As: alice}
 			},
 		},

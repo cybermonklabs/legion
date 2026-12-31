@@ -23,12 +23,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -362,7 +363,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	response := read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
 	partial := read(target+"?max_chars=1", cut)
-	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-api.SessionAnswersWindowForTest))
+	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-conversations.SessionAnswersWindowForTest))
 	token := rig.CutCaller(t, cut)
 	answered := rig.Read(t, token, testserver.WithAsOf(t, targetSince, atPublication), false)
 	if answered.Status != http.StatusOK || answered.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
@@ -884,7 +885,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if err != nil || putBack.RowsAffected() != 1 {
 		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
 	}
-	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, core.EventsChannel); err != nil {
+	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake the outbox for the event put back: %v", err)
 	}
 	f.PublishOutbox(t)

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:            "mute",
 		Kind:                core.KindCollectionForAPI,
 		Body:                core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: inboxMuteRequest{}},
-		Shape:               core.RouteShape{Status: http.StatusOK, Response: inboxDismissResponse{}},
+		Shape:               core.RouteShape{Status: http.StatusOK, Response: apiinbox.InboxDismissResponse{}},
 		Scope:               core.ScopeSessionForAPI,
 		RefuseNewKeyedWrite: (&server{Server: s}).refuseNewInboxMute,
 		Refusals: []apicode.Refusal{

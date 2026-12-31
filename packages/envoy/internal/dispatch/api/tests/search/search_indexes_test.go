@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -281,7 +282,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
+		search.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -334,16 +335,16 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
+		search.RunSearchIndexBuildOnForTest(taskCtx, fake, slog.New(records), database, retry)
 	}()
 	fake.AwaitArmed(t, "the background build's wait after the round beside S", 1)
 	if found, _ := apitest.IndexStands(t, database, "search_items_kind_written_at"); found {
 		t.Fatal("search_items_kind_written_at stands after the round beside S; want no build started")
 	}
-	if waits := apitest.LinesOf(records, slog.LevelInfo, api.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
+	if waits := apitest.LinesOf(records, slog.LevelInfo, search.SearchIndexBuildDeferredLineForTest); len(waits) != 1 {
 		t.Fatalf("the round beside S wrote %d wait lines at INFO; want 1", len(waits))
 	}
-	for _, line := range []string{api.SearchIndexBuildFailedLineForTest, api.SearchIndexReadyFailedLineForTest} {
+	for _, line := range []string{search.SearchIndexBuildFailedLineForTest, search.SearchIndexReadyFailedLineForTest} {
 		if failed := apitest.LinesOf(records, slog.LevelError, line); len(failed) != 0 {
 			t.Fatalf("the round beside S wrote %q at ERROR; want no failure", line)
 		}
@@ -354,7 +355,7 @@ func TestTheSearchIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
 		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
-	if built := apitest.LinesOf(records, slog.LevelInfo, api.SearchIndexesBuiltLineForTest); len(built) != 1 {
+	if built := apitest.LinesOf(records, slog.LevelInfo, search.SearchIndexesBuiltLineForTest); len(built) != 1 {
 		t.Fatalf("the task wrote %d built lines; want 1", len(built))
 	}
 }

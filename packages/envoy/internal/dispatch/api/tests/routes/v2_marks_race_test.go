@@ -12,10 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -124,7 +124,7 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 					t.Errorf("%s's write, sent beside the other's, answered %d %s, want 200", logins[index], response.Code, response.Body.String())
 					continue
 				}
-				if updated := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated; updated != row.updated {
+				if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != row.updated {
 					t.Errorf("%s's write changed %d marks, want %d", logins[index], updated, row.updated)
 				}
 			}
@@ -168,7 +168,7 @@ func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothi
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice's write answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	if updated := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
+	if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
 		t.Fatalf("alice's write changed %d marks, want 1: the issue mark, and no read mark on a thread it never took", updated)
 	}
 }
@@ -183,7 +183,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	thread := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
 	root, reply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
-	if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
+	if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
 		t.Fatalf("alice's dismissal of her Agent thread changed %d threads, want 1", dismissed)
 	}
 	ctx := context.Background()
@@ -226,7 +226,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice's write answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	if updated := apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
+	if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
 		t.Fatalf("alice's write changed %d marks, want 1: the thread's dismissal, and no dismissal of an Agent thread it never took", updated)
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -344,7 +344,7 @@ func TestTheV2FilteredAgentsPagesPreserveRosterVisibility(t *testing.T) {
 			select r.session_id
 			from agent_roster r
 			where r.session_id in (select visible.id from (` + access.RosterSessions("array(select session_id from agent_roster)", "$1") + `) visible)
-				or r.session_id in (` + api.OwnedPodSessionsSelectForTest("$2", "$3", "$4") + `)
+				or r.session_id in (` + core.OwnedPodSessionsSelectForTest("$2", "$3", "$4") + `)
 			order by r.last_seen desc, r.session_id collate "C"`
 		shortWithoutPods := `
 			select r.session_id
@@ -687,7 +687,7 @@ func TestOwnedPodSessionsReadsTheListenerProjectsOnceAcrossThreeHundredBindings(
 		bindings[session.SessionID] = podview.Binding{Owner: "bob"}
 	}
 
-	got := querySessionList(t, database, "warm ownedPodSessionsStatement", api.OwnedPodSessionsStatementForTest, podIDs, podOwners, "alice")
+	got := querySessionList(t, database, "warm ownedPodSessionsStatement", core.OwnedPodSessionsStatementForTest, podIDs, podOwners, "alice")
 	wantSorted := filteredSessionIDs(wantSessions)
 	slices.Sort(got)
 	slices.Sort(wantSorted)
@@ -695,7 +695,7 @@ func TestOwnedPodSessionsReadsTheListenerProjectsOnceAcrossThreeHundredBindings(
 		t.Fatalf("ownedPodSessionsStatement answered %d sessions, want %d unprojected alice pods", len(got), len(wantSorted))
 	}
 
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, api.OwnedPodSessionsStatementForTest, []string{"set local jit = off"}, podIDs, podOwners, "alice")
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.OwnedPodSessionsStatementForTest, []string{"set local jit = off"}, podIDs, podOwners, "alice")
 	top := explaintest.Nodes(t, plan)[0]
 	shared := top.SharedHitBlocks + top.SharedReadBlocks
 	t.Logf("ownedPodSessionsStatement over %d bindings (%d TOAST pages): %.0f shared buffers (%.0f hit, %.0f read)",

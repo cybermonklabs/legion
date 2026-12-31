@@ -247,7 +247,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
@@ -1891,4 +1891,18 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 		return "", false, nil
 	}
 	return stored.Text, err == nil, err
+}
+
+func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		return s.ActingPerson(w, r)
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := RequestSessionSent(r)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.RequireActor(w, r, supplied)
 }

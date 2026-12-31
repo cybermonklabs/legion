@@ -240,6 +240,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -313,17 +314,44 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start.
+// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = launch
+		s.Launch, s.WantsTask = launch, false
 		return nil
 	})
 }
 
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+func (j *Journal) WantsTask() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.WantsTask
+}
+
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
+func (j *Journal) SetWantsTask() error {
+	return j.change(func(s *state, _ time.Time) error {
+		j.asked, s.WantsTask = true, true
+		return nil
+	})
+}
+
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+func (j *Journal) ClearLaunch() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = Launch{}
+		return nil
+	})
+}
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier

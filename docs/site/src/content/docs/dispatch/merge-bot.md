@@ -221,8 +221,11 @@ request out, including when the check names `ci-ok`. So do a fail at the head, a
 at one commit, a read that failed, an unfinished CI run, a head whose CI record the gate cannot
 decide (`record_undecided`), a head at which Dispatch read no run of the check, a head that is not
 the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
-`owner/repo`. The interim ends for an issue once any of its checks names branches. The results
-routes still answer such a check.
+`owner/repo`. So does a check whose newest counted, unretracted result is a fail, where the gate
+takes that one newest result from those at the head and at every head that a push replaced on
+the pull request: a newer pass at another of those heads leaves the exception in force. A result
+at a commit that is not one of the pull request's heads decides nothing here. The interim ends for
+an issue once any of its checks names branches. The results routes still answer such a check.
 
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
@@ -625,7 +628,7 @@ staging-run cancellation writer; it ignores that run's eventual result.
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.
 
-[MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_tell.go)
+[MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue has a marker with a null comment ID. An

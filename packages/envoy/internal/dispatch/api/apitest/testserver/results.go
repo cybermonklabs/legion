@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,13 +38,13 @@ func RecordResult(t *testing.T, handler http.Handler, issue string, body map[str
 
 func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	t.Helper()
-	holders := []api.IssueRoleHolderForTest{{Role: role, Session: session}}
+	holders := []issues.IssueRoleHolderForTest{{Role: role, Session: session}}
 	for _, stored := range ReadRoleHolders(t, handler, issue).Holders {
 		if stored.Role == role && stored.Session == session {
 			return
 		}
 		if stored.Role != role && stored.Session != session {
-			holders = append(holders, api.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
+			holders = append(holders, issues.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
 		}
 	}
 	response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{

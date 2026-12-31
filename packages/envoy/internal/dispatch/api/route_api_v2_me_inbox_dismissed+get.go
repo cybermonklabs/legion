@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -43,10 +44,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 
 func (s *server) listDismissedInbox(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[dismissedInboxQuery](r)
-	s.listMyRepliesInState(w, r, url.Values{
+	(&apiinbox.Server{Server: s.Server}).ListMyRepliesInState(w, r, url.Values{
 		"kind":     {query.Kind},
 		"issue":    {query.Issue},
 		"artifact": {query.Artifact},
 		"cursor":   {core.Deref(query.Cursor)},
-	}, myRepliesStateDismissed)
+	}, apiinbox.MyRepliesStateDismissed)
 }

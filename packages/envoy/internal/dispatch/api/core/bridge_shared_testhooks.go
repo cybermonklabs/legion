@@ -18,11 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -468,26 +467,6 @@ var ErrorfForTest = Errorf
 var EventDisplayTreesForTest = eventDisplayTrees
 
 const EventSelectForTest = EventSelect
-
-func EventStreamRelayAroundReadForTest(v *EventStreamRelay) *func() (ended func()) {
-	return &v.aroundRead
-}
-
-func EventStreamRelayDialForTest(v *EventStreamRelay) *func(ctx context.Context) (*pgx.Conn, error) {
-	return &v.dial
-}
-
-type EventStreamRelayForTest = EventStreamRelay
-
-func EventStreamRelayGenerationForTest(v *EventStreamRelay) *relayGeneration { return v.generation }
-
-func EventStreamRelayMuForTest(v *EventStreamRelay) *sync.Mutex { return &v.mu }
-
-func EventStreamRelayRunningForTest(v *EventStreamRelay) *duty.Work { return &v.running }
-
-var EventStreamRelaySubscribeForTest = (*EventStreamRelay).Subscribe
-
-func EventStreamRelayWaitFuncForTest(v *EventStreamRelay) func() { return v.Wait }
 
 var EveryReaderForTest = EveryReader
 
@@ -1111,19 +1090,7 @@ const RelatedTermLimitForTest = relatedTermLimit
 
 type RelatedTermsForTest = relatedTerms
 
-func RelayGenerationCursorForTest(v *relayGeneration) int64 { return v.cursor }
-
-func RelayGenerationStreamForTest(v *relayGeneration) *events.Stream[RelayedEvent] { return v.stream }
-
 const RelayOutcomeBoundForTest = relayOutcomeBound
-
-func RelaySubscriptionCancelForTest(v *RelaySubscription) func() { return v.Cancel }
-
-func RelaySubscriptionEventsForTest(v *RelaySubscription) <-chan RelayedEvent { return v.Events }
-
-func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
-
-type RelayedEventForTest = RelayedEvent
 
 var ReplayKeptMembersForTest = replayKeptMembers
 
@@ -1575,3 +1542,36 @@ type WriteRecipientFieldsForTest = writeRecipientFields
 var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 var AdmitCallerForTest = AdmitCaller
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AppendTaskNoticeMessagesForTest = AppendTaskNoticeMessages
+
+type IssueWorkflowSnapshotForTest = IssueWorkflowSnapshot
+
+var LegionRoleTokenOfForTest = LegionRoleTokenOf
+
+type LensKindSourceReadForTest = lensKindSourceRead
+
+func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
+	return &SweepCutoff{At: f.At, Clock: f.Clock}
+}
+
+func NewTaskNoticeMessageForTest(f TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
+	return &TaskNoticeMessage{Body: f.Body, Session: f.Session}
+}
+
+const RequestKeyAgentTokenForTest = requestKeyAgentToken
+
+type SweepCutoffFieldsForTest struct {
+	At    time.Time
+	Clock clock.Clock
+}
+
+type TaskNoticeMessageFieldsForTest struct {
+	Body    string
+	Session string
+}
+
+type TaskNoticeMessageForTest = TaskNoticeMessage

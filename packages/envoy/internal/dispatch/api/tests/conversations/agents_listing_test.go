@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -80,7 +81,7 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 				t.Fatalf("%s: the server holds the roster sent at %s, want the one stored at %s", what, kept.SentAt(), sent)
 			}
 			fractions := map[int]bool{}
-			for index, kept := range []map[string]api.AgentActivityForTest{first, second} {
+			for index, kept := range []map[string]access.AgentActivityForTest{first, second} {
 				holdAgentActivity(t, database, kept)
 				want := agentsListBeforeTheListing(row.sessions, kept)
 				for _, text := range row.holds {
@@ -212,8 +213,8 @@ func TestTheAgentsListsCountLiveForAReaderWhoDoesNotSeeEveryRow(t *testing.T) {
 			select $1::text, max(seq) + 1, 'message.created', jsonb_build_object('kind', 'session', 'id', $2::text), '{}', false, $3::timestamptz
 			from events where issue_key = $1::text`, f.Seen.Issue, session, newest)
 	})
-	holdAgentActivity(t, f.Rig.Database, map[string]api.AgentActivityForTest{
-		session: *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: 7, LastActivity: &wrong}),
+	holdAgentActivity(t, f.Rig.Database, map[string]access.AgentActivityForTest{
+		session: *access.NewAgentActivityForTest(access.AgentActivityFieldsForTest{OpenAsks: 7, LastActivity: &wrong}),
 	})
 	listenerURL, _ := apitest.SessionsListener(t, apitest.ListenerAnswer(t, []envoy.Session{
 		{SessionID: session, MachineID: "box", Roles: []string{}, Capabilities: []string{}, LastSeen: 100, State: envoy.StateLive},
@@ -243,7 +244,7 @@ func TestTheAgentsListsCountLiveForAReaderWhoDoesNotSeeEveryRow(t *testing.T) {
 
 var agentsListTimes = regexp.MustCompile(`"last_activity":"[^".]*(?:\.([0-9]+))?Z"`)
 
-func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]api.AgentActivityForTest) *httptest.ResponseRecorder {
+func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]access.AgentActivityForTest) *httptest.ResponseRecorder {
 	sorted := slices.Clone(sessions)
 	sort.SliceStable(sorted, func(left, right int) bool {
 		if sorted[left].LastSeen != sorted[right].LastSeen {
@@ -253,7 +254,7 @@ func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]api.Ag
 	})
 	rows := make([]core.AgentResponseForTest, 0, len(sorted))
 	for _, session := range sorted {
-		rows = append(rows, api.AgentAnswerRowForTest(session, kept[session.SessionID]))
+		rows = append(rows, access.AgentAnswerRowForTest(session, kept[session.SessionID]))
 	}
 	answer := httptest.NewRecorder()
 	core.WriteJSON(answer, http.StatusOK, rows)
@@ -285,15 +286,15 @@ func builtRouteRoster(served *api.ServerForTest) core.RouteRosterForTest {
 	return (*core.RosterCacheBuiltForTest(api.ServerRostersForTest(served)))
 }
 
-func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]api.AgentActivityForTest) {
+func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]access.AgentActivityForTest) {
 	t.Helper()
 	ids := make([]string, 0, len(kept))
 	asks := make([]int, 0, len(kept))
 	times := make([]*time.Time, 0, len(kept))
 	for id, activity := range kept {
 		ids = append(ids, id)
-		asks = append(asks, api.AgentActivityOpenAsksForTest(&activity))
-		times = append(times, api.AgentActivityLastActivityForTest(&activity))
+		asks = append(asks, access.AgentActivityOpenAsksForTest(&activity))
+		times = append(times, access.AgentActivityLastActivityForTest(&activity))
 	}
 	if _, err := database.Pool.Exec(t.Context(), `delete from agent_activity`); err != nil {
 		t.Fatalf("empty agent_activity: %v", err)
@@ -305,7 +306,7 @@ func holdAgentActivity(t *testing.T, database *store.Store, kept map[string]api.
 	}
 }
 
-func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]api.AgentActivityForTest) {
+func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]access.AgentActivityForTest) {
 	ids := []string{"ses-listed-nowhere"}
 	for _, roster := range rosters {
 		for _, session := range roster {
@@ -323,16 +324,16 @@ func agentsListActivity(rosters ...[]envoy.Session) (first, second map[string]ap
 		step++
 		return &at
 	}
-	first, second = map[string]api.AgentActivityForTest{}, map[string]api.AgentActivityForTest{}
+	first, second = map[string]access.AgentActivityForTest{}, map[string]access.AgentActivityForTest{}
 	for index, id := range ids {
 		switch index % 3 {
 		case 0:
-			second[id] = *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: index%5 + 1})
+			second[id] = *access.NewAgentActivityForTest(access.AgentActivityFieldsForTest{OpenAsks: index%5 + 1})
 		case 1:
-			first[id] = *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: index%5 + 1})
-			second[id] = *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: index % 4, LastActivity: at()})
+			first[id] = *access.NewAgentActivityForTest(access.AgentActivityFieldsForTest{OpenAsks: index%5 + 1})
+			second[id] = *access.NewAgentActivityForTest(access.AgentActivityFieldsForTest{OpenAsks: index % 4, LastActivity: at()})
 		default:
-			first[id] = *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: index % 4, LastActivity: at()})
+			first[id] = *access.NewAgentActivityForTest(access.AgentActivityFieldsForTest{OpenAsks: index % 4, LastActivity: at()})
 		}
 	}
 	return first, second

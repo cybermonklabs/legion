@@ -34,7 +34,6 @@ const (
 	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
 	apiCorePkg      = dispatchPkg + "api/core."
-	apiGitHubPkg    = dispatchPkg + "api/github."
 	docsPkg         = dispatchPkg + "docs."
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 )
@@ -77,7 +76,7 @@ var entryRules = []entryRule{
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
 	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).",
-		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},
@@ -104,7 +103,20 @@ func entryPoint(stack []string) string {
 }
 
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
-var isAPIFrame = hasPrefix(apiPkg, apiCorePkg, apiGitHubPkg)
+var isAPIFrame = hasPrefix(apiFramePrefixes()...)
+
+// apiSubpackages are the packages that the break-up of package api made (INFRA-7486): a frame in
+// one of them is an API frame, and a frame in a test-support package beside them is not.
+var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
+	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+
+func apiFramePrefixes() []string {
+	prefixes := []string{apiPkg}
+	for _, pkg := range apiSubpackages {
+		prefixes = append(prefixes, dispatchPkg+"api/"+pkg+".")
+	}
+	return prefixes
+}
 
 func handlerOf(stack []string) string {
 	served := false

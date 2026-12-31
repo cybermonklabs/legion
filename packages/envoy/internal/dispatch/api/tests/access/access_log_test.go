@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -463,8 +464,8 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	named := []string{api.InboxDismissReplyPrefixForTest + seed.First, api.InboxDismissReplyPrefixForTest + seed.Second}
-	agent := []string{api.InboxDismissAgentPrefixForTest + seed.Agent}
+	named := []string{inbox.InboxDismissReplyPrefixForTest + seed.First, inbox.InboxDismissReplyPrefixForTest + seed.Second}
+	agent := []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent}
 	var marks []string
 	logged := apitest.CaptureLog(t)
 	for _, row := range []struct {
@@ -645,7 +646,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				root := apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Is the rollback rehearsed?"}, "alice")
 				apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Rehearsed on Monday.", "reply_to": root.ID}, "bob")
 				f.RequireInboxThread(t, root.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissReplyPrefixForTest+root.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissReplyPrefixForTest+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
 				apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Good, then it can ship.", "reply_to": root.ID}, "alice")
@@ -655,7 +656,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			drive: func(t *testing.T) apitest.OwnWrite {
 				root, answer := apitest.AgentThread(t, f.Handler, "btw", "Can you tag the release?", "Tagged it.")
 				f.RequireInboxThread(t, root.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", root.ID, dismissed)
 				}
 				apitest.OwnDismissAgentReplyAt(t, f.Handler, "/api/v1/agents/s1/messages", answer.ID, "Thanks, I saw the tag.", "")
@@ -665,7 +666,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			drive: func(t *testing.T) apitest.OwnWrite {
 				ask := f.CreateAsk(t, "bob", "v1")
 				f.SeedAskWithReaderThread(t, f.Issue, ask.ID)
-				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", api.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
+				if dismissed := testserver.DismissRows(t, f.Handler, f.Database, "alice", inbox.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", ask.ID, dismissed)
 				}
 				apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
@@ -698,7 +699,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 			switch {
 			case row.dismissedBefore:
 				if mark := apitest.ProjectedDismissal(t, f.Database, written); mark == nil ||
-					slices.Contains(apitest.ThreadsInState(t, f.Handler, written.Person, api.MyRepliesStateInboxForTest), written.RootID) {
+					slices.Contains(apitest.ThreadsInState(t, f.Handler, written.Person, inbox.MyRepliesStateInboxForTest), written.RootID) {
 					t.Errorf("%s's own write brought %s back into the Inbox (mark %v), want it still dismissed", written.Person, written.RootID, mark)
 				}
 			case row.want == "inbox_dismissed=1":
@@ -719,8 +720,8 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PAGE", "A page of dismissed threads", "A spec")
 	shape := &apitest.DismissedScaleShape{Handler: handler, Database: database, Issue: issue.Key}
-	apitest.DismissedScaleCommentPairs(t, shape, apitest.DismissedScalePileLabel, api.MyRepliesDismissedPageForTest+1, apitest.DismissedScalePileAge)
-	apitest.MarkDismissedScaleThreads(t, shape, api.MyRepliesDismissedPageForTest+1)
+	apitest.DismissedScaleCommentPairs(t, shape, apitest.DismissedScalePileLabel, inbox.MyRepliesDismissedPageForTest+1, apitest.DismissedScalePileAge)
+	apitest.MarkDismissedScaleThreads(t, shape, inbox.MyRepliesDismissedPageForTest+1)
 	token := apitest.MintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopePerson}).Token
 	const route = "/api/v1/me/replies"
 	var cursor string
@@ -772,9 +773,9 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 			}
 			if row.first {
 				page := apitest.DecodeBody[displaymodel.MyRepliesResponse](t, response)
-				if len(page.Rows) != api.MyRepliesDismissedPageForTest || page.NextCursor == "" {
+				if len(page.Rows) != inbox.MyRepliesDismissedPageForTest || page.NextCursor == "" {
 					t.Fatalf("the first Dismissed page answered %d rows and next_cursor %q, want %d rows and a cursor",
-						len(page.Rows), page.NextCursor, api.MyRepliesDismissedPageForTest)
+						len(page.Rows), page.NextCursor, inbox.MyRepliesDismissedPageForTest)
 				}
 				cursor = page.NextCursor
 			}
@@ -900,7 +901,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	agentRow := api.InboxDismissAgentPrefixForTest + seed.Agent
+	agentRow := inbox.InboxDismissAgentPrefixForTest + seed.Agent
 	if dismissed := testserver.DismissRows(t, handler, database, "alice", agentRow); dismissed != 1 {
 		t.Fatalf("alice's dismissal of her Agent row changed %d threads, want 1", dismissed)
 	}
@@ -943,13 +944,13 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 	}{
 		{name: "a restore through the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
 			body: func(thread string) map[string]any {
-				return map[string]any{"threads": []string{api.InboxDismissReplyPrefixForTest + thread}, "restore": true}
+				return map[string]any{"threads": []string{inbox.InboxDismissReplyPrefixForTest + thread}, "restore": true}
 			},
 			restored: apitest.DismissedBy},
 		{name: "a restore through the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
 			body: func(string) map[string]any { return map[string]any{"set": map[string]any{"dismissed": false}} },
 			restored: func(t *testing.T, response *httptest.ResponseRecorder) int {
-				return apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated
+				return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -963,7 +964,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			f := &testserver.OwnDismissFixture{Handler: handler, Database: database, Issue: issue.Key}
 			ask := f.CreateAsk(t, "bob", "v1")
 			f.SeedAskWithReaderThread(t, issue.Key, ask.ID)
-			if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
+			if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+ask.ID); dismissed != 1 {
 				t.Fatalf("alice's dismissal of the ask's thread changed %d threads, want 1", dismissed)
 			}
 			restoreHandler, restorePID := heldDismissalHandler(t, deps)
@@ -1011,7 +1012,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	}{
 		{name: "the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
 			draw: func(t *testing.T, database *store.Store, root string) func(*testing.T, *[]string) map[string]any {
-				body := testserver.DismissBody(t, database, "alice", []string{api.InboxDismissAgentPrefixForTest + root})
+				body := testserver.DismissBody(t, database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + root})
 				return func(*testing.T, *[]string) map[string]any { return body }
 			},
 			dismissed: apitest.DismissedBy},
@@ -1022,7 +1023,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 				}
 			},
 			dismissed: func(t *testing.T, response *httptest.ResponseRecorder) int {
-				return apitest.DecodeBody[api.MarkUpdatesV2ForTest](t, response).Updated
+				return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1074,13 +1075,13 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
 	seed := testserver.SeedHeldInboxRead(t)
 	first := testserver.DismissBody(t, seed.Database, "alice", []string{
-		api.InboxDismissReplyPrefixForTest + seed.Document, api.InboxDismissAgentPrefixForTest + seed.Agent,
+		inbox.InboxDismissReplyPrefixForTest + seed.Document, inbox.InboxDismissAgentPrefixForTest + seed.Agent,
 	})
-	second := testserver.DismissBody(t, seed.Database, "alice", []string{api.InboxDismissAgentPrefixForTest + seed.Agent})
+	second := testserver.DismissBody(t, seed.Database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent})
 	held := apitest.HoldGateThread(t, seed.Database, seed.Document)
 	logged := apitest.CaptureLog(t)
 	firstAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, api.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest)
 	secondAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
 	apitest.AwaitWaitersBehind(t, held.Tx, 2, "both Dismisses", "the Reply thread's row", func() {
 		select {
