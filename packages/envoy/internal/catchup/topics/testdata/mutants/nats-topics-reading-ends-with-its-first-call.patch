@@ -3,12 +3,12 @@
 # must fail: TestAReadingGoesOnWithoutTheCallThatBeganIt
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -70,7 +70,7 @@
+@@ -78,7 +78,7 @@
  	defer p.mu.Unlock()
  	if p.last == nil || !p.last.counts(conn, reconnects, now) {
  		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
--		go p.last.read(context.WithoutCancel(ctx), store)
-+		go p.last.read(ctx, store)
+-		go p.read(context.WithoutCancel(ctx), p.last, store)
++		go p.read(ctx, p.last, store)
  	}
  	return p.last
  }

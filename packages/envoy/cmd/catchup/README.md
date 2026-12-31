@@ -326,7 +326,11 @@ The [alert rules](../../alerts/README.md) with the owner `catchup` read these se
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
-It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty. No line names a topic, a text or a header.
+It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty.
+It writes `catch-up takes the list of private projects as unfinished` where somebody other than Dispatch wrote or deleted a key of `envoy_private_projects`, once for each fault, and again if the list was whole in between.
+The `error` says what the key's header lacks; until Dispatch has written the list, topics and mail that name a project wait.
+Dispatch not having written the list at all brings no line.
+No line names a topic, or a text or a header of a message.
 One lasting state can bring a line with every call and every heartbeat.
 So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer and on the end of the connection, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
 The metrics count every finding and every message that was dropped.

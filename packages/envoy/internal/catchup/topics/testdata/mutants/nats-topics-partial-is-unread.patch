@@ -3,11 +3,12 @@
 # must fail: TestAListWithoutItsSyncedKeyIsPartialUntilItHasIt
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -108,6 +108,6 @@
- 	case err == nil:
- 		r.list, r.channels = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}, got.Channels
- 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
+@@ -119,7 +119,7 @@
+ 		r.list.State = visible.ListPartial
+ 		p.unfinished(err)
+ 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
 -		r.list.State = visible.ListPartial
 +		r.list.State = visible.ListUnread
  	}
  }
+ 

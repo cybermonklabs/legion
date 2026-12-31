@@ -4,12 +4,11 @@
 # must fail: TestAListThatDispatchHasNotFinishedIsPartial/delete
 --- a/packages/envoy/internal/catchup/topics/private.go
 +++ b/packages/envoy/internal/catchup/topics/private.go
-@@ -107,7 +107,7 @@
- 	switch {
- 	case err == nil:
+@@ -116,7 +116,6 @@
  		r.list, r.channels = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}, got.Channels
--	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
-+	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+ 		p.unfinished(nil)
+ 	case errors.Is(err, stores.ErrPrivateProjectsProvenance):
+-		r.list.State = visible.ListPartial
+ 		p.unfinished(err)
+ 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
  		r.list.State = visible.ListPartial
- 	}
- }

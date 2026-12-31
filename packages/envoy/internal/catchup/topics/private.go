@@ -3,6 +3,7 @@ package topics
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -21,10 +22,12 @@ const readFor = 5 * time.Second
 
 // Private holds the last reading of the private projects. It counts only on the connection that made it.
 type Private struct {
-	clock clock.Clock
+	clock  clock.Clock
+	logger *slog.Logger
 
 	mu   sync.Mutex
 	last *reading
+	said string
 }
 
 type reading struct {
@@ -36,7 +39,11 @@ type reading struct {
 	channels   map[string][]string
 }
 
-func NewPrivate(c clock.Clock) *Private { return &Private{clock: c} }
+// NewPrivate holds no reading yet. Where the stored header of synced or of a delete does not show that Dispatch wrote it,
+// logger gets one line, and another only for another fault or after a whole list in between.
+func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
+	return &Private{clock: c, logger: logger}
+}
 
 // List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
 // connection. Calls that come together share one reading. It has 5 seconds, so that it outlives one lost answer, which
@@ -79,7 +86,7 @@ func (p *Private) reading(ctx context.Context, conn *nats.Conn, store *stores.St
 	defer p.mu.Unlock()
 	if p.last == nil || !p.last.counts(conn, reconnects, now) {
 		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
-		go p.last.read(context.WithoutCancel(ctx), store)
+		go p.read(context.WithoutCancel(ctx), p.last, store)
 	}
 	return p.last
 }
@@ -99,7 +106,7 @@ func (r *reading) counts(conn *nats.Conn, reconnects uint64, now time.Time) bool
 	}
 }
 
-func (r *reading) read(ctx context.Context, store *stores.Store) {
+func (p *Private) read(ctx context.Context, r *reading, store *stores.Store) {
 	defer close(r.ended)
 	ctx, cancel := context.WithTimeout(ctx, readFor)
 	defer cancel()
@@ -107,7 +114,25 @@ func (r *reading) read(ctx context.Context, store *stores.Store) {
 	switch {
 	case err == nil:
 		r.list, r.channels = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}, got.Channels
-	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
+		p.unfinished(nil)
+	case errors.Is(err, stores.ErrPrivateProjectsProvenance):
 		r.list.State = visible.ListPartial
+		p.unfinished(err)
+	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+		r.list.State = visible.ListPartial
+	}
+}
+
+func (p *Private) unfinished(err error) {
+	why := ""
+	if err != nil {
+		why = err.Error()
+	}
+	p.mu.Lock()
+	told := why == p.said
+	p.said = why
+	p.mu.Unlock()
+	if !told && err != nil {
+		p.logger.Warn("catch-up takes the list of private projects as unfinished, since Dispatch did not write one of its keys: topics and mail that name a project wait until Dispatch has written the list", "error", err)
 	}
 }

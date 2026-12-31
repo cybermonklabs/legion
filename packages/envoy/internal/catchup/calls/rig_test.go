@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -135,7 +136,7 @@ func (r *rig) startReplica(url string) *replica {
 		p.found = append(p.found, c)
 	}
 	keeper := lists.NewKeeper(lists.Settings{Clock: r.clock, Found: note, Done: func(lists.Did) {}})
-	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: topics.NewPrivate(r.clock), MayFollow: []string{topics.EveryTopic}, Found: note})
+	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: topics.NewPrivate(r.clock, slog.New(slog.DiscardHandler)), MayFollow: []string{topics.EveryTopic}, Found: note})
 	read := p.calls.moves
 	p.calls.moves = func(ctx context.Context, store *stores.Store, session string) moveRecord {
 		p.mu.Lock()
