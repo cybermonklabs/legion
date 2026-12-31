@@ -34,12 +34,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.GenericPlanStamp {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
-	unfilled := l.unfilledRow(name, "old")
 	replaced, err := l.replacedColumns(name)
 	if err != nil {
 		return "", err
 	}
-	wasUnfilled := unfilled
+	wasUnfilled := l.unfilledRow(name, "old")
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
 	}
@@ -226,7 +225,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp_unfilled before update on public.%s for each row when ((%s) and (%s)) execute function public.%s_row_security_stamp();\n", name, unfilled, l.unfilledRow(name, "new"), name)
+	body.WriteString(l.unfilledTriggerSQL(name))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
