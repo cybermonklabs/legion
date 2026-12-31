@@ -513,6 +513,9 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 Dispatch stores command-bar runs separately from short answers.
 The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
 The stop releases the worker's lease before returning.
+While every project is public, each credential of the creator that holds the person scope can do so.
+Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts.
@@ -537,7 +540,7 @@ Stopping a run cancels its pending decision and prevents the worker from saving 
 The worker socket accepts a plan proposal only under the run's live lease and the person's grant.
 Dispatch saves the ordered waiting rows and their event in the same transaction.
 Replaying the same proposal for a run step adds neither a plan nor an event.
-Only the run's owner can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
+Whoever may read the run can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
 These reads recheck visibility without refreshing the saved rows or approving changes.
 
 Plan rows look up the items they name using the person's access.
