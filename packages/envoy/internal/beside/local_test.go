@@ -265,6 +265,10 @@ func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	before := p.holder(t, legionsRole).ClientInstanceID
 	p.wire.Cut()
 	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
+	// The answer comes when no registration of before is on its way any more.
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	require.NotEmpty(t, said["registration_error"])
 	require.NoError(t, p.server.ReleaseRole(legionsRole))
 	p.server.EndSession(t, hubSession)
 	testwait.Eventually(t, "nobody to have the role", func() bool { return p.holder(t, legionsRole).Holder == "" })
