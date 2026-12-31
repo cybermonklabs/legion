@@ -27,7 +27,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	listener, state := apitest.NewMentionListener(t)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second,
+		EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second, ControllerDeliveryGate: true,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A route that moves", "before")
 	route := func(to string) {
@@ -43,7 +43,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	state.Mu.Lock()
 	state.Landed = view.mentionLanded
 	state.Mu.Unlock()
-	testserver.RunOutboxBeside(t, deps, view)
+	testserver.RunAdmittedOutboxBeside(t, deps, view)
 	apitest.WaitUntil(t, "the issue's first events published", func() bool {
 		return apitest.UnpublishedEvents(t, database, issue.Key) == 0
 	})

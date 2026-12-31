@@ -35,7 +35,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener, state := apitest.NewMentionListener(t)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second, Relay: true})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second, Relay: true, ControllerDeliveryGate: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A live listener", "before")
 			if tc.route != "" {
 				if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -110,15 +110,17 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 
 func runOutboxUntilSettled(t *testing.T, deps core.Deps, publisher outbox.Publisher, issueKey string) {
 	t.Helper()
+	admitted := testserver.AdmittedOutboxPublisher{Publisher: publisher, Admission: testserver.ControllerDeliveryAdmission(t, deps.Store)}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
+			Store: deps.Store, Publisher: admitted, Broker: deps.Events,
 			Listen:     deps.Store.Pool.Listener,
 			Intents:    testserver.RelayOf(deps),
 			RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -144,7 +146,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	t.Parallel()
 	listener, state := apitest.NewMentionListener(t)
 	_ = state.Hold("s2")
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: time.Second, ControllerDeliveryGate: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A moved route", "before")
 	route := func(to string) {
 		t.Helper()
@@ -163,7 +165,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	if settled := testserver.SettledCommentDeliveries(t, database, created.ID); len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
-	published := apitest.EventDeliveries(t, database, "comment.created", created.ID)
+	published := testserver.AdmittedEventDeliveries(t, database, "comment.created", created.ID)
 	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleTopicPrefix+"planner") {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, the planner route among them", published)
 	}
@@ -191,7 +193,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	if after.PublishedAt == nil || !after.PublishedAt.Equal(*before.PublishedAt) || after.Payload != before.Payload {
 		t.Fatalf("comment.created after the failed retry = %+v, want it as its first publish left it: %+v", after, before)
 	}
-	again := apitest.EventDeliveries(t, database, "comment.created", created.ID)
+	again := testserver.AdmittedEventDeliveries(t, database, "comment.created", created.ID)
 	if len(again) != 1 || !slices.Equal(again[0].Destinations, published[0].Destinations) {
 		t.Fatalf("comment.created deliveries after the failed retry = %#v, want them as they were: %#v", again, published)
 	}

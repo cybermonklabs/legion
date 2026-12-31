@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,12 +25,13 @@ import (
 )
 
 type AnswersFixture struct {
-	Handler  http.Handler
-	Database *store.Store
-	Deps     core.Deps
-	Served   *api.ServerForTest
-	Issue    string
-	title    string
+	Handler   http.Handler
+	Database  *store.Store
+	Deps      core.Deps
+	Served    *api.ServerForTest
+	Issue     string
+	title     string
+	admission *bus.Client
 }
 
 func NewAnswersFixture(t *testing.T) *AnswersFixture {
@@ -44,13 +46,24 @@ func NewAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *Answers
 
 func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
 	t.Helper()
+	return newAnswersFixture(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, intercepts...)
+}
+
+// NewAnswersFixtureStoringUpTo is NewAnswersFixtureThrough whose controller delivery admission
+// stores no automatic copy past maxPayload bytes (ControllerDeliveryAdmissionUpTo).
+func NewAnswersFixtureStoringUpTo(t *testing.T, publisher outbox.Publisher, maxPayload int) *AnswersFixture {
+	t.Helper()
+	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload})
+}
+
+func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
+	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, `[
 		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+apitest.AnswersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
-	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
-		EnvoyURL: listener.URL, Clock: c, OutboxPublisher: publisher, Relay: true,
-	})
+	options.EnvoyURL, options.Relay, options.ControllerDeliveryGate = listener.URL, true, true
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
 	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, title: title}
@@ -185,15 +198,19 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 
 func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 	t.Helper()
+	if f.admission == nil {
+		f.admission = ControllerDeliveryAdmission(t, f.Database)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: f.Database, Publisher: apitest.AcceptingPublisher{}, Broker: f.Deps.Events,
+			Store: f.Database, Publisher: AdmittedOutboxPublisher{Publisher: apitest.AcceptingPublisher{}, Admission: f.admission}, Broker: f.Deps.Events,
 			Listen:     f.Database.Pool.Listener,
 			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent,
+			Intents:                api.ServerBackgroundForTest(f.Served).RelayIntent,
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	defer func() {
