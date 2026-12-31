@@ -259,6 +259,7 @@ export interface WrittenRow {
   readonly plugin: string | undefined
   readonly isNote: boolean
   readonly isHeld: boolean
+  readonly isCommandOutput?: true
 }
 
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
@@ -285,12 +286,14 @@ export function writtenRow(row: Readonly<Record<string, unknown>>): WrittenRow |
       return undefined
     }
     const text = claudeRowText(content)
-    if (/^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())) return undefined
+    const isCommandOutput =
+      plugin === undefined && /^<(?:bash-|local-command-|command-name>)/.test(text.trimStart())
     return {
       text: claudeMidTurnMessage(text) ?? text,
       plugin,
       isNote: row["isMeta"] === true,
       isHeld: false,
+      ...(isCommandOutput ? { isCommandOutput } : {}),
     }
   }
   if (type !== "attachment") return undefined

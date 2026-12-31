@@ -169,27 +169,26 @@ func requestFactID(route string) string {
 }
 
 func (s *server) applyFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, response any) {
-	if s.factTaken(w, r, eventID, fact) {
-		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, response)
-	}
+	s.waitForRequester(r.Context(), fact)
+	s.applyWaitedFact(w, r, eventID, fact, response)
 }
 
-func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact) bool {
+func (s *server) applyWaitedFact(w http.ResponseWriter, r *http.Request, eventID string, fact intake.Fact, response any) {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
-		return false
+		return
 	}
-	result, err := s.apply(r.Context(), "api", eventID, fact)
+	result, err := s.applyThrough(r.Context(), "api", eventID, fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the fact of a fact route", "event", eventID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply fact")
-		return false
+		return
 	}
 	if result.Refusal != nil {
 		s.writeRefusal(w, r, result.Refusal)
-		return false
+		return
 	}
-	return true
+	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, response)
 }
 
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
@@ -594,9 +593,16 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	move := intake.BackwardMove{Issue: grant.Issue, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim}
+	s.waitForRequester(r.Context(), move)
 	task, role, planned, err := s.taskOfAgent(r.Context(), grant.Issue, grant.Claim)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+		return
+	}
+	served, holds := s.claimHolds(grant)
+	if !holds {
+		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
 	if req.Task != "" && req.Task != task {
@@ -617,12 +623,9 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	if s.backwardReasonRefused(w, r, longestPhase(), req.To, role, req.Reason) {
 		return
 	}
-	var entry int64
-	if machine, running := s.supervisor.Machine(grant.Claim); running {
-		entry = machine.Claim().ServingEntry(role)
-	}
-	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+	move.Requester, move.Task = role, task
+	move.PhaseEntry, move.Generation = served.ServingEntry(role), served.ServingRun()
+	s.applyWaitedFact(w, r, requestFactID("phase/backward"), move, PhaseBackwardResponse{})
 }
 
 func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {

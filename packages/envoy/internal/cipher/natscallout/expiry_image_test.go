@@ -20,7 +20,7 @@ func TestTheHubHoldsTheAdmittedUsersCappedExpiry(t *testing.T) {
 
 	now := time.Now().Truncate(time.Second)
 	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(3660 * time.Second)}}
-	startService(t, url, keys, Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }}, Decide)
+	startService(t, url, keys, Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, LoginDraw: longestLoginDraw}, Decide)
 	nc, err := connectWithServiceToken(t, url, "daemon-token")
 	require.NoError(t, err, "the hub did not admit the daemon")
 
