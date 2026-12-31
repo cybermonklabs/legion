@@ -627,8 +627,6 @@ function listMoved(path: readonly string[]): Error {
   );
 }
 
-const TEXT_LIST_PAGE = 20;
-
 const LIST_PAGES_AT_ONCE = 4;
 
 export class ListMovedError extends Error {
@@ -650,15 +648,14 @@ function rowKey(row: ListedRow | undefined): string | number | undefined {
 }
 
 async function readListPages<Row extends ListedRow>(
-  size: number,
   readPage: (offset: number, signal: AbortSignal) => Promise<ListPage<Row>>
 ): Promise<Row[] | undefined> {
   const others = new AbortController();
   const first = await readPage(0, others.signal);
-  const step = size - 1;
+  const step = LIST_PAGE - 1;
   const planned = Math.ceil(first.total / step);
   const pages = [first];
-  while (pages.length < planned || pages.at(-1)?.items?.length === size) {
+  while (pages.length < planned || pages.at(-1)?.items?.length === LIST_PAGE) {
     const left = Math.max(planned - pages.length, 1);
     const offsets = Array.from(
       { length: Math.min(left, LIST_PAGES_AT_ONCE) },
@@ -674,7 +671,7 @@ async function readListPages<Row extends ListedRow>(
   const rows: Row[] = [];
   for (const [index, page] of pages.entries()) {
     const items = page.items ?? [];
-    const short = index < pages.length - 1 && items.length < size;
+    const short = index < pages.length - 1 && items.length < LIST_PAGE;
     const apart = index > 0 && rowKey(items[0]) !== rowKey(rows.at(-1));
     if (short || apart || page.total !== first.total) return undefined;
     rows.push(...(index === 0 ? items : items.slice(1)));
@@ -1736,7 +1733,7 @@ export class DispatchClient {
         ["api", "v2", "issues", key, "artifacts"],
         includeDeleted ? { include_deleted: "true" } : {},
         read,
-        { list: `issue ${key}'s documents` }
+        `issue ${key}'s documents`
       );
     } catch (error) {
       if (answered(error, 404) && error.message === `${NO_ISSUE}${key}`) return [];
@@ -1791,7 +1788,7 @@ export class DispatchClient {
         ...(includeDeleted ? { include_deleted: "true" } : {}),
       },
       read,
-      { list: `project ${project}'s documents` }
+      `project ${project}'s documents`
     );
   }
 
@@ -1871,7 +1868,7 @@ export class DispatchClient {
     owner: "agent" | "issue" | "project",
     read: AsOfRead
   ): Promise<ArtifactV2 | undefined> {
-    const row = await this.#rowBySlug(path, query, slug, owner, read, LIST_PAGE);
+    const row = await this.#rowBySlug(path, query, slug, owner, read);
     return row?.deleted_at === undefined ? row : await this.getArtifact(row.id, read);
   }
 
@@ -1880,16 +1877,17 @@ export class DispatchClient {
     query: object,
     slug: string,
     owner: "agent" | "issue" | "project",
-    read: AsOfRead,
-    size: number
+    read: AsOfRead
   ): Promise<ArtifactV2 | undefined> {
     if (pathNamesNothingPattern.test(slug)) throw new DispatchEmptyPathError([...path, slug]);
     let rows: readonly ArtifactV2[];
     try {
-      rows = await this.#list<ArtifactV2>(path, { ...query, slug }, read, {
-        list: `the ${owner}'s documents named ${slug}`,
-        size,
-      });
+      rows = await this.#list<ArtifactV2>(
+        path,
+        { ...query, slug },
+        read,
+        `the ${owner}'s documents named ${slug}`
+      );
     } catch (error) {
       if (answered(error, 404)) return undefined;
       throw error;
@@ -2395,7 +2393,7 @@ export class DispatchClient {
       ["api", "v2", "artifacts", id, "asks"],
       state === undefined ? {} : { state },
       read,
-      { list: `document ${id}'s asks` }
+      `document ${id}'s asks`
     );
   }
 
@@ -2432,9 +2430,12 @@ export class DispatchClient {
   }
 
   async getArtifactComments(id: string, read: AsOfRead = {}): Promise<Comment[]> {
-    return this.#list<Comment>(["api", "v2", "artifacts", id, "comments"], {}, read, {
-      list: `document ${id}'s comments`,
-    });
+    return this.#list<Comment>(
+      ["api", "v2", "artifacts", id, "comments"],
+      {},
+      read,
+      `document ${id}'s comments`
+    );
   }
 
   async artifactComment(
@@ -2685,9 +2686,12 @@ export class DispatchClient {
       absent: (pointers) =>
         read.absent?.(pointers.map((pointer) => pointer.replace(/^\/items\//, "/versions/"))),
     };
-    return this.#list<Version>(["api", "v2", "artifacts", id, "versions"], {}, versions, {
-      list: `document ${id}'s versions`,
-    });
+    return this.#list<Version>(
+      ["api", "v2", "artifacts", id, "versions"],
+      {},
+      versions,
+      `document ${id}'s versions`
+    );
   }
 
   async newestArtifactVersion(id: string): Promise<Version | undefined> {
@@ -2806,25 +2810,29 @@ export class DispatchClient {
   }
 
   async artifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    const blocks = await this.#blocksOf(id);
+    if (blocks === undefined) throw notDocument();
+    return blocks;
+  }
+
+  async #blocksOf(id: string): Promise<ArtifactBlock[] | undefined> {
     const { blocks } = await this.#read<{ readonly blocks?: ArtifactBlock[] }>(
       ["api", "v2", "artifacts", id],
       { include: "blocks" },
       {}
     );
-    if (blocks === undefined) throw notDocument();
     return blocks;
   }
 
   async issueArtifactBlocks(issue: string, slug: string): Promise<ArtifactBlockV2[] | undefined> {
     const row = await this.#rowBySlug(
       ["api", "v2", "issues", issue, "artifacts"],
-      { include: "blocks" },
+      {},
       slug,
       "issue",
-      {},
-      TEXT_LIST_PAGE
+      {}
     );
-    return row?.blocks;
+    return row && this.#blocksOf(row.id);
   }
 
   async projectArtifactBlocks(
@@ -2833,13 +2841,12 @@ export class DispatchClient {
   ): Promise<ArtifactBlockV2[] | undefined> {
     const row = await this.#rowBySlug(
       ["api", "v2", "projects", project, "artifacts"],
-      { issue: "none", include: "blocks" },
+      { issue: "none" },
       slug,
       "project",
-      {},
-      TEXT_LIST_PAGE
+      {}
     );
-    return row?.blocks;
+    return row && this.#blocksOf(row.id);
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
@@ -3712,11 +3719,11 @@ export class DispatchClient {
     path: readonly string[],
     query: object,
     read: AsOfRead,
-    { list, size = LIST_PAGE }: { readonly list: string; readonly size?: number }
+    list: string
   ): Promise<Row[]> {
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const rows = await readListPages<Row>(size, (offset, signal) =>
-        this.#read<ListPage<Row>>(path, { ...query, limit: size, offset }, read, { signal })
+      const rows = await readListPages<Row>((offset, signal) =>
+        this.#read<ListPage<Row>>(path, { ...query, limit: LIST_PAGE, offset }, read, { signal })
       );
       if (rows !== undefined) return rows;
     }

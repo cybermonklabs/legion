@@ -18,6 +18,7 @@ import {
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
+import { READ_BEFORE_REMOVING } from "./unquoted-removal";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 const parser = repositoryParser();
@@ -568,11 +569,13 @@ test("the document reads and writes of /api/v2 answer from the capture of /api/v
     { ...specArtifact, id: "art-22", name: "notes.md", primary: false, slug: "notes-md" },
   ];
   const comments = [{ id: "c-1", body: "A remark." }];
+  const events = [{ seq: 3, type: "artifact.reviewed" }];
   const reads = [
     ...capture.filter(({ path }) => path !== "/api/v1/issues/DEMO-21/artifacts"),
     capturedAnswer("/api/v1/issues/DEMO-21/artifacts", listed),
     capturedAnswer("/api/v1/artifacts/art-21", specArtifact),
     capturedAnswer("/api/v1/artifacts/art-21/comments", comments),
+    capturedAnswer("/api/v1/artifacts/art-21/events?after=0&limit=200", events),
     {
       ...capturedAnswer("/api/v1/issues/DEMO-21/artifacts/missing-md", { error: "not found" }),
       status: 404,
@@ -620,6 +623,10 @@ test("the document reads and writes of /api/v2 answer from the capture of /api/v
     expect(await ask("/api/v2/artifacts/art-21/comments?limit=200&offset=0")).toEqual({
       status: 200,
       body: { items: comments, limit: 200, offset: 0, total: 1 },
+    });
+    expect(await ask("/api/v2/artifacts/art-21/events?after=0&limit=200")).toEqual({
+      status: 200,
+      body: { items: events },
     });
     expect(await ask("/api/v2/issues/DEMO-21/artifacts?limit=1&offset=1")).toEqual({
       status: 200,
@@ -793,6 +800,109 @@ test("a read of a captured document's blocks whose text the case's parser refuse
   expect(refused.memory.capturedBlocks(url, new URLSearchParams())).toBeUndefined();
   expect(capturedList(replay(capture, { at }), url).length).toBeGreaterThan(0);
 });
+
+const removalSpec = `# Spec of DEMO-21
+
+The first rule.
+
+- The first item.
+
+:::callout{#n1 kind="note" title="Old title"}
+Its only paragraph.
+:::
+`;
+
+function replayWithBlocks() {
+  const writes = replay(
+    capture.map((read) =>
+      read.path === "/api/v1/artifacts/art-21/text"
+        ? capturedAnswer(read.path, {
+            asks: [],
+            markdown: removalSpec,
+            token: specToken,
+            unsettled: false,
+            version: 1,
+          })
+        : read
+    ),
+    { at }
+  );
+  return {
+    writes,
+    edit: (version: "v1" | "v2", op: object, precondition?: object) =>
+      send(writes, "POST", `/api/${version}/artifacts/art-21/edits`, {
+        ops: [op],
+        actor,
+        ...(precondition === undefined ? {} : { precondition }),
+      }),
+  };
+}
+
+const deletesCallout = { op: "delete", block: "n1" };
+const retypesCallout = {
+  op: "retype",
+  block: "n1",
+  type: "callout",
+  attributes: { kind: "warning" },
+};
+
+test.each([
+  [
+    "a delete of a block",
+    deletesCallout,
+    'a delete of block "n1" removes all that the block holds',
+  ],
+  [
+    "a retype of a typed block",
+    retypesCallout,
+    'a retype of block "n1" removes each attribute that it does not carry',
+  ],
+])("%s needs a token at /api/v2 and none at /api/v1", async (_name, op, removes) => {
+  const { writes, edit } = replayWithBlocks();
+
+  const bare = await edit("v2", op);
+
+  expect([bare.status, bare.body]).toEqual([
+    428,
+    {
+      code: "EDIT_PRECONDITION_REQUIRED",
+      error: `operation 0: ${removes}, so it needs the token of a read. Nothing was written. ${READ_BEFORE_REMOVING}`,
+    },
+  ]);
+  expect(writes.memory.read(`${specRoute}/text`, new URLSearchParams())).toBeUndefined();
+  expect(await edit("v2", op, { document: specToken })).toMatchObject({ status: 200 });
+  expect(await replayWithBlocks().edit("v1", op)).toMatchObject({ status: 200 });
+});
+
+test("an edit at /api/v2 answers the document's new token to a caller that sent one alone", async () => {
+  const quoted = { op: "replace", find: "first rule", with: "second rule" };
+
+  const bare = await replayWithBlocks().edit("v2", quoted);
+  const held = await replayWithBlocks().edit("v2", quoted, { document: specToken });
+  const old = await replayWithBlocks().edit("v1", quoted);
+
+  expect([bare.status, held.status, old.status]).toEqual([200, 200, 200]);
+  expect(bare.body).not.toHaveProperty("token");
+  expect(held.body).toHaveProperty("token");
+  expect(old.body).toHaveProperty("token");
+});
+
+test.each([
+  ["a delete of a quote with a list marker", { op: "delete", find: "- The first item." }],
+  [
+    "a replace of a typed block's text by a typed block",
+    {
+      op: "replace",
+      find: "Its only paragraph.",
+      with: ':::callout{#n1 kind="note"}\nA new paragraph.\n:::',
+    },
+  ],
+])(
+  "%s without a token is not answered at /api/v2, as the stand-in cannot tell what it removes",
+  async (_name, op) => {
+    expect((await replayWithBlocks().edit("v2", op)).answered).toBe(false);
+  }
+);
 
 test("an edit's body is refused before its precondition is checked, as Dispatch orders them", async () => {
   const sent = await send(replay(capture, { at }), "POST", specEdits, {

@@ -22,6 +22,7 @@ import { type AnsweredWorld, type HeldDocument, RunMemory } from "./replay-memor
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
+import { refuseUnquotedRemoval } from "./unquoted-removal";
 import { type UploadInput, uploadInput } from "./upload-input";
 import {
   Answer,
@@ -262,7 +263,7 @@ export class ReplayWrites {
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes, met, reads);
+      if (sub === "edits") return this.#edit(id, request.bytes, met, reads, version === "v2");
       if (sub === "approval-requests")
         return requestApproval(
           this.memory,
@@ -510,7 +511,7 @@ export class ReplayWrites {
     );
   }
 
-  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads): Answer {
+  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads, atV2: boolean): Answer {
     const body = new TextDecoder().decode(bytes);
     const { ops, untyped } = this.#parser.editOps(body);
     if (untyped) reads.untyped = "POST /api/v1/artifacts/{id}/edits";
@@ -542,6 +543,9 @@ export class ReplayWrites {
     if (isRefusal(edited)) throw parserRefused(edited);
     const parsed = parsedJson(body);
     const input = isJson(parsed) ? parsed : {};
+    if (atV2) refuseUnquotedRemoval(input, live);
+    const answersToken =
+      !atV2 || (isJson(input.precondition) && text(input.precondition.document) !== undefined);
     const summary = goTrimSpace(text(input.summary) ?? "") || null;
     if (edited.changed && summary === null && doc.versions.length === 0)
       throw refusal(404, "NOT_FOUND", "not found");
@@ -557,7 +561,7 @@ export class ReplayWrites {
         applied: edited.applied,
         changed: edited.changed,
         lost_ops: [],
-        token: doc.token,
+        ...(answersToken ? { token: doc.token } : {}),
         unchanged_ops: edited.unchanged,
         version: version?.listed ?? null,
         written: edited.written,

@@ -13,7 +13,6 @@ const DOCUMENT_TEXTS: Readonly<Record<string, string>> = {
 };
 
 const LISTED_UNDER_DOCUMENT: ReadonlySet<string> = new Set(["asks", "comments"]);
-const SAME_UNDER_DOCUMENT: ReadonlySet<string> = new Set(["events", "spec-form"]);
 
 export function movedDocumentRead(route: string): MovedRead | undefined {
   const { pathname, search, searchParams } = new URL(route, "http://localhost");
@@ -40,8 +39,9 @@ export function movedDocumentRead(route: string): MovedRead | undefined {
     if (LISTED_UNDER_DOCUMENT.has(sub)) {
       return moved(`${document}/${sub}`, (body) => pageOf(rowsOf(body), searchParams));
     }
-    return SAME_UNDER_DOCUMENT.has(sub)
-      ? moved(`${document}/${sub}${search}`, (body) => body)
+    if (sub === "events") return moved(`${document}/events${search}`, (items) => ({ items }));
+    return sub === "spec-form"
+      ? moved(`${document}/spec-form${search}`, (body) => body)
       : undefined;
   }
   const lists = kind === "issues" || kind === "projects" || kind === "agents";

@@ -8186,7 +8186,10 @@ describe("executeDispatchTool", () => {
         });
       }
       if (target.pathname === "/api/v1/references") return response(emptyGraph("artifact"));
-      if (slugReadOf(target) === "issues/DSP-42/spec") return rowResponse({ blocks: [] });
+      if (slugReadOf(target) === "issues/DSP-42/spec") return rowResponse({ id: "artifact-42" });
+      if (target.pathname === "/api/v2/artifacts/artifact-42") {
+        return response({ id: "artifact-42", blocks: [] });
+      }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
     const read = (args: Record<string, unknown>) =>
@@ -8270,7 +8273,10 @@ describe("executeDispatchTool", () => {
           return from();
         }
         if (slugReadOf(target) === "issues/CORE-1/spec") {
-          return rowResponse({ id: "artifact-spec", slug: "spec", blocks });
+          return rowResponse({ id: "artifact-spec", slug: "spec" });
+        }
+        if (target.pathname === "/api/v2/artifacts/artifact-spec") {
+          return response({ id: "artifact-spec", slug: "spec", blocks });
         }
         if (
           target.pathname.startsWith("/api/v1/comments/") ||
@@ -8366,7 +8372,8 @@ describe("executeDispatchTool", () => {
       expect(requests.sort()).toEqual([
         `/api/v1/references?from=${encodeURIComponent(blockRef)}`,
         `/api/v1/references?to=${encodeURIComponent(blockRef)}`,
-        "/api/v2/issues/CORE-1/artifacts?include=blocks&slug=spec&limit=20&offset=0",
+        "/api/v2/artifacts/artifact-spec?include=blocks",
+        "/api/v2/issues/CORE-1/artifacts?slug=spec&limit=200&offset=0",
       ]);
     });
 

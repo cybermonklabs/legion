@@ -4,7 +4,7 @@ export interface RefusalWording {
   readonly answered: {
     readonly code: string;
     readonly error?: string;
-    readonly errorStart?: string;
+    readonly errorHolds?: string;
   };
   readonly printed: { readonly code: string; readonly error?: string };
 }
@@ -20,7 +20,7 @@ export const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
 
 export const DOCUMENT_WRITE_REFUSALS: readonly RefusalWording[] = [
   {
-    answered: { code: "REQUEST_TOO_LARGE", errorStart: DOCUMENT_TOO_LARGE },
+    answered: { code: "REQUEST_TOO_LARGE", errorHolds: DOCUMENT_TOO_LARGE },
     printed: { code: "CAP_EXCEEDED" },
   },
 ];
@@ -35,7 +35,13 @@ export const UPLOAD_REFUSALS: readonly RefusalWording[] = [
   ...ROUND_TRIP_REFUSALS,
 ];
 
+const FILE_STORE_REFUSAL: RefusalWording = {
+  answered: { code: "FILE_STORE_UNCONFIGURED" },
+  printed: { code: "FILE_STORE_UNAVAILABLE" },
+};
+
 export const LIVE_TEXT_REFUSALS: readonly RefusalWording[] = [
+  FILE_STORE_REFUSAL,
   {
     answered: { code: "ARTIFACT_NOT_FOUND" },
     printed: {
@@ -46,17 +52,18 @@ export const LIVE_TEXT_REFUSALS: readonly RefusalWording[] = [
   },
 ];
 
-const VERSION_MAX = 2_147_483_647;
+const INTEGER_COLUMN_MAX = 2 ** 31 - 1;
 
 export function missingVersionRefusals(version: number): readonly RefusalWording[] {
   return [
+    FILE_STORE_REFUSAL,
     {
       answered: { code: "VERSION_NOT_FOUND" },
       printed:
-        version > VERSION_MAX
+        version > INTEGER_COLUMN_MAX
           ? {
               code: "INVALID_VERSION",
-              error: `version number must be from 1 to ${VERSION_MAX}`,
+              error: `version number must be from 1 to ${INTEGER_COLUMN_MAX}`,
             }
           : { code: "NOT_FOUND", error: "not found" },
     },
@@ -85,7 +92,7 @@ export function inWords<Refusal extends { readonly code: string | undefined; err
     ({ answered }) =>
       answered.code === refusal.code &&
       (answered.error ?? refusal.error) === refusal.error &&
-      refusal.error.startsWith(answered.errorStart ?? "")
+      refusal.error.includes(answered.errorHolds ?? "")
   );
   return { ...refusal, ...wording?.printed };
 }
