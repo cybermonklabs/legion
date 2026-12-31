@@ -7,8 +7,10 @@
 #                                   the private $RUNNER_TEMP/build-service/raw over to DIR
 #                                   ($RUNNER_TEMP/bazel-bep by default), each value that sign-in
 #                                   listed replaced with x's.
-#   build-service.sh tailnet        Masks the values of BUILD_SERVICE_TAILNET and prints join=true
-#                                   as a step output when the run has that secret, else nothing.
+#   build-service.sh tailnet        Masks the values of BUILD_SERVICE_TAILNET, leaves its resolver
+#                                   in the private $RUNNER_TEMP/build-service for sign-in, and
+#                                   prints join=true as a step output when the run has that secret
+#                                   and BUILD_SERVICE, else nothing.
 #
 # CI uploads DIR as a public artifact, and Bazel writes its options into its event files and
 # execution logs. So once this job signs in, ci-build-and-test.sh gives Bazel the private directory
@@ -27,8 +29,10 @@
 #
 # BUILD_SERVICE_TAILNET is JSON: the tailnet client and audience and tag that a step before "Build
 # and test" joins the build service's private network with, and the private network's resolver.
-# With it, sign-in dials the private endpoint, and pins its address from that resolver for this
-# runner, since the tailnet's own DNS gives that name no private address.
+# Only the steps before "Build and test" read it, since Bazel writes its whole environment into its
+# event file, a public artifact. When tailnet has left the resolver, sign-in dials the private
+# endpoint, and pins its address from that resolver for this runner, since the tailnet's own DNS
+# gives that name no private address.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -65,7 +69,7 @@ sign_in() {
     printf -v "$key" '%s' "$value"
   done
   local audience github federated as access name endpoint host from=endpoint resolver address answers line
-  [[ -z ${BUILD_SERVICE_TAILNET:-} ]] || from=buildbarn-endpoint
+  [[ ! -s $dir/resolver ]] || from=buildbarn-endpoint
   # The provider's condition, in agent-infra where no pull request of this repository can edit it,
   # admits this repository's runs on GitHub-hosted runners.
   audience=//iam.googleapis.com/$provider
@@ -91,8 +95,8 @@ sign_in() {
   [[ $endpoint =~ ^grpcs://([A-Za-z0-9.-]+)(:[0-9]+)?$ ]]
   host=${BASH_REMATCH[1]}
   mask "$host"
-  if [[ -n ${BUILD_SERVICE_TAILNET:-} ]]; then
-    resolver=$(jq -er '.resolver | strings | select(. != "")' <<< "$BUILD_SERVICE_TAILNET")
+  if [[ -s $dir/resolver ]]; then
+    resolver=$(< "$dir/resolver")
     mask "$resolver"
     # A failed lookup fails the sign-in. Only a dotted-quad answer passes: dig +short also prints
     # CNAME targets, and "." among them.
@@ -268,11 +272,17 @@ tailnet() {
     echo 'Build service: no private network, since this run has no BUILD_SERVICE_TAILNET secret.' >&2
     return 0
   fi
+  if [[ -z ${BUILD_SERVICE:-} ]]; then
+    echo 'Build service: no private network, since this run has no BUILD_SERVICE secret to sign in with.' >&2
+    return 0
+  fi
   local key value
   for key in client audience tag resolver; do
     value=$(jq -er --arg key "$key" '.[$key] | strings | select(. != "")' <<< "$BUILD_SERVICE_TAILNET")
     mask "$value"
   done
+  install -d -m 700 "$dir"
+  printf '%s\n' "$value" > "$dir/resolver"
   echo join=true
 }
 

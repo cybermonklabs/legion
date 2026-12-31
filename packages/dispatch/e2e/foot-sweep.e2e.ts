@@ -42,7 +42,12 @@ import { APPROVAL_FOOT, inboxAt } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+import {
+  issueFileVideoRoute,
+  listedRequests,
+  routeRows,
+  waitForRouteSettled,
+} from "./review-routes";
 import { settledValue } from "./settled";
 import { type Browser, expect, NO_SERVER_STATE, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -146,7 +151,8 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
     blockState,
     browser,
   }) => {
-    const { refused, review } = await blockState(reviewCorpus);
+    const includeVideo = routes.includes(issueFileVideoRoute);
+    const { refused, review } = await blockState(reviewCorpus(includeVideo));
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();

@@ -467,7 +467,7 @@ const kept: Readonly<Record<string, Kept>> = {
   ci_event_projections: {
     class: "server",
     reason:
-      "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
+      "the highest handler version of each CI-lane kind that a live process recorded (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would record each one again",
   },
   embedder_active: {
     class: "server",

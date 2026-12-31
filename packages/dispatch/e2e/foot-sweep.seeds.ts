@@ -16,17 +16,23 @@ import { reviewSessions } from "./workspace";
 
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
-export const reviewCorpus: BlockSeed<{ readonly review: ReviewSeed; readonly refused: string }> = {
-  fakes: () => setLiveSessions(reviewSessions),
-  name: "foot-sweep review corpus",
-  params: {},
-  run: async (api) => {
-    const review = await seedReviewRoutes({ boundMs: expectTimeout });
-    const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
-    if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
-    return { refused: refused.key, review };
-  },
-};
+// The review corpus, with the video issue only where includeVideo asks for it, as the foot sweep's
+// row that holds issueFileVideoRoute does: the parameter keys its own block.
+export function reviewCorpus(
+  includeVideo: boolean
+): BlockSeed<{ readonly review: ReviewSeed; readonly refused: string }> {
+  return {
+    fakes: () => setLiveSessions(reviewSessions),
+    name: "foot-sweep review corpus",
+    params: { includeVideo },
+    run: async (api) => {
+      const review = await seedReviewRoutes({ boundMs: expectTimeout, includeVideo });
+      const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
+      if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
+      return { refused: refused.key, review };
+    },
+  };
+}
 
 const agent = {
   actor: { id: "e2e-foot-sweep", kind: "session" as const },

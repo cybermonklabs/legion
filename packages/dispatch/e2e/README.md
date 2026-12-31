@@ -46,6 +46,10 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
+The file viewer's real sign-out rows require loopback Dispatch and a harness-owned database.
+If file storage is configured, it must also belong to the harness.
+An external `DATABASE_URL` or `PLAYWRIGHT_BASE_URL` skips both rows.
+
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`, except the real group of `e2e/block-state.e2e.ts`, which `BUILD.bazel` adds in `_REAL_BROWSER_GROUPS`.
 Standalone targets such as `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
