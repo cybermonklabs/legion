@@ -167,6 +167,38 @@ export function authorLiteral(author: Actor): string {
   return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
 }
 
+export function bulkReplyThreadsInsert({
+  count,
+  issueKey,
+  login = "alice",
+  olderThan = 0,
+  prefix,
+  session = THREAD_SESSION,
+}: {
+  count: number;
+  issueKey: string;
+  login?: string;
+  olderThan?: number;
+  prefix: string;
+  session?: FakeSession;
+}): string {
+  return `
+    with roots as (
+      insert into comments (issue_key, author, body, created_at)
+      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
+             '${prefix} root ' || g,
+             now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
+      from generate_series(1, ${count}) g
+      returning id, body, created_at
+    )
+    insert into comments (issue_key, author, body, reply_to, created_at)
+    select '${issueKey}', ${authorLiteral(sessionActor(session))},
+           replace(roots.body, ' root ', ' reply '), roots.id,
+           roots.created_at + interval '1 minute'
+    from roots
+  `;
+}
+
 export async function seedBulkReplyThreads({
   count,
   issueKey,
@@ -184,21 +216,7 @@ export async function seedBulkReplyThreads({
   reuseDeferredPlans?: boolean;
   session?: FakeSession;
 }): Promise<void> {
-  const insert = `
-    with roots as (
-      insert into comments (issue_key, author, body, created_at)
-      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} root ' || g,
-             now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
-      returning id, body, created_at
-    )
-    insert into comments (issue_key, author, body, reply_to, created_at)
-    select '${issueKey}', ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' root ', ' reply '), roots.id,
-           roots.created_at + interval '1 minute'
-    from roots
-  `;
+  const insert = bulkReplyThreadsInsert({ count, issueKey, login, olderThan, prefix, session });
   if (reuseDeferredPlans) {
     await sql("begin", insert, "set local plan_cache_mode = force_generic_plan", "commit");
   } else {
