@@ -82,6 +82,10 @@ _ACCEPTANCE_BRIEF = [
     "TestTheAcceptanceBriefNamesBothCurrentPassReports",
 ]
 
+_RETRO_WAIT = [
+    "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -97,6 +101,7 @@ PART_TESTS = (
     + _TREE_STOP
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
+    + _RETRO_WAIT
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -364,6 +369,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         images = [],
         services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_retro_wait_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETRO_WAIT),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
