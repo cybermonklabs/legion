@@ -905,6 +905,11 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	copies := r.throughThreeCopies()
 	copies.nameTrueEnd()
 	intake, _ := r.newLane(ciRigDurable)
+	hold := intake.tryBind(ctx)
+	if hold == nil {
+		t.Fatal("bind the intake on the true end")
+	}
+	defer intake.releaseNow(hold)
 	if err := intake.watch(ctx, intake.seen); err != nil {
 		t.Fatalf("control: the watch on the true end: %v", err)
 	}
