@@ -44,6 +44,7 @@ import {
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
+import { drawer } from "./inbox-drawer";
 import { firstWordPlace, openCardMore } from "./inbox-pane";
 import {
   asSession,
@@ -1519,6 +1520,42 @@ test("on a phone a second quick press on the back arrow's spot does nothing more
     await row(page, threadId).locator("time").first().click();
     await expectAt(page, threadsAt(key, threadId));
     await twice("the thread its row opened");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens the 3rd by its address twice on a phone with touch.
+test("on a phone a finger's second quick tap 60 px from the back arrow's spot does nothing, where a mouse's second click there opens the Inbox beside the page @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const threadId = nth(newest, 2);
+    const twice = async (press: (x: number, y: number) => Promise<void>) => {
+      await page.goto(threadsAt(key, threadId));
+      await expect(pane(page)).toBeVisible();
+      const box = await page
+        .getByRole("button", { name: "Back to the issue's threads" })
+        .boundingBox();
+      if (box === null) throw new Error("no back arrow");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await press(x, y);
+      await page.waitForTimeout(100);
+      await press(x + 60, y);
+      await nextFrames(page);
+      await page.waitForTimeout(500);
+      await expectAt(page, threadsAt(key));
+    };
+    await twice((x, y) => page.mouse.click(x, y));
+    await expect(drawer(page), "the Inbox after a mouse's second click").toBeVisible();
+    await twice((x, y) => page.touchscreen.tap(x, y));
+    await expect(drawer(page), "the Inbox after a finger's second tap").toBeHidden();
+    await expect(row(page, threadId), "the focus after a finger's second tap").toBeFocused();
   } finally {
     await alice.close();
   }
