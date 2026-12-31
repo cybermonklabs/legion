@@ -84,7 +84,7 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	}
 	tests, err := input.Tests()
 	if err != nil {
-		core.WriteError(w, r, apicode.DeclarationsIncomplete, fmt.Sprintf(
+		core.WriteError(w, r, apicode.ReportDeclarationsIncomplete, fmt.Sprintf(
 			"the report's declaration list is incomplete or unreadable, so Dispatch stored nothing from it: %v", err))
 		return
 	}
@@ -196,30 +196,36 @@ func (s *server) testReportSource(r *http.Request, run oauthwire.Run, input test
 		return testReportSource{}, reportSourceRefused("this token's run is of the workflow %s, which the settings of %s do not name as a producer", run.CallingWorkflow, run.Repository)
 	}
 	source := testReportSource{project: project, run: run, settings: settings, commit: run.SHA, branch: settings.DefaultBranch}
+	pullRequest := pullRequestMergeRef.FindStringSubmatch(run.Ref)
 	switch {
-	case run.EventName == "pull_request" && pullRequestMergeRef.MatchString(run.Ref):
+	case run.EventName == "pull_request" && pullRequest != nil:
 		source.kind = testReportPullRequest
-		number, _ := strconv.Atoi(pullRequestMergeRef.FindStringSubmatch(run.Ref)[1])
-		err = s.bindPullRequestReport(r, &source, number, input.Parents[1])
 	case run.EventName == "push" && run.Ref == "refs/heads/"+settings.DefaultBranch:
 		source.kind = testReportMain
-	case run.EventName == "push" && strings.HasPrefix(run.Ref, mergeBotStagingRef):
+	case run.EventName == "push" && strings.HasPrefix(run.Ref, mergeBotStagingRef), run.EventName == "merge_group":
 		source.kind = testReportGroup
-		err = bindStagingReport(ctx, pool, run)
-	case run.EventName == "merge_group":
-		source.kind = testReportGroup
-		err = bindMergeGroupReport(ctx, pool, run, producer)
 	default:
 		return testReportSource{}, reportSourceRefused(
 			"a %s run at %s does not report: only a pull request's merge ref, a push to %s, a merge bot staging push or a merge group run does",
 			run.EventName, run.Ref, settings.DefaultBranch)
 	}
-	if err != nil {
-		return testReportSource{}, err
-	}
+	// The report's own run_kind is held to the run before any binding reads it: only a
+	// pull_request report names the two parents that bind it.
 	if input.RunKind != source.kind {
 		return testReportSource{}, core.Errorf(apicode.ReportNotTheRuns,
 			"the report says run_kind %s, and this token's %s run at %s is a %s run", input.RunKind, run.EventName, run.Ref, source.kind)
+	}
+	switch {
+	case source.kind == testReportPullRequest:
+		number, _ := strconv.Atoi(pullRequest[1])
+		err = s.bindPullRequestReport(r, &source, number, input.Parents[1])
+	case run.EventName == "merge_group":
+		err = bindMergeGroupReport(ctx, pool, run, producer)
+	case source.kind == testReportGroup:
+		err = bindStagingReport(ctx, pool, run)
+	}
+	if err != nil {
+		return testReportSource{}, err
 	}
 	return source, nil
 }

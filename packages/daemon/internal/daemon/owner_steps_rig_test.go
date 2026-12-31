@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type ownerStepsRig struct {
@@ -116,19 +118,23 @@ func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
+	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	issue := record.Issue{
+		Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
+		Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: rank, LastDispatchSeq: seq, HandedOver: true,
+	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
-			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
-			Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		}); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		// Admission writes an admitted issue's slot with it, and checkArchitectProcessStart starts the first
 		// architect of a natively admitted issue only while the issue holds that slot.
-		_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at)
-			select $1, coalesce(max(index), -1) + 1, now() from slots`, r.key)
-		return err
+		if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at)
+			select $1, coalesce(max(index), -1) + 1, now() from slots`, r.key); err != nil {
+			return err
+		}
+		return engine.StartPromotedArchitect(ctx, tx, issue)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

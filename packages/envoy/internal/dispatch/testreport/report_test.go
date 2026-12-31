@@ -472,7 +472,8 @@ func TestReplayReturnsTheOriginalReceipt(t *testing.T) {
 	r.Project = "PRIVATE"
 	replay(0, "")
 	r.Project = "ACME"
-	r.RepositoryOwnerID = repinnedRepositoryOwnerID
+	const transferredRepositoryOwnerID = 15_000_000_007
+	r.RepositoryOwnerID = transferredRepositoryOwnerID
 	replay(0, "")
 	transferred, added := insert(t, db, r, binding(testA, "pass", revision))
 	if !added || transferred == id {

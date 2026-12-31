@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a repository, run, attempt or event that the body names and the token does not is 403 REPORT_NOT_THE_RUNS, another commit is 403 COMMIT_NOT_THE_RUNS, and a repository that is not the project's default one is 403 REPOSITORY_NOT_THE_PROJECTS. " +
 			"The repository's settings (DISPATCH_REPOSITORY_SETTINGS) must name its GitHub ID, its publisher at the default branch and the calling workflow as a producer, and the run must be a pull request's merge ref, a push to the default branch, a merge bot staging push the bot recorded, or a merge group the settings allow; any other run is 403 REPORT_SOURCE_REFUSED. " +
 			"A pull request's report is bound to the merge commit's second parent, which must be the commit of the token's check run in Dispatch's CI record (503 CHECK_RUN_UNREADABLE until it is recorded, 403 CHECK_RUN_NOT_THE_RUNS for another commit) and a head of the pull request; a head or merge group commit Dispatch has not recorded is 503 REPORT_NOT_BOUND. " +
-			"A report with no declaration list, or one that is not complete, is 400 DECLARATIONS_INCOMPLETE. Every refusal stores nothing. " +
+			"A report with no declaration list, or one that is not complete, is 400 REPORT_DECLARATIONS_INCOMPLETE. Every refusal stores nothing. " +
 			"The receipt names the stored report and lists each declared check it refused and each it took at a revision older than the check's. The same report sent again answers its first receipt.",
 		Handler: (&server{Server: s}).postTestReport,
 		Body:    core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: testreportwire.TestReportInput{}},
@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal,
 			{Condition: apicode.TestReportNeedsResultsToken, Code: apicode.ResultsScopeRequired},
 			{Condition: apicode.TestReportInputInvalid, Code: apicode.ResultInput},
-			{Condition: apicode.TestReportListIncomplete, Code: apicode.DeclarationsIncomplete},
+			{Condition: apicode.TestReportListIncomplete, Code: apicode.ReportDeclarationsIncomplete},
 			{Condition: apicode.TestReportRunNotTheTokens, Code: apicode.ReportNotTheRuns},
 			{Condition: apicode.TestReportCommitNotTheTokens, Code: apicode.CommitNotTheRuns},
 			{Condition: apicode.TestReportRepositoryElsewhere, Code: apicode.RepositoryNotTheProjects},

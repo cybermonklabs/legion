@@ -73,7 +73,6 @@ type Policy struct {
 	Freshness               Freshness
 	Deadline                Deadline
 	StatusChangeForm        bool
-	AnswersLatency          bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
@@ -133,8 +132,8 @@ func (row RouteRow) policy() Policy {
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Refusals: row.Refusals, RefusalForm: row.RefusalForm, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
-		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
-		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
+		StatusChangeForm: row.StatusChangeForm,
+		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
