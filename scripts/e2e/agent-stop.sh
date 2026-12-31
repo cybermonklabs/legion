@@ -83,7 +83,9 @@ list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-
   shift
   {
     grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE="
-    for pid; do ! grep -qs ") [^XZ]" "/proc/$pid/stat" || echo "/proc/$pid/environ"; done
+    for pid; do
+      ! read -r state 2>/dev/null <"/proc/$pid/stat" || case ${state##*) } in [XZ]*) ;; *) echo "/proc/$pid/environ" ;; esac
+    done
   } | sort -u |
   while read -r file; do
     each=${file%/environ}
