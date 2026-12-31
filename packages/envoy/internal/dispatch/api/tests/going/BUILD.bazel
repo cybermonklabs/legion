@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [
+        "command_row_schema_test.go",
         "export_test.go",
         "going_agent_socket_proof_test.go",
         "going_agent_test.go",
@@ -92,6 +93,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/auth",

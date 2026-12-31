@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -69,7 +70,7 @@ func TestACommitOnAnotherBaseIsJudgedAgainstThatBase(t *testing.T) {
 			if failed && r.retryMarks(t) == 0 {
 				t.Fatalf("the return at %s with release unread left no retry mark for %s", moved, r.f.Issue.Key)
 			}
-			held, err := api.GateReaderReturnUncarriedTaskHeadsForTest((*api.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
 			if failed != (err != nil && strings.Contains(err.Error(), "/git/ref/heads/release")) || held {
 				t.Fatalf("the direct return at %s answered held=%t, %v; want not held, and the failed read of release=%t", moved, held, err, failed)
 			}
@@ -99,23 +100,23 @@ func TestAReturnOnAnotherBaseComparesItsBaseBranchUnderTheIssueLock(t *testing.T
 			r.onRelease(t)
 			moved := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit on release", map[string]string{"own.txt": "own\n"})
 			r.readHead(t, moved, "release")
-			gate := (*api.CheckStatesSettlerTaskGateForTest(r.settler))
+			gate := (*delivery.CheckStatesSettlerTaskGateForTest(r.settler))
 			snapshot, err := api.ServerReadIssueWorkflowForTest(api.GateReaderSForTest(gate), t.Context(), r.f.Issue.Key)
 			if err != nil {
 				t.Fatal(err)
 			}
-			producer := api.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
+			producer := delivery.UncarriedTaskProducerForTest(snapshot.TaskWorkflow, mergewindowtest.Repo, apitest.SettlementPull, moved)
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := api.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}
 			if retarget != "" {
 				r.readHead(t, moved, retarget)
 			}
-			got, err := api.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, "", "release", producer)
+			got, err := delivery.GateReaderReturnTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, apitest.SettlementPull, moved, "", "release", producer)
 			if err != nil || got != (retarget != "") {
 				t.Fatalf("the write under the lock answered moved=%t, %v; want moved=%t", got, err, retarget != "")
 			}

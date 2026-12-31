@@ -27,8 +27,10 @@ type ChecksDeps struct {
 	// counts no pass at an earlier head of a before_merge check that CI does not prove after a merge
 	// of the base into the pull request: the check needs a new result or a recorded carry at the
 	// merge commit, and the gate records the carry of the producer's receipt while it waits, so the
-	// merger can launch and record that decision (R41). Off, the gate counts such a check's pass at
-	// the head the producer reported for the merge commit (carryManualChecks).
+	// merger can launch and record that decision (R41). On also ends the merge bot's interim waiver
+	// (NoBranchNoResult) for a check that CI does not run, so such a check with no result keeps the
+	// pull request out. Off, the gate counts such a check's pass at the head the producer reported
+	// for the merge commit (carryManualChecks).
 	ForwardMergeManualResults bool
 }
 

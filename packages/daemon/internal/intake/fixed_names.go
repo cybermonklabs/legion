@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -57,6 +58,8 @@ func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.Consume
 	}
 	return consumer.CachedInfo(), nil
 }
+
+func (f *fixedNaming) connection(string) *nats.Conn { return f.js.Conn() }
 
 func (f *fixedNaming) watch(context.Context) error { return nil }
 
