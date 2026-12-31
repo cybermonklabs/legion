@@ -256,7 +256,7 @@ func searchOverCopies(t *testing.T, cosine func(at int) float64, filters url.Val
 	counts := cutReadsCounts
 	counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1_400, 1_500, 950, 600
 	query := unit(apitest.QueryVector(), 0.1)
-	built := newCutReadsCorpus(t, counts, false)
+	built := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
 	vectors := make([]string, near)
 	for at := range vectors {
 		vectors[at] = embed.Literal(unit(query, cosine(at)))
