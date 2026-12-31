@@ -76,8 +76,8 @@ var ServerHoldShortCardForTest = func(s *server, arg0 context.Context, arg1 cont
 	return (&apigoing.Server{Server: s.Server}).HoldShortCard(arg0, arg1, arg2)
 }
 
-var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 string) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: s.Server}).ReadGoingRequest(arg0, arg1)
+var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
+	return (&apigoing.Server{Server: s.Server}).ReadGoingRequest(arg0, arg1, arg2)
 }
 
 var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]core.GoingEvent, apigoing.GoingRunState, error) {

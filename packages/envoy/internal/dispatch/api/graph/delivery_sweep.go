@@ -24,10 +24,6 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		return func() {}
 	}
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
-	sending := context.WithoutCancel(ctx)
-	if core.SweepCutoffFrom(ctx).Clock != nil {
-		sending = context.WithValue(sending, core.SweepCutoffKey{}, core.SweepCutoff{})
-	}
 	workers := min(deliverySweepWorkers, len(owed))
 	pending := make(chan string, workers)
 	ready := make(chan struct{}, workers)
@@ -37,11 +33,11 @@ func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait
 		sends.Go(func() {
 			for definitionID := range pending {
 				if !core.SweepStopped(ctx) {
-					worker, err := poolguard.ForConcurrentRead(sending)
+					worker, err := poolguard.ForConcurrentRead(ctx)
 					if err == nil {
-						err = s.ResumeSideQuestion(worker, definitionID)
+						err = s.ResumeSideQuestion(worker, context.WithoutCancel(worker), definitionID)
 					}
-					if err != nil {
+					if err := core.SweepPassError(ctx, err); err != nil {
 						slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", err)
 					}
 				}

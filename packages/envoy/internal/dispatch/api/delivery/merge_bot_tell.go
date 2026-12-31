@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +28,12 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		return t.tellUnderSchema(ctx, left)
+	})
+}
+
+func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
 	tx, err := s.Begin(ctx)
 	if err != nil {

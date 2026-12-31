@@ -44,11 +44,11 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
+const DocumentOwnerNoneForTest = core.DocumentOwnerNone
 
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
 
-const IncludedPageMaxForTest = includedPageMax
+const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -92,7 +92,7 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
+type ReadWritesForTest = core.ReadWrites
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
@@ -102,7 +102,7 @@ var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
 
-type RouteIndexPositionForTest = routeIndexPosition
+type RouteIndexPositionForTest = core.RouteIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -199,3 +199,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

@@ -21,7 +21,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:        core.ScopeDeploymentForAPI,
 	ID:                &core.IdRoute{Reason: "a credential request id"},
 	ApproveOnly:       true,
-	ApproveState:      "approved",
 	CreatesCredential: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: wire.DecisionResponse{}, Request: credentialDecisionInput{}, OptionalRequest: true,
