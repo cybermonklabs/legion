@@ -70,9 +70,7 @@ export type {
   BlockTypeSchema,
   BroadcastCreated,
   BroadcastExclusion,
-  BroadcastRead,
   BroadcastRecipient,
-  BroadcastSummary,
   ChangedReference,
   CheckBasis,
   CheckBlock,
@@ -310,6 +308,8 @@ export type {
 } from "@legion/contracts";
 export type {
   ArtifactV2,
+  BroadcastRead,
+  BroadcastSummary,
   Member,
   ProjectAccess,
   ProjectV2,

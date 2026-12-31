@@ -304,7 +304,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		{
 			name: "a broadcast's copy", refused: refusedCopy, taken: takenCopy, retry: "/api/v1/messages/" + refusedCopy + "/deliveries",
 			retried: map[string]any{"delivery": "steer"},
-			reads:   []string{"/api/v1/broadcasts/" + sent.ID, "/api/v2/broadcasts/" + sent.ID},
+			reads:   []string{"/api/v2/broadcasts/" + sent.ID},
 		},
 	}
 

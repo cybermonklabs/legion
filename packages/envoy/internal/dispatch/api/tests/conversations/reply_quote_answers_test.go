@@ -68,7 +68,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/messages/{id} 200":    {get(issueMessages + "/" + reply("message")), always("message")},
 		"GET /api/v1/messages/{id} 200":                 {get("/api/v1/messages/" + reply("direct")), always("direct")},
 		"GET /api/v1/agents/{session_id}/messages 200":  {get(agentMessages), always("direct", "copy")},
-		"GET /api/v1/broadcasts/{id} 200":               {get("/api/v1/broadcasts/" + f.broadcast), always("copy")},
+		"GET /api/v2/broadcasts/{id} 200":               {get("/api/v2/broadcasts/" + f.broadcast), always("copy")},
 		"GET /api/v1/asks/{id} 200":                     {get("/api/v1/asks/" + f.posts["ask"]), always("ask")},
 		"GET /api/v1/issues/{key}/asks 200":             {get("/api/v1/issues/" + f.issue + "/asks?thread=1"), always("ask")},
 		"GET /api/v1/inbox 200":                         {get("/api/v1/inbox?project=TEST"), always("ask")},

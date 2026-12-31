@@ -383,7 +383,7 @@ func (rig *dispatchSendRig) Claim(t *testing.T, key, sessionID, title string) *h
 func (rig *dispatchSendRig) awaitBroadcastDeliveries(t *testing.T, broadcastID string) {
 	t.Helper()
 	testwait.Until(t, "every recipient of broadcast "+broadcastID+" to have a settled attempt", func() (string, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/broadcasts/"+broadcastID, nil)
+		read := rig.asHuman(t, http.MethodGet, "/api/v2/broadcasts/"+broadcastID, nil)
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the broadcast: status=%d body=%s", read.Code, read.Body.String())
 		}
