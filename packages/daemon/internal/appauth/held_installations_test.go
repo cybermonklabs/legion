@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -111,6 +112,7 @@ type heldGitHub struct {
 	mu         sync.Mutex
 	installed  map[string][]heldInstallation
 	grants     map[string]map[string]string
+	suspended  map[string]bool
 	listAnswer func(w http.ResponseWriter) int
 	mintAnswer func(w http.ResponseWriter) int
 	calls      []heldCall
@@ -118,7 +120,7 @@ type heldGitHub struct {
 }
 
 func newHeldGitHub(t *testing.T, clock *heldClock) *heldGitHub {
-	g := &heldGitHub{t: t, clock: clock, grants: map[string]map[string]string{}, installed: map[string][]heldInstallation{
+	g := &heldGitHub{t: t, clock: clock, grants: map[string]map[string]string{}, suspended: map[string]bool{}, installed: map[string][]heldInstallation{
 		heldImplement: {{"201", "acme"}, {"202", "globex"}, {"203", "sjawhar"}},
 		heldReview:    {{"301", "acme"}, {"302", "globex"}, {"303", "sjawhar"}},
 	}}
@@ -147,6 +149,12 @@ func (g *heldGitHub) grant(id string, permissions map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.grants[id] = maps.Clone(permissions)
+}
+
+func (g *heldGitHub) suspend(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended[id] = true
 }
 
 func (g *heldGitHub) answerListings(answer func(w http.ResponseWriter) int) {
@@ -215,8 +223,12 @@ func (g *heldGitHub) list(w http.ResponseWriter, app string) {
 	entries := make([]string, 0, len(g.installed[app]))
 	for _, installation := range g.installed[app] {
 		granted, _ := json.Marshal(g.grants[installation.id])
-		entries = append(entries, fmt.Sprintf(`{"id":%s,"app_slug":%q,"account":{"login":%q},"permissions":%s,"suspended_at":null}`,
-			installation.id, heldSlug(app), installation.owner, granted))
+		since := "null"
+		if g.suspended[installation.id] {
+			since = `"` + suspendedSince + `"`
+		}
+		entries = append(entries, fmt.Sprintf(`{"id":%s,"app_slug":%q,"account":{"login":%q},"permissions":%s,"suspended_at":%s}`,
+			installation.id, heldSlug(app), installation.owner, granted, since))
 	}
 	g.mu.Unlock()
 	status := http.StatusOK
@@ -231,7 +243,7 @@ func (g *heldGitHub) list(w http.ResponseWriter, app string) {
 
 func (g *heldGitHub) answerGrant(w http.ResponseWriter, app, id string) {
 	g.mu.Lock()
-	held, granted := g.holds(app, id), g.grants[id]
+	held, granted, suspended := g.holds(app, id), g.grants[id], g.suspended[id]
 	g.mu.Unlock()
 	if !held {
 		g.record(heldCall{kind: "grant", app: app, installation: id, status: http.StatusNotFound})
@@ -240,13 +252,17 @@ func (g *heldGitHub) answerGrant(w http.ResponseWriter, app, id string) {
 		return
 	}
 	g.record(heldCall{kind: "grant", app: app, installation: id, status: http.StatusOK})
+	if suspended {
+		fmt.Fprint(w, installationSuspended(id, granted))
+		return
+	}
 	fmt.Fprint(w, installationGranting(id, granted))
 }
 
 func (g *heldGitHub) mint(w http.ResponseWriter, r *http.Request, app, id string) {
 	_, asked := askedInExchange(g.t, r)
 	g.mu.Lock()
-	answer, held, granted := g.mintAnswer, g.holds(app, id), g.grants[id]
+	answer, held, granted, suspended := g.mintAnswer, g.holds(app, id), g.grants[id], g.suspended[id]
 	g.mu.Unlock()
 	if answer != nil {
 		if status := answer(w); status != http.StatusCreated {
@@ -258,6 +274,8 @@ func (g *heldGitHub) mint(w http.ResponseWriter, r *http.Request, app, id string
 	switch {
 	case !held:
 		status = http.StatusNotFound
+	case suspended:
+		status = http.StatusForbidden
 	case !heldWithin(asked.Permissions, granted):
 		status = http.StatusUnprocessableEntity
 	}
@@ -272,6 +290,8 @@ func (g *heldGitHub) mint(w http.ResponseWriter, r *http.Request, app, id string
 	switch status {
 	case http.StatusNotFound:
 		fmt.Fprint(w, `{"message":"Not Found"}`)
+	case http.StatusForbidden:
+		fmt.Fprint(w, `{"message":"This installation has been suspended"}`)
 	case http.StatusUnprocessableEntity:
 		fmt.Fprint(w, refusedNarrowingAnswer)
 	default:
@@ -760,4 +780,57 @@ func TestARateRefusedMintListsNothingAgain(t *testing.T) {
 		t.Errorf("minute 41 sent %s, want %s: no list read again for a rate refusal, and each lease minted on a grant read", next.calls, want)
 	}
 	heldSameMints(t, "minute 41", r.github.minted(), heldScopes(1))
+}
+
+func heldForbidden(w http.ResponseWriter) int {
+	w.WriteHeader(http.StatusForbidden)
+	fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	return http.StatusForbidden
+}
+
+func TestAMintGitHubRefusesForAnotherReasonIsSentOnce(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	r.tickAt(0).built(t)
+	r.github.minted()
+
+	r.github.answerMints(heldForbidden)
+	tick := r.tickAt(40 * time.Minute)
+	t.Logf("path mint refused with a 403 that no grant explains (minute 40): %s", tick.calls)
+	if len(tick.failures) != len(r.slots)+1 {
+		t.Errorf("minute 40 built %q, want every bundle refused as its first mint is", slices.Sorted(maps.Keys(tick.bundles)))
+	}
+	if want := (heldCounts{list: 2, grant: 5, mint: 5}); tick.calls != want {
+		t.Errorf("minute 40 sent %s, want %s: each refused exchange read its grant once and was not sent again with the same permissions", tick.calls, want)
+	}
+}
+
+func TestAnInstallationSuspendedAfterTheListIsLeftOutAsBefore(t *testing.T) {
+	t.Parallel()
+	r := newHeldRig(t)
+	r.tickAt(0).built(t)
+	r.github.minted()
+
+	r.clock.set(40 * time.Minute)
+	if _, err := r.tokens.InstalledOwners(context.Background(), Implement); err != nil {
+		t.Fatalf("the implement App's installations at minute 40: %v", err)
+	}
+	r.github.suspend("202")
+	r.github.take()
+	tick := r.tickAt(40*time.Minute + 30*time.Second)
+	t.Logf("path installation suspended after the list was read (minute 40:30): %s", tick.calls)
+	if dirs := tick.bundles["implementer acme/widgets"].DirNames(); !slices.Equal(dirs, []string{"acme", "sjawhar"}) {
+		t.Errorf("the acme implementer holds %q, want globex's suspended installation left out", dirs)
+	}
+	if err := tick.failures["implementer globex/gizmo"]; !errors.Is(err, errInstallationSuspended) {
+		t.Errorf("the globex implementer, whose own owner is suspended, failed with %v, want the suspension", err)
+	}
+	for _, slot := range []string{"reviewer acme/widgets", "reviewer sjawhar/legion", heldController} {
+		if err := tick.failures[slot]; err != nil {
+			t.Errorf("the %s bundle failed: %v", slot, err)
+		}
+	}
+	if want := (heldCounts{list: 1, grant: 2, mint: 9}); tick.calls != want {
+		t.Errorf("minute 40:30 sent %s, want %s: globex's refused exchange, then its grant read for each bundle that asks", tick.calls, want)
+	}
 }
