@@ -502,6 +502,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		movedTo    string
 		committed  bool
 		eventLate  bool
+		malformed  bool
 		statuses   []string
 		landed     int64
 		sends      int
@@ -513,6 +514,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch took the write and a person moved the root on to icebox", took: true, movedTo: "icebox", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
+		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -563,6 +565,10 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				}
 				client.events = append(client.events, issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
 					map[string]any{"key": key, "title": key, "status": "todo", "rank": "A", "labels": []string{dispatch.LegionLabel}, "changed": []string{"status"}}))
+				if tc.malformed {
+					client.events = append(client.events, json.RawMessage(
+						`{"id":5,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"smoke"},"payload":"not an object"}`))
+				}
 			}
 			if tc.unsettled {
 				client.unsettled = true
