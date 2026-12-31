@@ -16,7 +16,7 @@ import (
 )
 
 var versionAtTheCutStatement = `
-		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
+		select v.number, coalesce(v.markdown, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
 			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
