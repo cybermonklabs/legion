@@ -281,6 +281,7 @@ declare
   read_here bigint;
   where_stale text := '';
   migrated bigint := 0;
+  fixed_session_projects_fill boolean := false;
   move_ms constant bigint := (extract(epoch from move_by) * 1000)::bigint;
   sequence_target record;
   sequences_read int := 0;
@@ -291,6 +292,18 @@ declare
 begin
   perform set_config('session_replication_role', 'replica', true);
   perform set_config('timezone', 'UTC', true);
+  if to_regclass('public.schema_migrations') is not null then
+    select count(*), count(*) filter (where version = 20261231034559) > 0
+      into migrated, fixed_session_projects_fill
+      from public.schema_migrations;
+  end if;
+  -- This migration writes a fixed receipt so independent fresh databases agree.
+  if fixed_session_projects_fill then
+    if (select count(*) = 1 and min(filled_at) = timestamptz '2026-12-31 03:45:59+00'
+          from public.session_projects_filled) is distinct from true then
+      raise exception 'invalid session_projects_filled migration receipt: expected one row at 2026-12-31 03:45:59 UTC';
+    end if;
+  end if;
   select count(*) into columns_total
     from pg_attribute columns
       join pg_class relations on relations.oid = columns.attrelid
@@ -313,6 +326,11 @@ begin
     order by 1, 2
   loop
     columns_read := columns_read + 1;
+    if fixed_session_projects_fill and target.relation = 'public.session_projects_filled'
+        and target.name = 'filled_at' then
+      values_read := values_read + 1;
+      continue;
+    end if;
     if target.kind <> 'm' then
       execute format('update %s set %I = %I + $1 where %I between $2 and $3',
         target.relation, target.name, target.name, target.name)
@@ -360,9 +378,6 @@ begin
     raise exception '% stored time(s) or sequence value(s) stand more than % behind the clock '
       'after the move, so this database would answer on the archive''s age and not on this '
       'run''s: %', stale, stale_after, where_stale;
-  end if;
-  if to_regclass('public.schema_migrations') is not null then
-    execute 'select count(*) from public.schema_migrations' into migrated;
   end if;
   if migrated > 0 and total = 0 then
     raise exception 'no stored time of this migrated database lies in the archive''s build '
