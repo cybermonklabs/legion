@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { armAcceptedPress } from "../../components/focus-place";
+import { armAcceptedPress, ownStopOf } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
@@ -118,7 +118,12 @@ export function DueDateControl({
   useEffect(() => {
     handsOn.current = saving;
   }, [saving]);
-  const retryRef = useFocusHandOff(() => box.current, handsOn);
+  const retryRef = useFocusHandOff(() => {
+    const day = box.current;
+    if (day?.disabled !== true) return day;
+    const region = day.closest<HTMLElement>("header, section, main");
+    return region && ownStopOf(region);
+  }, handsOn);
   const commit = (leaving: boolean) => {
     if (draft === null) return;
     setDraft(null);

@@ -1999,11 +1999,11 @@ for (const { field, ...box } of SAVING_BOXES) {
     ...SECOND_SAVES.map((second) => ["pressed", second] as const),
     ["pressed", "is refused for good"] as const,
     ["reached by Tab", "lands"] as const,
+    ["reached by Tab", "meets an issue closed since"] as const,
     ...(field === "title"
       ? [
           ["held with the mouse", "lands"] as const,
           ["reached by Tab", "is refused for good"] as const,
-          ["reached by Tab", "meets an issue closed since"] as const,
         ]
       : []),
   ])(
