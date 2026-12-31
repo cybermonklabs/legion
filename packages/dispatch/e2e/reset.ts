@@ -400,9 +400,9 @@ const kept: Readonly<Record<string, string>> = {
     "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  session_projects_filled: "marks a fill done",
   task_run_starts_fill_unreadable:
     "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
-  session_projects_filled: "marks a fill done",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
