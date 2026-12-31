@@ -102,6 +102,7 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "curl": struct(path = ["//bazel/tools:curl"]),
     "dispatch_script_shells": struct(files = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",

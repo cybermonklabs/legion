@@ -220,6 +220,10 @@ go_test(
     })},  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
+    tools = [
+        "curl",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",

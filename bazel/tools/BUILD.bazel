@@ -185,6 +185,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "curl",
+    repository = "alpine_tools",
+    row = False,
+    target = "curl",
+)
+
+linux_tool(
     name = "zig",
     repository = "zig",
     row = False,
