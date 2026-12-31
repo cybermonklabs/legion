@@ -1322,13 +1322,13 @@ func (p *parityPair) stackOn(t *testing.T, who, token string, database *store.St
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
 	stack.rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Store:                 database,
-		LeavesOwedSettlements: true,
-		App:                   &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
-		GithubAPIBase:         stack.counter.URL(),
-		DocumentClock:         stack.documentClock,
-		PageWaits:             pageWaits,
-		CiRecord:              stack.record,
+		Store:           database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		App:             &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
+		GithubAPIBase:   stack.counter.URL(),
+		DocumentClock:   stack.documentClock,
+		PageWaits:       pageWaits,
+		CiRecord:        stack.record,
 	})
 	(*api.ServerResultsClockForTest(stack.rig.Served)) = p.clock.Now
 	stack.rig.Broker.Says(parityWriterToken, p.writing)
