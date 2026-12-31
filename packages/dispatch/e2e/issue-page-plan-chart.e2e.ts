@@ -183,14 +183,13 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
   });
 });
 
-// SLOW(>=2s): one seeded plan loaded, then read again in a larger font.
-test("in a browser font of 32 px the chart's head row draws Due, Now and the ticks each on a line of its own", async ({
+// SLOW(>=2s): one seeded plan loaded, then read at two widths in three font sizes.
+test("in a browser font of 16, 20 and 32 px the chart's head row draws Due, Now and the ticks each on a line of its own, and no tick on the next one", async ({
   browser,
 }) => {
   const seeded = await seedTimedPlan();
   await inTheReadersZone(browser, Date.parse(PLAN_NOW), DESKTOP, async (page) => {
     await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
-    await setDefaultFont(page, 32);
     const head = planChart(page).locator("[data-plan-head]");
     const edges = async (mark: string) => {
       const words = head.locator(`[${mark}]`);
@@ -203,11 +202,31 @@ test("in a browser font of 32 px the chart's head row draws Due, Now and the tic
         };
       });
     };
-    const due = await edges("data-plan-due");
-    const now = await edges("data-plan-now");
-    const ticks = await edges("data-plan-tick");
-    expect(due.bottom, "Due runs into Now").toBeLessThanOrEqual(now.top);
-    expect(now.bottom, "Now runs into the ticks").toBeLessThanOrEqual(ticks.top);
+    const covered = () =>
+      head.locator("[data-plan-tick]").evaluateAll((drawn) => {
+        const ticks = drawn
+          .map((one) => ({ box: one.getBoundingClientRect(), words: one.textContent }))
+          .sort((one, other) => one.box.left - other.box.left);
+        if (ticks.length < 2) return [`nothing read: the head row draws ${ticks.length} ticks`];
+        return ticks.slice(1).flatMap(({ box, words }, index) => {
+          const before = ticks[index];
+          const over = before === undefined ? 0 : before.box.right - box.left;
+          return over > 0.5 ? [`${words} covers ${over.toFixed(1)} px of ${before?.words}`] : [];
+        });
+      });
+    for (const width of [DESKTOP.width, 900]) {
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      for (const font of [16, 20, 32]) {
+        await setDefaultFont(page, font);
+        const at = `at ${width} px in a font of ${font} px`;
+        await expect.poll(covered, { message: `the ticks ${at}` }).toEqual([]);
+        const due = await edges("data-plan-due");
+        const now = await edges("data-plan-now");
+        const ticks = await edges("data-plan-tick");
+        expect(due.bottom, `Due runs into Now ${at}`).toBeLessThanOrEqual(now.top);
+        expect(now.bottom, `Now runs into the ticks ${at}`).toBeLessThanOrEqual(ticks.top);
+      }
+    }
   });
 });
 
