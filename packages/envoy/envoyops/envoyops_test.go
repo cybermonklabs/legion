@@ -991,10 +991,13 @@ func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 			if len(toC) != 1 {
 				t.Fatalf("%d broadcast writes to %s; want one, as a 2xx answer is not sent again", len(toC), sessionC)
 			}
-			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","duplicate":true,"recipient":"` + sessionC + `","state":"connected"}`})
+			// The listener's answer to the caller's own key: its earlier message, marked duplicate, with
+			// its source (an answer without one is another sender's, KEY_TAKEN).
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","duplicate":true,"source":"agent","source_session":"` + sessionA + `","recipient":"` + sessionC + `","state":"connected"}`})
 			before := len(r.Requests("/v1/messages/send"))
-			if _, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}}); err != nil {
-				t.Fatalf("the recovering Send: %v", err)
+			receipt, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}})
+			if err != nil || receipt.Value.EventID != "e-2" || !receipt.Value.Duplicate {
+				t.Fatalf("the recovering Send: %+v, %v; want the landed message's receipt, e-2, as a duplicate", receipt.Value, err)
 			}
 			sends := r.Requests("/v1/messages/send")
 			if len(sends) != before+1 {
