@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,27 +56,39 @@ func newRelayDeps(t *testing.T, database *store.Store) RelayDeps {
 		Pool:    database.Pool,
 		Horizon: func() *Horizon { return horizon },
 		Marks:   &EventMarks{},
-		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-			rows, err := database.Pool.Query(ctx, `
+		ReadLog: func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, log string, err error) {
+			page, log, err = readOnLog(ctx, database, `
 				select e.id, e.type, e.created_at from events e
 				where e.id > $1 and e.id <= $2
-				  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 				order by e.id asc limit $3
-			`, after, through, limit, afterAt)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
-				var event model.Event
-				err := row.Scan(&event.ID, &event.Type, &event.CreatedAt)
-				return event, err
-			})
+			`, after, through, limit)
+			return page, page, log, err
 		},
 		Encode:       func(event model.Event) ([]byte, error) { return json.Marshal(event) },
 		PageLimit:    1000,
 		Log:          slog.Default,
 		ShuttingDown: errors.New("the relay has closed"),
 	}
+}
+
+func readOnLog(ctx context.Context, database *store.Store, query string, args ...any) (found []model.Event, log string, err error) {
+	rows, err := database.Pool.Query(ctx, OnLog(query), args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id *int64
+		var kind *string
+		var at *time.Time
+		if err := rows.Scan(&id, &kind, &at, &log); err != nil {
+			return nil, "", err
+		}
+		if id != nil {
+			found = append(found, model.Event{ID: *id, Type: *kind, CreatedAt: *at})
+		}
+	}
+	return found, log, rows.Err()
 }
 
 func eventHead(t *testing.T, database *store.Store) int64 {
@@ -553,6 +566,53 @@ func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	}
 
 	requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t, fake, database, relay, dials, subscription, refilled, "the reset")
+}
+
+func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	database := openRelayLog(t)
+	gated := &gatedHorizonDB{Pool: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
+	horizon := NewHorizon(gated)
+	deps := newRelayDeps(t, database)
+	deps.Horizon = func() *Horizon { return horizon }
+	relay, _, fake := newCountedRelay(t, deps)
+	reads := reportRelayReads(relay)
+	subscription, _, _ := subscribeRelay(t, relay)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+
+	gated.armed.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := horizon.Safe(t.Context())
+		done <- err
+	}()
+	letGo := sync.OnceFunc(func() { close(gated.release) })
+	testcleanup.Add(t, letGo)
+	testwait.Receive(t, "an observation of the old log to read it", gated.observed)
+	resetEventLog(t.Context(), t, database)
+	commitHorizonEvent(t.Context(), t, database)
+	untilOn(t, fake, database, "the subscription to end at the reset", func() bool {
+		select {
+		case event, open := <-subscription:
+			if open {
+				t.Fatalf("the relay published event %d across the reset", event.Event.ID)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	letGo()
+	if err := testwait.Receive(t, "the held observation's caller to answer", done); err != nil {
+		t.Fatalf("observe across the reset: %v", err)
+	}
+	log, err := eventLogIdentity(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safe, of := horizon.ProvenLog(); of != log {
+		t.Errorf("the horizon proves event %d of the log %q after the relay found the reset, want one of the log %q", safe, of, log)
+	}
 }
 
 func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, dials *relaytest.ListenerDials, subscription <-chan RelayedEvent, refilled int64, what string) {
