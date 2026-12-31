@@ -3,11 +3,16 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -564,14 +569,17 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	steps.mark("versionsNotIn")
 
+	routeLog := &r3RouteLog{}
+	stopProfile := r3StartRouteProfile(t)
+	defer stopProfile()
 	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
 		at := cuts[index]
 		for _, query := range r3RouteQueries {
-			want := r3RouteAnswer(t, databases[0].world, query, at.cut)
+			want := r3RouteAnswer(t, routeLog, databases[0], query, at.cut)
 			for _, database := range databases[1:] {
 				routed++
-				if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
+				if got := r3RouteAnswer(t, routeLog, database, query, at.cut); !maps.Equal(got, want) {
 					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
 						at.cut, at.event, query, database.name, got, want)
 				}
@@ -579,6 +587,9 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		}
 	}
 	steps.mark("routes")
+	stopProfile()
+	routeLog.report(t)
+	steps.mark("replay")
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
 	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
@@ -677,7 +688,10 @@ func r3Strip(t *testing.T, database *store.Store) {
 
 func r3Served(t *testing.T, database *store.Store) *searchAtCutWorld {
 	t.Helper()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, r3StatementClock{}, nil)}
+	traced.FileSearch = database.FileSearch
+	traced.TextVersionsReachMargin = database.TextVersionsReachMargin
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: traced})
 	return &searchAtCutWorld{handler: handler, database: database, served: served}
 }
 
@@ -848,9 +862,13 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 	return narrowed, latest, version
 }
 
-func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof.Cut) map[string]string {
+func r3RouteAnswer(t *testing.T, log *r3RouteLog, database r3Database, query string, cut asof.Cut) map[string]string {
 	t.Helper()
-	answer := world.searchAt(t, apitest.Keywords(query), cut)
+	request := &r3Request{name: database.name, store: database.world.database, cost: &r3Cost{}}
+	timed := *database.world
+	timed.handler = r3Timed{next: database.world.handler, request: request}
+	answer := timed.searchAt(t, apitest.Keywords(query), cut)
+	log.requests = append(log.requests, request)
 	members := map[string]string{"Dispatch-As-Of-Absent": strings.Join(answer.absent, ",")}
 	for name, value := range answer.raw {
 		if name == "search_id" || name == "took_ms" {
@@ -870,4 +888,344 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
+}
+
+type r3Sent struct {
+	sql       string
+	arguments []any
+	took      time.Duration
+}
+
+type r3Cost struct {
+	mu        sync.Mutex
+	sent      []r3Sent
+	trips     int
+	prepares  int
+	preparing time.Duration
+}
+
+type r3CostKey struct{}
+
+type r3SentKey struct{}
+
+type r3PrepareKey struct{}
+
+type r3SentAt struct {
+	cost  *r3Cost
+	from  int
+	began time.Time
+}
+
+const r3EmptyBatch = "(an empty batch)"
+
+type r3StatementClock struct{}
+
+func r3StartSent(ctx context.Context, sql string, arguments []any) context.Context {
+	cost, _ := ctx.Value(r3CostKey{}).(*r3Cost)
+	if cost == nil {
+		return ctx
+	}
+	cost.mu.Lock()
+	defer cost.mu.Unlock()
+	cost.trips++
+	from := len(cost.sent)
+	if sql != "" {
+		cost.sent = append(cost.sent, r3Sent{sql: sql, arguments: arguments})
+	}
+	return context.WithValue(ctx, r3SentKey{}, r3SentAt{cost: cost, from: from, began: time.Now()})
+}
+
+func r3EndSent(ctx context.Context) {
+	at, ok := ctx.Value(r3SentKey{}).(r3SentAt)
+	if !ok {
+		return
+	}
+	took := time.Since(at.began)
+	at.cost.mu.Lock()
+	defer at.cost.mu.Unlock()
+	if at.from < len(at.cost.sent) {
+		at.cost.sent[at.from].took += took
+		return
+	}
+	at.cost.sent = append(at.cost.sent, r3Sent{sql: r3EmptyBatch, took: took})
+}
+
+func (r3StatementClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return r3StartSent(ctx, data.SQL, data.Args)
+}
+
+func (r3StatementClock) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	r3EndSent(ctx)
+}
+
+func (r3StatementClock) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return r3StartSent(ctx, "", nil)
+}
+
+func (r3StatementClock) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	at, ok := ctx.Value(r3SentKey{}).(r3SentAt)
+	if !ok {
+		return
+	}
+	at.cost.mu.Lock()
+	defer at.cost.mu.Unlock()
+	at.cost.sent = append(at.cost.sent, r3Sent{sql: data.SQL, arguments: data.Args})
+}
+
+func (r3StatementClock) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	r3EndSent(ctx)
+}
+
+func (r3StatementClock) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	if ctx.Value(r3CostKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, r3PrepareKey{}, time.Now())
+}
+
+func (r3StatementClock) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	cost, _ := ctx.Value(r3CostKey{}).(*r3Cost)
+	began, ok := ctx.Value(r3PrepareKey{}).(time.Time)
+	if cost == nil || !ok || data.AlreadyPrepared {
+		return
+	}
+	cost.mu.Lock()
+	defer cost.mu.Unlock()
+	cost.prepares++
+	cost.preparing += time.Since(began)
+}
+
+type r3Request struct {
+	name  string
+	store *store.Store
+	cost  *r3Cost
+	wall  time.Duration
+}
+
+type r3Timed struct {
+	next    http.Handler
+	request *r3Request
+}
+
+func (h r3Timed) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	began := time.Now()
+	pprof.Do(request.Context(), pprof.Labels("r3", "route"), func(ctx context.Context) {
+		h.next.ServeHTTP(response, request.WithContext(context.WithValue(ctx, r3CostKey{}, h.request.cost)))
+	})
+	h.request.wall = time.Since(began)
+}
+
+type r3RouteLog struct {
+	requests []*r3Request
+}
+
+type r3Plan struct {
+	planning, execution float64
+	explained           bool
+}
+
+type r3Shape struct {
+	text                string
+	count, explained    int
+	took                time.Duration
+	planning, execution float64
+}
+
+type r3Totals struct {
+	requests, traced, trips, statements, prepares, explained int
+	wall, database, preparing                                time.Duration
+	planning, execution                                      float64
+}
+
+type r3Taken struct {
+	sent            []r3Sent
+	trips, prepares int
+	preparing       time.Duration
+}
+
+func (c *r3Cost) take() r3Taken {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return r3Taken{sent: slices.Clone(c.sent), trips: c.trips, prepares: c.prepares, preparing: c.preparing}
+}
+
+func (s *r3Totals) add(wall time.Duration, taken r3Taken, plans []r3Plan) {
+	s.requests++
+	s.wall += wall
+	if len(taken.sent) > 0 {
+		s.traced++
+	}
+	s.trips += taken.trips
+	s.statements += len(taken.sent)
+	s.prepares += taken.prepares
+	s.preparing += taken.preparing
+	for i, sent := range taken.sent {
+		s.database += sent.took
+		if plans[i].explained {
+			s.explained++
+			s.planning += plans[i].planning
+			s.execution += plans[i].execution
+		}
+	}
+}
+
+func (s *r3Totals) String() string {
+	return fmt.Sprintf("%d requests (%d traced): wall %.1f ms, database %.1f ms in %d round trips of %d statements, %d prepares taking %.1f ms; replayed: %d statements explained, planning %.1f ms, execution %.1f ms",
+		s.requests, s.traced, r3Ms(s.wall), r3Ms(s.database), s.trips, s.statements, s.prepares, r3Ms(s.preparing), s.explained, s.planning, s.execution)
+}
+
+func (l *r3RouteLog) report(t *testing.T) {
+	t.Helper()
+	shapes := map[string]*r3Shape{}
+	failures := map[string]int{}
+	var all r3Totals
+	byDatabase := map[string]*r3Totals{}
+	for i, request := range l.requests {
+		taken := request.cost.take()
+		plans, failed := r3Replay(t, request.store, taken.sent)
+		for _, failure := range failed {
+			failures[failure]++
+		}
+		var one r3Totals
+		one.add(request.wall, taken, plans)
+		all.add(request.wall, taken, plans)
+		if byDatabase[request.name] == nil {
+			byDatabase[request.name] = &r3Totals{}
+		}
+		byDatabase[request.name].add(request.wall, taken, plans)
+		t.Logf("R3ROUTE %d %s: %s", i, request.name, one.String())
+		for j, sent := range taken.sent {
+			key := r3Clip(sent.sql, 100)
+			shape := shapes[key]
+			if shape == nil {
+				shape = &r3Shape{text: r3Clip(sent.sql, 600)}
+				shapes[key] = shape
+			}
+			shape.count++
+			shape.took += sent.took
+			if plans[j].explained {
+				shape.explained++
+				shape.planning += plans[j].planning
+				shape.execution += plans[j].execution
+			}
+		}
+	}
+	t.Logf("R3ROUTES all: %s", all.String())
+	for _, name := range slices.Sorted(maps.Keys(byDatabase)) {
+		t.Logf("R3ROUTES %s: %s", name, byDatabase[name].String())
+	}
+	ordered := slices.Collect(maps.Values(shapes))
+	slices.SortFunc(ordered, func(a, b *r3Shape) int { return cmp.Compare(b.took, a.took) })
+	for _, shape := range ordered {
+		t.Logf("R3SHAPE sent %d times, database %.1f ms; replayed %d times, planning %.1f ms, execution %.1f ms: %s",
+			shape.count, r3Ms(shape.took), shape.explained, shape.planning, shape.execution, shape.text)
+	}
+	for _, failure := range slices.Sorted(maps.Keys(failures)) {
+		t.Logf("R3REPLAY %d times: %s", failures[failure], failure)
+	}
+}
+
+var (
+	r3SetStatement  = regexp.MustCompile(`(?i)^\s*(set|reset)\b`)
+	r3SkipStatement = regexp.MustCompile(`(?i)^\s*(savepoint|release|fetch|close|move|declare|show|discard)\b`)
+)
+
+func r3Replay(t *testing.T, database *store.Store, sent []r3Sent) ([]r3Plan, []string) {
+	t.Helper()
+	plans := make([]r3Plan, len(sent))
+	if len(sent) == 0 {
+		return plans, nil
+	}
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return plans, []string{"begin: " + err.Error()}
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	exec := func(sql string) error {
+		_, err := tx.Exec(ctx, sql)
+		return err
+	}
+	var failed []string
+	for i, statement := range sent {
+		query := apitest.CursorQuery(statement.sql)
+		switch {
+		case statement.sql == r3EmptyBatch, apitest.TransactionEdge.MatchString(query), r3SkipStatement.MatchString(query):
+			continue
+		case apitest.SettingSelect.MatchString(query), r3SetStatement.MatchString(query):
+			if err := r3InSavepoint(exec, func() error {
+				_, err := tx.Exec(ctx, query, statement.arguments...)
+				return err
+			}); err != nil {
+				failed = append(failed, fmt.Sprintf("setting %s: %v", r3Clip(query, 120), err))
+			}
+			continue
+		}
+		var plan []byte
+		if err := r3InSavepoint(exec, func() error {
+			return tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+query, statement.arguments...).Scan(&plan)
+		}); err != nil {
+			failed = append(failed, fmt.Sprintf("explain %s: %v", r3Clip(query, 120), err))
+			continue
+		}
+		var parsed []struct {
+			Planning  float64 `json:"Planning Time"`
+			Execution float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(plan, &parsed); err != nil || len(parsed) != 1 {
+			failed = append(failed, fmt.Sprintf("plan of %s: %d plans, %v", r3Clip(query, 120), len(parsed), err))
+			continue
+		}
+		plans[i] = r3Plan{planning: parsed[0].Planning, execution: parsed[0].Execution, explained: true}
+	}
+	return plans, failed
+}
+
+func r3InSavepoint(exec func(string) error, run func() error) error {
+	if err := exec("savepoint r3_replay"); err != nil {
+		return err
+	}
+	if err := run(); err != nil {
+		if rollback := exec("rollback to savepoint r3_replay"); rollback != nil {
+			return fmt.Errorf("%w; and the rollback to the savepoint: %v", err, rollback)
+		}
+		return err
+	}
+	return exec("release savepoint r3_replay")
+}
+
+func r3StartRouteProfile(t *testing.T) func() {
+	t.Helper()
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Logf("R3PROFILE none: TEST_UNDECLARED_OUTPUTS_DIR is not set")
+		return func() {}
+	}
+	file, err := os.Create(filepath.Join(dir, "r3-routes.pprof"))
+	if err != nil {
+		t.Logf("R3PROFILE none: %v", err)
+		return func() {}
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		t.Logf("R3PROFILE none: %v", err)
+		return func() {}
+	}
+	return sync.OnceFunc(func() {
+		pprof.StopCPUProfile()
+		_ = file.Close()
+		t.Logf("R3PROFILE written to %s", file.Name())
+	})
+}
+
+func r3Ms(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
+}
+
+func r3Clip(sql string, length int) string {
+	text := strings.Join(strings.Fields(sql), " ")
+	if len(text) > length {
+		return text[:length]
+	}
+	return text
 }
