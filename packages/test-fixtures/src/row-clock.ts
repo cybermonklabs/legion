@@ -144,7 +144,6 @@ export async function spawnWithinAsync(
   const timer = Number.isFinite(bound.timeout)
     ? setTimeout(() => {
         killed = true;
-        child.kill("SIGKILL");
         due.resolve("killed");
       }, bound.timeout)
     : undefined;
@@ -154,7 +153,7 @@ export async function spawnWithinAsync(
       Promise.all([child.exited, read]).then(() => "ended" as const),
       due.promise,
     ]);
-    exitCode = await child.exited;
+    exitCode = ended === "killed" ? null : await child.exited;
     if (ended === "killed") await reader.cancel();
   } finally {
     clearTimeout(timer);
