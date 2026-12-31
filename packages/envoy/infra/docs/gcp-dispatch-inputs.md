@@ -758,7 +758,7 @@ A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` a
 
 ```yaml
 connectionBudget:
-  maxConnections: 900
+  maxConnections: 1000
   otherDatabases: 165
   roles:
     server: 730 # 5 × dispatchConnectionsPerPod
