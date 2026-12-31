@@ -599,6 +599,11 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			if got, err := g.r.PodRepository(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &resumed}); err != nil || got != from.String() {
 				t.Errorf("the retained pod's repository = %q, %v, want the physical checkout of %s", got, err, from)
 			}
+			attributes := startEnv(start)[runtime.SpendAttributesVariable]
+			if got, named := detectedAttributes(t, attributes)[runtime.SpendRepositoryAttribute]; !named || got != tc.to.String() {
+				t.Errorf("the alias launch's %s = %q names %s %q (named: %t), want the launch's repository %s, not the pod's checkout of %s",
+					runtime.SpendAttributesVariable, attributes, runtime.SpendRepositoryAttribute, got, named, tc.to, from)
+			}
 		})
 	}
 }
