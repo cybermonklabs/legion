@@ -859,10 +859,7 @@ func (m *newsModel) quiesce() {
 			m.do("reconcile")
 			m.do("starts")
 			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimObservation).
-			if child := readIssue(m.t, m.r.pool, pathChild); m.launchOwed && rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 {
-				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
-				m.relaunch(child.Running[0])
-			}
+			_ = m.launchOwed
 		}
 		m.observe()
 		m.check()
