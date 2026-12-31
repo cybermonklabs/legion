@@ -467,22 +467,38 @@ const A_SECOND_MS = 1_000
 
 async function afterAnAbsence(isInteractive: boolean) {
   const { clock, passes } = heldClock()
-  const mod = await startMod({ clock })
-  const { directory, enters, run, server, startServer, submits } = mod
+  const entered = Promise.withResolvers<void>()
+  const mod = await startMod({
+    clock,
+    submit: async ({ text }) => {
+      await entered.promise
+      return { text }
+    },
+  })
+  const { directory, engine, enters, run, server, submits } = mod
+  const { fetch } = engine.http
+  let sights = 0
+  engine.http.fetch = async (url, init) => {
+    const response = await fetch(url, init)
+    if (url.endsWith(MOD_ROUTE_HEALTH)) sights += 1
+    return response
+  }
   await run("session.start", { cwd: directory, isInteractive })
-  await server.request("session.message", PERSON)
+  void server.request("session.message", PERSON).catch(() => undefined)
   await until("the message's prompt", () => submits.length > 0)
   await server.close()
+  sights = 0
   let hasLine = false
   void enters({ text: WORDS, uuid: "line" }).then(() => {
     hasLine = true
+    entered.resolve()
   })
   await until("the mod to stop waiting for its server", () => {
     passes(A_SECOND_MS)
     return hasLine
   })
   passes(A_MINUTE_MS)
-  return { ...mod, passes, server: await startServer() }
+  return { ...mod, passes, sights: () => sights }
 }
 
 test.each([
@@ -491,7 +507,8 @@ test.each([
 ] as const)(
   "the mod of %s takes a server that comes back after over a minute: %p",
   async (_, isInteractive) => {
-    const { passes, server } = await afterAnAbsence(isInteractive)
+    const { passes, startServer } = await afterAnAbsence(isInteractive)
+    const server = await startServer()
     let left = A_MINUTE_MS
     await until("a minute of the mod's time", () => {
       passes(A_SECOND_MS)
@@ -503,26 +520,33 @@ test.each([
 )
 
 test("a mod whose server was away leaves the server of another process on its session to the mod of that process", async () => {
-  const { engine, passes, server } = await afterAnAbsence(true)
-  const { fetch } = engine.http
-  let hasSeen = false
-  engine.http.fetch = async (url, init) => {
-    const response = await fetch(url, init)
-    if (url.endsWith(MOD_ROUTE_HEALTH)) hasSeen = true
-    return response
-  }
+  const { engine, passes, sights, startServer } = await afterAnAbsence(true)
+  const server = await startServer()
   await until("the mod to see the server", () => {
-    if (!hasSeen) passes(A_SECOND_MS)
-    return hasSeen
+    if (sights() === 0) passes(A_SECOND_MS)
+    return sights() > 0
   })
   await loopTurns()
-  const { status } = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
+  const { status } = await engine.http.fetch(`${MOD_URL_BASE}${MOD_ROUTE_EVENTS}`, {
     method: "POST",
     headers: { [MOD_INSTANCE_HEADER]: "the other process" },
     body: JSON.stringify({ events: [] }),
     socketPath: server.socketPath,
   })
   expect(status).toBe(200)
+})
+
+test("a message that the mod had not answered when its server went away enters the running turn from the next server", async () => {
+  const { passes, run, startServer, submits } = await afterAnAbsence(true)
+  await run("turn.start", { text: WORDS, turnId: "turn" })
+  const server = await startServer()
+  await until("the mod to take the server", () => {
+    passes(A_SECOND_MS)
+    return server.connected()
+  })
+  const again = { ...PERSON, attributionToken: "again" }
+  expect(await server.request("session.message", again)).toEqual({ as: "prompt", waits: true })
+  expect(submits.map(({ text }) => text)).toEqual([WORDS, WORDS])
 })
 
 const COMPOSER = { kind: "composer" } as const
