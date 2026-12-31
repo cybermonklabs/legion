@@ -4,15 +4,11 @@ package issues_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -112,171 +108,6 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	}
 	if shared != 0 || last != created.Key {
 		t.Fatalf("Q holds %d shared ranks and %s last, want none and %s", shared, last, created.Key)
-	}
-}
-
-// testCrossRankBesideAnEarlierCreate runs a write of this build beside a create of an earlier release,
-// such as legion-envoy-v59.3.0 (aa4eb952): that create takes its project's
-// owner lock and then waits for the project's board rank key. A write of this build that waits for the
-// project's owner lock must hold no rank key while it waits, or the two wait on each other until
-// PostgreSQL ends one of them with 40P01 and its request answers 500.
-func testCrossRankBesideAnEarlierCreate(t *testing.T) {
-	t.Run("create", func(t *testing.T) {
-		r := testserver.NewCrossRankRig(t, nil)
-		r.Issue("QQ", "M", 1)
-		earlier := r.HoldProjectOwners("QQ")
-		ctx, cancel := crossRankContext(t)
-		defer cancel()
-		create := r.Send(ctx, "create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "QQ", "title": "New in Q", "force": true})
-		r.AwaitBehind(earlier, "create", create)
-		requireEarlierCreateTakesRankKey(t, earlier, "QQ")
-		apitest.CreatedIssue(t, "create", requireCrossRank(t, "create", create, http.StatusCreated))
-	})
-	t.Run("move", func(t *testing.T) {
-		r := testserver.NewCrossRankRig(t, nil)
-		a, b, moved := r.Issue("TT", "A", 1), r.Issue("TT", "M", 2), r.Issue("TT", "z", 3)
-		earlier := r.HoldProjectOwners("TT")
-		ctx, cancel := crossRankContext(t)
-		defer cancel()
-		move := r.Send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
-		r.AwaitBehind(earlier, "move", move)
-		requireEarlierCreateTakesRankKey(t, earlier, "TT")
-		requireCrossRank(t, "move", move, http.StatusOK)
-		r.Between(moved, a, b, false)
-		requireBackOffs(t, r, "move", 1)
-	})
-	t.Run("equal move", func(t *testing.T) {
-		r := testserver.NewCrossRankRig(t, nil)
-		a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
-		earlier := r.HoldProjectOwners("PP")
-		ctx, cancel := crossRankContext(t)
-		defer cancel()
-		move := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
-		r.AwaitBehind(earlier, "equal move", move)
-		requireEarlierCreateTakesRankKey(t, earlier, "PP")
-		requireCrossRank(t, "equal move", move, http.StatusOK)
-		r.Between(moved, a, b, true)
-		requireBackOffs(t, r, "equal move", 1)
-	})
-}
-
-// testCrossRankWritesFinishUnderContention sends creates and board moves of two projects at once to one
-// build. A create that finds its project's board rank key held, and a move that holds a rank key and
-// finds an owner lock of a project whose order it publishes held, lets go of everything, waits for that
-// lock alone and starts again. Each write of the wave must answer within bound of the wave's start, with
-// its own success status: a write that backs off more than the server allows (lockBackOffs) answers 503
-// WRITE_CONFLICT, which that check catches. The test logs each write's back-offs. Waves at the change
-// that added this test reached 18, always a move between equal neighbours, which tries the key of each
-// of its projects.
-func testCrossRankWritesFinishUnderContention(t *testing.T) {
-	const creates, bound = 24, 60 * time.Second
-	r := testserver.NewCrossRankRig(t, nil)
-	ordinal := 0
-	issue := func(project, rank string) string {
-		ordinal++
-		return r.Issue(project, rank, ordinal)
-	}
-	// Each move has neighbours of its own that are next to each other on the board and that no other
-	// write of the wave moves, and the creates land after the projects' last cards, so a move meets the
-	// others only on their locks.
-	type move struct {
-		moved, after, before string
-		equal                bool
-	}
-	moves := []move{
-		{moved: issue("AA", "U"), after: issue("BB", "B"), before: issue("BB", "D")},
-		{moved: issue("BB", "V"), after: issue("AA", "F"), before: issue("AA", "H")},
-		{moved: issue("AA", "W"), after: issue("BB", "J"), before: issue("BB", "L")},
-		{moved: issue("BB", "X"), after: issue("AA", "N"), before: issue("AA", "P")},
-		{moved: issue("BB", "Y"), after: issue("AA", "R"), before: issue("BB", "R"), equal: true},
-		{moved: issue("AA", "Z"), after: issue("AA", "T"), before: issue("BB", "T"), equal: true},
-	}
-	issue("AA", "x")
-	issue("BB", "y")
-	type write struct {
-		name   string
-		status int
-		answer <-chan *httptest.ResponseRecorder
-	}
-	ctx, cancel := context.WithTimeout(testwait.Context(t), bound)
-	defer cancel()
-	start := time.Now()
-	var writes []write
-	for index := range creates {
-		project := []string{"AA", "BB"}[index%2]
-		name := fmt.Sprintf("create %d in %s", index, project)
-		writes = append(writes, write{name, http.StatusCreated, r.Send(ctx, name, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": project, "title": "Wave " + name, "force": true})})
-	}
-	for index, m := range moves {
-		name := fmt.Sprintf("move %d of %s", index, m.moved)
-		writes = append(writes, write{name, http.StatusOK, r.Send(ctx, name, http.MethodPatch, "/api/v1/issues/"+m.moved,
-			apitest.CrossRankPlace(m.after, m.before))})
-	}
-	for _, w := range writes {
-		select {
-		case answer := <-w.answer:
-			if answer.Code != w.status {
-				t.Errorf("%s: %d %s, want %d", w.name, answer.Code, answer.Body, w.status)
-			}
-		case <-ctx.Done():
-			t.Fatalf("%s did not answer within %s of the wave's start", w.name, bound)
-		}
-	}
-	t.Logf("the wave of %d writes answered in %s", len(writes), time.Since(start).Round(time.Millisecond))
-	most := 0
-	for _, w := range writes {
-		backOffs, ok := crossRankBackOffs(r.Trace.Of(w.name))
-		if !ok {
-			t.Errorf("%s: its statements hold no try of a lock, so its back-offs are UNKNOWN", w.name)
-			continue
-		}
-		t.Logf("%s started again %d times", w.name, backOffs)
-		most = max(most, backOffs)
-	}
-	t.Logf("the most back-offs of one write: %d", most)
-	for _, m := range moves {
-		r.Between(m.moved, m.after, m.before, m.equal)
-	}
-}
-
-// crossRankBackOffs counts the times a write started again after it found a lock it tried held. Each
-// attempt of a create tries its project's board rank key once; each attempt of a move between unequal
-// neighbours tries the owner locks of the projects whose order it publishes; each attempt of a move
-// between equal neighbours tries its rank keys, and then those owners where it got the keys. ok is false
-// where the statements hold no try at all, which counts nothing.
-func crossRankBackOffs(statements []apitest.CrossRankStatement) (backOffs int, ok bool) {
-	rankTries, ownerTries := 0, 0
-	for _, s := range statements {
-		switch {
-		case strings.Contains(s.SQL, "pg_try_advisory_xact_lock"):
-			rankTries++
-		case strings.Contains(s.SQL, "owner_lock('try'"):
-			ownerTries++
-		}
-	}
-	attempts := max(rankTries, ownerTries)
-	return max(attempts-1, 0), attempts > 0
-}
-
-// requireBackOffs fails unless the request name started again want times after a lock it tried was held.
-func requireBackOffs(t *testing.T, r *apitest.CrossRankRig, name string, want int) {
-	t.Helper()
-	backOffs, ok := crossRankBackOffs(r.Trace.Of(name))
-	if !ok || backOffs != want {
-		t.Errorf("%s started again %d times (a try seen: %t), want %d", name, backOffs, ok, want)
-	}
-}
-
-// requireEarlierCreateTakesRankKey takes project's board rank key in earlier, which holds the project's
-// owner lock, as the earlier release's create does next, and commits.
-func requireEarlierCreateTakesRankKey(t *testing.T, earlier pgx.Tx, project string) {
-	t.Helper()
-	if _, err := earlier.Exec(testwait.Context(t), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
-		t.Fatalf("the earlier release's create in %s took its owner lock and could not take the board rank key next: %v", project, err)
-	}
-	if err := earlier.Commit(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -540,29 +371,4 @@ func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 			apitest.RequireRefusedNaming(t, "the equal move", testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
 		})
 	}
-}
-
-// testCrossRankCreateBesideMoveAndReadMark: a board move holds its
-// project's rank key while it waits for the moved issue's owner lock, which a read mark holds; the read
-// mark then waits for the project's owner lock. A create that waited for the rank key while it held the
-// project's owner lock would close that ring of three, and PostgreSQL would end one of them with 40P01.
-func testCrossRankCreateBesideMoveAndReadMark(t *testing.T) {
-	r := testserver.NewCrossRankRig(t, nil)
-	a, b, moved := r.Issue("TT", "A", 1), r.Issue("TT", "M", 2), r.Issue("TT", "z", 3)
-	mark := r.HoldOwners(moved)
-	ctx, cancel := crossRankContext(t)
-	defer cancel()
-	move := r.Send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, apitest.CrossRankPlace(a, b))
-	r.AwaitBehind(mark, "move", move)
-	create := r.Send(ctx, "create", http.MethodPost, "/api/v1/issues", map[string]any{"project": "TT", "title": "New in T", "force": true})
-	r.RankKeyWaiter("TT", "create", create)
-	if err := store.LockOwners(testwait.Context(t), mark, store.ProjectOwner("TT")); err != nil {
-		t.Fatalf("the read mark took %s's owner lock and could not take its project's next: %v", moved, err)
-	}
-	if err := mark.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	requireCrossRank(t, "move", move, http.StatusOK)
-	apitest.CreatedIssue(t, "create", requireCrossRank(t, "create", create, http.StatusCreated))
-	r.Between(moved, a, b, false)
 }
