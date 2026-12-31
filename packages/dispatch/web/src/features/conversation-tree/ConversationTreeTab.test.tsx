@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -15,12 +15,13 @@ import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type {
-  ConversationNode,
-  ConversationPage,
-  NodeOperation,
-  NodeOperationResult,
-  NodeOperationsAnswer,
+import {
+  type ConversationNode,
+  type ConversationPage,
+  conversationTreeKey,
+  type NodeOperation,
+  type NodeOperationResult,
+  type NodeOperationsAnswer,
 } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
 import {
@@ -628,37 +629,40 @@ test("words typed on after a refusal stay in the row with the note also when som
   });
 });
 
-for (const second of ["changed", "forbidden"] as const) {
-  test(`refused words (${second}) that equal the page's old copy of the row stay with their note when the read after the refusal comes`, async () => {
+const SECOND_ENDS = {
+  "changed meanwhile": () => {
+    const again = { current_revision: "63", node: R1_ADDRESS };
+    return new ApiError(409, { code: "NODE_CHANGED", error: "It changed.", ...(again as object) });
+  },
+  "without an answer": () => new SendStoppedError(),
+};
+
+for (const [end, errorOf] of Object.entries(SECOND_ENDS)) {
+  test(`words refused once and then put back to an older copy of the row stay with their note when that second save ends ${end} and the older copy is drawn before the next read`, async () => {
     const given = server();
-    const original = given.page.nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+    const old = given.page;
+    const original = old.nodes.find((node) => node.id === IDS.r1)?.text ?? "";
     changedMeanwhile(given);
     const first = given.refuse;
-    given.refuse = (ops) => {
-      const refusal = first?.(ops);
-      if (refusal !== undefined) return refusal;
-      return second === "forbidden"
-        ? new ApiError(403, { code: "FORBIDDEN", error: "It takes no edit." })
-        : new ApiError(409, {
-            code: "NODE_CHANGED",
-            error: "The node changed.",
-            ...({ current_revision: "63", node: R1_ADDRESS } as object),
-          });
-    };
-    await withTree(given, async ({ row, user }) => {
-      const read = Promise.withResolvers<void>();
-      given.readAfter = read.promise;
+    given.refuse = (ops) => first?.(ops) ?? errorOf();
+    await withTree(given, async ({ client, row, user }) => {
       await user.click(button(row(R1), TREE_WORDS.acts.edit));
       await user.type(editorOf(row(R1)), " Mine.");
       await user.keyboard("{Escape}");
       await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+      await waitFor(() => expect(given.reads).toBeGreaterThan(1));
+      const read = Promise.withResolvers<void>();
+      given.readAfter = read.promise;
       await user.click(button(row(R1), TREE_WORDS.acts.edit));
       await user.clear(editorOf(row(R1)));
       await user.type(editorOf(row(R1)), original);
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(given.sent).toHaveLength(2));
+      await waitFor(() => expect(given.reads).toBeGreaterThan(2));
       expect(textOf(given.sent[1])).toEqual([["52", original]]);
       await act(async () => {
+        client.setQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(KEY), (now) =>
+          now === undefined ? now : { ...now, pages: [old] }
+        );
         await Bun.sleep(20);
         read.resolve();
         await Bun.sleep(50);
