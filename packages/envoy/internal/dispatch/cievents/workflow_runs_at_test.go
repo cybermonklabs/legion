@@ -194,7 +194,7 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 		}, GapBeforeActivation},
 		{"an attempt with no status", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
-			exec(t, pool, `update ci_workflow_runs set status = null where run_id = 9401`)
+			exec(t, pool, `update ci_workflow_runs set status = '' where run_id = 9401`)
 		}, "no_status"},
 		{"an uncovered workflow_run receipt", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
