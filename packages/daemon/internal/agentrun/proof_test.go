@@ -981,6 +981,94 @@ func TestASavedMessageThatNobodyReadWaitsForTheNextTry(t *testing.T) {
 	}
 }
 
+// A person or the daemon compacts the conversation while the launcher still waits for the model to read a message. What
+// the compaction asks the model is no answer, and the message gets its turn after it, unless a person stopped a turn.
+func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	person := func(_ *rig, v *viewer) { v.prompt("m-82", "/compact") }
+	dies := func(at time.Duration) func(r *rig, v *viewer) {
+		return func(r *rig, v *viewer) {
+			person(r, v)
+			pass(at)
+			r.dies()
+		}
+	}
+	for name, tc := range map[string]struct {
+		ends     agentruntest.Outcome
+		stops    bool
+		compacts func(r *rig, v *viewer)
+		takes    time.Duration
+		later    []string
+	}{
+		"of a person":     {compacts: person, later: []string{"/compact", reads}},
+		"of the daemon":   {compacts: func(r *rig, _ *viewer) { r.compact() }, later: []string{"/compact", reads}},
+		"after a failure": {ends: agentruntest.Overloaded(), compacts: person, later: []string{"/compact", reads}},
+		"that takes long": {compacts: person, takes: time.Minute, later: []string{"/compact", reads}},
+		"two of them": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			r.compact()
+		}, later: []string{"/compact", "/compact", reads}},
+		"the launcher dies in it":    {compacts: dies(time.Second), takes: time.Minute, later: []string{"/compact", reads}},
+		"the launcher dies after it": {compacts: dies(time.Second), later: []string{"/compact", reads}},
+		"a person stops it": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			v.stop(r.running())
+		}, takes: time.Minute, later: []string{"/compact"}},
+		"after a person's stop": {stops: true, compacts: person, later: []string{"/compact"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.launch()
+				s.unseen.Store(true)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						s.unseen.Store(false)
+						defer s.unseen.Store(true)
+						turn.Say("This is a summary.")
+						select {
+						case <-time.After(tc.takes):
+							return agentruntest.Outcome{}
+						case <-turn.Done():
+							return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+						}
+					case turn.Text() != "Do it.":
+						turn.Show()
+						return agentruntest.Outcome{}
+					}
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					if tc.stops {
+						return turn.Hold()
+					}
+					return tc.ends
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				v.wantStates("m-81", "saved")
+				if tc.stops {
+					v.stop(r.running())
+					pass(time.Second)
+				}
+				wantPrompts(t, r, "Do it.")
+				tc.compacts(r, v)
+				pass(time.Hour)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
+				wantShown(t, r, "Use main.", 1)
+			})
+		})
+	}
+}
+
 func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		read bool
