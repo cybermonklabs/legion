@@ -485,6 +485,11 @@
       "name": "claims_boot_relaunch_owed",
       "sha256": "dbd243eca5aaeff998ec795aed29ab9cb6cc77b416acb71553fc69cd13548510",
       "effect": "adds"
+    },
+    {
+      "name": "issue_versions",
+      "sha256": "2ce74d11e37645353c82c3b7569ae2b629fda4245f59ed03fb8d6cbb02cc50ad",
+      "effect": "adds"
     }
   ],
   "maps": {
