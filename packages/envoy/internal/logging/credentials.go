@@ -62,14 +62,15 @@ func stringEnd(line string, start int) int {
 }
 
 func maskString(quoted string, isKey, mayHold bool) (masked string, held bool) {
+	text := unquote(quoted)
 	if !isKey {
-		masked, held = maskBytes(quoted[1 : len(quoted)-1])
+		masked, held = maskBytes(text)
 	}
 	if !mayHold {
 		return masked, held
 	}
 	if !held {
-		masked = unquote(quoted)
+		masked = text
 	}
 	masked, heldInText := credentialform.Mask(masked)
 	return masked, held || heldInText

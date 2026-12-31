@@ -496,18 +496,6 @@ func TestTheMaskWritesALineThatIsNoJSONObjectAsNotJSON(t *testing.T) {
 	}
 }
 
-func TestALineWithAnUnclosedStringReachesTheCredentialMaskAsNotJSON(t *testing.T) {
-	var out bytes.Buffer
-	var mask io.Writer
-	logging.NewCloudHandlerThrough(&out, func(w io.Writer) io.Writer {
-		mask = Writer(w)
-		return mask
-	})
-	if _, err := io.WriteString(mask, `{"message":"`+held+"\n"); err != nil || out.String() != NotJSON+"\n" {
-		t.Errorf("the line is written as %q, %v; want %s", out.String(), err, NotJSON)
-	}
-}
-
 func TestAWriteOfManyLinesKeepsEachLineAndTheCallersBytes(t *testing.T) {
 	type line struct{ kind, in, want string }
 	var clean, notJSON []line

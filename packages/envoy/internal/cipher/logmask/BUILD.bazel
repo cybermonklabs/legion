@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/credentialform",
     ],
 )
 

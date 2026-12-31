@@ -134,6 +134,26 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 		}
 	})
 
+	t.Run("a PEM private key that a library writes", func(t *testing.T) {
+		begin, body, end := strings.Join([]string{"-----BEGIN", "RSA PRIVATE KEY-----"}, " "), "NotASecret\nNotASecretEither", "-----END RSA PRIVATE KEY-----"
+		whole := strings.Join([]string{begin, body, end}, "\n")
+		for _, c := range []struct{ name, text, message, stack string }{
+			{"whole", "a key: " + whole + " was read\na frame", "a key: " + credentialform.Mark + " was read", "a frame"},
+			{"with no END line", "a key: " + begin + "\n" + body, "a key: " + credentialform.Mark, ""},
+			{"on the second line", "a key:\n" + whole + "\na frame", "a key:", credentialform.Mark + "\na frame"},
+			{"behind a quotation mark", `a key: "` + whole + `"` + "\na frame", "a key: " + logmask.PeerBytesShown, "a frame"},
+			{"between two placeholders", placeholder + whole + placeholder, logmask.Mark + credentialform.Mark + logmask.Mark, ""},
+		} {
+			written, lines := during(t, func() { log.Print(c.text) })
+			if strings.Contains(written, "NotASecret") {
+				t.Errorf("a key %s shows in the log: %q", c.name, written)
+			}
+			if stack, _ := lines[0]["stack"].(string); len(lines) != 1 || lines[0]["message"] != c.message || stack != c.stack {
+				t.Errorf("a key %s is written as %q; want the message %q and the stack %q", c.name, written, c.message, c.stack)
+			}
+		}
+	})
+
 	t.Run("the log package", func(t *testing.T) {
 		value := strings.Join([]string{"sk", "live", "REAL", "VALUE"}, "-") + strings.Repeat("Q", 300)
 		long := "a library's first line naming " + placeholder + " " + strings.Repeat("x", 300)

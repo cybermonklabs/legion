@@ -59,14 +59,16 @@ type Form struct {
 // written.
 var Forms = allForms()
 
+var privateKey = newForm(pemPrivateKey, func(block string) int {
+	if last := strings.LastIndex(block, "-----BEGIN "); last > 0 {
+		return last
+	}
+	return len(block) - len("-----")
+})
+
 func allForms() []Form {
 	forms := []Form{
-		newForm(pemPrivateKey, func(block string) int {
-			if last := strings.LastIndex(block, "-----BEGIN "); last > 0 {
-				return last
-			}
-			return len(block) - len("-----")
-		}),
+		privateKey,
 		newForm(signedToken, func(token string) int { return strings.IndexByte(token, '.') }),
 	}
 	for _, token := range Tokens {
@@ -115,15 +117,21 @@ type Span struct{ From, To int }
 func Spans(text string) []Span {
 	var spans []Span
 	for _, form := range Forms {
-		for at := 0; strings.Contains(text[at:], form.opens); {
-			found := form.Whole.FindStringIndex(text[at:])
-			if found == nil {
-				break
-			}
-			from, to := at+found[0], at+found[1]
-			spans = append(spans, Span{from, to})
-			at = from + max(1, form.next(text[from:to]))
+		spans = append(spans, form.spans(text)...)
+	}
+	return spans
+}
+
+func (form Form) spans(text string) []Span {
+	var spans []Span
+	for at := 0; strings.Contains(text[at:], form.opens); {
+		found := form.Whole.FindStringIndex(text[at:])
+		if found == nil {
+			break
 		}
+		from, to := at+found[0], at+found[1]
+		spans = append(spans, Span{from, to})
+		at = from + max(1, form.next(text[from:to]))
 	}
 	return spans
 }
@@ -144,6 +152,11 @@ func Replace(text string, spans []Span) string {
 	out.WriteString(text[end:])
 	return out.String()
 }
+
+// MaskPrivateKeys is text with each PEM private key block in it replaced by Mark, and no other form
+// masked. A writer that splits a text at its line breaks calls it first, since the lines after a
+// block's first one do not show what they are.
+func MaskPrivateKeys(text string) string { return Replace(text, privateKey.spans(text)) }
 
 // Mask is text with each whole credential in it replaced by Mark, and whether it held one.
 func Mask(text string) (masked string, held bool) {

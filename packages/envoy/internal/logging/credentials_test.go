@@ -48,6 +48,13 @@ func (m everyByteEscaped) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + out.String() + `"`), nil
 }
 
+type slashEscapedBytes struct{ text string }
+
+func (m slashEscapedBytes) MarshalJSON() ([]byte, error) {
+	encoded := base64.StdEncoding.EncodeToString([]byte(m.text))
+	return []byte(`"` + strings.ReplaceAll(encoded, "/", `\/`) + `"`), nil
+}
+
 type nested struct {
 	Name  string
 	Body  []byte
@@ -70,6 +77,7 @@ var linePlaces = []struct {
 	{"a json.Marshaler that escapes HTML", func(l *slog.Logger, text string) { l.Error("a line", "value", jsonMarshaler{text}) }},
 	{"a json.Marshaler that escapes every byte", func(l *slog.Logger, text string) { l.Error("a line", "value", everyByteEscaped{text}) }},
 	{"bytes", func(l *slog.Logger, text string) { l.Error("a line", "value", []byte(text)) }},
+	{"bytes whose base64 escapes its slash", func(l *slog.Logger, text string) { l.Error("a line", "value", slashEscapedBytes{"???" + text}) }},
 	{"a slice", func(l *slog.Logger, text string) { l.Error("a line", "value", []string{"first", text, "last"}) }},
 	{"a map's value", func(l *slog.Logger, text string) {
 		l.Error("a line", "value", map[string]string{"k": text, "z": "last"})

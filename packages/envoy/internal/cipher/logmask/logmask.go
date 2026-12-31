@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/credentialform"
 )
 
 const Mark = "[placeholder]"
@@ -352,8 +353,14 @@ func HidePeerBytes(text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// LibraryLines is the first line of what a library wrote and every line after it, with the bytes it
+// quotes from a peer hidden. A PEM private key is masked before either, since each of them can part
+// the key's lines from the BEGIN line that shows what they are. No other credential is masked here:
+// a token would take in the first letters of a placeholder directly behind it, which Writer has not
+// masked yet.
 func LibraryLines(p []byte) (first, stack string) {
-	first, stack, _ = strings.Cut(HidePeerBytes(strings.TrimSuffix(string(p), "\n")), "\n")
+	text := credentialform.MaskPrivateKeys(strings.TrimSuffix(string(p), "\n"))
+	first, stack, _ = strings.Cut(HidePeerBytes(text), "\n")
 	return first, stack
 }
 
