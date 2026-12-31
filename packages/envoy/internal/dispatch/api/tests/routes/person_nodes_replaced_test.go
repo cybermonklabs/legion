@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -155,7 +156,7 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 	}
 	query := replacedPersonNodesQuery("", "", "")
 	if !access.SeesEveryRow(*reader.Viewer) {
-		query = replacedPersonNodesQuery(" and "+access.ItemClause("c", "$6"), " and "+access.StoreNodeClause("n.project_key", "n.parties", "$6"),
+		query = replacedPersonNodesQuery(" and "+access.ItemClause("c", "$6"), " and "+access.StoreNodeClause("n", "$6"),
 			" and "+access.IssueProjectClause("standing.issue_key", "$6"))
 	}
 	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)
@@ -226,8 +227,8 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
 		},
 		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2QueryForTest[api.PersonNodesV2QueryForTest](r)
-			answer(w, r, *query.Person, append([]string{}, query.Project...), api.PersonNodesV2QueryPageQueryForTest(&query), true)
+			query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
+			answer(w, r, *query.Person, append([]string{}, query.Project...), graph.PersonNodesV2QueryPageQueryForTest(&query), true)
 		},
 	}
 	mux := http.NewServeMux()
