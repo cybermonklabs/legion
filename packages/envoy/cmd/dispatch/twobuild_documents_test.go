@@ -579,7 +579,7 @@ func (m blockManifest) readsLinkedImages() bool {
 func (m blockManifest) createsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
 		link, declared := node.AttributeVersions["link"]
-		return node.Name == "image" && declared && (link.CreatableSince == nil || *link.CreatableSince <= m.Version)
+		return node.Name == "image" && declared && m.creates(link)
 	})
 }
 
@@ -592,7 +592,6 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
 	previous, current := sides[0], sides[1]
-	keepsTheLink := previous.manifest.readsLinkedImages()
 	project := uniqueProjectKey(t, "LIM")
 	current.process.createProject(t, project, "Pictures across two builds")
 	const (
@@ -604,12 +603,8 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		t.Helper()
 		waitForSettled(t, builds, artifactID)
 		for _, side := range sides {
-			wantHere := want
-			if side.name == previous.name && !keepsTheLink {
-				wantHere = strings.ReplaceAll(want, linked, plain)
-			}
-			if got := side.process.documentText(t, artifactID); got != wantHere {
-				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, wantHere)
+			if got := side.process.documentText(t, artifactID); got != want {
+				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, want)
 			}
 		}
 	}

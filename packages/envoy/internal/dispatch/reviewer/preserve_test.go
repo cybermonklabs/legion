@@ -105,10 +105,16 @@ func TestARewriteKeepsALinkWhoseAddressBeginsAnotherInTheText(t *testing.T) {
 		was, now string
 		kept     bool
 	}{
-		"the picture without its link":        {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
-		"a text link beside a longer address": {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
-		"the picture with its link":           {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
-		"a bare link in bold":                 {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+		"the picture without its link":            {was: "The run is red " + badge + ".", now: "The run fails " + picture + "."},
+		"a text link beside a longer address":     {was: "See [the run](" + link + ") and " + link + "/logs.", now: "See the run and " + link + "/logs."},
+		"an address without its last underscore":  {was: "See [the build](https://ci.test/build_) first.", now: "See [the build](https://ci.test/build) now."},
+		"the picture with its link":               {was: "The run is red " + badge + ".", now: "The run fails " + badge + ".", kept: true},
+		"a longer address, then the link":         {was: "See [the run](" + link + ").", now: "See " + link + "/logs, then " + link + ".", kept: true},
+		"a bare link in bold":                     {was: "The run is red: " + link, now: "The run fails: **" + link + "**", kept: true},
+		"a bare link before a question mark":      {was: "Ship [the run](" + link + ")?", now: "Ship " + link + "?", kept: true},
+		"a bare link before a colon":              {was: "The run is red at " + link + ".", now: "See " + link + ": the run fails.", kept: true},
+		"an address with round brackets, bare":    {was: "See [the article](https://example.org/wiki/Proof_(mathematics)) first.", now: "See https://example.org/wiki/Proof_(mathematics) now.", kept: true},
+		"an address with square brackets, <bare>": {was: "See [the runs](https://ci.test/runs?state[]=open) first.", now: "See <https://ci.test/runs?state[]=open> now.", kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			question := func(body string) Text { return Text{Kind: KindAsk, Body: body} }
