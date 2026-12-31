@@ -310,7 +310,7 @@ func (r *expiryRig) storeRaw(t *testing.T, subject string, data []byte) uint64 {
 
 func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 	t.Helper()
-	return r.storeRaw(t, r.inbox(), routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), r.inbox(), ""))
+	return r.storeRaw(t, r.inbox(), dispatchComment(t, project, "a comment", r.inbox(), ""))
 }
 
 func (r *expiryRig) storedAt(t *testing.T, sequence uint64) time.Time {
@@ -1071,12 +1071,12 @@ func TestNoFaultOfTheWalkLosesALoss(t *testing.T) {
 func TestTheWalksPlaceMovesEachCycleWhereABatchOutlastsTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
-		knownSessions = 35_000
+		knownSessions = 7_000
 		running       = 10
 		topics        = 250
 		batch         = 256
 		cycles        = 3
-		recordCost    = 40 * time.Millisecond
+		recordCost    = 200 * time.Millisecond
 	)
 	sessionID := func(i int) string { return fmt.Sprintf("ses_expiry_scale_%05d", i) }
 	topic := func(i int) string { return fmt.Sprintf("notifications.team.expiry-scale-%03d", i%topics) }

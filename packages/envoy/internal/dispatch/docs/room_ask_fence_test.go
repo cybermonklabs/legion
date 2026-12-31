@@ -35,7 +35,7 @@ func ownerQueryProcessesHearing(t *testing.T, receiverOf func(owner *Service) ro
 	roomsA, roomsB := newBusRooms(t, url, "owner"), newBusRooms(t, url, "asker")
 	a := newBusServiceOnClock(t, database, roomsA, nil)
 	b := newBusServiceOnClock(t, storetest.SecondProcess(t, database), roomsB, nil)
-	a.roomQueries.wait, b.roomQueries.wait = roomWait(t), roomWait(t)
+	waitForAnswers(t, a, b)
 	seedServiceText(t, a, room, "First.\n")
 	settleCurrentGeneration(t, a, room)
 	if err := a.Evict(testwait.Context(t), room); err != nil {
@@ -186,7 +186,7 @@ func TestAHoldsQuestionCannotReleaseANewerClaim(t *testing.T) {
 				t.Fatalf("the old question changed ownership from %+v to %+v", current, after)
 			}
 			answers, err := pair.taskB.askRoomOwner(testwait.Context(t), current, roombus.QueryHolds)
-			if err != nil || len(answers) != 1 || answers[0].holds {
+			if err != nil || len(answers) != 1 || answers[0].Holds {
 				t.Fatalf("the current fence's holds answers = %+v, %v", answers, err)
 			}
 			if after := queryStanding(t, pair); after.Owner != "" || after.Fence != current.Fence || pair.taskA.roomOwners.Owns(pair.artifactID) {
@@ -253,7 +253,7 @@ func TestAHoldsQuestionKeepsALoadingOwnersClaim(t *testing.T) {
 		t.Fatal("the owner is not holding a loading room")
 	}
 	answers, err := pair.taskB.askRoomOwner(testwait.Context(t), before, roombus.QueryHolds)
-	if err != nil || len(answers) != 1 || !answers[0].holds {
+	if err != nil || len(answers) != 1 || !answers[0].Holds {
 		t.Fatalf("the loading owner's holds answers = %+v, %v", answers, err)
 	}
 	if after := queryStanding(t, pair); after != before || !pair.taskA.roomOwners.Owns(pair.artifactID) {
@@ -332,7 +332,7 @@ func TestARepeatedHoldsQuestionReleasesNothing(t *testing.T) {
 				t.Fatalf("the repeated question changed ownership from %+v to %+v", before, after)
 			}
 			answers, err := pair.taskB.askRoomOwner(testwait.Context(t), before, roombus.QueryHolds)
-			if err != nil || len(answers) != 1 || answers[0].holds || answers[0].hearsRemote {
+			if err != nil || len(answers) != 1 || answers[0].Holds || answers[0].HearsRemote {
 				t.Fatalf("a new question's answers = %+v, %v, want the empty room", answers, err)
 			}
 			if after := queryStanding(t, pair); after.Owner != "" || after.Fence != before.Fence || pair.taskA.roomOwners.Owns(pair.artifactID) {

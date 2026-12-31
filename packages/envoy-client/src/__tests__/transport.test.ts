@@ -431,12 +431,14 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
     };
     const key = { stream_id: "lost-stream", sequence: 12 };
-    expect(
-      parseSubscribeAnswer({
-        ...interest,
-        delivery: { ...CONSUMER, gap: true, gap_key: key },
-      }).delivery
-    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
+      expect(
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        }).delivery
+      ).toMatchObject({ gap: true, gap_key });
+    }
     for (const gap_key of [
       { sequence: 12 },
       { stream_id: "", sequence: 12 },
@@ -554,6 +556,20 @@ describe("EnvoyClient", () => {
       session_id: "ses_sender",
       topics: [base, wildcard],
     });
+  });
+
+  test("an unsubscribe names no topic that the session still follows, and is not sent where none is left", async () => {
+    const wildcard = "notifications.team.deploys.>";
+    const base = "notifications.team.deploys";
+    const recorded = recordFetch([new Response("ok"), new Response("ok")]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard], followed: [base] });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [base], followed: [base] });
+
+    expect(await Promise.all(recorded.requests.map((request) => request.json()))).toEqual([
+      { session_id: "ses_sender", topics: [wildcard] },
+    ]);
   });
 
   test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {

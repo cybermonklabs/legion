@@ -68,7 +68,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []refusal.Cause{
 			refusal.TokenNotActive, refusal.TokenRefused, refusal.MembershipHeld, refusal.MembershipLapsed, refusal.DelegationOnly,
-			refusal.SessionNotBound, refusal.BrokerUnreachable, refusal.RegistrationContinuity, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
+			refusal.SessionNotBound, refusal.RegistrationNotProven, refusal.BrokerUnreachable, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
 			refusal.RateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []refusal.Cause{
@@ -687,6 +687,19 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
 		return oneRefusal(refusal.SessionNotBound)
 	})
+	rows.row(t, refusal.RegistrationNotProven, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID = "ses_refused_unproven"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
+		requireAnswer(t, "the session's registration", status, body, http.StatusOK, "")
+		stranger := ciphertokentest.NewCaller(t)
+		const token = "access-token-of-another-person"
+		answer := sessionAnswer(sessionID, "another-person@example.test", stranger.JKT())
+		answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		broker.Says(token, answer)
+		status, body = registerOn(t, sessionID, dpop(t, stranger, listenerBrokerOrigin, token))
+		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "changing the registration principal requires its current key, its current proof")
+		return oneRefusal(refusal.RegistrationNotProven)
+	})
 	rows.row(t, refusal.BrokerUnreachable, func(t *testing.T) map[refusal.Cause]int {
 		const token = "access-token-the-broker-cannot-answer"
 		broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
@@ -694,21 +707,6 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration whose token the broker does not answer", status, body, http.StatusServiceUnavailable, "the secrets broker cannot be reached")
 		rows.requireCode(t, "a registration whose token the broker does not answer", body)
 		return oneRefusal(refusal.BrokerUnreachable)
-	})
-	rows.row(t, refusal.RegistrationContinuity, func(t *testing.T) map[refusal.Cause]int {
-		const sessionID = "ses_refused_continuity"
-		pod := func(person string, key *ciphertokentest.Caller) func(*http.Request) {
-			token := "access-token-of-" + person + "-for-" + sessionID
-			answer := sessionAnswer(sessionID, person, key.JKT())
-			answer.ExpiresAt, answer.PersonPod = time.Now().Add(time.Hour).Unix(), true
-			broker.Says(token, answer)
-			return dpop(t, key, listenerBrokerOrigin, token)
-		}
-		status, body := registerOn(t, sessionID, pod("outside-person@example.test", caller))
-		requireAnswer(t, "a registration from a person's pod on its key", status, body, http.StatusOK, sessionID)
-		status, body = registerOn(t, sessionID, pod("another-person@example.test", ciphertokentest.NewCaller(t)))
-		requireAnswer(t, "a registration of that session from another person's pod on another key with no proof", status, body, http.StatusForbidden, "requires its current key, its current proof, or a token of the person it names")
-		return oneRefusal(refusal.RegistrationContinuity)
 	})
 	gate.Close()
 	t.Cleanup(server.Freeze(t))
