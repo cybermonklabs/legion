@@ -80,7 +80,7 @@ func pullFreeJoin(t *testing.T, attestJoin bool) (testserver.TaskSettlementFixtu
 	f := testserver.TaskSettlementFixture{
 		TaskWorkflowRig: rig,
 		Team:            uuid.NewString(),
-		Settler:         delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{}),
+		Settler:         apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{}),
 	}
 	join := map[string]any{"id": "join", "role": "joiner", "merges": false}
 	test := map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}}
@@ -124,13 +124,13 @@ func TestTaskTesterSettlesOnlyOnTheCurrentChecksOfItsPullFreeJoin(t *testing.T) 
 
 	publish := func(sha string, basis *string) {
 		t.Helper()
-		state := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
-		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
-			Repo: apitest.SettlementRepo, Head: sha, Checks: []string{"proof"}, States: []delivery.CheckStateAtForTest{state},
+		state := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+		set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{
+			Repo: apitest.SettlementRepo, Head: sha, Checks: []string{"proof"}, States: []apiMoveDelivery.CheckStateAtForTest{state},
 		})
-		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
-				Artifact: &f.Issue.Document, BasisOwed: basis, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set},
+		if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
+				Artifact: &f.Issue.Document, BasisOwed: basis, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{set},
 			})); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestRecordedCheckPublishesAtTheBoundPullFreeTesterRevision(t *testing.T) {
 			apitest.CheckStatesBlock("branch-proof", apitest.CiCheckOrdinary+` branches="other"`, "Exercise a different branch."))
 	settle := func() {
 		t.Helper()
-		if _, err := delivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+		if _, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
 			t.Fatal(err)
 		}
 	}
