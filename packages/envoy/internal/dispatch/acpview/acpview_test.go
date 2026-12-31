@@ -484,6 +484,15 @@ assistant
 	if kids()["title"] != "Count" {
 		t.Errorf("an update with the state alone took the title away: %v", kids())
 	}
+	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), said("m1", "Once more."),
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}}`)
+	v.waitFor("the subagent runs again", main, func() bool { return kids()["state"] == "running" })
+	newScreen(t).apply(watch(t, source).replay().Frames).want(`
+assistant
+  Agent { "prompt": "Count to two." } "Count"
+assistant (streaming)
+  text: Once more.
+result subagent:kid ok:`)
 }
 
 func TestTheStartAndTheEndOfASubagentInPagesOfTheirOwn(t *testing.T) {
@@ -824,7 +833,9 @@ user (message d2) (user ana@example.com)
   text: ` + report + `
 assistant
   text: And more.`
-	v.waitFor("the command ended", page, func() bool { return strings.Contains(page.text(), "exit status 1") })
+	v.waitFor("the command and the turn ended", page, func() bool {
+		return strings.Contains(page.text(), "exit status 1") && !strings.Contains(page.text(), "(streaming)")
+	})
 	page.want(want)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 

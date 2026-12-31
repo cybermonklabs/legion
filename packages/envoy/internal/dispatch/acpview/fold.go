@@ -813,15 +813,13 @@ func (f *fold) childLine(l line) {
 
 func (f *fold) taskProgress(l line, output toolOutput) {
 	changed := false
-	for i, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
+	for _, task := range slices.Concat(output.Details.Progress, output.Details.Jobs) {
 		kid := f.kid(task.ID)
 		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
 			continue
 		}
 		kid = f.addKid(task.ID, l.at)
-		if kid.changed = l.number; i < len(output.Details.Progress) {
-			kid.call = cmp.Or(kid.call, l.update.ToolCallID)
-		}
+		kid.changed, kid.call = l.number, cmp.Or(kid.call, l.update.ToolCallID)
 		kid.name(task.Description, task.Agent)
 		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 		if state = cmp.Or(state, "incomplete"); state != kid.state {
