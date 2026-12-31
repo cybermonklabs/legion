@@ -144,7 +144,8 @@ Files that end in `_test.qnt` hold scripted runs, and files that end in `_checks
 
 All of them come from one source file, cut by the names of its modules.
 Four test files also hold a run of their own, which [Planted faults](#planted-faults) names: `way_a_gap_1_test.qnt`, `way_a_gap_3_test.qnt`, `way_a_gap_4_test.qnt` and `way_a_writes_5_test.qnt`.
-[`parts.json`](parts.json) records the SHA-256 of that source and of each file that came from it.
+`way_a_stays.qnt` and `way_a_stays_test.qnt` hold more than the source: a new cut from it would take away their numbered gaps, the copy whose answer is lost, and `NoRepeatInStay`.
+[`parts.json`](parts.json) records the SHA-256 of that source, and of each file as it is here.
 
 ## Models
 
