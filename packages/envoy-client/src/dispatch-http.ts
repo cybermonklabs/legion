@@ -171,6 +171,7 @@ import {
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArtifactV2,
+  type PageOfHandoffV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -3158,16 +3159,19 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs"]);
   }
 
-  async latestHandoff(issue: string, phase: string): Promise<Handoff> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "handoffs",
-      phase,
-      "latest",
-    ]);
+  async latestHandoff(issue: string, phase: string): Promise<Handoff | undefined> {
+    const page: PageOfHandoffV2 = await this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      undefined,
+      { phase, sort: "-version", limit: 1, include: "body" }
+    );
+    const latest = page.items?.[0];
+    if (latest === undefined) return undefined;
+    if (latest.body === undefined) {
+      throw new Error(`Dispatch answered handoff ${latest.id} without its body.`);
+    }
+    return { ...latest, body: latest.body };
   }
 
   async handoff(id: string): Promise<Handoff> {
