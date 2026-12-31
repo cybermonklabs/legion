@@ -98,7 +98,7 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 	reached := []string{dispatchForm(t, "TT", sessions[0]), dispatchForm(t, contracts.NoProject, sessions[1]), contracts.LegacyAgentSubject(sessions[2])}
 	settled := outcome{id: created.ID, state: published, reached: reached}
 	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, nil, time.Now())
-	if holds, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
+	if holds, _, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
 		t.Fatalf("record the published event: holds %t, %v", holds, err)
 	}
 	var recorded []string
@@ -157,7 +157,7 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 			graphstore.AttributeProject: read.Project != "", graphstore.AttributeParties: len(read.Parties) > 0,
 		}
 		for _, attribute := range graphstoretest.BaseAttributes() {
-			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute)
+			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, node.Kind, node.ID, err)
 			}

@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -20,10 +21,10 @@ const server = Bun.serve({
     );
     heard.push({ path: url.pathname, htu: String(claims.htu) });
     if (url.pathname === "/api/v1/whoami") return Response.json(WHOAMI_NO_CUT);
-    if (url.pathname === "/api/v1/projects") {
-      return Response.json([
-        { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-      ]);
+    if (url.pathname === "/api/v2/projects") {
+      return Response.json(
+        pageOf([{ key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" }], url)
+      );
     }
     return Response.json({ code: "NOT_FOUND", error: "no such route" }, { status: 404 });
   },

@@ -2,6 +2,7 @@ import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "@nats-io/nats-core";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { hasErrnoCode } from "../errors";
 import {
   type BrokerNatsCredential,
   brokerTokenRefusals,
@@ -122,6 +123,15 @@ export function tokenFunctionsOf(client: BrokerTokenClient, session: string): Na
     },
     drop: ({ token }) => client.drop(token.accessToken),
   };
+}
+
+export function endsBeforeConnect(dial: () => unknown): boolean {
+  try {
+    dial();
+  } catch (error) {
+    return hasErrnoCode(error, "NATS_TOKEN_FILE_UNAVAILABLE");
+  }
+  return false;
 }
 
 export function askedOf(credential: BrokerNatsCredential): {
