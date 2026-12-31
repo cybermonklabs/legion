@@ -343,7 +343,7 @@ func layoutEvidenceArgv(body []byte, c layoutLaunchCapture) error {
 		}
 		switch word {
 		case "--plugin-dir", "--session-id", "--resume", "--mcp-config", "--append-system-prompt-file",
-			"--input-format", "--output-format", "--thinking-display", "--permission-mode", "--model":
+			"--input-format", "--output-format", "--thinking-display", "--permission-mode", "--system-prompt-snapshot", "--model":
 			if i+1 == len(words) || words[i+1] == "" || strings.HasPrefix(words[i+1], "-") {
 				return fmt.Errorf("incomplete %s flag", word)
 			}

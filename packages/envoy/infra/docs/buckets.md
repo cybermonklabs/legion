@@ -224,6 +224,7 @@ Missing required buckets affect startup, writes, and health checks.
   It sets its hold itself.
   Make no backup first: a backup stops while an operator-managed bucket is missing, and its hold then stands at `prepare` and refuses every new hold.
   If a backup with `--workflow restore` has already stopped so, give the restore that hold with `--hold <id>`, or end the hold with `envoy-infra hold abort`.
+- **After a restore that brought `envoy_roles`,** by either of the two ways above: stop every listener of the hub before `envoy-infra hold release`, then [raise the role claims' epochs](#raise-the-role-claims-epochs-after-a-restore), and start the listeners once that command has exited 0.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
@@ -241,3 +242,23 @@ Missing required buckets affect startup, writes, and health checks.
   1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
+
+### Raise the role claims' epochs after a restore
+
+A restored `envoy_roles` holds each claim with the holder epoch that it had at the backup.
+A role that changed its holder since then has already been answered with a higher one, and its restored claim stands below that.
+So raise every claim after the restore and before any listener starts on the restored store.
+A writer hold refuses a listener's credential, so after a restore in a hold (`envoy-infra buckets restore`, or the workflow `hub-restore`) stop every listener before `envoy-infra hold release`, and run this after the release:
+
+```sh
+NATS_URLS=<the restored hub> ENVOY_MACHINE_ID=<a listener's machine id> envoy-listener raise-holder-epochs
+```
+
+Run it with the settings and the NATS credential of a listener of that hub, and for an edge listener with its `ENVOY_EDGE_PROJECTS`.
+It opens the role bucket alone, and creates no bucket and no stream.
+It prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when every claim was raised.
+Each claim gets an epoch above its restored one, read from the clock of the machine that runs the command.
+So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
+At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
+For a failed claim it names the role and the cause, which you remove first.
+For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.
