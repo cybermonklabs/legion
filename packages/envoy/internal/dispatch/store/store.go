@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -136,6 +137,7 @@ type openOptions struct {
 	hasIndexBuildBudget bool
 	retired             []string
 	decorators          []Decorator
+	identity            uuid.UUID
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -173,6 +175,13 @@ func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 // WithDecorator opens the pool under decorators, as NewPool does.
 func WithDecorator(decorators ...Decorator) OpenOption {
 	return func(o *openOptions) { o.decorators = decorators }
+}
+
+// WithIdentity ends the application_name of each session of the store's pools with identity
+// (SessionName). A server process passes one of its own, so that the process that takes a lapsed
+// hold from it can find its sessions.
+func WithIdentity(identity uuid.UUID) OpenOption {
+	return func(o *openOptions) { o.identity = identity }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -261,6 +270,10 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
+	if options.identity != uuid.Nil {
+		config.ConnConfig.RuntimeParams["application_name"] = SessionName(baseAppName, options.identity)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -273,7 +286,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool:             pool,
 		roles:            options.roles,
 		poolSizes:        sizes,
-		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
+		baseAppName:      baseAppName,
+		identity:         options.identity,
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
 		cancels:          cancels,
