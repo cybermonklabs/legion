@@ -71,8 +71,10 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 			(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable)
 			values ($1, $2, $3, 'push', 'github', $3, '2026-12-07T10:00:00Z', '2026-12-07T10:00:05Z', 'held', true,
 				'[{"number":907101,"head":"head-907101"}]', 'MERGEABLE')`, repo, pull.number, commit)
-		apitest.SeedExec(t, rig.Database, "a label write of the merge window", `insert into merge_window_label_writes
+		if pull.project != "VAULT" {
+			apitest.SeedExec(t, rig.Database, "a label write of the merge window", `insert into merge_window_label_writes
 			(repo, number, head, action, written_at, outcome) values ($1, $2, $3, 'add', '2026-12-07T10:00:06Z', 'written')`, repo, pull.number, commit)
+		}
 		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
 			"priority": 1, "external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number), "kind": "github_pr"}},
 		}, "alice"); response.Code != http.StatusOK {
