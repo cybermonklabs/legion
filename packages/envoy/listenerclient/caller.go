@@ -108,7 +108,8 @@ type Result[T any] struct {
 // packages/contracts/src/envoy-session.ts): at most two attempts of at most 5 s each, and a pause
 // drawn at random from 125 to 250 ms between them. A call that failed before it had a connection to
 // the listener, so before any byte of the request reached it, takes the second attempt, a write with
-// no key too; a broker trade the call makes first is no such connection. Once the call had that
+// no key too; a broker trade the call makes first is no such connection. A trade that fails inside a
+// call is NOT_SIGNED_IN, Applied "no", and takes the second attempt too. Once the call had that
 // connection, a read takes the second attempt after no answer, a 5xx or a 408, and so does a keyed
 // write, with the same key; a write with no key is never sent again, since a second copy could act
 // twice. The listener's subscribe route merges the topics it names into the session's topics, so a
@@ -314,20 +315,23 @@ func pause(ctx context.Context) bool {
 	}
 }
 
-type connectedKey struct{}
+type traceKey struct{}
+
+type listenerTrace struct{ reached, connected atomic.Bool }
 
 type listenerConnection struct{ base http.RoundTripper }
 
 func (t listenerConnection) RoundTrip(r *http.Request) (*http.Response, error) {
-	if connected, ok := r.Context().Value(connectedKey{}).(*atomic.Bool); ok {
-		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}))
+	if trace, ok := r.Context().Value(traceKey{}).(*listenerTrace); ok {
+		trace.reached.Store(true)
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { trace.connected.Store(true) }}))
 	}
 	return t.base.RoundTrip(r)
 }
 
 func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, key string) (Result[struct{}], *Error, bool) {
-	var connected atomic.Bool
-	request, err := c.listener.newRequest(context.WithValue(ctx, connectedKey{}, &connected), method, path, body)
+	var trace listenerTrace
+	request, err := c.listener.newRequest(context.WithValue(ctx, traceKey{}, &trace), method, path, body)
 	if err != nil {
 		return Result[struct{}]{}, localError("INVALID_REQUEST", "the listener request could not be built"), false
 	}
@@ -339,8 +343,13 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	got, err := c.listener.exchange(request)
+	if err != nil && c.traded && !trace.reached.Load() {
+		e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
+		e.Retryable = true
+		return Result[struct{}]{}, e, false
+	}
 	if err != nil {
-		sent := connected.Load()
+		sent := trace.connected.Load()
 		return Result[struct{}]{}, transportFault(method, key, sent), sent
 	}
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
