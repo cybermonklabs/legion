@@ -14,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,6 +65,7 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 	if err != nil {
 		return err
 	}
+	opening, outer, specForm := int(decoder.InputOffset())-1, len(*places), false
 	switch opened {
 	case json.Delim('['):
 		for decoder.More() {
@@ -105,7 +108,8 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 				result = len(member) > 0 && member[0] == '"'
 			case "code":
 				var code string
-				refusal = json.Unmarshal(member, &code) == nil && code == apicode.PossibleDuplicate.Name()
+				_ = json.Unmarshal(member, &code)
+				refusal, specForm = code == apicode.PossibleDuplicate.Name(), code == apicode.SpecForm.Name()
 			case "error":
 				text = keptSpan{start, end}
 			case "related", "other_projects":
@@ -152,8 +156,43 @@ func holdKeptPlaces(decoder *json.Decoder, stored []byte, places *[]keptPlace) e
 	default:
 		return nil
 	}
-	_, err = decoder.Token()
-	return err
+	if _, err = decoder.Token(); err != nil || !specForm {
+		return err
+	}
+	end := int(decoder.InputOffset())
+	*places = append((*places)[:outer], keptPlace{
+		names:      []keptName{{reader: everyProjectReader, start: opening, end: end}},
+		unreadable: specFormLessFindings(stored[opening:end]),
+	})
+	return nil
+}
+
+var specFormUnlisted = specform.Words{
+	Refusal: "Dispatch refused this request when it was first sent, because a text breaks the form of The Spec. " +
+		"This repeat lists no finding, because you may not read every project.",
+	NextStep: "Send the request again under a new " + contracts.IdempotencyKeyHeader +
+		". Dispatch then checks the form again and names what you may read.",
+}
+
+func specFormLessFindings(refusal []byte) []byte {
+	members, _ := apirefusal.ObjectMembers(refusal)
+	less := make([]apirefusal.Member, 0, len(members))
+	for _, member := range members {
+		switch member.Name {
+		case "error", "detail":
+			member.Value, _ = json.Marshal(specFormUnlisted.String())
+		case "refusal":
+			member.Value, _ = json.Marshal(specFormUnlisted.Refusal)
+		case "next_step":
+			member.Value, _ = json.Marshal(specFormUnlisted.NextStep)
+		case "findings":
+			member.Value = json.RawMessage("[]")
+		case "changes_reason":
+			continue
+		}
+		less = append(less, member)
+	}
+	return apirefusal.JoinMembers(less)
 }
 
 func afterComma(stored []byte, at int) int {
@@ -282,11 +321,11 @@ select named.place
        end`
 
 // heldAnswerNow is the answer that a key holds less each item it names that its caller may not read
-// now, and less its spec_form for a caller who does not see every project, since the count of terms
-// there names no project to judge it by. It also answers whether the delete of an item that the
-// answer still holds ended it. One snapshot reads the caller's access, the items and the deletes, so
-// an item that the caller loses while they run is left out or is not yet deleted: the answer never
-// tells the caller of its delete.
+// now, and less its spec_form, or the findings of its SPEC_FORM refusal, for a caller who does not
+// see every project, since neither a count of terms nor the words of a finding name a project to
+// judge them by. It also answers whether the delete of an item that the answer still holds ended it.
+// One snapshot reads the caller's access, the items and the deletes, so an item that the caller loses
+// while they run is left out or is not yet deleted: the answer never tells the caller of its delete.
 func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now core.HeldRequestKey, ended bool, err error) {
 	ctx := asof.WithoutCut(r.Context())
 	var places []keptPlace
