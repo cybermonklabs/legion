@@ -576,6 +576,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/envoy-native/dispatch-endpoints.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+)
+
+# keep
+exports_files(
     ["fixtures/envoy-native/role-mail-runs.json"],
     visibility = ["//packages/envoy:__subpackages__"],
 )
