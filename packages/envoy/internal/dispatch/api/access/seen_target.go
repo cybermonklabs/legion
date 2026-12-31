@@ -30,16 +30,27 @@ func askUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer
 	return found && !sees, err
 }
 
-func markedAskUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
-	if kind := path.PathValue("kind"); kind != "ask" && kind != "thread" {
-		return false, nil
+func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
+	switch path.PathValue("kind") {
+	case "ask", "thread":
+		return askUnseen(ctx, q, path, viewer)
+	case "issue":
+		return issueMissingOrUnseen(ctx, q, path, viewer)
 	}
-	return askUnseen(ctx, q, path, viewer)
+	return false, nil
 }
 
 func issueMissingOrUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
-	found, sees, err := core.ScanSeen(q.QueryRow(ctx, seenIssueStatement, path.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+path.PathValue("key"))
+	key := PathIssueKey(path)
+	found, sees, err := core.ScanSeen(q.QueryRow(ctx, seenIssueStatement, key, access.VisibilityArgument(viewer)), "the issue "+key)
 	return !found || !sees, err
+}
+
+func PathIssueKey(path core.PathValues) string {
+	if path.PathValue("kind") == "issue" {
+		return path.PathValue("id")
+	}
+	return path.PathValue("key")
 }
 
 func (s *Server) SeenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (HidingResolver, http.HandlerFunc) {
@@ -49,11 +60,40 @@ func (s *Server) SeenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (Hi
 	case route.IDs != nil && route.IDs.Kind == "ask":
 		return askUnseen, MarkedByID(handler, missingAskAnswer(*route.IDs))
 	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return markedAskUnseen, MarkedByID(handler, missingMarkAnswer)
+		byID, byKey := MarkedByID(handler, missingMarkAnswer), markedByKey(handler)
+		return markedTargetUnseen, func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("kind") == "issue" {
+				byKey(w, r)
+				return
+			}
+			byID(w, r)
+		}
 	case route.TargetsPathIssue:
-		return issueMissingOrUnseen, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
+		return issueMissingOrUnseen, markedByKey(handler)
 	}
 	return nil, nil
+}
+
+// MissingTargetAnswer is what a route whose target the gate marks as hidden answers for a row that is not there, and nil
+// for every other route.
+func (s *Server) MissingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
+	switch {
+	case !s.HeldByTheHiddenTargetCheck(route):
+		return nil
+	case HoldsSegments(route.Pattern, "/me/threads/{id}"):
+		return noContentAnswer
+	case route.IDs != nil && route.IDs.Kind == "ask":
+		return missingAskAnswer(*route.IDs)
+	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
+		return missingMarkAnswer
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := error(pgx.ErrNoRows)
+		if route.Version == core.ApiV2 {
+			err = core.IssueNotFoundV2(r.PathValue("key"))
+		}
+		s.WriteHandlerError(w, r, err)
+	}
 }
 
 func (s *Server) HeldByTheHiddenTargetCheck(route core.ApiRoute) bool {
@@ -85,11 +125,11 @@ func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
-	code := apicode.AskNotFound
-	if r.PathValue("kind") == "thread" {
-		code = apicode.ThreadNotFound
+	if id := r.PathValue("id"); r.PathValue("kind") == "thread" {
+		core.WriteError(w, r, apicode.ThreadNotFound, core.NoThreadText(id))
+	} else {
+		core.WriteError(w, r, apicode.AskNotFound, askroutes.NoAsk(id).Message)
 	}
-	core.WriteError(w, r, code, askroutes.NoAsk(r.PathValue("id")).Message)
 }
 
 func markPathIDHidden(r *http.Request) (*http.Request, bool) {
@@ -100,8 +140,10 @@ func markPathIDHidden(r *http.Request) (*http.Request, bool) {
 	return core.MarkHidden(r, []string{id}, nil), true
 }
 
-func markPathKeyHidden(r *http.Request) *http.Request {
-	return core.MarkHidden(r, nil, []string{r.PathValue("key")})
+func markedByKey(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, core.MarkHidden(r, nil, []string{PathIssueKey(r)}))
+	}
 }
 
 func (s *Server) MarkHiddenTargets(r *http.Request, documents, asks []string) (*http.Request, error) {

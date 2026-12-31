@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -248,7 +249,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	var address string
 	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		address, listening = pprofListeningAddress(reader.output.String())
+		address, listening = pprofListeningAddress(dispatchlog.ServerLines(reader.output.String()))
 		select {
 		case <-reader.exited:
 			return true

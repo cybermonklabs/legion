@@ -727,7 +727,7 @@ func declaredDefineAtAVersion(t *testing.T) {
 			apitest.StoreDeclaredVersion(t, rig.Database, document, version, v)
 			defined, asked := rig.DefineAsks(map[string]any{"ask_id": blockID, "version": version, "words": []string{words}})
 			if asked == v.Newer {
-				t.Errorf("POST /api/v1/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
+				t.Errorf("POST /api/v2/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
 					words, version, v.Name, asked, defined.Agent, !v.Newer)
 			}
 		})
