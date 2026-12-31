@@ -395,7 +395,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal([])).toBeUndefined()
     expect(dispatchToolRefusal(["--help"])).toBeUndefined()
     expect(dispatchToolRefusal(["whoami"])).toBeUndefined()
-    expect(dispatchToolRefusal(["api", "--path", "/api/v1/whoami"])).toBeUndefined()
+    expect(dispatchToolRefusal(["api", "--path", "/api/v2/me"])).toBeUndefined()
     expect(dispatchToolRefusal(["result", "--issue", "DSP-1", "--check", "k1"])).toBeUndefined()
     expect(
       dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1", "--blocked-by", "DSP-2"]),
