@@ -720,6 +720,24 @@ func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
+func TestAStateTheClientDoesNotKnowShowsItsNumber(t *testing.T) {
+	t.Parallel()
+	for number, name := range ateapi.ActorState_name {
+		if got, want := State(number).String(), strings.TrimPrefix(name, "ACTOR_STATE_"); got != want {
+			t.Errorf("State(%d) is %q, want %q", number, got, want)
+		}
+	}
+	a, err := toActor(&ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: "infra-32-abcdefgh"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: space, Name: issue},
+		Status:        &ateapi.ActorStatus{State: 99},
+	})
+	must(t, err)
+	if a.State != State(99) || a.State.String() != "State(99)" {
+		t.Fatalf("an actor in state 99 is in %v (%d), want State(99)", a.State, a.State)
+	}
+}
+
 func TestDialControlTakesOnlyAnHTTPSOrigin(t *testing.T) {
 	t.Parallel()
 	for _, origin := range []string{

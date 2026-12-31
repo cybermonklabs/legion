@@ -7,30 +7,42 @@ package substrate
 import (
 	"context"
 	"strconv"
+
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 )
 
 // Ref names one actor. UID is empty only before the actor exists; every lifecycle call needs it.
 type Ref struct{ Atespace, Name, UID string }
 
-// State is an actor's lifecycle state, as ateapi.ActorState names it.
+// State is an actor's lifecycle state. Its values are those of ateapi.ActorState, so a state that
+// this package does not name keeps its number.
 type State int
 
 const (
-	StateUnspecified State = iota
-	StateResuming
-	StateRunning
-	StateSuspending
-	StateSuspended
-	StateCrashed
-	StateDeleting
-	StateReverting
+	StateUnspecified = State(ateapi.ActorState_ACTOR_STATE_UNSPECIFIED)
+	StateResuming    = State(ateapi.ActorState_ACTOR_STATE_RESUMING)
+	StateRunning     = State(ateapi.ActorState_ACTOR_STATE_RUNNING)
+	StateSuspending  = State(ateapi.ActorState_ACTOR_STATE_SUSPENDING)
+	StateSuspended   = State(ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+	StateCrashed     = State(ateapi.ActorState_ACTOR_STATE_CRASHED)
+	StateDeleting    = State(ateapi.ActorState_ACTOR_STATE_DELETING)
+	StateReverting   = State(ateapi.ActorState_ACTOR_STATE_REVERTING)
 )
 
-var stateNames = [...]string{"UNSPECIFIED", "RESUMING", "RUNNING", "SUSPENDING", "SUSPENDED", "CRASHED", "DELETING", "REVERTING"}
+var stateNames = map[State]string{
+	StateUnspecified: "UNSPECIFIED",
+	StateResuming:    "RESUMING",
+	StateRunning:     "RUNNING",
+	StateSuspending:  "SUSPENDING",
+	StateSuspended:   "SUSPENDED",
+	StateCrashed:     "CRASHED",
+	StateDeleting:    "DELETING",
+	StateReverting:   "REVERTING",
+}
 
 func (s State) String() string {
-	if s >= 0 && int(s) < len(stateNames) {
-		return stateNames[s]
+	if name, ok := stateNames[s]; ok {
+		return name
 	}
 	return "State(" + strconv.Itoa(int(s)) + ")"
 }

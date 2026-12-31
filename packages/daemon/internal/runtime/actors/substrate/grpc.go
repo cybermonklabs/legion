@@ -321,7 +321,7 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 		Ref:           Ref{Atespace: m.GetAtespace(), Name: m.GetName(), UID: m.GetUid()},
 		Version:       strconv.FormatInt(m.GetVersion(), 10),
 		Template:      t.GetName(),
-		State:         toState(st.GetState()),
+		State:         State(st.GetState()),
 		ActivationUID: st.GetWorkerAssignment().GetActorActivationUid(),
 	}
 	for _, v := range st.GetExternalVolumes() {
@@ -330,26 +330,6 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 		}
 	}
 	return actor, nil
-}
-
-func toState(s ateapi.ActorState) State {
-	switch s {
-	case ateapi.ActorState_ACTOR_STATE_RESUMING:
-		return StateResuming
-	case ateapi.ActorState_ACTOR_STATE_RUNNING:
-		return StateRunning
-	case ateapi.ActorState_ACTOR_STATE_SUSPENDING:
-		return StateSuspending
-	case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
-		return StateSuspended
-	case ateapi.ActorState_ACTOR_STATE_CRASHED:
-		return StateCrashed
-	case ateapi.ActorState_ACTOR_STATE_DELETING:
-		return StateDeleting
-	case ateapi.ActorState_ACTOR_STATE_REVERTING:
-		return StateReverting
-	}
-	return StateUnspecified
 }
 
 func toPolicy(atespace string, rules []Rule) (*ateapi.EgressPolicy, error) {
