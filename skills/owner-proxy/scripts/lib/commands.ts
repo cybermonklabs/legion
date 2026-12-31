@@ -5,6 +5,7 @@ import {
   dispatchVisibleDestination,
   withDispatchPostBudget,
 } from "./dispatch-visible-write.ts";
+import { admitEnvoyCommand } from "./envoy-command.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
 
@@ -15,6 +16,7 @@ export interface CommandResult {
   timedOut: boolean;
   dispatchPostOmitted?: boolean;
   dispatchRefusal?: DispatchRefusal;
+  envoyStubbed?: true;
 }
 
 interface CaptureOptions {
@@ -38,6 +40,8 @@ async function captureProcess(
   const spawn = () => collectProcess(cmd, { ...options, env });
   try {
     checkProcessCommand(cmd);
+    const envoy = await admitEnvoyCommand(cmd, env, options.timeoutMs, options.stdin);
+    if (envoy) return envoy;
     const destination = dispatchVisibleDestination(cmd);
     if (!destination || ledger) return await spawn();
     const result = await withDispatchPostBudget(
