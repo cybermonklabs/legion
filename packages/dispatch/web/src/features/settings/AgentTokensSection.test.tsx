@@ -459,6 +459,31 @@ test("a new token whose table the column cannot hold turns the list to cards, an
   }
 });
 
+test("a font that arrives after the list is drawn has the table's need read again, and the list turns to the form that fits", async () => {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const restore = renderSection([token]);
+  const arrive = (need: number) => {
+    widths.need = need;
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+    });
+  };
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    arrive(1073);
+    expect(drawnList(), "the table needs 1,073 px in the font that arrived").toBe("cards");
+    arrive(1072);
+    expect(drawnList(), "the table needs 1,072 px in the next font").toBe("table");
+    expect(document.querySelector("[data-token-table-need]")).toBeNull();
+  } finally {
+    restore();
+    if (own === undefined) Reflect.deleteProperty(document, "fonts");
+    else Object.defineProperty(document, "fonts", own);
+  }
+});
+
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
   const restore = renderSection([

@@ -1422,6 +1422,37 @@ test.describe("with a touch screen", () => {
   });
 });
 
+test("a wider typeface that arrives after the token table is drawn turns the table to cards in the same 1,072 px column", async ({
+  page,
+}) => {
+  await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await setSettingsColumn(page, 1072);
+  const table = page.getByRole("table", { exact: true, name: "Agent tokens" });
+  await expect(table).toBeVisible();
+  await page.evaluate(() => {
+    const inter = performance
+      .getEntriesByType("resource")
+      .find(({ name }) => /InterVariable[^/]*\.woff2/.test(name));
+    if (inter === undefined) throw new Error("the page asked for no Inter");
+    const wider = document.createElement("style");
+    wider.textContent = `@font-face {
+      font-family: "Dispatch Inter";
+      font-weight: 400 700;
+      size-adjust: 130%;
+      src: url("${inter.name}") format("woff2");
+    }`;
+    document.head.append(wider);
+  });
+  await expect(tokenCard(page, NAME_40)).toHaveCount(1);
+  await expect(table).toHaveCount(0);
+  const section = await page.getByRole("region", { name: "Agent tokens" }).boundingBox();
+  expect(Math.round(section?.width ?? 0), "the column's width").toBe(1072);
+});
+
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {
