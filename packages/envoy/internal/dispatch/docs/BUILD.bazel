@@ -98,12 +98,14 @@ go_library(
         "read_behind.go",
         "read_cache.go",
         "rebuild.go",
+        "rebuild_source.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
         "reject.go",
         "removed_by.go",
         "render_stamp.go",
+        "replaced_history.go",
         "replica.go",
         "resident_read.go",
         "resume.go",
@@ -217,6 +219,7 @@ go_library(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
+        "@com_github_reearth_ygo//sync",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
     ],
@@ -274,6 +277,31 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildIgnoresASilentLegacyListener",
     "TestAnEditsRebuildPassesARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
+]
+
+# keep
+_REBUILD_ONCE = [
+    "TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives",
+    "TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt",
+    "TestAPageThatHoldsBothHistoriesIsClosed",
+    "TestARebuildClosesThePageThatAnotherProcessHoldsOpen",
+    "TestARebuildFromGivenTextLogsTheUpdatesThatWaited",
+    "TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused",
+    "TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself",
+    "TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads",
+    "TestARebuildIsRefusedBesideAProcessOfAnotherBuild",
+    "TestARebuildKeepsTheEditThatDeletedAnOpenAsk",
+    "TestARebuildKeepsTheWordsThatAColdReadShows",
+    "TestARebuildKeepsWhatTheStoredUpdatesHold",
+    "TestARebuildOfAClosedIssuesDocumentKeepsItsStoredEdits",
+    "TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument",
+    "TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing",
+    "TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment",
+    "TestAStateItsGuardedPartCannotJoinIsUnloadable",
+    "TestAVectorIsOfAReplacedHistory",
+    "TestRebuildSourceLeavesOutGuardedRanges",
+    "TestRebuildSourceReadsWhatTheStoredUpdatesStillGive",
+    "TestStoredTextIsTheTreeAndTheMarksOfTheStoredUpdates",
 ]
 
 # keep
@@ -628,8 +656,12 @@ go_test(
         "read_cache_test.go",
         "read_head_double_apply_test.go",
         "read_head_test.go",
+        "rebuild_deploy_test.go",
         "rebuild_hooks_test.go",
         "rebuild_outage_test.go",
+        "rebuild_past_cap_test.go",
+        "rebuild_source_plain_test.go",
+        "rebuild_source_test.go",
         "rebuild_test.go",
         "receipt_test.go",
         "recorded_mark_refs_test.go",
@@ -660,6 +692,8 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
+        "replaced_history_page_test.go",
+        "replaced_history_test.go",
         "request_abort_test.go",
         "require_document_test.go",
         "reread_older_text_test.go",
@@ -868,7 +902,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1066,6 +1100,51 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_rebuild_past_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestARebuildPastTheCapOfItemsKeepsTheNewestTextAndItsComment"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_rebuild_past_cap_waiting_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestARebuildPastTheCapOfItemsKeepsTheNewestTextBesideAWaitingDelete"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_rebuild_unreadable_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestARebuildPastTheCapStartsFromTheSavedVersionWhereDispatchCannotReadTheDocument"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_placement_test",
     of = "docs_norace_test",
     args = [
@@ -1113,6 +1192,21 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_rebuild_once_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_REBUILD_ONCE),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -234,12 +235,17 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
 
+	logs, logger := testLogger(slog.LevelInfo)
+	issue.logger = logger
 	result := issue.run(true)
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
 		t.Fatalf("the conversion did %+v, want both sections converted to decisions, none left and the document retired", result)
 	}
 	if len(result.Rebuilt) != 1 || result.Rebuilt[0].Artifact != issue.spec || result.Rebuilt[0].RemovedUpdates <= 0 {
 		t.Errorf("the committed pass reports the rebuilds %+v, want the spec's alone, with its removed updates", result.Rebuilt)
+	}
+	if again := linesHolding(logs.String(), "rebuilt a document's history"); again != "" {
+		t.Errorf("the step logged %q for a rebuild that committed, want only the rebuild's own line", again)
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
 	markdown := issue.latest(issue.spec)
