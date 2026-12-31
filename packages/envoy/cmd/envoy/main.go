@@ -43,6 +43,7 @@ func newProgram(table []migrationRow) *clikit.Program {
 	addConfigCheck(program, config)
 	addMCPServe(program, root)
 	addSlackMessageSend(program, message)
+	addSlackPosterServe(program, root)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
 		return retiredCall(root, role, table, args)

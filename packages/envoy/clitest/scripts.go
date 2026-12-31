@@ -24,10 +24,11 @@ import (
 // Scripts runs testscript scenarios against a built binary, exposed as $CLI_BINARY.
 // Each scenario starts with an empty environment except PATH=/usr/bin:/bin, and with HOME,
 // TMPDIR and the XDG directories as new directories; the scenario fails if HOME or an XDG
-// directory holds anything at its end. A scenario uses fake-start NAME ENV [unix],
-// fake-route NAME METHOD PATH FILE, fake-expect NAME FILE and fake-idle NAME. Route files
-// contain an array of FakeAnswer values; the last answer repeats. An expectation file
-// contains an array of FakeRequest values. Commands in params.Cmds are kept beside these.
+// directory holds anything at its end. A scenario uses fake-start NAME ENV [unix|loopback],
+// fake-route NAME METHOD PATH FILE, fake-expect NAME FILE and fake-idle NAME. fake-start
+// serves on a loopback address, on a Unix socket with unix, or on 127.0.0.1 with loopback.
+// Route files contain an array of FakeAnswer values; the last answer repeats. An expectation
+// file contains an array of FakeRequest values. Commands in params.Cmds are kept beside these.
 func Scripts(t *testing.T, binary string, params testscript.Params) {
 	t.Helper()
 	params, err := ScriptParams(binary, params)
@@ -129,10 +130,14 @@ func NewFakeServer(socket string) (*FakeServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	fake := &FakeServer{Endpoint: socket, routes: map[string][]FakeAnswer{}}
 	if socket == "" {
-		fake.Endpoint = "http://" + listener.Addr().String()
+		return newFakeServer(listener, "http://"+listener.Addr().String()), nil
 	}
+	return newFakeServer(listener, socket), nil
+}
+
+func newFakeServer(listener net.Listener, endpoint string) *FakeServer {
+	fake := &FakeServer{Endpoint: endpoint, routes: map[string][]FakeAnswer{}}
 	fake.server = &http.Server{Handler: http.HandlerFunc(fake.serve), ConnState: func(_ net.Conn, state http.ConnState) {
 		if state == http.StateNew {
 			fake.mu.Lock()
@@ -141,7 +146,7 @@ func NewFakeServer(socket string) (*FakeServer, error) {
 		}
 	}}
 	go func() { _ = fake.server.Serve(listener) }()
-	return fake, nil
+	return fake
 }
 
 // Close shuts down the fixture.
@@ -222,22 +227,34 @@ func (s *FakeServer) serve(w http.ResponseWriter, req *http.Request) {
 }
 
 func fakeStart(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) < 2 || len(args) > 3 || len(args) == 3 && args[2] != "unix" {
-		ts.Fatalf("use fake-start NAME ENV [unix]")
+	form := ""
+	if len(args) == 3 {
+		form = args[2]
+	}
+	if neg || len(args) < 2 || len(args) > 3 || len(args) == 3 && form != "unix" && form != "loopback" {
+		ts.Fatalf("use fake-start NAME ENV [unix|loopback]")
 	}
 	fixtures := ts.Value(fixturesKey{}).(map[string]*FakeServer)
 	if fixtures[args[0]] != nil {
 		ts.Fatalf("fixture %q already started", args[0])
 	}
-	var path string
-	if len(args) == 3 {
+	var fake *FakeServer
+	switch form {
+	case "unix":
 		dir, err := os.MkdirTemp("", "clitest-socket-")
 		ts.Check(err)
 		ts.Defer(func() { _ = os.RemoveAll(dir) })
-		path = filepath.Join(dir, "server.sock")
+		fake, err = NewFakeServer(filepath.Join(dir, "server.sock"))
+		ts.Check(err)
+	case "loopback":
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		ts.Check(err)
+		fake = newFakeServer(listener, "http://"+listener.Addr().String())
+	default:
+		var err error
+		fake, err = NewFakeServer("")
+		ts.Check(err)
 	}
-	fake, err := NewFakeServer(path)
-	ts.Check(err)
 	ts.Defer(func() { _ = fake.Close() })
 	fixtures[args[0]] = fake
 	ts.Setenv(args[1], fake.Endpoint)

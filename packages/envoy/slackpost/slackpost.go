@@ -144,13 +144,12 @@ func (e *Error) ExitCode() int {
 // Post posts request through agent-secrets and the poster child, and returns Slack's answer or an
 // *Error.
 func Post(ctx context.Context, env Environment, request Request) (Posted, error) {
-	return Posted{}, &Error{Code: PosterMissing, Outcome: NotPosted, Detail: "slackpost.Post is not built in this step; nothing was posted"}
+	return post(ctx, env, request)
 }
 
 // Serve is the poster child: it reads the request object from stdin, posts it with the token
 // that lookup gives for SLACK_POST_BOT_TOKEN, and writes its one answer line to stdout. Its only
 // error is a failed write of that line; the child exits 0 either way.
 func Serve(ctx context.Context, lookup func(name string) (value string, ok bool), stdin io.Reader, stdout io.Writer) error {
-	_, err := io.WriteString(stdout, `{"unsent":"the poster is not built in this step"}`+"\n")
-	return err
+	return serve(ctx, lookup, stdin, stdout)
 }
