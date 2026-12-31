@@ -447,3 +447,25 @@ func TestPodUpdateWaitsForTheOwnJobOfAnAgentThatTheLauncherRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestALauncherThatNeverNamesTheLastEndedTurnLosesNoWordAndNoWait(t *testing.T) {
+	t.Parallel()
+	rig := newAskedRig(t)
+	turn := func(name string, change func(*shimwire.LauncherTurnEnd)) {
+		rig.says(name, "")
+		rig.passes(time.Minute)
+		rig.says("", "")
+		rig.savesEnd(name, change)
+		rig.passes(time.Hour)
+	}
+	turn("turn-1", rig.saysItWaits("wait-1", true))
+	rig.wantWaits(t, "after the turn that declared it", "wait-1")
+	rig.wantHeard(t, "while its wait stands", 0, 0)
+	turn("turn-2", nil)
+	rig.wantWaits(t, "after the next turn")
+	rig.wantHeard(t, "idle without a report", 1, 0)
+	turn("turn-3", nil)
+	rig.wantHeard(t, "idle again", 1, 1)
+	turn("turn-4", nil)
+	rig.wantHeard(t, "after one more turn", 1, 1)
+}
