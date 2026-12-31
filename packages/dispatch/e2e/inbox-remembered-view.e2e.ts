@@ -280,6 +280,78 @@ test("leaving a shared Blocked on you view keeps restored filters private to the
   }
 });
 
+function observeSignOutChannel(): void {
+  const channelName = "dispatch-sign-in";
+  const label = "census-sign-out-phase";
+  const NativeChannel = window.BroadcastChannel;
+  const relevant = ["hello", "here", "gone", "ask", "answer"] as const;
+  const report = (phase: string, details: Record<string, unknown> = {}) => {
+    console.info(
+      label,
+      JSON.stringify({
+        phase,
+        time: performance.timeOrigin + performance.now(),
+        document: performance.timeOrigin,
+        visibility: document.visibilityState,
+        ...details,
+      })
+    );
+  };
+  const record = (direction: string, data: unknown) => {
+    if (typeof data !== "object" || data === null) return;
+    for (const field of relevant) {
+      const value: unknown = Reflect.get(data, field);
+      if (value !== true && typeof value !== "string") continue;
+      report(direction, { field, peer: Reflect.get(data, "tab"), value });
+      return;
+    }
+    const peer: unknown = Reflect.get(data, "tab");
+    if (typeof peer === "string") report(direction, { field: "other", peer });
+  };
+  class ObservedChannel extends NativeChannel {
+    constructor(name: string) {
+      super(name);
+      if (name === channelName) {
+        report("open");
+        this.addEventListener("message", (event: MessageEvent<unknown>) =>
+          record("receive", event.data)
+        );
+      }
+    }
+
+    override postMessage(message: unknown): void {
+      if (this.name === channelName) record("send", message);
+      super.postMessage(message);
+    }
+  }
+  window.BroadcastChannel = ObservedChannel;
+  document.addEventListener("visibilitychange", () => report("visibility"));
+  window.addEventListener("pagehide", (event) =>
+    report("pagehide", { persisted: event.persisted })
+  );
+  window.addEventListener("pageshow", (event) =>
+    report("pageshow", { persisted: event.persisted })
+  );
+  new PerformanceObserver((list) => {
+    for (const task of list.getEntries()) {
+      report("longtask", {
+        start: performance.timeOrigin + task.startTime,
+        duration: task.duration,
+      });
+    }
+  }).observe({ type: "longtask", buffered: true });
+}
+
+function reportSignOutChannel(page: Page, tab: string): void {
+  const prefix = "census-sign-out-phase ";
+  page.on("console", (message) => {
+    const text = message.text();
+    if (text.startsWith(prefix)) {
+      process.stdout.write(`${prefix}${tab} ${text.slice(prefix.length)}\n`);
+    }
+  });
+}
+
 // SLOW(>=2s): leave Alice's automatically opened item in one tab while signing in as Bob in another.
 test("a bare Inbox with an automatic item restores the other login's saved view", async ({
   browser,
@@ -291,7 +363,9 @@ test("a bare Inbox with an automatic item restores the other login's saved view"
   const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
   const context = await asUser(browser, "bob", { viewport: { height: 900, width: 1440 } });
   try {
+    await context.addInitScript(observeSignOutChannel);
     const signInTab = await context.newPage();
+    reportSignOutChannel(signInTab, "sign-in");
     await signInTab.goto("/");
     await chooseView(signInTab, "Group by", "none");
     await shutDisplayMenu(signInTab);
@@ -299,6 +373,7 @@ test("a bare Inbox with an automatic item restores the other login's saved view"
     await switchLogin(signInTab, "alice", "/");
 
     const inbox = await context.newPage();
+    reportSignOutChannel(inbox, "inbox");
     await inbox.goto("/");
     await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBe(ask.id);
     expect(viewOf(inbox).group).toBeNull();
