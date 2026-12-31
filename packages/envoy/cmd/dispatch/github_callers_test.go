@@ -383,7 +383,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
 			before := workflowReads.Load()
-			call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+			call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 			if read := workflowReads.Load() - before; read != 2 {

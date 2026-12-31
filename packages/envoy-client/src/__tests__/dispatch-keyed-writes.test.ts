@@ -2275,7 +2275,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
 describe("a DispatchClient write as one call", () => {
   const result = { commit: "0".repeat(40), check: "p-1", verdict: "pass" } as const;
   const noRoute = () =>
-    refusal(404, "NOT_FOUND", "no route for POST /api/v1/projects/ACME/results", {
+    refusal(404, "NOT_FOUND", "no route for POST /api/v2/projects/ACME/spec-check-results", {
       hint: "GET /api/v1 lists every route",
     });
   const keysOf = (sent: readonly Sent[]) =>

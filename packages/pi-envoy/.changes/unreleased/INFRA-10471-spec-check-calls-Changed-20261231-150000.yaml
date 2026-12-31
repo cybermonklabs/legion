@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch results --project`, with and without `--reads`, and `dispatch result --project`, which a
+  CI job runs, call Dispatch's `/api/v2` routes. The broker profile that holds the CI job's results
+  token must allow `POST` under `/api/v2/projects/`. An operator who keeps such a profile adds that
+  path before the CI job runs this version. When GitHub does not answer Dispatch's read, a CI job's
+  write that ends without an answer names `GITHUB_UNREADABLE`. For a project that does not exist,
+  `dispatch results --project` fails with `PROJECT_NOT_FOUND`. Before, it printed that no result is
+  stored.
+time: 2026-12-31T15:00:00Z
+custom:
+  Issue: INFRA-10471
