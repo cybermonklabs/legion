@@ -514,8 +514,16 @@ const HEADING_AT_MOST = { mouse: 36, touch: TOUCH_TARGET } as const;
 /** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
  *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
 const HEADINGS = {
-  inbox: { lines: '[data-testid="inbox-list"] li:has(> h2)', named: "heading" },
-  table: { lines: "tr[data-hand-off-container]", named: "table heading" },
+  inbox: {
+    lines: '[data-testid="inbox-list"] li:has(> h2)',
+    named: "heading",
+    type: "12px 16px 600 normal none",
+  },
+  table: {
+    lines: "tr[data-hand-off-container]",
+    named: "table heading",
+    type: "14px 20px 600 normal none",
+  },
 } as const;
 
 const TRIANGLE_CONTRAST = 3;
@@ -532,7 +540,7 @@ async function expectCompactHeadings(
   where: keyof typeof HEADINGS,
   touch: boolean
 ): Promise<void> {
-  const { lines, named: kind } = HEADINGS[where];
+  const { lines, named: kind, type } = HEADINGS[where];
   const headings = page.locator(lines);
   await expect(headings.first(), `${named}: a ${kind}`).toBeVisible();
   const heights = await headings.evaluateAll((all) =>
@@ -543,6 +551,24 @@ async function expectCompactHeadings(
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
     .toBeLessThanOrEqual(touch ? HEADING_AT_MOST.touch : HEADING_AT_MOST.mouse);
+  const types = await headings.locator("button[aria-expanded] > svg + [title]").evaluateAll((all) =>
+    all.map((words) => {
+      const style = getComputedStyle(words);
+      return [
+        style.fontSize,
+        style.lineHeight,
+        style.fontWeight,
+        style.letterSpacing,
+        style.textTransform,
+      ].join(" ");
+    })
+  );
+  expect
+    .soft(
+      [...new Set(types)],
+      `${named}: size, line, weight, letter spacing and capitals of each ${kind}`
+    )
+    .toEqual([type]);
   const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
     const canvas = document.createElement("canvas");
     canvas.width = 1;
