@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -25,8 +27,7 @@ const (
 	shortReadBound = 2 * time.Second
 	bigReadBound   = 10 * time.Second
 
-	documentChecksName        = "document-checks"
-	documentChecksConnections = 3
+	documentChecksName = "document-checks"
 )
 
 type rowFetchGate struct {
@@ -87,13 +88,6 @@ type shortReadFixture struct {
 	big    []shortRead
 	held   chan error
 	letGo  func()
-}
-
-type acquireCounts struct{ acquired, empty, canceled int64 }
-
-func acquireCountsOf(pool *pgxpool.Pool) acquireCounts {
-	stat := pool.Stat()
-	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
 }
 
 func newShortReadFixture(t *testing.T, bigRooms int) *shortReadFixture {
