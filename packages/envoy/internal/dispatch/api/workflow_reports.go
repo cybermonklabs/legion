@@ -650,8 +650,23 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if query.Result != "" && (launch.Session != "" || !commitid.Valid(launch.Placement.Revision)) {
-		return nil, core.ErrReportStale
+	if query.Result != "" {
+		if launch.Session != "" {
+			return nil, core.ErrReportStale
+		}
+		placement := launch.Placement
+		if !commitid.Valid(placement.Revision) {
+			if placement.Revision != "" || placement.PullRequest < 0 || launch.ReadinessRevision <= 0 {
+				return nil, core.ErrReportStale
+			}
+			imported, err := importedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)
+			if err != nil {
+				return nil, err
+			}
+			if !imported {
+				return nil, core.ErrReportStale
+			}
+		}
 	}
 	if !launch.Retired {
 		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
