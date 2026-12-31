@@ -1,0 +1,15 @@
+# nats-chains-silent-reader-hides-the-word-of-the-leader: what the leader says of a copy is lost where the reader of old copies is silent.
+# package: ./internal/catchup/chains/
+# must fail: TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo/a_new_one_that_the_leader_lacks
+# must fail: TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo/a_new_one_that_the_leader_cannot_read
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -61,7 +61,7 @@
+ 	}
+ 	read := w.get(ctx, from, session, seq)
+ 	if read.found == Absent || read.found == Unread {
+-		if entry, found := w.fromOld(ctx, from.at, session, seq); found != NoAnswer {
++		if entry, found := w.fromOld(ctx, from.at, session, seq); found != "" {
+ 			return entry, found
+ 		}
+ 	}

@@ -1,0 +1,13 @@
+# nats-oldmail-reader-stands-without-the-right: a replica answers for old mail after it has lost the right to read it.
+# package: ./internal/catchup/oldmail/
+# must fail: TestOnlyTheReplicaThatReadsAnswers
+--- a/packages/envoy/internal/catchup/oldmail/reader.go
++++ b/packages/envoy/internal/catchup/oldmail/reader.go
+@@ -74,7 +74,6 @@
+ func (r *Reader) reads(ctx context.Context, store mailboxes, w wire) error {
+ 	h := newHold(r.settings, store, w, ctx.Done())
+ 	r.stands(h)
+-	defer r.stands(nil)
+ 	var kept sync.WaitGroup
+ 	kept.Go(func() { h.ticks(ctx) })
+ 	kept.Go(func() { h.looks(ctx) })

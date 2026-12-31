@@ -53,6 +53,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
+  `internal/catchup/backlog` decides which old copies to read next and what a session hears of them, and `internal/catchup/oldmail` brings them from the servers.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
   `internal/catchup/calls` answers what a session asks, and knows no subject of a call, no login and no metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
@@ -98,14 +99,26 @@ The four share one module, which pins their dependency versions, and one image; 
   A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, and a repeat writes the same two messages.
 
 - A replica reads a copy by its number at the leader while fewer than 100,000 newer ones stand in the mailboxes.
-  Older copies, and all that the chain does not prove, belong to a reader of old copies, and `chains.Old` is the one place where it joins.
+  Older copies, all that the chain does not prove, and each one that the leader lacks or cannot read belong to a reader of old copies, and `chains.Old` is the one place where it joins.
   What a replica cannot read it never calls lost; only that reader's answer does.
-  No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
-- Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
+- The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
+  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and every other one says when to ask again.
+  It goes through the mailboxes once for all sessions that wait, from the lowest number that one of them lacks.
+  It resets the consumer only while no pull of its own is open, and takes a copy only if its delivery number is one above the last, beginning with 1 after a reset.
+  The first copy that does not fit ends the stretch: that one and all after it are dropped, and the next stretch begins with a reset.
+  A place where five stretches in a row have ended so is read once more and taken as it comes, so that a session cannot wait there without end; what the chain does not prove is then read one by one, as everywhere.
+  A jump in the numbers of the copies means nothing by itself, since the mailboxes end each copy after its own time.
+  A server lacks a copy only by proof: it leads the consumer, the consumer is set to that number, the first delivery after that is another copy, and the server has led without a break since before the reset.
+  A server whose lead has no start, or that led for only a part of that, counts as not asked.
+  A copy is lost without a wait where all three servers have shown that; where one has not been asked it waits for ten minutes.
+  A number that was told as missing is asked for once a minute at most, when its session asks for mail, and never by a heartbeat: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
+
+- Three duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present or marked as suspended, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
+  `duty.backlog` reads the old mail of all sessions.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`):
 

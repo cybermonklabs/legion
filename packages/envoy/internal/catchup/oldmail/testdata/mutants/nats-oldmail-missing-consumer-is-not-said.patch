@@ -1,0 +1,16 @@
+# nats-oldmail-missing-consumer-is-not-said: nobody hears that the consumer is not there while no session asks for old mail.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAConsumerWithoutAWordIsSaid/nobody_asks_and_the_consumer_is_not_there
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -121,9 +121,7 @@
+ 
+ func (h *hold) watches(ctx context.Context) {
+ 	for ctx.Err() == nil {
+-		if _, err := h.finder.wire.leads(ctx); err != nil && ctx.Err() == nil {
+-			h.Silent(err)
+-		}
++		_, _ = h.finder.wire.leads(ctx)
+ 		_ = h.Clock.Sleep(ctx, watchEvery)
+ 	}
+ }

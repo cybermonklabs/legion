@@ -1,0 +1,14 @@
+# nats-calls-one-proof-counts-for-all: each lost number counts as proven once all three servers lack one of them.
+# package: ./internal/catchup/calls/
+# must fail: TestALostNumberGoesByNumberAndAge/one_is_still_open
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -132,7 +132,7 @@
+ 	}
+ 	numbers := j.lostNumbers()
+ 	unproven := slices.DeleteFunc(slices.Clone(numbers), func(number uint64) bool { return slices.Contains(j.Nowhere, number) })
+-	goesOn := len(unproven) == 0 || j.waitedEnough(unproven[len(unproven)-1])
++	goesOn := len(unproven) != len(numbers) || j.waitedEnough(unproven[len(unproven)-1])
+ 	if last >= j.Run.First {
+ 		j.verdict.MustAsk = unproven
+ 		if !goesOn {

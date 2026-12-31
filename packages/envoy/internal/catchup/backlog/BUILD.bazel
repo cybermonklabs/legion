@@ -11,6 +11,7 @@ _PLAY_PARTS = {
 go_library(
     name = "backlog",
     srcs = [
+        "feed.go",
         "mail.go",
         "order.go",
         "position.go",

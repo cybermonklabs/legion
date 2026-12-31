@@ -1,0 +1,16 @@
+# nats-chains-leader-has-the-last-word: a copy that the leader lacks or cannot read is asked for at no other server.
+# package: ./internal/catchup/chains/
+# must fail: TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo/a_new_one_that_another_server_has
+# must fail: TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo/a_new_one_that_another_server_can_read
+# must fail: TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo/a_new_one_that_no_server_has
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -60,7 +60,7 @@
+ 		return w.fromOld(ctx, from.at, session, seq)
+ 	}
+ 	read := w.get(ctx, from, session, seq)
+-	if read.found == Absent || read.found == Unread {
++	if false {
+ 		if entry, found := w.fromOld(ctx, from.at, session, seq); found != NoAnswer {
+ 			return entry, found
+ 		}

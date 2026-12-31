@@ -19,6 +19,7 @@ type fullPlayCase struct {
 }
 
 func TestFullPlay(t *testing.T) {
+	t.Parallel()
 	runFullPlays(t, []fullPlayCase{
 		{"an hour", func(p *fullPlay) {
 			p.deal(fullPlayHour, 0)
@@ -127,6 +128,7 @@ func TestFullPlay(t *testing.T) {
 }
 
 func TestFullPlayFourHours(t *testing.T) {
+	t.Parallel()
 	runFullPlays(t, []fullPlayCase{
 		{"four hours and new sessions for a minute", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
@@ -143,6 +145,7 @@ func TestFullPlayFourHours(t *testing.T) {
 }
 
 func TestFullPlaySilent(t *testing.T) {
+	t.Parallel()
 	runFullPlays(t, []fullPlayCase{
 		{"silent sessions keep no copies with 2000 of them and 1 GiB over four hours", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
@@ -155,6 +158,7 @@ func TestFullPlaySilent(t *testing.T) {
 }
 
 func TestFullPlayLong(t *testing.T) {
+	t.Parallel()
 	runFullPlays(t, []fullPlayCase{
 		{"three hours evenly over 200 s", func(p *fullPlay) {
 			p.deal(3*fullPlayHour, 0)
@@ -208,6 +212,7 @@ func fullPlayFew(t *testing.T, each, apart int) *fullPlay {
 }
 
 func TestFullPlayRow(t *testing.T) {
+	t.Parallel()
 	none := func(*fullPlay, []uint64) []uint64 { return nil }
 	for _, row := range []struct {
 		name   string
@@ -477,6 +482,7 @@ func TestFullPlayJoins(t *testing.T) {
 }
 
 func TestFullPlayFar(t *testing.T) {
+	t.Parallel()
 	const far, copies = 1, 5000
 	for _, row := range []struct {
 		name string
@@ -614,6 +620,7 @@ func TestFullPlayChanges(t *testing.T) {
 }
 
 func TestFullPlayBehind(t *testing.T) {
+	t.Parallel()
 	t.Run("short server tail is retried", func(t *testing.T) {
 		p := newFullPlay(t, 0, 2)
 		for range 10 {
@@ -629,15 +636,15 @@ func TestFullPlayBehind(t *testing.T) {
 		}
 		p.ask(1)
 		p.goesUp()
-		if p.at != 0 || p.behind != 1 || p.mail.Stats().Position != 6 {
-			t.Fatalf("short server tail leaves next %d, retries %d and reading position %d; want a new consumer, one retry and position 6", p.at, p.behind, p.mail.Stats().Position)
+		if p.feed.stands || p.feed.shorts != 1 || p.mail.Stats().Position != 6 {
+			t.Fatalf("after a short server tail the consumer stands: %t, retries %d and reading position %d; want a new consumer, one retry and position 6", p.feed.stands, p.feed.shorts, p.mail.Stats().Position)
 		}
 		if w := p.mail.sessions[1]; w == nil || w.distrusts {
 			t.Fatal("the lagging server invalidated a correct row")
 		}
 		p.play(time.Second)
-		if p.got[1] != 10 || p.gets != 0 || len(p.lost) != 0 || len(p.alerts) != 0 || p.behind != 0 {
-			t.Fatalf("after retry: %d copies, %d lookups, %d losses, alerts %v, retries %d", p.got[1], p.gets, len(p.lost), p.alerts, p.behind)
+		if p.got[1] != 10 || p.gets != 0 || len(p.lost) != 0 || len(p.alerts) != 0 || p.feed.shorts != 0 {
+			t.Fatalf("after retry: %d copies, %d lookups, %d losses, alerts %v, retries %d", p.got[1], p.gets, len(p.lost), p.alerts, p.feed.shorts)
 		}
 	})
 	const missed = fullPlayHour / 2

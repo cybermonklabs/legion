@@ -1,0 +1,15 @@
+# nats-calls-silent-server-ends-a-late-number: a number is asked for no more although one server gave no answer.
+# package: ./internal/catchup/calls/
+# must fail: TestACopyComesLateOnceItsServerIsBack
+# must fail: TestWhatOtherServersSayOfALateNumber/one_is_silent
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -32,7 +32,7 @@
+ func (o fromOld) late(numbers []uint64) (came []mailrules.Position, gone []uint64) {
+ 	for _, number := range numbers {
+ 		switch read, asked := o[number]; {
+-		case !asked || read.Found == chains.NoAnswer:
++		case !asked:
+ 		case read.Found == chains.Here && read.Entry.Gap == nil:
+ 			came = append(came, mailrules.Position{Seq: number, LogID: read.Entry.Header.LogID, LogSeq: read.Entry.Header.LogSeq})
+ 		default:

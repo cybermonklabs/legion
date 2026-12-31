@@ -16,10 +16,13 @@ const (
 	tokenFileSetting       = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	healthPortSetting      = "ENVOY_CATCHUP_HEALTH_PORT"
 	needsHeartbeatsSetting = "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"
+	oldMailMemorySetting   = "ENVOY_CATCHUP_OLD_MAIL_GIB"
 
 	markOwnersSetting = "ENVOY_MARK_OWNERS"
 
 	defaultHealthPort = 8080
+	defaultOldMailGiB = 4
+	leastOldMailGiB   = 2
 )
 
 // Settings is every setting that the program reads.
@@ -30,6 +33,7 @@ func Settings() []serviceboot.Setting {
 		{Name: markOwnersSetting, Type: "list", Default: "none", RuleText: "comma-separated owner tokens, each named once", Description: "the owners whose hosts mark each running session, as fan-out has them"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: needsHeartbeatsSetting, Type: "switch", Default: "off", RuleText: "on or off", Description: "whether a replica that has stored no presence in the last 55 seconds leaves the service's own record unwritten"},
+		{Name: oldMailMemorySetting, Type: "number", Default: strconv.Itoa(defaultOldMailGiB), RuleText: "whole number of at least " + strconv.Itoa(leastOldMailGiB), Description: "GiB of memory for the copies of old mail that the replica which reads it holds at once"},
 	}
 }
 
@@ -40,6 +44,7 @@ type Values struct {
 	HealthPort            uint16
 	RecordNeedsHeartbeats bool
 	MarkOwners            marks.Owners
+	OldMailBytes          int
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -50,7 +55,7 @@ func ReadSettings(environ []string) (Values, error) {
 		name, value, _ := strings.Cut(entry, "=")
 		set[name] = value
 	}
-	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort}
+	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort, OldMailBytes: defaultOldMailGiB << 30}
 	entries := strings.Split(set[natsURLsSetting], ",")
 	urls, position, reason := natsurl.Check(entries)
 	if reason != "" {
@@ -88,6 +93,13 @@ func ReadSettings(environ []string) (Values, error) {
 			return Values{}, fmt.Errorf("invalid %s %q: want on or off", needsHeartbeatsSetting, needs)
 		}
 		values.RecordNeedsHeartbeats = needs == "on"
+	}
+	if memory, ok := set[oldMailMemorySetting]; ok {
+		gib, err := strconv.ParseUint(memory, 10, 16)
+		if err != nil || gib < leastOldMailGiB {
+			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", oldMailMemorySetting, memory, leastOldMailGiB)
+		}
+		values.OldMailBytes = int(gib) << 30
 	}
 	return values, nil
 }

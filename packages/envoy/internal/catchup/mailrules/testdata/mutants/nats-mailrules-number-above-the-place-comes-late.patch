@@ -1,0 +1,17 @@
+# nats-mailrules-number-above-the-place-comes-late: a number that the session has not passed yet comes late.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACopyComesLateOnlyForANumberThatWasToldAsMissing/up_to_the_own_place
+# must fail: TestACopyComesLateOnlyForANumberThatWasToldAsMissing/up_to_the_place_of_those_who_read_on
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -104,9 +104,8 @@
+ // MayComeLate has the numbers of MustAsk whose copies a server can still bring: the session was told that they are
+ // missing, the place of the reader has passed them, and their 72 hours are not over.
+ func (n MailboxNumbers) MayComeLate(replaced bool, now int64) (numbers []uint64) {
+-	place := n.PlaceFor(replaced).Seq
+ 	for _, question := range n.MustAsk {
+-		if question.Seq <= place && n.Noted(question.Seq) && !question.endedBy(now) {
++		if n.Noted(question.Seq) && !question.endedBy(now) {
+ 			numbers = append(numbers, question.Seq)
+ 		}
+ 	}

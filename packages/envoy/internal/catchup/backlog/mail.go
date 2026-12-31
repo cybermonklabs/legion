@@ -504,7 +504,7 @@ func (m *Mail[T]) NextLookup(now time.Time) (Lookup[T], bool) {
 	for i, w := range m.asking {
 		if !w.askAt.After(now) {
 			m.asking = slices.Delete(m.asking, i, i+1)
-			return Lookup[T]{Session: w.session, SID: w.sid, Number: w.asks, waiting: w}, true
+			return Lookup[T]{Session: w.session, SID: w.sid, Number: w.asks, Last: w.tries == LookupTries-1, waiting: w}, true
 		}
 	}
 	return Lookup[T]{}, false

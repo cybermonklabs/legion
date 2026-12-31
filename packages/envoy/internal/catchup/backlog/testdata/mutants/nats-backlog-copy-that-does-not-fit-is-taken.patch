@@ -1,0 +1,16 @@
+# nats-backlog-copy-that-does-not-fit-is-taken: a copy whose delivery number is not one above the last is taken all the same.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayConsumerBeginsAboveRequested/in_the_middle_as_the_delivery_number_shows
+# must fail: TestAStretchEndsAtACopyWhoseDeliveryNumberDoesNotFit
+# must fail: TestAPlaceEndsFiveStretchesInARowAtMost
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -42,7 +42,7 @@
+ 	switch {
+ 	case f.ended:
+ 		return false
+-	case number <= f.through, delivery != f.delivered+1 && !f.trusts && !f.goesOnAt(f.through+1):
++	case number <= f.through:
+ 		f.ended, f.stands = true, false
+ 		return false
+ 	}

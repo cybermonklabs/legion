@@ -44,6 +44,7 @@ type stocked struct {
 	fates map[Fate]int
 	old   map[string]chains.OldRun
 	away  map[uint64]single
+	asked [][]chains.Wanted
 }
 
 func stock(r *rig) *stocked {
@@ -91,6 +92,17 @@ func (s *stocked) Entry(_ context.Context, _ stores.Identity, _ string, seq uint
 		return copies.Entry{}, chains.NoAnswer, nil
 	}
 	return got.entry, got.found, nil
+}
+
+func (s *stocked) Entries(ctx context.Context, mailbox stores.Identity, wanted []chains.Wanted) ([]chains.Reading, error) {
+	read := make([]chains.Reading, len(wanted))
+	for i, each := range wanted {
+		read[i].Entry, read[i].Found, _ = s.Entry(ctx, mailbox, each.Session, each.Seq)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, wanted)
+	return read, nil
 }
 
 func (s *stocked) serversSay(seq uint64, got single) {

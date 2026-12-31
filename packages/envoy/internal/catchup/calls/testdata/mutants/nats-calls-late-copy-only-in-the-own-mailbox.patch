@@ -1,0 +1,15 @@
+# nats-calls-late-copy-only-in-the-own-mailbox: a copy of a replaced session's mail does not come late.
+# package: ./internal/catchup/calls/
+# must fail: TestACopyComesLateOnceItsServerIsBack
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -52,6 +52,9 @@
+ 			wanted = append(wanted, chains.Wanted{Session: session, Seq: number})
+ 		}
+ 		for _, number := range box.numbers.MayComeLate(!box.own, now) {
++			if !box.own {
++				continue
++			}
+ 			late = append(late, chains.Wanted{Session: session, Seq: number})
+ 		}
+ 	}

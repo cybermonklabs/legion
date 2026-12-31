@@ -1,0 +1,15 @@
+# nats-calls-number-that-no-server-has-stays-asked: a number that all three servers lack is asked for until its 72 hours are over.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatOtherServersSayOfALateNumber/none_has_it
+# must fail: TestWhatOtherServersSayOfALateNumber/none_can_read_it
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -35,8 +35,6 @@
+ 		case !asked || read.Found == chains.NoAnswer:
+ 		case read.Found == chains.Here && read.Entry.Gap == nil:
+ 			came = append(came, mailrules.Position{Seq: number, LogID: read.Entry.Header.LogID, LogSeq: read.Entry.Header.LogSeq})
+-		default:
+-			gone = append(gone, number)
+ 		}
+ 	}
+ 	return came, gone

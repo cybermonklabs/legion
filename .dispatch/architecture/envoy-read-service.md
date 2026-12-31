@@ -19,6 +19,8 @@ The service answers the sessions of the native path: their heartbeats, and the c
 | `internal/catchup/lists` | Keeps one session's list right across the log, its copy and fan-out's row | `forms`, `stores`, `mailrules`, `listentry` |
 | `internal/catchup/topics` | Judges what a session may follow | `stores`, `mailrules` |
 | `internal/catchup/chains` | Reads what a session lacks of one mailbox, and asks the reader of old copies for the rest | `copies`, `stores`, `mailrules` |
+| `internal/catchup/oldmail` | Reads old copies for all sessions through the one consumer of the mailboxes | `backlog`, `chains`, `copies`, `lists`, `stores` |
+| `internal/catchup/backlog` | Decides which old copies to read next, and what a session hears of them | None |
 | `internal/catchup/copies` | Reads one stored entry of a mailbox, and says what of it a session may get | None |
 | `internal/catchup/forms` | Turns stored values into those of the rules and back | `stores`, `mailrules`, `listentry`, `jsonobject` |
 | `internal/catchup/stores` | Reads and writes the stores of the session mail | `listentry`, `jsonobject` |

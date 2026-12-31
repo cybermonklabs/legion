@@ -1,0 +1,15 @@
+# nats-backlog-failure-keeps-the-position: the reader goes on without a reset after a pull that failed.
+# package: ./internal/catchup/backlog/
+# must fail: TestAStretchEndsAtACopyWhoseDeliveryNumberDoesNotFit
+# package: ./internal/catchup/oldmail/
+# must fail: TestAStretchThatFailsBringsNothingTwice
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -33,7 +33,6 @@
+ // Fails says that a reset or a pull has failed, so nobody knows where the consumer stands. It returns the number of the
+ // last copy that fitted.
+ func (f *Feed) Fails() (through uint64) {
+-	f.stands = false
+ 	return f.through
+ }
+ 

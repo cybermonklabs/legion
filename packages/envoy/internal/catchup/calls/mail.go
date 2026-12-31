@@ -61,6 +61,8 @@ type mailCall struct {
 	here   []string
 	copies int
 	bytes  int
+
+	asksLate bool
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
@@ -302,6 +304,7 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	} else {
 		m.walk(entries, page, own, m.request.Reach)
 	}
+	m.asksOld(entries, page.Identity(), r.all(), r.now)
 	for _, box := range r.all() {
 		box.reads(entries, one, r.now)
 	}

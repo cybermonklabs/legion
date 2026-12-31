@@ -341,13 +341,14 @@ func TestEachEntryThatIsReadIsNamedAlsoWhereThePageHasNoRoom(t *testing.T) {
 		slices.Sort(took)
 		require.Equal(t, []uint64{10, 20}, took)
 
-		took = nil
+		old := w.Old
+		took, w.Old = nil, &oldReader{}
 		for _, seq := range []uint64{30, 50, 60} {
 			w.one(t.Context(), from, reader, seq)
 		}
 		require.Equal(t, []uint64{30}, took, "one that cannot be read and one that is not there have no text")
 
-		took, from.at.Info.State.LastSeq = nil, lastOfAll
+		took, w.Old, from.at.Info.State.LastSeq = nil, old, lastOfAll
 		w.one(t.Context(), from, reader, 30)
 		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
 		require.Equal(t, []uint64{7, 7}, took, "the old reader brings a single one and a run")

@@ -1,0 +1,14 @@
+# nats-calls-proven-loss-waits: a copy that all three servers lack waits for ten minutes like one of which a server is silent.
+# package: ./internal/catchup/calls/
+# must fail: TestACopyThatNoServerHasIsToldWithoutAWait
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -83,7 +83,7 @@
+ 	}
+ 	return lossFacts{
+ 		Session: b.at.Session, MailboxID: b.at.Mailboxes.Name, Now: now, After: b.from.Seq, Index: b.index, Row: b.at.Row,
+-		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read, Nowhere: b.old.nowhere(),
++		Store: store, MustAsk: b.numbers.MustAsk, Run: b.run, Read: read,
+ 	}
+ }
+ 

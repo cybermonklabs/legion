@@ -1,0 +1,14 @@
+# nats-mailrules-number-that-nobody-was-told-comes-late: a number comes late although no gap has named it.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACopyComesLateOnlyForANumberThatWasToldAsMissing/up_to_the_own_place
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -106,7 +106,7 @@
+ func (n MailboxNumbers) MayComeLate(replaced bool, now int64) (numbers []uint64) {
+ 	place := n.PlaceFor(replaced).Seq
+ 	for _, question := range n.MustAsk {
+-		if question.Seq <= place && n.Noted(question.Seq) && !question.endedBy(now) {
++		if question.Seq <= place && !question.endedBy(now) {
+ 			numbers = append(numbers, question.Seq)
+ 		}
+ 	}

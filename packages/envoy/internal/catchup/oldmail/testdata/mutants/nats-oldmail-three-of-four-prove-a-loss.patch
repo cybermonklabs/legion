@@ -1,0 +1,14 @@
+# nats-oldmail-three-of-four-prove-a-loss: three servers prove a loss although a fourth one holds the mailboxes too.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/a_fourth_one_is_away
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -54,7 +54,7 @@
+ 	if len(silent) == len(names) && !slices.ContainsFunc(found, func(each shown) bool { return each.copied != nil }) {
+ 		return nil, errors.Join(silent...)
+ 	}
+-	if len(at.others) != servers-1 {
++	if len(at.others) < servers-1 {
+ 		for i := range found {
+ 			found[i].without = 0
+ 		}

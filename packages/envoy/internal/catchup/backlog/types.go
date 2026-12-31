@@ -103,10 +103,12 @@ type Read[T Copy] struct {
 }
 
 // Lookup is an opaque token for one requested number; return it unchanged to Mail.LookedUp.
+// Last says that one more FoundAbsent makes the number lost, so the caller asks every server before it says that.
 type Lookup[T Copy] struct {
 	Session int
 	SID     string
 	Number  uint64
+	Last    bool
 	waiting *session[T]
 }
 

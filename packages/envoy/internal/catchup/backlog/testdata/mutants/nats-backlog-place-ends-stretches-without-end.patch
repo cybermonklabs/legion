@@ -1,0 +1,14 @@
+# nats-backlog-place-ends-stretches-without-end: a place where each stretch ends holds up the reader for good.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayConsumerBeginsAboveRequested/at_each_try_as_the_delivery_number_shows
+# must fail: TestAPlaceEndsFiveStretchesInARowAtMost
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -58,7 +58,6 @@
+ 	if place != f.place {
+ 		f.place, f.ends = place, 0
+ 	}
+-	f.trusts = f.ends == EndsAtMost
+ 	f.ends++
+ 	return f.trusts
+ }

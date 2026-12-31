@@ -1,0 +1,14 @@
+# nats-catchup-each-replica-reads-old-mail: each replica reads old mail, whoever holds the right.
+# package: ./internal/catchup/
+# must fail: TestOldMailComesFromTheReplicaThatMayReadIt
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -55,7 +55,7 @@
+ 	var kept sync.WaitGroup
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
+-	kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
++	kept.Go(func() { _ = s.readOldMail(ctx, nil, nil) })
+ 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
+ 	kept.Wait()
+ }

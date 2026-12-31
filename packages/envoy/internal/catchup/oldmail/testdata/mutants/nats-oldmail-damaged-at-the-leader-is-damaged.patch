@@ -1,0 +1,14 @@
+# nats-oldmail-damaged-at-the-leader-is-damaged: a copy that the leader has damaged is lost although another server has it whole.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_mailboxes_leader_has_one_damaged
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -383,7 +383,7 @@
+ 	default:
+ 		found = backlog.FoundAbsent
+ 	}
+-	if found == backlog.FoundUnread || found == backlog.FoundAbsent && next.Last {
++	if found == backlog.FoundAbsent && next.Last {
+ 		asked, cancel := h.Clock.WithTimeout(ctx, readsFor)
+ 		defer cancel()
+ 		if all, err := h.asksAll(asked, at.Name, []uint64{next.Number}); err == nil && all[0].copied != nil {

@@ -1,0 +1,27 @@
+# nats-oldmail-silent-server-lacks-the-copy: a server that is away or gives no word counts as one that lacks the copy.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderSaysOfEachNumberWhatTheServersHave/with_one_away
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/one_is_away
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -37,9 +37,7 @@
+ 	found := make([]shown, len(numbers))
+ 	names := []string{at.server}
+ 	for _, other := range at.others {
+-		if !other.Offline {
+-			names = append(names, other.Name)
+-		}
++		names = append(names, other.Name)
+ 	}
+ 	var silent []error
+ 	for _, server := range names {
+@@ -49,6 +47,9 @@
+ 		}
+ 		if err != nil {
+ 			silent = append(silent, err)
++			for i := range found {
++				found[i].without++
++			}
+ 		}
+ 	}
+ 	if len(silent) == len(names) && !slices.ContainsFunc(found, func(each shown) bool { return each.copied != nil }) {

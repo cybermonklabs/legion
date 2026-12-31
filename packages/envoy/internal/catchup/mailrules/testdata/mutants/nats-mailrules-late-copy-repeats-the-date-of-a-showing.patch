@@ -1,0 +1,18 @@
+# nats-mailrules-late-copy-repeats-the-date-of-a-showing: a late copy can have the time of a stretch that was given again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALateCopyIsDatedAfterEachOneThatTheRecordNames/after_a_showing
+# must fail: TestALateCopyIsDatedAfterEachOneThatTheRecordNames/after_a_showing_that_has_ended
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -118,10 +118,7 @@
+ // NoteLate moves copies that a server has brought from MustAsk to Late, each dated after every given_at of the record.
+ // Where Late is full, a copy stays in MustAsk until a receipt has made room.
+ func NoteLate(record MailboxNumbers, came []Position, now int64) MailboxNumbers {
+-	last := record.LastGivenAt
+-	if record.GivenAgain != nil {
+-		last = max(last, record.GivenAgain.GivenAt)
+-	}
++	var last int64
+ 	for _, late := range record.Late {
+ 		last = max(last, late.GivenAt)
+ 	}

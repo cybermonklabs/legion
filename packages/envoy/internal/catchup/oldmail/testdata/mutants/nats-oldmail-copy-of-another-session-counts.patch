@@ -1,0 +1,15 @@
+# nats-oldmail-copy-of-another-session-counts: a copy of another session's mail counts as one of this session.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderSaysOfEachNumberWhatTheServersHave/with_all_three
+# must fail: TestACopyOfAnotherFormIsUnread
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -90,7 +90,7 @@
+ }
+ 
+ func entryOf(session string, d delivery) (copies.Entry, chains.Found) {
+-	if named, _, ok := native.ParseSessionMailbox(d.msg.Subject); !ok || named != session {
++	if named, _, ok := native.ParseSessionMailbox(d.msg.Subject); !ok || named == "" {
+ 		return copies.Entry{}, chains.Foreign
+ 	}
+ 	entry, err := copies.Of(bus.StreamValue{Subject: d.msg.Subject, Seq: d.number, Data: d.msg.Data, StoredAt: d.storedAt}, d.msg.Header)

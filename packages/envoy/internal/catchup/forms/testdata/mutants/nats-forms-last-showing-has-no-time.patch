@@ -1,0 +1,13 @@
+# nats-forms-last-showing-has-no-time: the time of the last showing is not read from the record.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -74,7 +74,6 @@
+ 		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
+ 			return fail("last_given_again", err)
+ 		}
+-		numbers.LastGivenAt = stored.Result.GivenAt
+ 	}
+ 	gaps, err := stores.DecodeGaps(record.Gaps)
+ 	if err != nil {

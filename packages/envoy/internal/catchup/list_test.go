@@ -531,12 +531,14 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 			<-ctx.Done()
 		})
 	}})
-	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists"}, []string{first.name, second.name})
+	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "backlog"}, []string{first.name, second.name, third.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
+	require.Equal(t, first.settings.Holder, third.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
+	require.NotNil(t, third.work)
 
 	conn, release := first.settings.Hold()
 	require.Same(t, b.service.StorageLogin(), conn)
@@ -556,6 +558,7 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.NoError(t, b.stop())
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
+	require.Error(t, third.ctx.Err())
 	require.Empty(t, begun)
 }
 

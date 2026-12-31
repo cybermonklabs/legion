@@ -30,6 +30,17 @@ func (o *oldReader) Entry(ctx context.Context, mailbox stores.Identity, session 
 	return run.Entries[0], Here, err
 }
 
+func (o *oldReader) Entries(ctx context.Context, mailbox stores.Identity, wanted []Wanted) ([]Reading, error) {
+	read := make([]Reading, len(wanted))
+	for i, each := range wanted {
+		var err error
+		if read[i].Entry, read[i].Found, err = o.Entry(ctx, mailbox, each.Session, each.Seq); err != nil {
+			return nil, err
+		}
+	}
+	return read, nil
+}
+
 const (
 	lastOfAll = 300_000
 	oldest    = lastOfAll - 100_000
@@ -240,7 +251,11 @@ func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
 		{"without_a_reader", first - 1, nil, NoAnswer, 0, 0},
 		{"the_first_number_is_old", first, has(first), Here, 1, 0},
 		{"a_new_one", 290_000, &oldReader{}, Here, 0, 1},
-		{"a_new_one_that_the_leader_lacks", 290_001, &oldReader{}, Absent, 0, missTries},
+		{"a_new_one_that_the_leader_lacks", 290_001, &oldReader{}, Absent, 1, missTries},
+		{"a_new_one_that_another_server_has", 290_001, has(290_001), Here, 1, missTries},
+		{"a_new_one_that_no_server_has", 290_001, &oldReader{says: answers(OldRun{})}, Nowhere, 1, missTries},
+		{"a_new_one_that_the_leader_cannot_read", 290_010, &oldReader{}, Unread, 1, 1},
+		{"a_new_one_that_another_server_can_read", 290_010, has(290_010), Here, 1, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -248,6 +263,8 @@ func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
 				b.at = identity(lastOfAll, native.FanoutLoss{})
 				b.at.Info.State.FirstSeq = first
 				b.chain(first, 290_000)
+				b.holds(290_010, 0)
+				b.unreadable(290_010)
 				w := &Walker{Clock: clock.Real()}
 				if row.old != nil {
 					w.Old = row.old

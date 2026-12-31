@@ -89,8 +89,9 @@ type fullPlay struct {
 	alerts                []string
 	lacks                 func() uint64
 	lacking               uint64
-	behind                int
-	at                    uint64
+	feed                  Feed
+	delivered             uint64
+	jump                  fullPlayJump
 	made                  int
 	read                  int
 	starts                []uint64
@@ -394,6 +395,24 @@ func (p *fullPlay) load(number uint64) {
 	}
 }
 
+type fullPlayJump struct {
+	at, by uint64
+	left   int
+	shows  bool
+}
+
+func (p *fullPlay) goesOn(from, number uint64) uint64 {
+	j := &p.jump
+	if j.left == 0 || from > j.at || number < j.at {
+		return number
+	}
+	j.left--
+	if j.shows {
+		p.delivered += j.by
+	}
+	return j.at + j.by
+}
+
 func (p *fullPlay) goesUp() {
 	for p.up += fullPlayStep; p.up > 0; {
 		state := p.mail.Stats()
@@ -408,16 +427,18 @@ func (p *fullPlay) goesUp() {
 		if p.mail.Stats().Ways != state.Ways {
 			p.starts = append(p.starts, work.From)
 		}
-		if p.at != work.From {
+		if p.feed.Begins(work.From, work.Until, work.Count) {
 			p.made++
-			p.at, p.lacking = work.From, p.lacks()
+			p.delivered, p.lacking = 0, p.lacks()
 			p.up -= fullPlayNew
 			p.making += fullPlayNew
 		}
 		var reads []Read[fullText]
-		last, through, count := uint64(len(p.own))-1-p.lacking, work.From-1, 0
-		for number := max(work.From, p.first); number <= last && count < work.Count; number++ {
-			through = number
+		last, count := uint64(len(p.own))-1-p.lacking, 0
+		for number := p.goesOn(work.From, max(work.From, p.first)); number <= last && count < work.Count; number = p.goesOn(work.From, number+1) {
+			if p.delivered++; !p.feed.Takes(number, p.delivered) {
+				break
+			}
 			count++
 			if number%fullPlayBlock == 0 || count == 1 {
 				p.load(number)
@@ -429,17 +450,10 @@ func (p *fullPlay) goesUp() {
 				reads = append(reads, Read[fullText]{Session: int(p.own[number]), Text: fullText{Number: number, Before: p.before[number]}})
 			}
 		}
-		if p.at = through + 1; through < work.Until && (through >= last || last < work.From) {
-			p.behind++
-			if uint64(len(p.own))-1 > through && p.behind <= 5 {
-				p.at = 0
-				p.up -= fullOldTick
-				p.making += fullOldTick
-			} else {
-				through, p.behind = work.Until, 0
-			}
-		} else {
-			p.behind = 0
+		through, again := p.feed.Ends(uint64(len(p.own)) - 1)
+		if again {
+			p.up -= fullOldTick
+			p.making += fullOldTick
 		}
 		p.read += count
 		if p.meanwhile != nil {

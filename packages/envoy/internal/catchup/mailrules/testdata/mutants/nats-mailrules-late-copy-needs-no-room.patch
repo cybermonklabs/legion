@@ -1,0 +1,15 @@
+# nats-mailrules-late-copy-needs-no-room: a record takes more than 256 late copies.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALateCopyIsDatedAfterEachOneThatTheRecordNames
+# package: ./internal/catchup/calls/
+# must fail: TestALateCopyWaitsUntilAReceiptHasMadeRoom
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -125,7 +125,6 @@
+ 	for _, late := range record.Late {
+ 		last = max(last, late.GivenAt)
+ 	}
+-	came = came[:min(len(came), lateMax-min(len(record.Late), lateMax))]
+ 	record.Late, record.MustAsk = slices.Clone(record.Late), slices.Clone(record.MustAsk)
+ 	for _, at := range came {
+ 		last = NextGivenAt(now, last)
