@@ -62,14 +62,22 @@ func deliverUntilReconciled(t *testing.T, spec *ConsumerSpec, first *fakeDeliver
 	return returned
 }
 
-func warnings(logs *lockedBuffer, line string) int {
-	n := 0
+// warnings gives the WARN lines that hold line.
+func warnings(logs *lockedBuffer, line string) []string {
+	var warned []string
 	for logged := range strings.Lines(logs.String()) {
 		if strings.Contains(logged, "level=WARN") && strings.Contains(logged, line) {
-			n++
+			warned = append(warned, logged)
 		}
 	}
-	return n
+	return warned
+}
+
+func warnedOnceAtFirstFailure(t *testing.T, logs *lockedBuffer, line string) {
+	t.Helper()
+	if warned := warnings(logs, line); len(warned) != 1 || !strings.Contains(warned[0], " delivered=1 ") {
+		t.Fatalf("the issue's %d failed reconciles within a minute warned %d times, want once, at the first delivery:\n%s", returnedFailures, len(warned), logs)
+	}
 }
 
 func TestADispatchEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnceItReconciles(t *testing.T) {
@@ -93,9 +101,7 @@ func TestADispatchEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	if !slices.Equal(returned, returnedDelays) {
 		t.Fatalf("the event came back after %v, want %v", returned, returnedDelays)
 	}
-	if n := warnings(logs, "could not settle the notification"); n != 1 {
-		t.Fatalf("%d warnings for the issue's %d failed reconciles within a minute, want one:\n%s", n, returnedFailures, logs)
-	}
+	warnedOnceAtFirstFailure(t, logs, "could not settle the notification")
 }
 
 func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnceItReconciles(t *testing.T) {
@@ -112,7 +118,5 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	if !slices.Equal(returned, returnedDelays) {
 		t.Fatalf("the event came back after %v, want %v", returned, returnedDelays)
 	}
-	if n := warnings(logs, "could not reconcile the issue affected by a retained event"); n != 1 {
-		t.Fatalf("%d warnings for the issue's %d failed reconciles within a minute, want one:\n%s", n, returnedFailures, logs)
-	}
+	warnedOnceAtFirstFailure(t, logs, "could not reconcile the issue affected by a retained event")
 }
