@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,7 +19,7 @@ import (
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: api.ReferencesClosureBoundForTest}})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	apitest.CreateReferenceAPIProject(t, handler, "OPS")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
@@ -47,13 +48,13 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	want["linked_from"][[2]string{"artifact", citing.ID}] = false
 
 	target := "/api/v2/issues/" + issue.Key + "/references"
-	read := func(t *testing.T, query string) (core.PageForTest[api.ReferenceRowV2ForTest], string) {
+	read := func(t *testing.T, query string) (core.PageForTest[issues.ReferenceRowV2ForTest], string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s%s: status=%d body=%s", target, query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[core.PageForTest[api.ReferenceRowV2ForTest]](t, response), response.Header().Get("ETag")
+		return apitest.DecodeBody[core.PageForTest[issues.ReferenceRowV2ForTest]](t, response), response.Header().Get("ETag")
 	}
 	etags := map[string]string{}
 	for _, relation := range []string{"members", "links", "linked_from"} {

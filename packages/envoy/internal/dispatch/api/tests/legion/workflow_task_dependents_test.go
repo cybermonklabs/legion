@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,23 +37,33 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	apitest.SeedExec(t, database, "the upstream issues in todo", `update issues set status = 'todo' where key = any($1)`, owner)
 	apitest.PatchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
 	apitest.PatchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
-	testserver.RequirePublishedOrder(t, handler, database, "the transitive dependency", "CORE", 1, owner[1], owner[0])
+	contract, rankOrder := testserver.NewTourContract(t), tour.RequireMounted(t, http.MethodGet, "/projects/{key}/rank-order")
+	order := func() issues.ProjectRankOrderAnswerForTest {
+		t.Helper()
+		response := apitest.WantStatus(t, "the upstream order",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice"), http.StatusOK)
+		contract.Hold(t, rankOrder, response)
+		return apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, response)
+	}
+	requireOrder := func(count int, what string, expected ...string) {
+		t.Helper()
+		testserver.RequirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
+		if read := order(); read.Project != "CORE" || !slices.Equal(read.Keys, expected) {
+			t.Errorf("after %s, the upstream order reads %+v, want CORE's keys %v", what, read, expected)
+		}
+	}
+	requireOrder(1, "the transitive dependency", owner[1], owner[0])
 	apitest.EnablePlannedBlockerDelivery(t, database)
 	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: middle}, Daemon: testserver.OutageByItsDaemon(t, tour, "MID", nil).As}
 	rig.ServeTaskPullIdentity(apitest.CloseRepo, 71)
 	testserver.SetDefaultRepository(t, handler, "MID", apitest.CloseRepo)
 	one := map[string]any{"id": "one", "role": "implementer", "merges": true}
 	rig.SetPlan(t, one)
-	revision := func() int64 {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-		return apitest.DecodeBody[api.ProjectRankOrderAnswerForTest](t, apitest.WantStatus(t, "the upstream order", response, http.StatusOK)).Revision
-	}
-	before := revision()
+	before := order().Revision
 	apitest.SeedExec(t, database, "bind the selected first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 		select $1, 71, issue_key, task_key from workflow_task_slots
 		where issue_key = $2 and task_key = 'default/one' and merges and not cancelled`, apitest.CloseRepo, middle)
-	if after := revision(); after <= before {
+	if after := order().Revision; after <= before {
 		t.Fatalf("the binding changed the upstream revision from %d to %d, want it advanced", before, after)
 	}
 	now := time.Now().UTC()
@@ -87,7 +98,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 			}
 			return seen >= count, seen >= count
 		})
-		testserver.RequirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
+		requireOrder(count, what, expected...)
 	}
 	wait(2, "the protected merge", owner[0], owner[1])
 	two := map[string]any{"id": "two", "role": "implementer", "merges": true}
@@ -430,7 +441,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + api.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
+	want := "role:" + core.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
 	if len(targets) != 1 || targets[0] != want {
 		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
 	}
