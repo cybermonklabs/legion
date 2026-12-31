@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,16 +263,6 @@ func (t takeTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQu
 	}
 }
 
-type watchedContext struct {
-	context.Context
-	waiting func()
-}
-
-func (w watchedContext) Done() <-chan struct{} {
-	w.waiting()
-	return w.Context.Done()
-}
-
 func TestATakeStoppedWhileItWaitsForAConnectionSendsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -288,7 +277,7 @@ func TestATakeStoppedWhileItWaitsForAConnectionSendsNothing(t *testing.T) {
 	defer stop()
 	waiting, answered := make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := duty.TryHold(watchedContext{stopping, sync.OnceFunc(func() { close(waiting) })}, pool, holdName, uuid.New(), tokenHoldOptions(""))
+		_, err := duty.TryHold(testwait.WaitedOn(stopping, func() { close(waiting) }), pool, holdName, uuid.New(), tokenHoldOptions(""))
 		answered <- err
 	}()
 	testwait.Receive(t, "the take to wait for the connection", waiting)
