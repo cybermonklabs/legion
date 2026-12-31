@@ -1355,6 +1355,7 @@ Seeding completes only after the safe horizon reaches that watermark and every p
 A page reads the ids of its own events and of one more, which says whether anything is left, and looks up the state of each of its own ids alone.
 A complete reset of the log, by a truncate or by a delete that leaves no event, sets `cursor_id` and `through_id` to 0 while the seed is unfinished, so that restarted ids cannot leave the seed waiting for the old end.
 No event from before the bridge is left then, and `legacy_writes` keeps its value.
+Where somebody deletes only the newest events during the seed, which no path of the product does, the safe horizon stays below `through_id`, so the seed stays unfinished until the next events pass that id.
 A page locks the table `events` before the rollout row, in the order of such a reset.
 Each pass runs for at most 30 seconds and pauses 10 milliseconds between pages.
 A page waits for no event that another transaction holds, since an older publisher locks the events of one batch in an order of its own and a wait could end in a deadlock.

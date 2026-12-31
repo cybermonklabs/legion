@@ -403,7 +403,7 @@ func TestDeliveryStateOverlappingRecordsLockIDsInOrder(t *testing.T) {
 
 func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := storetest.OpenWithReadRole(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
@@ -431,6 +431,18 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		t.Fatal(err)
 	}
 	before := committedEvent(t, database, id)
+	readerReads := func() (columns int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_attribute a
+			where a.attrelid = 'public.events'::regclass and a.attname in ('xmin', 'ctid')
+			  and has_column_privilege('dispatch_reader', a.attrelid, a.attnum, 'SELECT')`).Scan(&columns); err != nil {
+			t.Fatal(err)
+		}
+		return columns
+	}
+	if columns := readerReads(); columns != 2 {
+		t.Fatalf("setup: the schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
+	}
 	for _, file := range []string{"20261230085001_delivery_trigger_owners.down.sql", "20261230085000_delivery_trigger_functions_closed.down.sql", "20261230035500_dispatch_reader_event_row_version.down.sql", "20261229085820_event_delivery_record.down.sql", "20261229085819_event_delivery_state.down.sql"} {
 		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
 		if err != nil {
@@ -447,15 +459,6 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations
 		where version in (20261229085819, 20261229085820, 20261229191607, 20261230035500, 20261230085000, 20261230085001)`).Scan(&versions); err != nil || versions != 0 {
 		t.Fatalf("rollback kept %d migration records, which would skip the insert-schedule repair, the reader's grant or the functions' rights on upgrade: %v", versions, err)
-	}
-	readerReads := func() (columns int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_attribute a
-			where a.attrelid = 'public.events'::regclass and a.attname in ('xmin', 'ctid')
-			  and has_column_privilege('dispatch_reader', a.attrelid, a.attnum, 'SELECT')`).Scan(&columns); err != nil {
-			t.Fatal(err)
-		}
-		return columns
 	}
 	if columns := readerReads(); columns != 0 {
 		t.Fatalf("rollback left dispatch_reader the read of %d of an event's xmin and ctid", columns)

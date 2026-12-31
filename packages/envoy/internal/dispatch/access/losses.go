@@ -62,7 +62,10 @@ func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, sinc
 // not public that got the viewer's person as its owner or on its list, or a group of that person. A
 // group's change does not record whom it added, so each one of a group that holds the person counts. No
 // event records when a restricted member became a full one, so that gain is not told.
+//
+// Under a context that carries a span (WithSpan), the call is inside it.
 func GainedBetween(ctx context.Context, q store.Queryer, viewer model.Viewer, since, through int64) (bool, error) {
+	defer Span(ctx)()
 	if viewer.All {
 		return false, nil
 	}

@@ -88,6 +88,12 @@ func decidePostIntentCopy(
 	return false, "", nil
 }
 
+// decideUndecidedCopy decides the copy that keepsForMention kept for sessionID undecided, by the attempts
+// of the comment's mentions that earlierAttempts reads: skip where one reached the session,
+// errIntentCopyWaits where one that is pending may still reach it (mayReachSession), and else the copy
+// goes out under the event's own key. It waits for no attempt that a later one replaced, and for none
+// that reads abandoned (model.MentionAbandonedSQL), since nothing would end that wait. Attempt 1 of an
+// earlier event does hold it: that event goes first on the session's chain.
 func decideUndecidedCopy(ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string) (skip bool, err error) {
 	attempts, err := deps.earlierAttempts(ctx, commentID, eventID, sessionID)
 	if err != nil {
@@ -98,7 +104,8 @@ func decideUndecidedCopy(ctx context.Context, deps Deps, commentID string, event
 		if model.DeliveryTaken(read.state) {
 			return true, nil
 		}
-		pending = pending || read.state == model.DeliveryStatePending && read.stands && !read.abandoned
+		pending = pending || read.state == model.DeliveryStatePending && read.stands && !read.abandoned &&
+			mayReachSession(ctx, deps, read, sessionID)
 	}
 	if pending {
 		return false, errIntentCopyWaits
@@ -218,14 +225,25 @@ func (d Deps) roleCopyAttempts(ctx context.Context, commentID string, eventID in
 	return readCopyAttempts(ctx, d, commentID, eventID, targets, "")
 }
 
+// earlierAttempts reads the attempts of comment commentID's mentions, of event eventID or an earlier
+// one, that name sessionID, and each pending attempt of a role that names no session yet: a Retry of a
+// role's mention commits none, and the relay pins it to the role's holder only as it sends.
 func (d Deps) earlierAttempts(ctx context.Context, commentID string, eventID int64, sessionID string) ([]intentCopyAttempt, error) {
 	if d.mentionAttempts != nil {
 		return d.mentionAttempts.of(commentID, eventID, func(read mentionCopyAttempt) bool {
-			return read.sessionID != nil && *read.sessionID == sessionID && (read.intentEvent == nil || *read.intentEvent <= eventID)
+			if read.intentEvent != nil && *read.intentEvent > eventID {
+				return false
+			}
+			if read.sessionID != nil {
+				return *read.sessionID == sessionID
+			}
+			return strings.HasPrefix(read.target, "role:") && read.state == model.DeliveryStatePending
 		}), nil
 	}
 	return queryCopyAttempts(ctx, d, ofEventSQL("$2")+copyAttemptRowsSQL+`
-			  and d.comment_id = $1 and `+model.MentionSessionSQL("d")+` = $3 and coalesce(i.event_id <= $2, true)`,
+			  and d.comment_id = $1 and coalesce(i.event_id <= $2, true)
+			  and (`+model.MentionSessionSQL("d")+` = $3
+			       or (d.session_id is null and d.target like 'role:%' and d.state = 'pending'))`,
 		commentID, eventID, sessionID)
 }
 
@@ -324,6 +342,20 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // later one on this session's chain: an edit's, where the edit added the mention and a Retry put it
 // on the comment's event too.
 //
+// An attempt of a role target that names no session yet holds the copy of the role's holder alone
+// (mayReachSession).
+//
+// No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
+// role: no send is coming for it, so nothing would end the wait.
+func copyWaitsForIntentAttempt(
+	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
+) bool {
+	return !read.abandoned && read.goesBeforeTheCopy() && mayReachSession(ctx, deps, read, sessionID)
+}
+
+// mayReachSession is whether read, an attempt that names sessionID or a role's that names no session
+// yet, can still reach sessionID.
+//
 // An attempt of a role target that names no session yet is on its way to that role's holder
 // alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
 // listener the relay resolves through): only the holder's copy waits for it. Were every session's
@@ -332,15 +364,7 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // those sessions - for as long as the intent retries (model.DeliveryIntent.RetryDeadline).
 //
 // A role whose holder cannot be read may be held by sessionID, so the copy waits.
-//
-// No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
-// role: no send is coming for it, so nothing would end the wait.
-func copyWaitsForIntentAttempt(
-	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
-) bool {
-	if read.abandoned || !read.goesBeforeTheCopy() {
-		return false
-	}
+func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
 	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
 		return true
 	}

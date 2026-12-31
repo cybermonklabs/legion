@@ -478,7 +478,9 @@ func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []str
 // mentionOutcomes is what the mentions of a comment did for the sessions they name, as a batch read
 // them: missed holds each session that an attempt failed to reach or has not reached yet, with the first
 // event that such an attempt is of, 0 where one records no event. Another attempt can have reached it,
-// which the copy's own decision reads (decideUndecidedCopy).
+// which the copy's own decision reads (decideUndecidedCopy). An attempt of a role that names no session
+// yet is in no entry, since these reads resolve no role's holder: the mention counts for a session from
+// the first attempt that names it.
 type mentionOutcomes struct {
 	comment string
 	missed  map[string]int64

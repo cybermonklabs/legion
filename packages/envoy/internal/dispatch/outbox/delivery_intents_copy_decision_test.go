@@ -492,6 +492,79 @@ func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T
 	}
 }
 
+// A session that a rule leaves out of a comment's edit gets it where no attempt of the comment's
+// mentions reached it. The first attempt of a role's mention named the session and failed, and its
+// Retry names none before the relay sends it. The edit waits for the Retry only where that can still
+// reach the session: while the session holds the role, or the holder cannot be read. The outbox reads
+// the attempts with a query of its own as it sends, and loads them for the comments of a whole page
+// as it counts what it still owes.
+func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
+	t.Parallel()
+	const comment = "00000000-0000-0000-0009-000000000006"
+	const role, session = "undecided-reviewer", "s-undecided-holder"
+	const target = "role:" + role
+	const eventID = int64(9106)
+	for _, row := range []struct {
+		name       string
+		holder     string
+		unreadable bool
+		arrange    string
+		wait       bool
+	}{
+		{name: "the session holds the role", holder: session, wait: true},
+		{name: "the role's holder cannot be read", holder: session, unreadable: true, wait: true},
+		{name: "another session holds the role", holder: "s-undecided-other"},
+		{name: "no session holds the role"},
+		{name: "the Retry is abandoned", holder: session,
+			arrange: `update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null where comment_id = $1 and attempt = 2`},
+		{name: "the Retry was kept for the role's next holder", holder: session,
+			arrange: `update comment_deliveries set state = 'queued' where comment_id = $1 and attempt = 2`},
+		{name: "the attempt is of a later event", holder: session,
+			arrange: `update delivery_intents set event_id = event_id + 1 where post_id = $1 and attempt = 2`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			seedDelivery(t, database, comment, target, session, "failed")
+			seedDelivery(t, database, comment, target, "", "pending")
+			seedIntents(t, database, model.Event{ID: eventID, IssueKey: new("T-1"), Seq: 1}, comment)
+			if row.arrange != "" {
+				if _, err := database.Pool.Exec(t.Context(), row.arrange, comment); err != nil {
+					t.Fatalf("arrange that %s: %v", row.name, err)
+				}
+			}
+			holders := map[string]string{}
+			if row.holder != "" {
+				holders[role] = row.holder
+			}
+			claims := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, holders)}
+			deps := Deps{Store: database, RoleClaims: claims, Sessions: claims}
+			if row.unreadable {
+				deps.RoleClaims = unreadableRoleClaims{}
+			}
+			loaded, err := loadMentionAttempts(t.Context(), database.Pool, []string{comment})
+			if err != nil {
+				t.Fatalf("load the comment's attempts: %v", err)
+			}
+			for _, read := range []struct {
+				name     string
+				attempts mentionAttempts
+			}{{name: "read by a query"}, {name: "loaded for a page", attempts: loaded}} {
+				deps.mentionAttempts = read.attempts
+				skip, err := decideUndecidedCopy(t.Context(), deps, comment, eventID, session)
+				if row.wait {
+					if skip || !errors.Is(err, errIntentCopyWaits) {
+						t.Errorf("with the attempts %s, the copy is decided skip=%v err=%v, want it to wait for the Retry", read.name, skip, err)
+					}
+				} else if skip || err != nil {
+					t.Errorf("with the attempts %s, the copy is decided skip=%v err=%v, want it sent", read.name, skip, err)
+				}
+			}
+		})
+	}
+}
+
 // A mention of a role of the comment's own issue, while nobody holds it, is kept for the role's
 // next holder, and its attempt settles queued and names no session. That gave the comment to nobody
 // yet, so a copy decided after the keep still goes to the issue's claimant and to an ask's

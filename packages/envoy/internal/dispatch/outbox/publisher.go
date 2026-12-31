@@ -1832,7 +1832,8 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 // session claims, and a session that left the thread. One this event carries an intent of keeps it
 // (mentionDecidesCopy). One of an earlier event with an attempt that failed or is still being sent
 // keeps it undecided: every attempt of that mention, as the copy's turn reads them, decides the copy
-// (decideUndecidedCopy).
+// (decideUndecidedCopy). A role's mention keeps none before an attempt names sessionID (mentionOutcomes),
+// for the reason that mentionDecidesCopy gives.
 func (d *destinations) keepsForMention(mentions mentionOutcomes, sessionID string) bool {
 	if d.mentionDecidesCopy(sessionID) {
 		return true
