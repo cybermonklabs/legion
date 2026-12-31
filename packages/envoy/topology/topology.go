@@ -55,7 +55,8 @@ const (
 	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
 	WebhookHandledBucket = "envoy_webhook_handled"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
+	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
 
