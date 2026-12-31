@@ -82,7 +82,8 @@ def do(
     **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
-    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"} | variables
+    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(root.parent)}
+    given |= variables
     texts = json.dumps([textwrap.dedent(stage) for stage in stages])
     done = subprocess.run(
         [
@@ -1317,7 +1318,15 @@ def test_what_a_process_reads_between_two_stages_counts_for_the_next_one(
     assert first["began"] < second["as_of"]["words.txt"] < second["began"]
 
 
-@pytest.mark.parametrize("way", ["as a child", "left behind"])
+SLOW_TO_SAY = """
+import time
+from incremental_watch import _stage
+says = _stage._Forked.is_here
+_stage._Forked.is_here = lambda self, number: (time.sleep(0.5), says(self, number))
+"""
+
+
+@pytest.mark.parametrize("way", ["as a child", "left behind", "as a child that is slow to say that it is there"])
 def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     library: str, way: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
@@ -1335,7 +1344,7 @@ def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     tool.helper = ask, answered
     """
     asks = "import os, tool; os.write(tool.helper[0], b'x'); assert os.read(tool.helper[1], 99) == b'words.txt\\n'"
-    first, second = tool(library, forks, asks, inside=scratch_on)
+    first, second = tool(library, forks, asks, before=SLOW_TO_SAY if "slow" in way else "", inside=scratch_on)
     assert (first["files"], second["files"]) == ([], ["words.txt"])
     assert second["missed"] == []
 
