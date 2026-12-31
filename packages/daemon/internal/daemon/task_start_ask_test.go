@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -558,7 +559,7 @@ func (d *takingDispatch) TakeTask(_ context.Context, _, task string, take dispat
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.takes = append(d.takes, task)
-	return dispatch.TaskGrant{Task: task, Attempt: fmt.Sprintf("%s-attempt-%d", task, len(d.takes)), TeamRun: take.TeamRun}, nil
+	return dispatch.TaskGrant{Task: task, Attempt: uuid.NewString(), TeamRun: take.TeamRun}, nil
 }
 
 func (d *takingDispatch) taken() []string {
