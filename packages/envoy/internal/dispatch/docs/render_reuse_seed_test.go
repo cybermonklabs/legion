@@ -102,7 +102,6 @@ func newSeededRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service,
 	service := newTestServiceWithDeps(t, renderReuseTestDeps(database, logger))
 	sh := prepareRenderReuseService(t, service, seed.artifactID)
 	unreplayed := dumpServiceState(service, seed.artifactID)
-	replaySeedCommit(service, seed)
 	checkSeededPreconditions(t, seed, service, sh, unreplayed)
 	return service, seed.artifactID, sh
 }
