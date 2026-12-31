@@ -42,7 +42,7 @@ func (s *Store) guardMigrationRunOn(ctx context.Context, c clock.Clock) (context
 	go func() {
 		defer close(guard.done)
 		for c.Sleep(renewing, migrationRunKeyRenewal) == nil {
-			guard.ensure(renewing)
+			continue
 		}
 	}()
 	return context.WithValue(ctx, migrationRunGuardKey{}, guard), guard.close
