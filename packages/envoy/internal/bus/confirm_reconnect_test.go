@@ -145,7 +145,7 @@ func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 	}
 }
 
-func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
+func answeringServer(t *testing.T, deny string, ack string, moreDenied ...string) *nats.Conn {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -192,8 +192,10 @@ func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 					reply = fields[2]
 				}
 			case len(fields) == 1 && fields[0] == "PING" && published:
-				if deny != "" {
-					fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", deny)
+				for _, subject := range append([]string{deny}, moreDenied...) {
+					if subject != "" {
+						fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", subject)
+					}
 				}
 				fmt.Fprint(conn, "PONG\r\n")
 				if sid, ok := sids[reply]; ok && ack != "" {
