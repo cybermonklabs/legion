@@ -13,9 +13,9 @@ import (
 
 // Value is one value a call gives its route, as the row the person approves shows it: where it
 // goes, the member or path parameter it fills, what that holds in a person's words, the value, the
-// value in a person's words where a read of the record it names gives them, the type the route's
-// schema gives it, the values that schema allows where it lists them, and whether the person may
-// change it at review.
+// value in a person's words where a read of the record it names or its route's Choices give them,
+// the type the route's schema gives it, the values that schema or those Choices allow where they
+// list them, and whether the person may change it at review.
 type Value struct {
 	In       string          `json:"in" enum:"path,body,query"`
 	Name     string          `json:"name"`
@@ -68,6 +68,15 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 		}
 		if member, declared := properties[name].(map[string]any); declared {
 			value.Type, value.Allowed = c.valueType(member)
+		}
+		if choice, held := operation.Choices[name]; held {
+			chosen, _ := call.Body[name].(string)
+			value.Shown = choice.Values[chosen]
+			if len(value.Allowed) == 0 {
+				for _, allowed := range slices.Sorted(maps.Keys(choice.Values)) {
+					value.Allowed = append(value.Allowed, allowed)
+				}
+			}
 		}
 		_, picks := operation.Picks[name]
 		value.Editable = value.Type != "" && !picks && !refers(call.Body[name])
