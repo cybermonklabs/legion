@@ -47,7 +47,25 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
+		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
+	}
+	keptBaseUsers = []string{
+		"TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven",
+		"TestAFilterPastTheBoundReadsNoVectorOfItsItems",
+		"TestAFilterThatKeepsFewItemsReadsThoseItemsAlone",
+		"TestAFiltersItemsPastTheRowLimitAnswerTheNearest",
+		"TestAListIsWholeFromWhicheverSetItStarts",
+		"TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings",
+		"TestAListThatPassesItsBoundLeavesAColdGraphItsWalk",
+		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
+		"TestASearchForABareNumberReadsAFiltersItemsAlone",
+		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
+		"TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone",
+		"TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject",
+		"TestTheRecordNamesOneListWithItsOwnTime",
+		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
 )
 
@@ -58,11 +76,12 @@ func eagerTemplates() []storetest.Filled {
 	base := filledInMain(walkTwinBaseFilled)
 	hidden := filledInMain(func(t testing.TB) storetest.Filled { return walkTwinHiddenFilled(t, base) })
 	filtered := filledInMain(filteredBaseFilled)
+	kept := filledInMain(keptBaseFilled)
 	var made []storetest.Filled
 	for _, template := range []struct {
 		filled storetest.Filled
 		users  []string
-	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}} {
+	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}} {
 		if slices.ContainsFunc(template.users, selectedTopLevel) {
 			made = append(made, template.filled)
 		}
