@@ -570,24 +570,33 @@ func (s *unansweredLaunchCheck) CheckLaunch(ctx context.Context, c supervise.Cla
 }
 
 // A reported native task worker whose issue's plan holds a ready slot of its role, with no attempt yet, starts exactly
-// once when a start row asks it to run a production check's look (INFRA-10393). A done issue's roster pass launches
-// no slot of it but its retro's (taskgraph.Decide), so no slot of that pass serves the worker. An open issue's pass
-// takes the ready slot in Dispatch, which starts no process; the worker then holds the look's task, and the roster's
-// pass starts no worker that holds such a task (runSelectedTask). So in each case the worker's machine must start it.
-// The control is a ready slot of another role, which never served the worker.
+// once when a start row asks it to run a production check's look (INFRA-10393). The roster's pass that answers the
+// row's ask starts no process for the worker: a done issue's pass launches no slot of it but its retro's
+// (taskgraph.Decide), and an open issue's pass takes the ready slot in Dispatch, which starts no process. So the
+// worker's machine must start it, whether the pass answers before or after the outbox gives the worker the row's
+// task, and also when the row gives it no task, as a by-command worker's start row (outbox.go). Each case also holds
+// with no ready slot. The control is a ready slot of another role on an open issue, which never served the worker.
 func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		done bool
-		role claim.Role
+		name  string
+		done  bool
+		role  claim.Role
+		order startRowOrder
 	}{
-		{name: "a look's start row, its issue done, so the roster pass launches no slot", done: true, role: claim.RoleTester},
-		{name: "a look's start row, its issue open, so the roster pass takes the ready slot and starts no process", role: claim.RoleTester},
-		{name: "control: a look's start row, the ready slot of another role", done: true, role: claim.RoleReviewer},
+		{name: "its issue done, the pass answers after the row's task", done: true, role: claim.RoleTester},
+		{name: "its issue open, the pass answers after the row's task", role: claim.RoleTester},
+		{name: "its issue done, the pass answers between the row's retry and its task", done: true, role: claim.RoleTester, order: answerBeforeTask},
+		{name: "its issue open, the pass answers between the row's retry and its task", role: claim.RoleTester, order: answerBeforeTask},
+		{name: "its issue done, no ready slot, the pass answers between the row's retry and its task", done: true, order: answerBeforeTask},
+		{name: "its issue open, no ready slot, the pass answers between the row's retry and its task", order: answerBeforeTask},
+		{name: "its issue open, the row gives the worker no task", role: claim.RoleTester, order: noRowTask},
+		{name: "control: its issue open, a ready slot of another role, the pass answers between the row's retry and its task",
+			role: claim.RoleReviewer, order: answerBeforeTask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			ctx := context.Background()
 			rig, asks := newRosterAsksRig(t, false)
 			taking := &takingDispatch{readyWorkerDispatch: rig.client}
 			rig.tasks.dispatch = taking
@@ -603,7 +612,10 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 					ended.StopHolds(), ended.Pending, rig.current().Report)
 			}
 			asks.answer(rig, "after the end")
-			rig.snapshot.Tasks = []dispatch.WorkflowTaskSlot{rig.slot, {Key: "test-2", Role: string(tc.role), Ready: true, ReadinessRevision: 7}}
+			rig.snapshot.Tasks = []dispatch.WorkflowTaskSlot{rig.slot}
+			if tc.role != "" {
+				rig.snapshot.Tasks = append(rig.snapshot.Tasks, dispatch.WorkflowTaskSlot{Key: "test-2", Role: string(tc.role), Ready: true, ReadinessRevision: 7})
+			}
 			if tc.done {
 				// Dispatch closed the tester's own slot when its issue was done, so each roster pass only ends the
 				// slot's grant in the daemon (releaseTaskGrant).
@@ -613,24 +625,51 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 			}
 			before, asked := rig.starts(), asks.count()
 			const row = 9200
-			task := runCheckLookStartRow(t, rig, row)
-			ran := asks.answer(rig, "after the start")
-			c, takes := rig.claim(), taking.taken()
-			t.Logf("after the start: %d asks of the roster, %d passes, takes %v; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
-				asks.count()-asked, ran, takes, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
-			if rig.starts() != before+1 {
-				t.Fatalf("with its issue %q and a ready slot of the %s role, after %s the tester made %d process starts (its machine asked the roster "+
-					"%d times, %d roster passes ran); want exactly one: a slot that started no process was taken to serve the start\n%s",
-					rig.snapshot.Status, tc.role, tc.name, rig.starts()-before, asks.count()-asked, ran, asks.log())
+			var task *supervise.RequestDeliver
+			ran := 0
+			switch tc.order {
+			case taskBeforeAnswer:
+				delivered := runCheckLookStartRow(t, rig, row)
+				task = &delivered
+				ran = asks.answer(rig, "after the row's task")
+			case answerBeforeTask:
+				delivered := checkLookTask(rig, row)
+				task = &delivered
+				if err := rig.machine.StartedBy(ctx, row, task); err != nil {
+					t.Fatalf("record start row %d: %v", row, err)
+				}
+				rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row})
+				ran = asks.answer(rig, "after the row's retry, before its task")
+				rig.handle(delivered)
+				ran += asks.answer(rig, "after the row's task")
+			case noRowTask:
+				if err := rig.machine.StartedBy(ctx, row, nil); err != nil {
+					t.Fatalf("record start row %d: %v", row, err)
+				}
+				rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row})
+				ran = asks.answer(rig, "after the row's retry")
 			}
-			if wantTakes := !tc.done; (len(takes) != 0) != wantTakes {
+			c, takes := rig.claim(), taking.taken()
+			t.Logf("after the start row: %d asks of the roster, %d passes, takes %v; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
+				asks.count()-asked, ran, takes, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
+			if wantTakes := !tc.done && tc.role != ""; (len(takes) != 0) != wantTakes {
 				t.Fatalf("the premise: with its issue %q the roster passes took %v in Dispatch; want a take of the ready slot %t", rig.snapshot.Status, takes, wantTakes)
 			}
-			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
-			// Dispatch now holds the taken slot's attempt, which this rig does not run, so the pass sees only the tester's.
+			// Dispatch now holds the taken slot's attempt, which this rig does not run, so later passes see only the tester's.
 			rig.snapshot.Tasks = rig.snapshot.Tasks[:1]
+			rig.rosterPass("a later roster pass over the issue")
+			asks.answer(rig, "after the later roster pass")
+			if rig.starts() != before+1 {
+				c = rig.claim()
+				t.Fatalf("with its issue %q and a ready slot of the %q role, after %s the tester made %d process starts (its machine asked the roster "+
+					"%d times) and is %s holding %+v; want exactly one: a pass that started no process for the tester was taken to serve the start\n%s",
+					rig.snapshot.Status, tc.role, tc.name, rig.starts()-before, asks.count()-asked, c.State, c.Pending, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
 			rig.boot()
-			sentPrompt(t, rig, task.ID, 1)
+			if task != nil {
+				sentPrompt(t, rig, task.ID, 1)
+			}
 			rig.rosterPass("a roster pass after the started tester booted")
 			asks.answer(rig, "after the started tester booted")
 			if starts := rig.starts(); starts != before+1 {
@@ -639,6 +678,19 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 		})
 	}
 }
+
+// startRowOrder is the order in which the outbox's start row and the roster's answer to the ask of its retry run.
+type startRowOrder int
+
+const (
+	// taskBeforeAnswer: the outbox gives the worker the row's task before the roster's pass answers.
+	taskBeforeAnswer startRowOrder = iota
+	// answerBeforeTask: the roster's pass answers between the row's retry and the row's task, as the task issue queue
+	// may run the pass on its own goroutine while the outbox runs the row.
+	answerBeforeTask
+	// noRowTask: the row gives the worker no task, as a by-command worker's start row.
+	noRowTask
+)
 
 // takingDispatch is the tester's Dispatch, which also grants each take of a task a new attempt and keeps the takes.
 type takingDispatch struct {
