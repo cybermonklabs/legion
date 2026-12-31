@@ -2490,6 +2490,11 @@ var copyRules = map[string]copyTableRule{
 		RepoCols: []string{"repo"},
 		Why:      "the merge bot's judgement counter by repo",
 	},
+	"merge_bot_marks": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		Why:      "the merge bot's judgement counter and its claims by repo, which triggers hold equal to their three own tables",
+	},
 	"merge_bot_outcome_claims": {
 		Table:    copyRuleGlobal,
 		RepoCols: []string{"repo"},
