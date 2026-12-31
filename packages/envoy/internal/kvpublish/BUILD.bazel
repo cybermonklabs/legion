@@ -14,7 +14,16 @@ go_library(
 go_test(
     name = "kvpublish_test",
     size = "small",  # keep
-    srcs = ["kvpublish_test.go"],
+    srcs = [
+        "headers_test.go",
+        "kvpublish_test.go",
+    ],
     embed = [":kvpublish"],
-    deps = ["@com_github_nats_io_nats_go//jetstream"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
 )

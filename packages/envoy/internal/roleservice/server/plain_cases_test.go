@@ -125,11 +125,7 @@ func startHub(t *testing.T, side roles.GroupSide) *programs {
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
-	for name, config := range rolestoretest.Configs() {
-		if _, err := p.stream.StreamInfo(name); errors.Is(err, nats.ErrStreamNotFound) {
-			rolestoretest.Make(t, cluster, admin, config)
-		}
-	}
+	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
 	return p
 }

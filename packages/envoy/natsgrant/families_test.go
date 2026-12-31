@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-// An unreached row is one that no grant built on the listener grant allows, so none takes its deny.
 type earlyFamilyRow struct {
 	capture, deny       string
 	hostOnly, unreached bool
@@ -45,7 +44,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		same("notifications.envoy.agentinput.cut", held...),
 		same("notifications.envoy.context.>"),
 		row("notifications.envoy.retire.*", "notifications.envoy.retire.>", "kind:fanout"),
-		row("notifications.envoy.list.*", "notifications.envoy.list.>", "kind:catchup-store"),
+		same("notifications.envoy.list.>", "kind:catchup-store"),
 		row("notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", "kind:fanout"),
 		same("notifications.envoy.authority.>", "kind:fanout"),
 		same("notifications.envoy.deadletter.*.*", "kind:catchup-store"),
@@ -99,6 +98,8 @@ func earlyFamilyName(label string) string {
 		return "kind:broker-wake"
 	case "RoleStorage":
 		return "kind:role-storage"
+	case "CatchupStore":
+		return "kind:catchup-store"
 	}
 	return name
 }
@@ -221,14 +222,14 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "CatchupAnswer", "CatchupStore", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
-		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
+		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
 		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:role-storage",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {
@@ -240,7 +241,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 
 	for _, builder := range builders {
 		hears := len(builder.Grant.Subscribe) == 0 || slices.ContainsFunc(builder.Grant.Subscribe, func(entry string) bool {
-			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.*")
+			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.>")
 		})
 		if hears {
 			require.Contains(t, builder.Grant.SubscribeDeny, "notifications.envoy.list.>", "%s hears a session's list", builder.Name)

@@ -521,6 +521,21 @@ func RoleClaimOf(role string) (RoleClaimName, error) {
 	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
 }
 
+// RoleNamePattern is the form of a role's name, without its project.
+const RoleNamePattern = `^[a-z0-9][a-z0-9_-]*$`
+
+var roleName = regexp.MustCompile(RoleNamePattern)
+
+// ValidRoleName reports whether role has the form of a role's name, without a project.
+func ValidRoleName(role string) bool { return roleName.MatchString(role) }
+
+// ValidRoleClaimKey reports whether key is the key of a claim: a role's name, after its project and a
+// dot where the name does not name the project itself.
+func ValidRoleClaimKey(key string) bool {
+	project, role := ParseRoleClaimKey(key)
+	return ValidRoleName(role) && RoleClaimKey(project, role) == key
+}
+
 // ParseRoleClaimKey is the role that a key names, with its project. A cutoff names no role, so its role is
 // empty.
 func ParseRoleClaimKey(key string) (project, role string) {

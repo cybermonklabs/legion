@@ -39,7 +39,7 @@ var ErrCrossed = errors.New("the answer belongs to another request")
 func RefuseCrossed(asked string, answered ...string) error {
 	for _, name := range answered {
 		if name != asked && !SubjectContains(asked, name) {
-			return fmt.Errorf("%w: asked for %s, answered for %s", ErrCrossed, asked, name)
+			return fmt.Errorf("%w: asked for %q, answered for %q", ErrCrossed, asked, name)
 		}
 	}
 	return nil
