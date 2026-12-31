@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:        core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
 		Description: agentPodsDescription,
 		Handler:     (&server{Server: s}).listAgentPods,
-		Resource:    "pods", Kind: core.KindCollectionForAPI,
+		Resource:    "pods", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query: agentPodsQuery{},
 		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{

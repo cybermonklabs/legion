@@ -29,12 +29,13 @@ var goingPathItems = map[ProjectPath]string{
 	ProjectPathMessage:  sourceMessage,
 }
 
+const goingSessionKey = "session_id"
+
 var goingListedRows = map[string]GoingReadRows{
 	"artifacts": {kind: sourceDocument},
 	"asks":      {kind: sourceAsk, replies: sourceComment},
 	"comments":  {kind: sourceComment},
 	"messages":  {kind: sourceMessage},
-	"agents":    {kind: sourceSession},
 	"events":    {events: true},
 }
 
@@ -50,6 +51,9 @@ func goingReadRowsOf(route ApiRoute) (GoingReadRows, bool) {
 	rows.item, rows.id = item, "id"
 	if key := strings.TrimSuffix(strings.TrimPrefix(route.Key, "{"), "}"); key != "" && !strings.ContainsAny(key, "{}/") {
 		rows.id = key
+	}
+	if rows.id == goingSessionKey {
+		rows.kind = sourceSession
 	}
 	rows.unheld = route.Sight == SightUntilPrivate
 	rows.open = route.Sight == SightUntilPrivate || route.Sight == SightOpenOnly
