@@ -12,11 +12,14 @@
 //! moves something or makes a link. The work does none of that unseen, but what is outside the work can, as the client does
 //! between two units. So such a directory is looked at once in each tick of the clock, and at each begin and each end of a unit.
 //! If it is another one then, by its number, and no call of the work was to turn it, a stranger did that.
+//!
+//! What a look finds at the other names on the way, a link, a directory or nothing, is good for as long. The recorder hears of a call
+//! before the kernel makes it, so of a name that a call was to turn, or to make a directory at, a look says nothing about the next one.
 
 use crate::own::{below, join, split, ups};
 use crate::{answer, mem};
 use libc::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Where a path leads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -40,6 +43,16 @@ struct Kept {
     /// When it was made, or nothing where the file system does not say it. A new one can get the number of one that is gone.
     born: (i64, u32),
     at: Now,
+}
+
+/// What is at a name itself.
+#[derive(Clone, PartialEq, Eq)]
+enum Found {
+    Nothing,
+    Directory,
+    /// It leads to this text.
+    Link(Vec<u8>),
+    Other,
 }
 
 /// A stranger took a directory away or put another one in its place.
@@ -71,12 +84,16 @@ pub struct Names {
     /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
     /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
     turned: HashMap<Vec<u8>, bool>,
+    /// Where a call was to make a directory.
+    made: HashSet<Vec<u8>>,
+    /// What the looks since [`Names::now`] found.
+    found: HashMap<Vec<u8>, Found>,
 }
 
 /// What a call can do to the directory at a name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
-    /// It takes it away, if nothing is in it.
+    /// It takes it away: a link, or a directory if nothing is in it.
     Goes,
     /// It puts something there that can be a link.
     Link,
@@ -90,7 +107,11 @@ const LINKS: usize = 40;
 impl Names {
     /// Says how many units began or ended until now, before anybody asks.
     pub fn at(&mut self, now: usize) -> &mut Self {
-        self.now = (now, mem::tick());
+        let now = (now, mem::tick());
+        if self.now != now {
+            self.now = now;
+            self.found.clear();
+        }
         self
     }
 
@@ -100,14 +121,15 @@ impl Names {
         if !path.split(|byte| *byte == b'/').any(|name| name == b"..") {
             let (mut up, mut rest) = (split(path).0, path);
             let is_plain = loop {
-                match self.dir(up) {
+                let is_missing = self.found.get(up) == Some(&Found::Nothing);
+                match if is_missing { None } else { self.dir(up) } {
                     Some((_, is_plain)) => break is_plain,
                     None if up == b"/" => break true, // nobody gets there
                     None => (up, rest) = (split(up).0, up),
                 }
             };
             let goes_on = follow || rest.len() < path.len();
-            if is_plain && !(goes_on && is_link(rest)) {
+            if is_plain && !(goes_on && matches!(self.find(rest), Found::Link(_))) {
                 // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
                 let by = if rest.len() < path.len() { vec![rest.to_vec()] } else { Vec::new() };
                 return Place { name: path.to_vec(), by };
@@ -134,17 +156,16 @@ impl Names {
                 at = next;
                 break;
             }
-            match answer::stat(&next, false).map(|there| there.st_mode & S_IFMT) {
-                Ok(S_IFLNK) if links < LINKS => {
+            match self.find(&next) {
+                Found::Link(to) if links < LINKS => {
                     links += 1;
-                    let to = mem::link_text(&next).unwrap_or_default();
                     if to.starts_with(b"/") {
                         at = b"/".to_vec();
                     }
                     rest.extend(names(&to));
                     by.push(next);
                 }
-                Ok(S_IFDIR) => at = next,
+                Found::Directory => at = next,
                 _ if rest.is_empty() => at = next,
                 // Nothing leads on from here.
                 _ => {
@@ -170,8 +191,35 @@ impl Names {
         join(&dir, name)
     }
 
+    /// What is at this name.
+    fn find(&mut self, name: &[u8]) -> Found {
+        if let Some(found) = self.found.get(name) {
+            return found.clone();
+        }
+        let found = match answer::stat(name, false).map(|there| there.st_mode & S_IFMT) {
+            Ok(S_IFLNK) => Found::Link(mem::link_text(name).unwrap_or_default()),
+            Ok(S_IFDIR) => Found::Directory,
+            Ok(_) => Found::Other,
+            Err(_) => Found::Nothing,
+        };
+        let is_steady = !(found == Found::Nothing && self.made.contains(name))
+            && !answer::is_made_up(name)
+            && !ups(name).any(|up| self.turned.contains_key(up));
+        if is_steady {
+            self.found.insert(name.to_vec(), found.clone());
+        }
+        found
+    }
+
+    /// The call can make a directory at this name.
+    pub fn makes(&mut self, name: &[u8]) {
+        self.made.insert(name.to_vec());
+        self.found.remove(name);
+    }
+
     /// The call can turn what is at this name.
     pub fn turns(&mut self, name: &[u8], turn: Turn) {
+        self.found.clear();
         *self.turned.entry(name.to_vec()).or_default() |= turn != Turn::Goes;
         self.plain.remove(name);
         if turn == Turn::Moves {
@@ -232,10 +280,6 @@ impl Names {
         self.dirs.insert(number, text.clone());
         Some(text)
     }
-}
-
-fn is_link(path: &[u8]) -> bool {
-    answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
 }
 
 #[cfg(test)]
@@ -347,6 +391,53 @@ mod tests {
         assert_eq!(place.name, name(&mut names, "real/a/b/x").name);
         assert_eq!(place.by, [bytes(&at.join("a"))]);
         assert_eq!(names.swapped, [], "no stranger did any of this");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// What a look found is good until the next tick. Each of these changes comes within the same one, and the recorder heard of it.
+    #[test]
+    fn what_the_work_changes_is_seen_at_once_though_the_looks_before_are_still_good() {
+        let at = ready("found");
+        let mut names = Names::default();
+        let name = |names: &mut Names, path: &str| {
+            let place = names.place(bytes(&at.join(path)), true);
+            let rest = |path: &[u8]| String::from_utf8_lossy(&path[bytes(&at).len() + 1..]).into_owned();
+            (rest(&place.name), place.by.iter().map(|by| rest(by)).collect::<Vec<_>>())
+        };
+        let is = |name: &str, by: &[&str]| (name.to_owned(), by.iter().map(|by| (*by).to_owned()).collect::<Vec<_>>());
+        // Nothing is there, then a directory.
+        assert_eq!(name(&mut names, "l/new/x"), is("real/new/x", &["l", "real/new"]));
+        names.makes(bytes(&at.join("real/new")));
+        assert_eq!(name(&mut names, "l/new/x"), is("real/new/x", &["l", "real/new"]), "the kernel did not make it yet");
+        std::fs::create_dir(at.join("real/new")).expect("a directory");
+        assert_eq!(name(&mut names, "l/new/x"), is("real/new/x", &["l"]));
+        // A link, then nothing, then a directory, then another link.
+        names.turns(bytes(&at.join("l")), Turn::Goes);
+        assert_eq!(name(&mut names, "l/f"), is("real/f", &["l"]), "the kernel did not take it away yet");
+        std::fs::remove_file(at.join("l")).expect("it goes");
+        assert_eq!(name(&mut names, "l/f"), is("l/f", &["l"]));
+        names.makes(bytes(&at.join("l")));
+        std::fs::create_dir(at.join("l")).expect("a directory");
+        assert_eq!(name(&mut names, "l/f"), is("l/f", &[]));
+        names.turns(bytes(&at.join("l")), Turn::Goes);
+        std::fs::remove_dir(at.join("l")).expect("it goes");
+        names.turns(bytes(&at.join("l")), Turn::Link);
+        symlink("a", at.join("l")).expect("a link");
+        assert_eq!(name(&mut names, "l/b/x"), is("a/b/x", &["l"]));
+        // Below a directory that is moved, with what was missing there.
+        assert_eq!(name(&mut names, "real/none/x"), is("real/none/x", &["real/none"]));
+        std::fs::create_dir_all(at.join("full/none")).expect("directories");
+        for path in ["real", "full"] {
+            names.turns(bytes(&at.join(path)), Turn::Moves);
+        }
+        std::fs::rename(at.join("real"), at.join("old")).expect("it moves");
+        std::fs::rename(at.join("full"), at.join("real")).expect("it moves");
+        assert_eq!(name(&mut names, "real/none/x"), is("real/none/x", &[]));
+        // What a stranger does is seen with the next begin or end of a unit.
+        assert_eq!(name(&mut names, "other/x"), is("other/x", &["other"]));
+        symlink("real", at.join("other")).expect("a link");
+        names.at(1);
+        assert_eq!(name(&mut names, "other/x"), is("real/x", &["other"]));
         std::fs::remove_dir_all(at).expect("it goes");
     }
 

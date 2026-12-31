@@ -1283,6 +1283,12 @@ impl World {
         }
     }
 
+    /// The same for a directory.
+    fn make_dir(&self, tid: i32, path: &[u8]) {
+        self.state().owned.makes_dir(path);
+        self.make(tid, path, false);
+    }
+
     /// The same for a symbolic link with the text at `text`.
     fn make_link(&self, tid: i32, text: u64, path: &[u8]) {
         if let Ok((mut to, _, base)) = mem::path(tid, AT_FDCWD, text) {
@@ -1397,6 +1403,9 @@ impl World {
         self.close(&mut state, tid, &name);
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
+        if there.st_mode & S_IFMT == S_IFLNK {
+            state.owned.takes_link(&name);
+        }
         state.owned.take(&name, who);
     }
 
@@ -2369,8 +2378,10 @@ impl World {
                     to_end(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
-            SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
-            SYS_mkdirat | SYS_mknodat => with(args[0], args[1], &|path| self.make(tid, path, false)),
+            SYS_mkdir => with(cwd, args[0], &|path| self.make_dir(tid, path)),
+            SYS_mkdirat => with(args[0], args[1], &|path| self.make_dir(tid, path)),
+            SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
+            SYS_mknodat => with(args[0], args[1], &|path| self.make(tid, path, false)),
             SYS_symlink => with(cwd, args[1], &|path| self.make_link(tid, args[0], path)),
             SYS_symlinkat => with(args[1], args[2], &|path| self.make_link(tid, args[0], path)),
             SYS_link | SYS_linkat => {

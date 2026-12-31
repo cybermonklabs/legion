@@ -191,6 +191,17 @@ impl Owned {
         self.names.place(path, follow)
     }
 
+    /// The call can make a directory at this path ([`Names::makes`]).
+    pub fn makes_dir(&mut self, path: &[u8]) {
+        let name = self.place(path, false).name;
+        [path, &name].into_iter().for_each(|at| self.names.makes(at));
+    }
+
+    /// The call takes the link at this name away.
+    pub fn takes_link(&mut self, name: &[u8]) {
+        self.names.turns(name, Turn::Goes);
+    }
+
     /// The call can turn what is at this path ([`Names::turns`]).
     pub fn turns_dir(&mut self, path: &[u8], turn: Turn) {
         // Nothing is below what is no directory.
