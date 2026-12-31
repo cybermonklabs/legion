@@ -153,7 +153,9 @@ func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
 		p, _ := strconv.Unquote(s.Path.Value)
 		text := between(s.Pos(), s.End())
 		if s.Comment != nil {
-			text += " " + between(s.Comment.Pos(), s.Comment.End())
+			for _, c := range s.Comment.List {
+				text += " " + c.Text
+			}
 		}
 		name := ""
 		if s.Name != nil {

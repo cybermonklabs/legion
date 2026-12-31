@@ -536,14 +536,14 @@ func TestACommentThatStartsBesideTheParenthesisStaysThere(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 6}})
 }
 
-func TestAnImportOfTwoFilesKeepsItsCommentOnce(t *testing.T) {
+func TestAnImportOfTwoFilesKeepsItsCommentsOnce(t *testing.T) {
 	const (
-		imports = "package model\n\nimport (\n\t\"fmt\"     // Prints.\n\t\"strings\" // Cuts.\n)\n\n" +
+		imports = "package model\n\nimport (\n\t\"fmt\"     /* Prints. */   // A is one.\n\t\"strings\" /* Trims it. */ // Keep is one.\n)\n\n" +
 			"// Keep stays in the skeleton.\nfunc Keep() string { return strings.TrimSpace(fmt.Sprint(1)) }\n\n"
 		run = "// A is a.\nfunc A() { fmt.Println() }\n"
 	)
 	splitsAndJoins(t, "a.go A\n", imports+run, []record{
-		{"pkg/model/a.go", "package model\n\nimport (\n\t\"fmt\" // Prints.\n)\n\n" + run},
+		{"pkg/model/a.go", "package model\n\nimport (\n\t\"fmt\" /* Prints. */ // A is one.\n)\n\n" + run},
 		{shared, imports + "//carry:part a.go\n"},
 	}, []start{{"pkg/model/a.go", 11}})
 }
@@ -809,8 +809,14 @@ func TestSplitRefuses(t *testing.T) {
 		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use", src: namedEmbed,
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
-		{name: "a //go:embed line apart from its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
+		{name: "a //go:embed line that the split would write to another file than its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
 			says: []string{"pkg/model/model.go:7: a //go:embed directive that the split would write to another file than its variable"}},
+		{name: "a //go:embed line with no variable below it", src: "package model\n\n// A is a.\nvar A = 1\n\n//go:embed version.txt\n\n// F is f.\nfunc F() {}\n\n// B is b.\nvar B = 2\n", table: "a.go A\n- F",
+			says: []string{"pkg/model/model.go:6: a //go:embed directive with no variable right below it"}},
+		{name: "a declaration beside the comment of its block's parenthesis", src: "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\tC                 = 3\n\tB                 = 2\n)\n", table: "a.go A\nb.go B",
+			says: []string{"pkg/model/model.go:4: a declaration on the last line of the comment beside its block's parenthesis"}},
+		{name: "a carriage return in an import's comment", src: "package model\n\nimport (\n\t\"fmt\" /* Prints.\r */\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n", table: "a.go A",
+			says: []string{"pkg/model/model.go:4: the file is not as go/format writes it from this line on"}},
 		{name: "a blank line that go/format adds to the skeleton", src: "package model\n\n// The codes.\nvar (\n\tA = 1\n//line codes.y:1\n\n\tB = 2\n)\n", table: "- A\nb.go B",
 			says: []string{"pkg/model/model.go: go/format adds or drops a blank line at line 6 of the file it would write at pkg/model/model.go"}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",

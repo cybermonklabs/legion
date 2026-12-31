@@ -65,7 +65,7 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	claimed, more := f.claim(rows)
 	l := f.assign(claimed)
 	u := f.findImportUse(l)
-	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.detachedEmbeds(u), f.namedEmbeds(u))
+	problems = slices.Concat(problems, more, f.runsAfterBlankLines(l), f.partLines(l), f.placeBoundCuts(l), f.specsBesideParen(l), f.brokenEmbeds(u), f.namedEmbeds(u))
 	if len(problems) > 0 {
 		return nil, problems
 	}
@@ -198,15 +198,6 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		}
 		return own
 	}
-	belowParen := func(paren int) int {
-		start := paren + 1
-		for _, c := range f.file.Comments {
-			if at := f.line(c.Pos()); at >= paren && at < start {
-				start = f.line(c.End()) + 1
-			}
-		}
-		return start
-	}
 	var pieces []piece
 	var opened []*ast.GenDecl
 	for _, d := range decls {
@@ -222,8 +213,8 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		}
 		opened = append(opened, g)
 		pieces = append(pieces, piece{start: f.line(firstPos(g)), part: "-", kind: header})
+		start := f.belowParen(g)
 		for k, s := range g.Specs {
-			start := belowParen(f.line(g.Lparen))
 			if k > 0 {
 				start = below(f.line(g.Specs[k-1].End()), f.line(firstPos(s)))
 			}
@@ -232,6 +223,17 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		pieces = append(pieces, piece{start: f.line(g.Rparen), part: "-", kind: closer})
 	}
 	return slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part }), opened
+}
+
+func (f *sharedFile) belowParen(g *ast.GenDecl) int {
+	paren := f.line(g.Lparen)
+	start := paren + 1
+	for _, c := range f.file.Comments {
+		if at := f.line(c.Pos()); at >= paren && at < start {
+			start = f.line(c.End()) + 1
+		}
+	}
+	return start
 }
 
 func (f *sharedFile) runsAfterBlankLines(l *layout) []string {
@@ -267,6 +269,16 @@ func (f *sharedFile) placeBoundCuts(l *layout) []string {
 	return problems
 }
 
+func (f *sharedFile) specsBesideParen(l *layout) []string {
+	var problems []string
+	for _, g := range l.opened {
+		if at := f.line(firstPos(g.Specs[0])); at < f.belowParen(g) {
+			problems = append(problems, fmt.Sprintf("%s:%d: a declaration on the last line of the comment beside its block's parenthesis: put the declaration on a line of its own", f.path, at+1))
+		}
+	}
+	return problems
+}
+
 type importUse struct {
 	uses       map[string]map[int]bool
 	used       map[int]bool
@@ -274,9 +286,9 @@ type importUse struct {
 }
 
 type directive struct {
-	comment *ast.Comment
-	part    string
-	apart   bool
+	line  int
+	part  string
+	fault string
 }
 
 func (f *sharedFile) findImportUse(l *layout) importUse {
@@ -337,11 +349,15 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		if c == nil {
 			continue
 		}
+		d := directive{line: f.line(c.Pos()), fault: "with no variable right below it"}
 		if v := f.varBelow(c); v != nil {
-			part := owner[f.line(v.Pos())]
-			use(part, embed)
-			u.directives = append(u.directives, directive{comment: c, part: part, apart: owner[f.line(c.Pos())] != part})
+			d.part, d.fault = owner[f.line(v.Pos())], ""
+			use(d.part, embed)
+			if owner[d.line] != d.part {
+				d.fault = "that the split would write to another file than its variable: put it on the line above the variable"
+			}
 		}
+		u.directives = append(u.directives, d)
 	}
 	return u
 }
@@ -353,15 +369,18 @@ func (f *sharedFile) varBelow(c *ast.Comment) ast.Spec {
 				return g.Specs[i]
 			}
 		}
+		if d.Pos() > c.Pos() {
+			return nil
+		}
 	}
 	return nil
 }
 
-func (f *sharedFile) detachedEmbeds(u importUse) []string {
+func (f *sharedFile) brokenEmbeds(u importUse) []string {
 	var problems []string
 	for _, d := range u.directives {
-		if d.apart {
-			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that the split would write to another file than its variable: put it on the line above the variable", f.path, f.line(d.comment.Pos())+1))
+		if d.fault != "" {
+			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive %s", f.path, d.line+1, d.fault))
 		}
 	}
 	return problems
@@ -382,14 +401,14 @@ func (f *sharedFile) namedEmbeds(u importUse) []string {
 	}
 	var problems []string
 	for _, d := range u.directives {
-		if slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
+		if d.fault != "" || slices.ContainsFunc(named, func(i int) bool { return u.uses[d.part][i] }) {
 			continue
 		}
 		holder := "part " + d.part + " takes"
 		if d.part == "-" {
 			holder = "the skeleton keeps"
 		}
-		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that %s, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, f.line(d.comment.Pos())+1, holder))
+		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that %s, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, d.line+1, holder))
 	}
 	return problems
 }
@@ -488,9 +507,6 @@ func placeBound(s ast.Spec) bool {
 }
 
 func embedDirective(doc *ast.CommentGroup) *ast.Comment {
-	if doc == nil {
-		return nil
-	}
 	for _, c := range doc.List {
 		if rest, ok := strings.CutPrefix(c.Text, "//go:embed"); ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
 			return c
