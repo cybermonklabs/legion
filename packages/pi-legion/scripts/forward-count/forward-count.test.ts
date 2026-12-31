@@ -1,5 +1,17 @@
-import { expect, test } from "bun:test";
-import { headOf, parseSession, transcriptReadOf } from "./forward-count";
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
+import {
+  collect,
+  headOf,
+  type PlantedLine,
+  parseSession,
+  type Reading,
+  transcriptReadOf,
+} from "./forward-count";
 
 const SHA1 = "1234567890abcdef1234567890abcdef12345678";
 const SHA256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
@@ -145,4 +157,241 @@ test.each([
 test("a return with no handoff to read takes the pull request's commits", async () => {
   expect(await headAtReturn({}, null)).toBe(PULL_HEAD);
   expect(await headAtReturn({})).toBe(PULL_HEAD);
+});
+
+describe("collect and resolve with local readers", () => {
+  const scratch = temporaryDirectories("forward-count");
+  const ISSUE = "ACME-9";
+  const DEFECT = "health.sh prints warming";
+  const REQUIRED = "required-health";
+  const day = "2026-11-20";
+
+  function seeded<Parts extends { session: string; ended_at: string }>(parts: Parts) {
+    return {
+      issue: ISSUE,
+      step: 1,
+      kind: "merge",
+      role: "merger",
+      type: "merge",
+      agent: "worker",
+      attempt: 1,
+      started_at: `${day}T09:00:00Z`,
+      result: "failed",
+      report: "handoff-1",
+      ...parts,
+    };
+  }
+
+  const retro = seeded({
+    kind: "retro",
+    role: "implementer",
+    type: "retro",
+    session: "ses-retro",
+    ended_at: `${day}T10:10:00Z`,
+  });
+  const own = seeded({ session: "ses-own", ended_at: `${day}T11:10:00Z` });
+  const mixed = seeded({ session: "ses-mixed", ended_at: `${day}T12:10:00Z` });
+  const accepted = seeded({
+    kind: "step",
+    role: "architect",
+    type: "acceptance",
+    session: "ses-accept",
+    result: "passed",
+    ended_at: `${day}T13:10:00Z`,
+  });
+  const lastPass = seeded({
+    session: "ses-finished",
+    result: "passed",
+    ended_at: `${day}T14:10:00Z`,
+  });
+  const tasks = [
+    { task: "retro", steps: [retro] },
+    { task: "own", steps: [own] },
+    { task: "mixed", steps: [mixed] },
+    { task: "finished", steps: [accepted, lastPass] },
+  ];
+  const moves = [
+    { record: retro, from: "retro", reason: `retro defect: ${DEFECT}` },
+    { record: own, from: "merging", reason: DEFECT },
+    { record: mixed, from: "merging", reason: `${DEFECT}; the CI job ${REQUIRED} failed` },
+  ];
+  const planted = readFileSync(path.join(import.meta.dir, "planted.jsonl"), "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as PlantedLine);
+  const readings: Reading[] = [
+    ...(["1", "resolver"] as const).flatMap((reader) =>
+      planted.map((line) => ({ return: line.id, reader, model: "made/reader", ...line.true }))
+    ),
+    {
+      return: `${ISSUE}/retro/retro/1`,
+      reader: "1",
+      model: "made/reader",
+      own: true,
+      confirmed: {},
+    },
+    { return: `${ISSUE}/own/merge/1`, reader: "1", model: "made/reader", own: true, confirmed: {} },
+    {
+      return: `${ISSUE}/mixed/merge/1`,
+      reader: "resolver",
+      model: "made/reader",
+      own: true,
+      confirmed: { ci: true },
+    },
+  ];
+
+  function routes(request: Request): Response | undefined {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case "/api/v1/issues":
+        if (url.searchParams.get("project") === "BLIND")
+          return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
+        return Response.json([{ key: ISSUE }]);
+      case `/api/v1/issues/${ISSUE}/steps`:
+        return Response.json({ issue: ISSUE, tasks });
+      case `/api/v1/issues/${ISSUE}/events`:
+      case `/api/v1/issues/${ISSUE}/messages`:
+        return Response.json([]);
+      case `/api/v1/issues/${ISSUE}/comments`:
+        return Response.json(
+          moves.map(({ record, from, reason }) => ({
+            created_at: record.ended_at,
+            body: `Legion moved this issue from ${from} back to implementing at the ${record.role}'s request: ${reason}`,
+          }))
+        );
+      case `/api/v1/issues/${ISSUE}/coverage`:
+        return Response.json({ requirements: [] });
+      case `/api/v1/issues/${ISSUE}/results`:
+        return Response.json({
+          checks: [
+            { block_id: "manual-proof", pass_stands: { answer: "yes" } },
+            {
+              block_id: REQUIRED,
+              ci_check: REQUIRED,
+              pass_stands: { answer: "no", reason: "fail" },
+            },
+          ],
+        });
+      case "/api/v1/handoffs/handoff-1":
+        return Response.json({ body: JSON.stringify({ head: SHA1 }) });
+    }
+    return undefined;
+  }
+
+  async function resolveInto(out: string) {
+    const file = path.join(out, "readings.jsonl");
+    writeFileSync(file, readings.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const script = path.join(import.meta.dir, "forward-count.ts");
+    const child = Bun.spawn(
+      [process.execPath, script, "resolve", "--out", out, "--readings", file],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    try {
+      return await settled(
+        `resolve ${out} exits`,
+        Promise.all([child.exited, new Response(child.stderr).text()])
+      );
+    } finally {
+      child.kill("SIGKILL");
+    }
+  }
+
+  test("task returns, a mixed return's two causes, the last pass and an unread project", async () => {
+    const out = scratch();
+    const transcripts = path.join(out, "transcripts");
+    mkdirSync(transcripts);
+    for (const { record } of moves)
+      writeFileSync(
+        path.join(transcripts, `${record.session}.jsonl`),
+        `${JSON.stringify({ type: "session", id: record.session })}\n`
+      );
+    const unexpected: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const answer = routes(request);
+        if (answer !== undefined) return answer;
+        unexpected.push(new URL(request.url).pathname);
+        return new Response("unexpected route", { status: 404 });
+      },
+    });
+    try {
+      await collect({
+        dispatchUrl: server.url.origin,
+        token: fixtureSecret("dispatch"),
+        githubApiUrl: server.url.origin,
+        githubToken: fixtureSecret("github"),
+        projects: ["ACME", "BLIND"],
+        from: day,
+        to: day,
+        now: new Date("2026-11-21T00:00:00Z"),
+        transcripts: { kind: "dir", path: transcripts },
+        reasons: "all",
+        out,
+      });
+    } finally {
+      await server.stop(true);
+    }
+    expect(unexpected).toEqual([]);
+    const [code, error] = await resolveInto(out);
+    expect(code, error).toBe(0);
+
+    const resolved = readFileSync(path.join(out, "resolved.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(
+      Object.fromEntries(
+        resolved.map((row) => [
+          row.task,
+          { kind: row.kind, class: row.class, causes: row.causes, final: row.final },
+        ])
+      )
+    ).toEqual({
+      retro: {
+        kind: "retro",
+        class: "against-R23",
+        causes: [],
+        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
+      },
+      own: {
+        kind: "merge",
+        class: "against-R23",
+        causes: [],
+        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
+      },
+      mixed: {
+        kind: "merge",
+        class: "mixed",
+        causes: [{ cause: "ci", state: "established", step: null }],
+        final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
+      },
+    });
+
+    const summary = (name: string) =>
+      readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
+    expect(summary("ACME")).toEqual(
+      expect.arrayContaining([
+        "against R23: 2",
+        "mixed: 1",
+        "pending: 0",
+        "unexplained: 0",
+        "last steps passed: 1",
+        "unknown: none",
+        "verdict: fail",
+      ])
+    );
+    expect(summary("BLIND")).toEqual(
+      expect.arrayContaining([
+        "against R23: 0",
+        "last steps passed: 0",
+        `unknown: BLIND ${day}`,
+        "verdict: unknown",
+      ])
+    );
+    expect(readFileSync(path.join(out, "summary.txt"), "utf8").split("\n")).toEqual(
+      expect.arrayContaining(["against R23: 2", "mixed: 1", `unknown: BLIND ${day}`])
+    );
+  });
 });
