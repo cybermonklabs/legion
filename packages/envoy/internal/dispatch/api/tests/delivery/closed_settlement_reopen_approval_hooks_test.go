@@ -57,7 +57,11 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 				}
 			}
 			seq := apitest.LatestIssueSeq(t, database, issue.Key)
-			apitest.ReopenAndSettle(t, f, issue.Key)
+			apitest.ReopenIssue(t, f, issue.Key)
+			if reopened := apitest.ReadCarriedAsk(t, handler, request.ID); reopened.Approval.Version != closed {
+				t.Errorf("the request names version %d once the issue is open again and before a settlement, want version %d, the newest", reopened.Approval.Version, closed)
+			}
+			apitest.SettleReopened(t, f)
 			restored := apitest.AwaitSettledOn(t, fmt.Sprintf("the restored request to name version %d, the one the closed issue's settlement wrote (the request)", closed), func() (apitest.CarriedAsk, bool) {
 				read := apitest.ReadCarriedAsk(t, handler, request.ID)
 				return read, read.Approval.Version == closed
