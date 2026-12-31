@@ -26,22 +26,22 @@ const (
 	killedUnended    = "AGENT_KILLED: the work on this run stopped three times without an end"
 	killedAlone      = "AGENT_KILLED: the command-bar worker died three times while working on this run alone"
 
-	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
-	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
-	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
-	notHeld         = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
-	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
-		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
+	// TakeUpWindow is how long a run whose lease ran out stays open to Claim before Recover
+	// stops it with Continue. A run has no time limit: its holder renews the lease while it
+	// works, so a run at work is never taken up or stopped, however long it has worked.
+	TakeUpWindow = 3 * time.Minute
+
+	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
+
+var abandonedUntil = `r.lease_ends_at + make_interval(secs => ` + strconv.FormatInt(int64(TakeUpWindow/time.Second), 10) + `)`
 
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	return store.ExecLockWait(ctx, tx, instanceLock, instance)
 }
 
-var (
-	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
-	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
-)
+// ErrCallBudget refuses a model call of a run that has made the calls of its level.
+var ErrCallBudget = errors.New("the run has spent its model calls")
 
 // Claimed holds the run and the lease that permits its worker to write.
 type Claimed struct {
@@ -455,10 +455,12 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	return sequence, tx.Commit(ctx)
 }
 
-// ActiveLease is the authority and work window attached to a live lease.
+// ActiveLease is the authority attached to a live lease.
 type ActiveLease struct {
-	Login      string
-	BudgetEnds time.Time
+	Login string
+	// LeaseEnds is when the lease now held ends. The authority the server acts on lasts while
+	// the run holds its lease, however long ago the run was asked.
+	LeaseEnds time.Time
 }
 
 // ReadLease verifies a lease without holding a database lock during an external call.
@@ -466,44 +468,41 @@ type ActiveLease struct {
 func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
 	err := q.QueryRow(ctx, `
-		select author_login, statement_timestamp() + make_interval(secs =>
-		  greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
+		select author_login, lease_ends_at
 		from going_runs r where id = $1::uuid and lease_token = $2::uuid
 		  and state = 'working' and lease_ends_at > clock_timestamp()
-	`, id, token).Scan(&lease.Login, &lease.BudgetEnds)
+	`, id, token).Scan(&lease.Login, &lease.LeaseEnds)
 	return lease, err
 }
 
-// ReserveDecision charges one batch to a live run before Dispatch contacts the provider.
-// The lease's row lock serializes competing batches and Stop.
-func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, time.Duration, error) {
+// ReserveCall charges one model call, a typed decision or a prose call, to a live run before
+// Dispatch contacts the provider. It answers the run's count of model calls after this one. The
+// lease's row lock serializes competing calls and Stop. A run's model calls are bounded by its
+// level; a run has no time limit, and each call has a deadline of its own.
+func ReserveCall(ctx context.Context, pool *store.Pool, id, token string) (int, error) {
 	var spent *int
-	var workLeft int64
 	err := pool.QueryRow(ctx, `
 		with held as materialized (
 			select id, lease_ends_at, `+modelCallLimit+` as call_limit,
-			  coalesce((r.budget_used->>'calls')::int, 0) as calls,
-			  `+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0) as work_left
+			  coalesce((r.budget_used->>'calls')::int, 0) as calls
 			from going_runs r where id = $1::uuid and lease_token = $2::uuid and state = 'working'
 			for no key update
 		), live as materialized (
 			select * from held where lease_ends_at > clock_timestamp()
 		), charged as (
 			update going_runs r set budget_used = jsonb_set(r.budget_used, '{calls}', to_jsonb(live.calls + 1))
-			from live where r.id = live.id and live.calls < live.call_limit and live.work_left > 0
+			from live where r.id = live.id and live.calls < live.call_limit
 			returning live.calls + 1 as spent
 		)
-		select spent, work_left from live left join charged on true
-	`, id, token).Scan(&spent, &workLeft)
+		select spent from live left join charged on true
+	`, id, token).Scan(&spent)
 	switch {
 	case err != nil:
-		return 0, 0, err
-	case workLeft <= 0:
-		return 0, 0, ErrDecisionTimeBudget
+		return 0, err
 	case spent == nil:
-		return 0, 0, ErrDecisionCallBudget
+		return 0, ErrCallBudget
 	default:
-		return *spent, time.Duration(workLeft) * time.Millisecond, nil
+		return *spent, nil
 	}
 }
 

@@ -3,6 +3,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -256,6 +257,30 @@ type PlanHolderFieldsForTest struct {
 	Judged Judgement
 	Err    error
 }
+
+var AgentListenerReadPathForTest = (*AgentListener).readPath
+
+func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
+
+type AgentReadQueueForTest = AgentReadQueue
+
+func AgentReadQueueMuForTest(v *AgentReadQueue) *sync.Mutex { return &v.mu }
+
+func AgentReadQueueServingForTest(v *AgentReadQueue) int { return v.serving }
+
+var AgentReadQueueTakeForTest = (*AgentReadQueue).take
+
+func AgentReadQueueWaitingForTest(v *AgentReadQueue) []chan struct{} { return v.waiting }
+
+type GoingAgentResponseForTest = goingAgentResponse
+
+func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return &v.body }
+
+const GoingBoundContinueForTest = goingBoundContinue
+
+const GoingGrantIAPForTest = goingGrantIAP
+
+var GoingWorkerErrorForTest = goingWorkerError
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}

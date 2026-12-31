@@ -177,7 +177,7 @@ func TestALastTryWhoseIssuesStayLockedFailsEachOfTheirChangesWithItsReasonAndCar
 	w.LastTryOf(t, path)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), busy...)
 	planner, run := w.PlannerClaims(t, time.Minute)
-	planner.RunTime = 12 * time.Second
+	planner.LastClaimTime = 12 * time.Second
 	started := time.Now()
 	planner.Work(ctx, run)
 	took := time.Since(started)
@@ -235,7 +235,7 @@ func TestALastTryGivesTheChangeAfterARefusedOneItsCallThoughEarlierChangesTookTi
 	})
 	*api.ServerGoingWritesForTest(w.Server) = later
 	planner, run := w.PlannerClaims(t, time.Minute)
-	planner.RunTime = 30 * time.Second
+	planner.LastClaimTime = 30 * time.Second
 	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	held.Lock()
@@ -267,7 +267,7 @@ func TestALastTryWithMoreChangesThanItsTimeAllowsStoresEachAsFailedWithItsReason
 	})
 	*api.ServerGoingWritesForTest(w.Server) = slow
 	planner, run := w.PlannerClaims(t, time.Minute)
-	planner.RunTime = 2 * time.Second
+	planner.LastClaimTime = 2 * time.Second
 	planner.Work(t.Context(), run)
 	rows := w.Reaches(t, path, "done").Plan.Rows
 	for i, row := range rows {
@@ -302,7 +302,7 @@ func TestTheFinalWriteOfALastTryEndsInTimeToKeepItsOwnRefusal(t *testing.T) {
 	})
 	*api.ServerGoingWritesForTest(w.Server) = busy
 	planner, run := w.PlannerClaims(t, time.Minute)
-	planner.RunTime = 6 * time.Second
+	planner.LastClaimTime = 6 * time.Second
 	planner.Work(t.Context(), run)
 	if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || row.Reason != "the issue stayed busy until the write's time ended" {
 		t.Fatalf("a final write answered only as its time ended left the change %s %q, want failed with that answer's refusal", row.State, row.Reason)

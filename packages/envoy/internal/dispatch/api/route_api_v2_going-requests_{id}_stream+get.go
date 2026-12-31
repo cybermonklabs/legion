@@ -26,8 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing. With Dispatch-Trees: 1, the frame that ends an answer that holds text also carries text_tree, the "+
 			"display tree of the whole answer, also for a reader that resumes: the pieces after the last %s, joined, with "+
 			"each single line break inside a paragraph as a break. The error %s carries none. "+
-			"Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
-			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
+			"Any pod serves it, since the frames are rows: ends_at is the end of the run's lease, which the server "+
+			"answering it renews while the run works, and a run that stored no ending a second past its ends_at, "+
+			"its server gone, is ended by the reader itself, with the error %s. A run whose model calls run out of "+
+			"time while no model call waits on a "+
 			"reply, such as one whose call the model's capacity could not fit into the time left, ends with the "+
 			"error %s, Dispatch too busy to finish it. A server that shuts down ends cards it runs with %s and closes its readers. "+
 			"A reader can reconnect to another server. The server allows four streams per run and twenty per person. "+

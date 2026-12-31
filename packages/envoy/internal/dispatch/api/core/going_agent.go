@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
+	"log/slog"
 	"net"
 	"os"
 
@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -221,7 +222,8 @@ func goingAgentRefusal(code, format string, args ...any) *agentwire.Error {
 }
 
 func goingAgentFailed(call string, err error) *agentwire.Error {
-	return goingAgentRefusal(agentwire.CodeCallFailed, "%s: %v", call, err)
+	slog.Error("dispatch: the server could not answer an agent call", "call", call, "error", docs.LoggedFault(err))
+	return goingAgentRefusal(agentwire.CodeCallFailed, "the server could not answer the agent's %s request; its log names the fault", call)
 }
 
 func goingStaleLease(run string) *agentwire.Error {
@@ -408,13 +410,13 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason, known := GoingEndReason(refusal.Reason)
+		reason, known := GoingEndReason(refusal.Reason, "")
 		if refusal.Reason == "" || !known {
-			reason, _ = GoingEndReason(refusal.Code)
+			reason, _ = GoingEndReason(refusal.Code, "")
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		reason, _ := GoingEndReason(refusal.Code)
+		reason, _ := GoingEndReason(refusal.Code, "")
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
@@ -542,15 +544,22 @@ const (
 	goingModelContentFilter = "MODEL_CONTENT_FILTER"
 	goingModelFailed        = "MODEL_FAILED"
 	goingAgentKilled        = "AGENT_KILLED"
+	goingOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 )
+
+const goingBoundContinue = "Continue starts a new run with a new budget"
+
+var GoingBoundCodes = []string{agentwire.CodeCallBudget, goingOutputTokens, goingModelCallTime}
+
+func goingBoundCode(code string) bool {
+	return slices.Contains(GoingBoundCodes, code)
+}
 
 const GoingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
 
 var GoingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
-	agentwire.CodeCallBudget:       "this run made every model call it may make",
-	agentwire.CodeTimeBudget:       "this run used all the time it may work",
 	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
 	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
 	goingModelCallTime:             "the model did not answer in time",
@@ -563,12 +572,22 @@ var GoingEndWords = map[string]string{
 var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
 	goingGrantSourceLost}
 
-func GoingEndReason(code string) (string, bool) {
+func GoingEndReason(code, level string) (string, bool) {
+	if _, known := goingrun.Levels[level]; !known {
+		level = "standard"
+	}
+	bound := goingrun.LevelOf(level)
 	switch {
 	case code == "":
 		return "", true
 	case slices.Contains(GoingGrantEndCodes, code), code == goingGrantSourceLost:
 		return GoingGrantEnded{Reason: code}.Error(), true
+	case code == agentwire.CodeCallBudget:
+		return fmt.Sprintf("%s: this run made the %d model calls a %s run may; %s", code, bound.Calls, level, goingBoundContinue), true
+	case code == goingOutputTokens:
+		return fmt.Sprintf("%s: a model call of this run wrote the %d tokens a call of a %s run may; %s", code, bound.OutputTokens, level, goingBoundContinue), true
+	case code == goingModelCallTime:
+		return fmt.Sprintf("%s: %s; %s", code, GoingEndWords[code], goingBoundContinue), true
 	}
 	words, known := GoingEndWords[code]
 	if !known {
@@ -607,12 +626,23 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
-	reason, known := GoingEndReason(req.Reason)
+	level, offers := "", req.Offers
+	if goingBoundCode(req.Reason) {
+		name, err := goingrun.ReadLevel(ctx, a.S.Deps.Store.Pool, req.Run)
+		if err != nil {
+			return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+		}
+		level = name
+		if !slices.Contains(offers, agentwire.OfferContinue) {
+			offers = append(slices.Clip(offers), agentwire.OfferContinue)
+		}
+	}
+	reason, known := GoingEndReason(req.Reason, level)
 	if !known {
 		reason = GoingEndUnknown
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: reason, Offers: req.Offers,
+		State: req.State, Reason: reason, Offers: offers,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

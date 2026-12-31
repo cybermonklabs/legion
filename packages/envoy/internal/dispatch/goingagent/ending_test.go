@@ -16,7 +16,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 	t.Parallel()
 	codes := []string{
 		"MODEL_CALL_TIME", "MODEL_REFUSED", "MODEL_CONTENT_FILTER", "MODEL_FAILED", "AGENT_KILLED",
-		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "TIME_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED",
+		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED",
 		"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 	}
 	if got, want := slices.Sorted(slices.Values(EndCodes)), slices.Sorted(slices.Values(codes)); !slices.Equal(got, want) {
@@ -30,8 +30,9 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		err           error
 		state, reason string
 	}{
-		{"a turn past its time", fmt.Errorf("plan: %w", context.DeadlineExceeded), agentwire.StateFailed, "MODEL_CALL_TIME"},
-		{"a model past its time", changeplan.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateFailed, "MODEL_CALL_TIME"},
+		{"a call past its own time", fmt.Errorf("plan: %w", context.DeadlineExceeded), agentwire.StateStopped, "MODEL_CALL_TIME"},
+		{"a model past its time", changeplan.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateStopped, "MODEL_CALL_TIME"},
+		{"a call cut at its level's output tokens", changeplan.ModelFault{Fault: agentloop.FaultLength}, agentwire.StateStopped, "OUTPUT_TOKEN_BUDGET"},
 		{"a refusing model", changeplan.ModelFault{Fault: agentloop.FaultRefusal}, agentwire.StateFailed, "MODEL_REFUSED"},
 		{"a filtered model", changeplan.ModelFault{Fault: agentloop.FaultContentFilter}, agentwire.StateFailed, "MODEL_CONTENT_FILTER"},
 		{"a malformed answer", changeplan.ModelFault{Fault: agentloop.FaultMalformed}, agentwire.StateFailed, "MODEL_FAILED"},
@@ -42,7 +43,6 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		{"a grant reason the server never named", refused(agentwire.CodeGrantEnded, "SOMETHING_NEW"), agentwire.StateFailed, "GRANT_ENDED"},
 		{"a grant end with no reason", refused(agentwire.CodeGrantEnded, ""), agentwire.StateFailed, "GRANT_ENDED"},
 		{"the call budget", refused(agentwire.CodeCallBudget, ""), agentwire.StateStopped, "CALL_BUDGET"},
-		{"the time budget", refused(agentwire.CodeTimeBudget, ""), agentwire.StateStopped, "TIME_BUDGET"},
 		{"a panic", refused(agentwire.CodeCallPanicked, ""), agentwire.StateFailed, "AGENT_KILLED"},
 		{"a write no longer approved", refused(agentwire.CodeWriteNotApproved, ""), agentwire.StateFailed, "WRITE_NOT_APPROVED"},
 		{"a wrapped refusal", fmt.Errorf("change 2: %w", refused(agentwire.CodeCallRefused, "")), agentwire.StateFailed, "CALL_REFUSED"},

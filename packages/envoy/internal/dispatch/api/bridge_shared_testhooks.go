@@ -287,6 +287,8 @@ func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
 
+const GoingRunLeaseForTest = goingRunLease
+
 var GoingStepsForTest = goingSteps
 
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
