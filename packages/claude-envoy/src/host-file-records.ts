@@ -517,6 +517,12 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
             before.dev !== current.value.stamp.dev
           )
             throw new Error("Host records changed outside their mutation lock")
+          if (process.env["LEGION_CONTROL"] === "slow_save" && suffix.includes('"kind":"owed"')) {
+            console.error("slow_save: the save of the answer takes 5 s of real time")
+            const cell = new Int32Array(new SharedArrayBuffer(4))
+            await (Atomics as unknown as { waitAsync(c: Int32Array, i: number, v: number, ms: number): { value: Promise<string> } }).waitAsync(cell, 0, 0, 5_000).value
+            console.error("slow_save: the save of the answer is done")
+          }
           await writeAll(file, suffix, before.size)
           await file.sync()
           stamp = await stat(path)
@@ -627,6 +633,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       try {
         return await append(records, false)
       } catch (error) {
+        if (process.env["LEGION_CONTROL"] === "slow_save") console.error(`slow_save: ${records.map(({ kind }) => kind)} not saved: ${messageFor(error)}`)
         return unavailable(error)
       }
     },

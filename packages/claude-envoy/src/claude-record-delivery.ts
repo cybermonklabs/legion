@@ -1846,6 +1846,7 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
   }
   const recordsEnd = new AbortController()
   const closeRecords = (): Promise<unknown> => {
+    if (process.env["LEGION_CONTROL"] === "slow_save") console.error("slow_save: the records close")
     recordsEnd.abort()
     return Promise.all([
       ...Array.from(recordRuntimes, (active) => active.close()),

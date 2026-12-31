@@ -894,3 +894,29 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "proof_slow_save_old_row",
+    size = "small",
+    srcs = ["tests/codex-start-stop-races-old.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'late answer, before the session opens again'"],
+    env = {"LEGION_CONTROL": "slow_save"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "proof_slow_save_new_row",
+    size = "small",
+    srcs = ["tests/codex-start-stop-races.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'late answer, before the session opens again'"],
+    env = {"LEGION_CONTROL": "slow_save"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
