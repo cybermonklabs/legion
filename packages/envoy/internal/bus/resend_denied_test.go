@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -38,9 +39,12 @@ func TestAResendNATSDeniesStillSaysTheFirstSendMayBeStored(t *testing.T) {
 	grant.Grant(t, "$JS.API.>", "_INBOX.>")
 	hold.Drop()
 	err = testwait.Receive(t, "the answer of the publish whose resend the server denies", answered)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, ErrUnacknowledged) {
-		t.Fatalf("the publish answered %v, want ErrPublishDenied and ErrUnacknowledged: the stream holds the first send's copy", err)
+	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) || !errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the publish answered %v, want ErrPublishUncertain and ErrUnacknowledged: the first send, unanswered across the reconnect, could have drawn the refusal too, and the stream holds its copy", err)
 	}
+	testwait.Eventually(t, "the client to retire the sends that could still draw a refusal of "+subject, func() bool {
+		return client.unresolvedSendsOf(subject) == 0
+	})
 	if err := publish(); !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("control: a publish denied at its first send answered %v, want ErrPublishDenied and not ErrUnacknowledged", err)
 	}
@@ -76,7 +80,7 @@ func TestAReplyThatIsNoStreamAnswerLeavesThePublishUnacknowledged(t *testing.T) 
 	}
 }
 
-func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.T) {
+func TestARefusalWhileAnEarlierSendIsUnresolvedIsUncertainAndAloneIsDenied(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -109,13 +113,19 @@ func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.
 					return events > before
 				})
 			}
-			client.mu.Lock()
-			client.deniedPublishes = map[string][]publishViolation{subject: {{violation: nats.ErrPermissionViolation, at: time.Now()}}}
-			client.mu.Unlock()
-			cancel()
-			err := testwait.Receive(t, "the publish to answer once its request ends", answered)
-			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnacknowledged) != row.earlier {
-				t.Fatalf("the publish answered %v, want ErrPublishDenied, and ErrUnacknowledged: %t", err, row.earlier)
+			client.answerRefusal(client.Connection(), fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+			if row.earlier {
+				cancel()
+			}
+			err := testwait.Receive(t, "the publish to answer", answered)
+			if row.earlier {
+				if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) || !errors.Is(err, ErrUnacknowledged) {
+					t.Fatalf("the resend answered %v, want ErrPublishUncertain and ErrUnacknowledged, not ErrPublishDenied: the earlier send could have drawn the refusal", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnacknowledged) {
+				t.Fatalf("the publish answered %v, want ErrPublishDenied alone: it was the one send that could have drawn the refusal", err)
 			}
 		})
 	}

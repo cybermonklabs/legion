@@ -1345,6 +1345,14 @@ func (m *sessionDelivery) grantRefusal(doing, sessionID string, err error) bool 
 	return true
 }
 
+func probeConsumerGrant(ctx context.Context, probe func(context.Context) error) error {
+	err := probe(ctx)
+	if errors.Is(err, bus.ErrPublishUncertain) && ctx.Err() == nil {
+		err = probe(ctx)
+	}
+	return err
+}
+
 func consumerGrantRefused(err error) bool {
 	return errors.Is(err, bus.ErrPublishDenied)
 }
@@ -1405,7 +1413,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	if holds, known := m.grantKnown(); known {
 		return holds, nil
 	}
-	err := m.consumers.ProbeConsumerCalls(ctx)
+	err := probeConsumerGrant(ctx, m.consumers.ProbeConsumerCalls)
 	switch {
 	case err == nil:
 		m.granted()

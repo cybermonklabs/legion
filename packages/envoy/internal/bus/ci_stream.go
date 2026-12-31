@@ -43,7 +43,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 	epoch, err = askLeader(ctx, reads.owner, leadersAnswer[int64], func(ctx context.Context) (int64, error) {
 		asked = time.Now()
 		reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
-			return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+			return refusedByContextOn(reads.owner, conn, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
 				return conn.RequestWithContext(ctx, subject, nil)
 			})
 		})

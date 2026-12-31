@@ -42,9 +42,8 @@ func besideRefusal(t *testing.T, relay *testnats.UnansweredRelay, client *Client
 	t.Helper()
 	owner := clientOwning(client.Conn)
 	if owner == nil {
-		t.Fatal("no client owns the connection, so nothing records the server's refusals")
+		t.Fatal("no client owns the connection, so nothing hands it the server's refusals")
 	}
-	sentAt := time.Now()
 	called := runCall(func() (struct{}, error) { return struct{}{}, call() })
 	_, denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
 	if release != nil {
@@ -54,11 +53,8 @@ func besideRefusal(t *testing.T, relay *testnats.UnansweredRelay, client *Client
 	return func(what string) {
 		t.Helper()
 		if denial == nil {
-			t.Fatalf("the connection recorded no refusal of %s before the %s ended, so the %s met none and this row holds nothing",
+			t.Fatalf("the client handled no refusal of %s before the %s ended, so the %s met none and this row holds nothing",
 				subject, what, what)
-		}
-		if denial := owner.deniedPublish(subject, sentAt); denial == nil {
-			t.Fatalf("the record holds no refusal of %s after the %s: the %s took it", subject, what, what)
 		}
 	}, err
 }
@@ -80,11 +76,10 @@ func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay
 	t.Helper()
 	owner := clientOwning(client.Conn)
 	if owner == nil {
-		t.Fatal("no client owns the connection, so nothing records the server's refusals")
+		t.Fatal("no client owns the connection, so nothing hands it the server's refusals")
 	}
-	testwait.Until(t, "the "+what+", whose own request the relay drops, to end with both refusals of "+subject+" recorded within its wait", func() (error, bool) {
+	testwait.Until(t, "the "+what+", whose own request the relay drops, to end with both refusals of "+subject+" handled within its wait", func() (error, bool) {
 		relay.Arm(1)
-		sentAt := time.Now()
 		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
 		earnedAt, denial := refusalOfAnotherSubject(t, relay, owner, client.Conn, subject, called.ended)
 		_, err := called.await(t, "the call beside the refusals of "+subject+" to end")
@@ -101,15 +96,12 @@ func requireUnansweredBesideInTime(t *testing.T, relay *testnats.UnansweredRelay
 		}
 		if denial == nil {
 			if !earnedAt.IsZero() {
-				testwait.Until(t, "both refusals of "+subject+" that the "+what+" ended without in the record", func() (int, bool) {
-					recorded := owner.recordedDenials(subject, earnedAt)
-					return recorded, recorded >= 2
+				testwait.Until(t, "both refusals of "+subject+" that the "+what+" ended without to be handled", func() (bool, bool) {
+					handled := owner.ranRefusalOf(client.Conn, subject)
+					return handled, handled
 				})
 			}
 			return err, false
-		}
-		if left := owner.deniedPublish(subject, sentAt); left == nil {
-			t.Fatalf("the record holds no refusal of %s after the %s: the %s took it", subject, what, what)
 		}
 		return err, true
 	})
@@ -395,7 +387,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 	}
 }
 
-func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
+func TestALeaderReadAnswersTheRefusalOnlyItCouldHaveDrawnOrItsOwnAnswer(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.STREAM.MSG.GET.KV_refused"
 	subjects := func() []string { return []string{subject} }
@@ -431,30 +423,5 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the answered read answered %v, want its own answer", err)
 		}
-		if denial := client.deniedPublish(subject, time.Time{}); !errors.Is(denial, ErrPublishDenied) {
-			t.Fatalf("the record holds %v for %s after the answered read, want the refusal it was given back", denial, subject)
-		}
 	})
-}
-
-func TestARefusalPutBackKeepsItsSubjectsQueueWithinItsDepth(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.STREAM.MSG.GET.KV_full"
-	conn := &nats.Conn{}
-	client := &Client{Conn: conn}
-	refuse := func() {
-		client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
-	}
-	refuse()
-	taken, ok := client.takeDeniedPublishOf([]string{subject}, time.Time{})
-	if !ok {
-		t.Fatalf("the record holds no refusal of %s to take", subject)
-	}
-	for range publishDenialDepth {
-		refuse()
-	}
-	client.putBackDeniedPublish(taken)
-	if got := len(client.deniedPublishes[subject]); got != publishDenialDepth {
-		t.Fatalf("the queue of %s holds %d violations after the put-back, want publishDenialDepth (%d)", subject, got, publishDenialDepth)
-	}
 }

@@ -334,27 +334,35 @@ type refusingGetLegacy struct {
 }
 
 func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
-	sentAt := time.Now()
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
-		return l.owner.holdsRefusal(l.subject, sentAt)
+	if err := testwait.InHelper("refusingGetLegacy.Get", "the client to handle the refusal of "+l.subject, func() bool {
+		return l.owner.ranRefusalOf(l.conn, l.subject)
 	}); err != nil {
 		return nil, err
 	}
 	return nil, nats.ErrTimeout
 }
 
-func (c *Client) holdsRefusal(subject string, sentAt time.Time) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, denial := range c.deniedPublishes[subject] {
-		if !denial.at.Before(sentAt) {
-			return true
-		}
+func (c *Client) unresolvedSendsOf(subject string) int {
+	c.sendsMu.Lock()
+	defer c.sendsMu.Unlock()
+	return len(c.sends[subject])
+}
+
+func (c *Client) ranRefusalOf(conn *nats.Conn, subject string) bool {
+	last := conn.LastError()
+	if last == nil {
+		return false
 	}
-	return false
+	if refused, ok := RefusedPublishSubject(last); !ok || refused != subject {
+		return false
+	}
+	c.sendsMu.Lock()
+	defer c.sendsMu.Unlock()
+	on := c.sendsOn[conn]
+	return on != nil && SameError(on.lastRan, last)
 }
 
 func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
@@ -372,14 +380,13 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 	if owner == nil {
 		t.Fatal("no client owns the connection, so nothing records the server's refusals")
 	}
-	sentAt := time.Now()
 	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare}, kv.WatchHandle(), kv.Streams())
 	_, err = refusing.Get("key")
-	if errors.Is(err, ErrPublishDenied) || !errors.Is(err, nats.ErrTimeout) {
+	if errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) || !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("a Get that drew no answer beside a refusal of %s, which a Get never sends = %v, want its own nats.ErrTimeout", bare, err)
 	}
-	if denial := owner.deniedPublish(bare, sentAt); denial == nil {
-		t.Fatalf("the record holds no refusal of %s after the Get: the Get took it, or it was never recorded and this row holds nothing", bare)
+	if !owner.ranRefusalOf(conn, bare) {
+		t.Fatalf("the client handled no refusal of %s during the Get, so this row holds nothing", bare)
 	}
 }
 
@@ -540,23 +547,11 @@ func refusalOfAnotherSubject(t *testing.T, relay *testnats.UnansweredRelay, owne
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
-	recorded := untilOrEnded(t, "both refusals of "+subject+" in the connection's record", ended, func() bool {
-		return owner.recordedDenials(subject, sentAt) >= 2
+	handled := untilOrEnded(t, "the client to handle both refusals of "+subject, ended, func() bool {
+		return owner.ranRefusalOf(conn, subject)
 	})
-	if !recorded || ended() {
+	if !handled || ended() {
 		return sentAt, nil
 	}
-	return sentAt, owner.deniedPublish(subject, sentAt)
-}
-
-func (c *Client) recordedDenials(subject string, sentAt time.Time) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	recorded := 0
-	for _, denial := range c.deniedPublishes[subject] {
-		if !denial.at.Before(sentAt) {
-			recorded++
-		}
-	}
-	return recorded
+	return sentAt, conn.LastError()
 }

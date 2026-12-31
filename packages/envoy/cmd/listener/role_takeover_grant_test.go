@@ -457,3 +457,54 @@ func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUncertainGrantProbeIsAskedAgainAndLeavesTheGrantUnknown(t *testing.T) {
+	t.Parallel()
+	uncertain := fmt.Errorf("bus: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed)
+	denied := fmt.Errorf("bus: %w", bus.ErrPublishDenied)
+	for _, row := range []struct {
+		name    string
+		answers []error
+		ended   bool
+		want    error
+		asks    int
+	}{
+		{name: "an answer is asked once", answers: []error{nil}, asks: 1},
+		{name: "a refusal is asked once", answers: []error{denied}, want: denied, asks: 1},
+		{name: "an uncertain refusal is asked again and takes the second answer", answers: []error{uncertain, denied}, want: denied, asks: 2},
+		{name: "an uncertain refusal asked again stays uncertain", answers: []error{uncertain, uncertain}, want: uncertain, asks: 2},
+		{name: "an uncertain refusal of an ended ask is not asked again", answers: []error{uncertain, denied}, ended: true, want: uncertain, asks: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			asks := 0
+			got := probeConsumerGrant(ctx, func(context.Context) error {
+				answer := row.answers[asks]
+				asks++
+				if row.ended {
+					cancel()
+				}
+				return answer
+			})
+			if !errors.Is(got, row.want) || (row.want == nil) != (got == nil) || asks != row.asks {
+				t.Fatalf("the probe answered %v after %d asks, want %v after %d", got, asks, row.want, row.asks)
+			}
+		})
+	}
+
+	m := &sessionDelivery{now: time.Now, noGrantLogged: true}
+	if m.grantRefusal("probe", "", uncertain) {
+		t.Fatalf("an uncertain refusal started the grant's refusal episode")
+	}
+	if holds, known := m.grantKnown(); known {
+		t.Fatalf("after an uncertain refusal the grant reads as known (%t); want the next ask to reach the server", holds)
+	}
+	if !m.grantRefusal("probe", "", denied) {
+		t.Fatalf("control: a refusal started no refusal episode")
+	}
+	if holds, known := m.grantKnown(); !known || holds {
+		t.Fatalf("control: after a refusal the grant reads %t, known %t; want refused and known", holds, known)
+	}
+}

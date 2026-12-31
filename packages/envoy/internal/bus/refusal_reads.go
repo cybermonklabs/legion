@@ -61,7 +61,7 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 }
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	return refusedBy(r.owner, subjects, send)
+	return refusedByOn(r.owner, r.conn, subjects, send)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

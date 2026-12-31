@@ -77,7 +77,7 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		defer cancel()
 	}
 	subject := jsAPI("STREAM.INFO", stream)
-	return refusedBy(clientOwning(conn), []string{subject}, func() (jetstream.StreamConfig, error) {
+	return refusedByOn(clientOwning(conn), conn, []string{subject}, func() (jetstream.StreamConfig, error) {
 		answer, err := conn.RequestWithContext(ctx, subject, nil)
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)

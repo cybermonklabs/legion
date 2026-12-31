@@ -13,7 +13,7 @@ import (
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
-	return refusedBy(kv.owner, subjects, call)
+	return refusedByOn(kv.owner, kv.Conn(), subjects, call)
 }
 
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
@@ -26,9 +26,9 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 	if kv.owner == nil {
 		return keyWatcher(kv.watchWithin(ctx, watch))
 	}
-	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
 	held := func() (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }
-	watcher, err := refusedByRecord(kv.owner, denied, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
+	sent := kv.owner.openSend(kv.Conn(), false, nil, create.matches)
+	watcher, err := refusedWhileSent(kv.owner, sent, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
 	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
 		kv.owner.clearBucketRefusals([]string{create.prefix})
 	}
@@ -36,7 +36,7 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 }
 
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
-	return refusedAfter(kv.owner, subjects, call)
+	return refusedAfterConn(kv.owner, kv.Conn(), subjects, call)
 }
 
 func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {
