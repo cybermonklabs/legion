@@ -40,7 +40,7 @@ var pushRoleCalls = []pushCall{
 
 var pushHeartbeat = pushCall{native.HeartbeatVerb, nativeclient.Role{}, 1, func(*rig) { after(90 * time.Second) }, []string{"first"}}
 
-func (c pushCall) start(t testing.TB, disturb func(n int) *treatment) *rig {
+func (c pushCall) start(t testing.TB, disturb func(n int) *treatment, sets ...func(*nativeclient.Times)) *rig {
 	t.Helper()
 	r := newRig(t, reviewer)
 	r.svc.treat = func(q request, n int) *treatment {
@@ -56,6 +56,9 @@ func (c pushCall) start(t testing.TB, disturb func(n int) *treatment) *rig {
 		return &nativeclient.Handled
 	}
 	r.svc.store(reviewer, "first")
+	for _, set := range sets {
+		set(&r.config.Times)
+	}
 	r.start(t)
 	after(time.Second)
 	c.cause(r)
@@ -1726,44 +1729,51 @@ func TestCase_P9_ARefusalAfterAHeartbeatThatWasTaken(t *testing.T) {
 
 func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
 	t.Parallel()
-	for _, days := range []int64{1, 30, 200_000} {
-		for name, changes := range map[string]func(*rig){
-			"the connection stays":  func(*rig) {},
-			"the connection breaks": func(r *rig) { r.svc.lose(nil) },
-			"the rights change":     func(r *rig) { r.SetRights(rights("other")) },
-		} {
-			t.Run(fmt.Sprintf("%d days, %s", days, name), func(t *testing.T) {
-				t.Parallel()
-				synctest.Test(t, func(t *testing.T) {
-					r := newRig(t, reviewer)
-					r.svc.treat = func(q request, n int) *treatment {
-						if q.Verb == native.RoleCallVerbCatchup && n == 1 {
-							return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{
-								Result: native.RoleCatchupResultUnavailable, RetryAfterMs: uint64(days) * 24 * 60 * 60 * 1000,
-							})}
+	for _, c := range pushRoleCalls {
+		for _, days := range []uint64{1, 30, 200_000} {
+			for name, changes := range map[string]func(*rig){
+				"the connection stays":  func(*rig) {},
+				"the connection breaks": func(r *rig) { r.svc.lose(nil) },
+				"the rights change":     func(r *rig) { r.SetRights(rights("other")) },
+			} {
+				t.Run(fmt.Sprintf("%s, %d days, %s", c.verb, days, name), func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						r := c.start(t, func(n int) *treatment {
+							if n == 1 {
+								return &treatment{answer: unavailableFor(c.verb, days*24*60*60*1000)}
+							}
+							return nil
+						}, func(times *nativeclient.Times) {
+							if c.verb != native.RoleCallVerbRead {
+								times.Heartbeat = time.Hour
+							}
+						})
+						answered := c.sent(r)[0].At.Add(2 * lag)
+						after(time.Until(answered.Add(time.Hour)))
+						changes(r)
+						if c.verb == native.RoleCallVerbRead {
+							after(time.Second)
+							tenureClaim(t, r, reviewer, true)
 						}
-						return nil
-					}
-					r.svc.store(reviewer, "one")
-					r.start(t)
-					first := r.svc.await(native.RoleCallVerbCatchup, reviewer, 1, time.Millisecond)
-					answered := first.At.Add(2 * lag)
-					after(time.Until(answered.Add(time.Hour)))
-					changes(r)
-					deadline := answered.Add(24 * time.Hour)
-					after(time.Until(deadline.Add(-time.Millisecond)))
-					tenureCount(t, r, native.RoleCallVerbCatchup, reviewer, 1)
-					wantTexts(t, r, reviewer)
-					after(time.Millisecond)
-					second := r.svc.nth(native.RoleCallVerbCatchup, reviewer, 2)
-					if !second.At.Equal(deadline) {
-						t.Errorf("the request goes %s after the answer, want exactly 24 hours", second.At.Sub(answered))
-					}
-					after(time.Second)
-					wantTexts(t, r, reviewer, "one")
-					readingUnread(t, r, reviewer, 0)
+						deadline := answered.Add(24 * time.Hour)
+						after(time.Until(deadline.Add(-time.Millisecond)))
+						if n := len(c.sent(r)); n != 1 {
+							t.Errorf("the %s goes %d times within the day, want once", c.verb, n)
+						}
+						after(time.Millisecond)
+						if sent := c.sent(r); len(sent) != 2 || !sent[1].At.Equal(deadline) {
+							t.Errorf("the calls of %s are %+v, want the second exactly 24 hours after the answer", c.verb, sent)
+						}
+						after(time.Second)
+						wantTexts(t, r, reviewer, c.mail...)
+						readingUnread(t, r, reviewer, 0)
+						if free := r.svc.leaseOf(reviewer).free; free != (c.verb == native.RoleCallVerbRelease) {
+							t.Errorf("the role is free %t after the %s", free, c.verb)
+						}
+					})
 				})
-			})
+			}
 		}
 	}
 }

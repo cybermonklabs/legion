@@ -2700,53 +2700,63 @@ func TestCase_E5_AnOlderClaimArrivesLate(t *testing.T) {
 	t.Parallel()
 	for _, releases := range []bool{false, true} {
 		for _, handles := range []bool{false, true} {
-			for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
-				if !releases && !handles {
-					continue
-				}
-				t.Run(fmt.Sprintf("released %t, handled %t, %s for the end", releases, handles, bound), func(t *testing.T) {
-					t.Parallel()
-					synctest.Test(t, func(t *testing.T) {
-						r := newRig(t, reviewer)
-						r.host.answers = func(*given) *nativeclient.Answer { return nil }
-						r.svc.store(reviewer, "one")
-						r.svc.treat = func(q request, n int) *treatment {
-							if q.Verb == native.RoleCallVerbClaim && n == 1 {
-								return &treatment{delay: 9 * time.Second}
+			for _, how := range []treatment{{delay: 9 * time.Second}, {delay: 9 * time.Second, loseAnswer: true}} {
+				for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
+					if !releases && !handles {
+						continue
+					}
+					t.Run(fmt.Sprintf("released %t, handled %t, its answer lost %t, %s for the end", releases, handles, how.loseAnswer, bound), func(t *testing.T) {
+						t.Parallel()
+						synctest.Test(t, func(t *testing.T) {
+							r := newRig(t, reviewer)
+							r.host.answers = func(*given) *nativeclient.Answer { return nil }
+							r.svc.store(reviewer, "one")
+							r.svc.treat = func(q request, n int) *treatment {
+								if q.Verb == native.RoleCallVerbClaim && n == 1 {
+									return &how
+								}
+								if q.Verb == native.RoleCallVerbRead && how.loseAnswer {
+									return &treatment{delay: lag}
+								}
+								return nil
 							}
-							return nil
-						}
-						r.start(t)
-						after(8 * time.Second)
-						first := r.svc.leaseOf(reviewer).epoch
-						r.svc.with(func() { delete(r.svc.leases, reviewer) })
-						after(3 * time.Second)
-						if l := r.svc.leaseOf(reviewer); first == 0 || l.epoch <= first {
-							t.Fatalf("the lease is %+v after epoch %d, want the late claim's", l, first)
-						}
-						if handles {
-							r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
-						} else {
-							r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
-						}
-						if releases {
-							r.Release(reviewer)
-						}
-						ctx, cancel := context.WithTimeout(t.Context(), bound)
-						defer cancel()
-						begun := time.Now()
-						r.End(ctx)
-						pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
-						after(time.Minute)
-						goodbyeGoesLast(t, r, begun, bound)
-						if l := r.svc.leaseOf(reviewer); l.epoch <= first || l.free != releases {
-							t.Errorf("the lease is %+v, want the late claim's, and it is free %t", l, releases)
-						}
-						if n := r.svc.unread(reviewer); (n == 0) != handles {
-							t.Errorf("%d messages are left, and the host has handled it %t", n, handles)
-						}
+							r.start(t)
+							after(8 * time.Second)
+							first := r.svc.leaseOf(reviewer).epoch
+							r.svc.with(func() { delete(r.svc.leases, reviewer) })
+							after(3 * time.Second)
+							if l := r.svc.leaseOf(reviewer); first == 0 || l.epoch <= first {
+								t.Fatalf("the lease is %+v after epoch %d, want the late claim's", l, first)
+							}
+							if handles {
+								r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+							} else {
+								r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+							}
+							if releases {
+								r.Release(reviewer)
+							}
+							ctx, cancel := context.WithTimeout(t.Context(), bound)
+							defer cancel()
+							begun := time.Now()
+							r.End(ctx)
+							pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
+							after(time.Minute)
+							goodbyeGoesLast(t, r, begun, bound)
+							if l := r.svc.leaseOf(reviewer); l.epoch <= first || l.free != releases {
+								t.Errorf("the lease is %+v, want the late claim's, and it is free %t", l, releases)
+							}
+							if n := r.svc.unread(reviewer); (n == 0) != handles {
+								t.Errorf("%d messages are left, and the host has handled it %t", n, handles)
+							}
+							if handles && how.loseAnswer {
+								if q := r.svc.nth(native.RoleCallVerbReceipt, reviewer, 1); q.Epoch != first {
+									t.Errorf("the first receipt names the epoch %d, want %d, which is over", q.Epoch, first)
+								}
+							}
+						})
 					})
-				})
+				}
 			}
 		}
 	}

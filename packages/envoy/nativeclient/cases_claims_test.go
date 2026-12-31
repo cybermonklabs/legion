@@ -633,6 +633,94 @@ func TestCase_K8_TheLastSessionRunsInAnotherProcess(t *testing.T) {
 	})
 }
 
+func TestCase_K8_TheLastSessionHasHeardOfTwoGaps(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		last := newRig(t, reviewer)
+		last.host.answers = nil
+		last.start(t)
+		after(20 * time.Second)
+		var gaps []time.Time
+		for range 2 {
+			at := time.Now().Truncate(time.Millisecond)
+			gaps = append(gaps, at)
+			last.svc.with(func() { last.svc.gaps[reviewer] = at })
+			last.svc.push(reviewer)
+			after(2 * time.Second)
+		}
+		readingWantsGaps(t, last, reviewer, gaps...)
+
+		r := newRig(t, reviewer)
+		r.config.PreviousSession = tenureLast
+		r.svc.gaps[reviewer] = gaps[1]
+		old := r.svc.grant(reviewer, tenureLast, myProcess).epoch
+		asked := 0
+		r.host.answers = func(*given) *nativeclient.Answer {
+			if asked++; asked < 3 {
+				return &nativeclient.NotNow
+			}
+			return &nativeclient.Handled
+		}
+		r.start(t)
+		after(time.Second)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= old {
+			t.Errorf("the lease is %+v, want the new session's with an epoch above %d", l, old)
+		}
+		last.Close()
+		after(5 * time.Minute)
+		readingWantsGaps(t, r, reviewer, gaps[1], gaps[1], gaps[1])
+	})
+}
+
+func TestCase_K8_TheClaimIsRefusedInTheNameOfAnOlderSession(t *testing.T) {
+	t.Parallel()
+	const between = "01a2a80a-e8ad-7241-9081-1218b905fbbb"
+	for _, refuses := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the service refuses each claim in that name %t", refuses), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.config.PreviousSession = between
+				old := r.svc.grant(reviewer, tenureLast, myProcess).epoch
+				r.svc.treat = func(q request, _ int) *treatment {
+					if !refuses || q.Verb != native.RoleCallVerbClaim {
+						return nil
+					}
+					return &treatment{answer: claimAnswer(native.RoleClaimAnswer{
+						Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: r.svc.leases[reviewer].holder(),
+					})}
+				}
+				r.svc.refuse = errors.New("no connection stands")
+				r.start(t)
+				after(2 * time.Second)
+				r.svc.with(func() { r.svc.refuse = nil })
+				r.svc.await(native.RoleCallVerbClaim, reviewer, 1, lag)
+				after(4 * lag)
+				tenureLostTo(t, r, reviewer, tenureLast)
+
+				r.Close()
+				r.config.PreviousSession = tenureLast
+				r.start(t)
+				after(10 * time.Minute)
+				claims := r.svc.sent(native.RoleCallVerbClaim, reviewer)
+				if len(claims) != 2 || claims[0].claim.PreviousSessionID != between || claims[1].claim.PreviousSessionID != tenureLast {
+					t.Errorf("the claims are %+v, want one that names the session between and one that names the older one", claims)
+				}
+				if refuses {
+					wantHeard(t, r, reviewer, nativeclient.WordLost, nativeclient.WordLost)
+					tenureLostTo(t, r, reviewer, tenureLast)
+					return
+				}
+				wantHeard(t, r, reviewer, nativeclient.WordLost, nativeclient.WordHeld)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= old {
+					t.Errorf("the lease is %+v, want the newest session's with an epoch above %d", l, old)
+				}
+			})
+		})
+	}
+}
+
 func TestCase_K9(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -1916,6 +2004,177 @@ func TestCase_K13(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_K13_ALateReadNamesTheNextHolder(t *testing.T) {
+	t.Parallel()
+	const third = "01a2a80a-e8ad-7241-9081-1218b905fdaf"
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			switch {
+			case q.Verb == native.RoleCallVerbRead && n < 3:
+				return &treatment{loseRequest: true}
+			case q.Verb == native.RoleCallVerbRead:
+				return &treatment{delay: 3 * time.Second}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, epoch)
+		slow := r.svc.await(native.RoleCallVerbRead, reviewer, 3, lag)
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		tenureClaim(t, r, reviewer, false)
+		after(4 * lag)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+
+		r.svc.with(func() { r.svc.grant(reviewer, third, "third") })
+		after(time.Until(slow.At.Add(3*time.Second + 3*lag)))
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 3)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld, nativeclient.WordLost)
+		tenureLostTo(t, r, reviewer, third)
+		after(5 * time.Minute)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
+	})
+}
+
+func TestCase_K13_AnEarlierTryIsRefusedWithoutAName(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		refused time.Duration
+		claims  int
+	}{
+		"the held comes first":    {9 * time.Second, 3},
+		"the refusal comes first": {7 * time.Second, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				nameless := claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther})
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbClaim && n == 2:
+						return &treatment{delay: run.refused, answer: nameless}
+					case q.Verb == native.RoleCallVerbClaim && n == 3:
+						return &treatment{delay: 2 * time.Second, answer: r.svc.serve(q)}
+					case q.Verb == native.RoleCallVerbClaim && n > 3:
+						return &treatment{answer: nameless}
+					case q.Verb == native.RoleCallVerbRead:
+						return &treatment{answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: r.svc.leases[reviewer].epoch})}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				epoch := r.svc.leaseOf(reviewer).epoch
+				tenureClaim(t, r, reviewer, false)
+				asked := time.Now()
+				r.svc.await(native.RoleCallVerbClaim, reviewer, 3, lag)
+				r.svc.take(reviewer)
+				refused := run.refused + 2*lag
+				after(time.Until(asked.Add(refused)))
+				if look := r.svc.nth(native.RoleCallVerbRead, reviewer, 1); !look.At.Equal(time.Now()) {
+					t.Errorf("the look goes %s after the claim, want it with the refusal, after %s", look.At.Sub(asked), refused)
+				}
+				after(20 * time.Second)
+				tenureLostTo(t, r, reviewer, "")
+				if names := namesLost(r, reviewer); !slices.Equal(names, []string{""}) {
+					t.Errorf("the host hears that the role is lost to %q, want once and without a name", names)
+				}
+				tenureCount(t, r, native.RoleCallVerbClaim, reviewer, run.claims)
+				for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+					if q.Epoch == epoch && q.At.After(asked.Add(refused)) {
+						t.Errorf("the mail is read under the old epoch %s after the claim", q.At.Sub(asked))
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestCase_K13_AnOlderReadSaysNobody(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.svc.take(reviewer)
+		begun, isServed := time.Now(), false
+		r.svc.treat = func(q request, n int) *treatment {
+			switch {
+			case q.Verb == native.RoleCallVerbClaim:
+				return &treatment{loseRequest: !isServed}
+			case q.Verb == native.RoleCallVerbRead && n == 1:
+				return &treatment{delay: 9 * time.Second}
+			}
+			return nil
+		}
+		at := func(d time.Duration) { after(time.Until(begun.Add(d))) }
+		r.start(t)
+		at(80 * time.Second)
+		tenureClaim(t, r, reviewer, false)
+		at(90 * time.Second)
+		older := r.svc.nth(native.RoleCallVerbRead, reviewer, 1)
+		r.svc.await(native.RoleCallVerbRead, reviewer, 2, lag)
+		after(3 * lag)
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		at(older.At.Sub(begun) + 9*time.Second + 3*lag)
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		at(3*time.Minute + 3*lag)
+		if last := r.svc.last(native.RoleCallVerbRead, reviewer); !last.At.Equal(begun.Add(3 * time.Minute)) {
+			t.Fatalf("the last read of the holder went after %s, want one with the heartbeat after three minutes", last.At.Sub(begun))
+		}
+		if n := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)); n == claims {
+			t.Error("no claim goes for a role that nobody has and the host wants")
+		}
+		r.svc.with(func() { isServed = true })
+		at(4 * time.Minute)
+		if words := wordsOf(r, reviewer, nativeclient.WordHeld, nativeclient.WordPending, nativeclient.WordLost); len(words) != 1 || words[0].Kind != nativeclient.WordHeld {
+			t.Errorf("the host hears %+v of who has the role, want only that it holds it", words)
+		}
+	})
+}
+
+func TestCase_K13_ASlowHeldOnceTheNextHolderHasGone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		const asks, late = 80 * time.Second, 40 * time.Second
+		isLate := false
+		r.svc.treat = func(q request, n int) *treatment {
+			switch {
+			case q.Verb == native.RoleCallVerbClaim && n == 1:
+				return &treatment{delay: late - 2*lag, answer: r.svc.serve(q)}
+			case q.Verb == native.RoleCallVerbClaim:
+				return &treatment{loseRequest: !isLate}
+			}
+			return nil
+		}
+		begun := time.Now()
+		at := func(d time.Duration) { after(time.Until(begun.Add(d))) }
+		r.start(t)
+		at(asks)
+		tenureClaim(t, r, reviewer, false)
+		at(asks + time.Second)
+		next := r.svc.take(reviewer)
+		r.svc.with(func() { l := r.svc.leases[reviewer]; l.handedBack, l.backAt = true, time.Now() })
+		at(90*time.Second + 3*lag)
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 1)
+		r.svc.with(func() { r.svc.leases[reviewer].state = native.HolderGone })
+		at(asks + late)
+		r.svc.with(func() { isLate = true })
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		at(asks + late + 31*time.Second)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, claims+1)
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= next {
+			t.Errorf("the lease is %+v, want this session's with an epoch above %d", l, next)
+		}
+		if words := r.host.heard(reviewer); slices.Contains(words, nativeclient.WordLost) || len(words) == 0 || words[len(words)-1] != nativeclient.WordHeld {
+			t.Errorf("the host hears %q, want no loss, and the hold at last", words)
+		}
+	})
 }
 
 func TestAHeartbeatDoesNotAskWhatWasJustAnswered(t *testing.T) {
@@ -4875,6 +5134,33 @@ func TestCase_K22_TheHostAsksWhoHasTheRole(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_K22_TheHostAsksWhileAMessageIsOpen(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(10 * time.Second)
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.Release(reviewer)
+		after(time.Second)
+		tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 0)
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 0)
+		tenureClaim(t, r, reviewer, true)
+		synctest.Wait()
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 1)
+		after(time.Minute)
+		tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 0)
+		wantHeld(t, r, reviewer, epoch)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordHeld)
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(time.Second)
+		wantTexts(t, r, reviewer, "one")
+		readingUnread(t, r, reviewer, 0)
+	})
 }
 
 func TestCase_K22_TheHostClaimsWhileTheLookWaitsForItsNextTry(t *testing.T) {

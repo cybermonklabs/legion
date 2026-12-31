@@ -261,7 +261,10 @@ func catchupAnswer(a native.RoleCatchupAnswer) []byte {
 }
 
 func unavailable(verb string, wait time.Duration) []byte {
-	ms := uint64(wait.Milliseconds())
+	return unavailableFor(verb, uint64(wait.Milliseconds()))
+}
+
+func unavailableFor(verb string, ms uint64) []byte {
 	switch verb {
 	case native.RoleCallVerbClaim:
 		return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: ms})
