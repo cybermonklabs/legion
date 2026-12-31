@@ -305,9 +305,6 @@ func (r *runner) saveStart(t *turn) error {
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
-	if t.kind == journal.KindProgram {
-		r.came()
-	}
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
