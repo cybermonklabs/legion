@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  Go session credentials can send requests during launcher re-enrollment while the held token is fresh and the principal still matches.
-  After the broker confirms a sign-in enrollment has ended, those credentials can reuse a fresh machine token during a broker outage.
+  A Go session credential sends each request with its held token while that token is fresh, and reads its identity only when it trades or reads its disk cache. So a launcher re-enrollment or a broker outage no longer delays or fails a request that holds a fresh token.
+  After an origin answers `token_not_active` for a device-login token, the credential refreshes the login under its file lock before it trades again, and makes no trade with a revoked login.
 time: 2026-12-31T13:07:31Z
 custom:
   Issue: INFRA-3469
