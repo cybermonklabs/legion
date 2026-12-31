@@ -420,9 +420,9 @@ func TestASecondMergeStoredBeforeItsReopenKeepsNoDeployOfTheFirst(t *testing.T) 
 }
 
 // TestADeployListedBeforeASecondMergeWritesNoEvent: the second merge is stored between the list of the
-// pull requests whose deploy has no event yet and the write of that event. The write records nothing, before
-// the second merge has a deploy and after it, also where another server has recorded the event in that
-// time. The second merge's deploy then gets its own.
+// pull requests whose deploy has no event yet and the write of that event. The write records nothing before
+// the second merge has a deploy, and the event of that deploy once it has one, also where another server has
+// recorded the event of the first merge's deploy in that time.
 func TestADeployListedBeforeASecondMergeWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	for name, recorded := range map[string][]string{
@@ -457,13 +457,65 @@ func TestADeployListedBeforeASecondMergeWritesNoEvent(t *testing.T) {
 			rig.deployedBy(t, commitNumbered(2), merged.Add(3*time.Hour), "901")
 			rig.compares.answer(commitNumbered(2), commitNumbered(102), answerBehind)
 			rig.pass(t)
-			if wrote, err := recordDeployedEvent(rig.ctx, rig.pool, events.NewBroker(), listed[0]); err != nil || wrote {
-				t.Errorf("beside the second merge's deploy the write recorded the event of the first one's: %t (%v), want that it records nothing", wrote, err)
+			if wrote, err := recordDeployedEvent(rig.ctx, rig.pool, events.NewBroker(), listed[0]); err != nil || !wrote {
+				t.Errorf("beside the second merge's deploy the write recorded an event: %t (%v), want that it records that deploy's", wrote, err)
 			}
 			if got, want := rig.eventRuns(t), append(recorded, "901"); !slices.Equal(got, want) {
 				t.Errorf("%s has the deployed events of the runs %v after the next deploy, want %v", deployedIssue, got, want)
 			}
 		})
+	}
+}
+
+// TestAnEventWhoseDeployChangesBeforeItsMarkIsNotWritten: the write of a deploy's event has read the deploy
+// and waits for the pull request's row. The write that holds the row gives the pull request another deploy,
+// so the first deploy's event is not stored. The next pass stores the event of the deploy that the pull
+// request has.
+func TestAnEventWhoseDeployChangesBeforeItsMarkIsNotWritten(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	seedDeployedIssues(t, rig.ctx, rig.pool)
+	merged := time.Now().Add(-48 * time.Hour)
+	rig.mergedOf(t, "acme/widgets", 1, commitNumbered(101), merged, new(deployedIssue))
+	rig.deployedBy(t, commitNumbered(1), merged.Add(time.Hour), "900")
+	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
+	rig.pass(t)
+	listed, err := listUnrecordedShipped(rig.ctx, rig.pool, "acme/widgets")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the pull requests without the event of their deploy are %v (%v), want acme/widgets#1 alone", listed, err)
+	}
+	another := rig.deployedBy(t, commitNumbered(2), merged.Add(2*time.Hour), "901")
+
+	change, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = change.Rollback(rig.ctx) }()
+	if _, err := change.Exec(rig.ctx, `update delivery_pull_requests set deploy_id = $1 where repo = 'acme/widgets' and number = 1`, another); err != nil {
+		t.Fatalf("give the pull request another deploy: %v", err)
+	}
+	writer, pid := oneConnectionPool(t, rig.pool)
+	var wrote bool
+	written := make(chan error, 1)
+	go func() {
+		var err error
+		wrote, err = recordDeployedEvent(rig.ctx, writer, events.NewBroker(), listed[0])
+		written <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, change, pid, written); early {
+		t.Fatalf("the event's write ended (%v) while another write held the pull request's row", err)
+	}
+	if err := change.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the event's write to end", written); err != nil {
+		t.Fatalf("the event's write: %v", err)
+	}
+	if got := rig.runsOf(t, deployedIssue); wrote || len(got) != 0 {
+		t.Errorf("the write recorded an event: %t, and %s has those of the runs %v, want none: the pull request has another deploy now", wrote, deployedIssue, got)
+	}
+	if got, want := rig.eventRuns(t), []string{"901"}; !slices.Equal(got, want) {
+		t.Errorf("after the next pass %s has the deployed events of the runs %v, want %v", deployedIssue, got, want)
 	}
 }
 

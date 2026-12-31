@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,7 +21,6 @@ type shippedPullRequest struct {
 	Repo        string
 	Number      int
 	IssueKey    string
-	DeployID    int64
 	RunID       int64
 	CompletedAt time.Time
 }
@@ -67,7 +67,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
 	rows, err := pool.Query(ctx, `
-		select pr.repo, pr.number, pr.issue_key, ship.ship_deploy, ship.ship_run, ship.ship_at
+		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
 		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
@@ -81,7 +81,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	var shipped []shippedPullRequest
 	for rows.Next() {
 		var pr shippedPullRequest
-		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.DeployID, &pr.RunID, &pr.CompletedAt); err != nil {
+		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt); err != nil {
 			return nil, err
 		}
 		shipped = append(shipped, pr)
@@ -89,38 +89,61 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	return shipped, rows.Err()
 }
 
-func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
-	if err != nil {
+func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (recorded bool, err error) {
+	var event model.Event
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "deployed-event", Subject: pr.IssueKey,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			return store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			var deploy int64
+			switch err := tx.QueryRow(ctx, `
+				select ship.ship_deploy, ship.ship_run, ship.ship_at
+				from delivery_pull_requests pr
+				`+pullRequestShipJoin("pr")+`
+				where pr.repo = $1 and pr.number = $2 and pr.issue_key = $3 and pr.merged_at is not null and pr.deployed_event_at is null
+					and ship.ship_run is not null and not `+deployedEventRecorded+`
+			`, pr.Repo, pr.Number, pr.IssueKey).Scan(&deploy, &pr.RunID, &pr.CompletedAt); {
+			case errors.Is(err, pgx.ErrNoRows):
+				return tx.Rollback(ctx)
+			case err != nil:
+				return fmt.Errorf("read the deploy of the pull request again: %w", err)
+			}
+			claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number))
+			if err != nil {
+				return err
+			}
+			if !claimed {
+				return tx.Rollback(ctx)
+			}
+			event, err = broker.Append(ctx, tx, model.IssueDeployed.New(model.Event{IssueKey: &pr.IssueKey}, DeployedEventActor,
+				model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC()}))
+			if err != nil {
+				return err
+			}
+			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return fmt.Errorf("lock the pull request: %w", err)
+			}
+			tag, err := tx.Exec(ctx, `
+				update delivery_pull_requests pr set deployed_event_at = now()
+				where lower(pr.repo) = lower($1) and pr.number = $2 and pr.issue_key = $3 and pr.deploy_id = $4 and not `+deployedEventRecorded+`
+			`, pr.Repo, pr.Number, pr.IssueKey, deploy)
+			if err != nil {
+				return fmt.Errorf("mark the pull request: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return tx.Rollback(ctx)
+			}
+			recorded = true
+			return nil
+		},
+	})
+	if err != nil || !recorded {
 		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey)); err != nil {
-		return false, err
-	}
-	if claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number)); err != nil || !claimed {
-		return false, err
-	}
-	event, err := broker.Append(ctx, tx, model.IssueDeployed.New(model.Event{IssueKey: &pr.IssueKey}, DeployedEventActor,
-		model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC()}))
-	if err != nil {
-		return false, err
-	}
-	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
-		return false, fmt.Errorf("lock the pull request: %w", err)
-	}
-	tag, err := tx.Exec(ctx, `
-		update delivery_pull_requests pr set deployed_event_at = now()
-		where lower(pr.repo) = lower($1) and pr.number = $2 and pr.issue_key = $3 and pr.deploy_id = $4 and not `+deployedEventRecorded+`
-	`, pr.Repo, pr.Number, pr.IssueKey, pr.DeployID)
-	if err != nil {
-		return false, fmt.Errorf("mark the pull request: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
 	}
 	broker.Publish(event)
 	return true, nil
