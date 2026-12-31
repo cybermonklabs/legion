@@ -38,9 +38,7 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	}
 	// A held detail can still use a wider negative read after delivery records its status.
 	// A verifying root's readmission must instead prove the move from its exact cursor.
-	return read.After != issue.LastDispatchSeq &&
-		(issue.Phase == phase.Verifying || fact.Status != issue.DispatchStatus || fact.HandedOver != issue.HandedOver ||
-			fact.Parent != intake.ParentKey(issue.Parent))
+	return false
 }
 
 type Request struct {
