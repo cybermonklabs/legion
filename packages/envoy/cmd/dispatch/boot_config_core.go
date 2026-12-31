@@ -76,8 +76,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
 	boot = collectBootDocsCore(env, boot, problems)
-	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
-	problems.invalid(outboxLaneWindowSetting, err)
+	boot = collectBootOutboxCore(env, boot, problems)
 	if !boot.NATSDisabled {
 		var credentialErr *settingFileError
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
@@ -92,12 +91,15 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootVersionsCore(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchHedge(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
