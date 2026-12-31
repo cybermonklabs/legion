@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -742,9 +742,6 @@
+ 			report.Notices = append(report.Notices, notice)
+ 		}
+ 	}
+-	if len(report.Notices) == 1 && report.Notices[0].StreamID == FrontKeyStream(e.StreamID) {
+-		report.Key = report.Notices[0]
+-	}
+ 	due := len(report.Notices) > 0 && (!e.Told || len(e.Reports) > 0)
+ 	if !e.Told {
+ 		for _, lost := range e.Lost {

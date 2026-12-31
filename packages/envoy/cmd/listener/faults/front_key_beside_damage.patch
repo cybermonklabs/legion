@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/session/known_expiry_rule.go
++++ b/packages/envoy/internal/session/known_expiry_rule.go
+@@ -742,8 +742,8 @@
+ 			report.Notices = append(report.Notices, notice)
+ 		}
+ 	}
+-	if len(report.Notices) == 1 && report.Notices[0].StreamID == FrontKeyStream(e.StreamID) {
+-		report.Key = report.Notices[0]
++	if at := slices.IndexFunc(report.Notices, func(notice ExpiryKey) bool { return notice.StreamID == FrontKeyStream(e.StreamID) }); at >= 0 {
++		report.Key = report.Notices[at]
+ 	}
+ 	due := len(report.Notices) > 0 && (!e.Told || len(e.Reports) > 0)
+ 	if !e.Told {
