@@ -781,7 +781,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	served := dispatchEndpointsServed(machineID)
 	grant.Publish = append(grant.Publish, served.Publish...)
-	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
+
 	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
 	return built(grant)
 }
