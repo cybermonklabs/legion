@@ -121,6 +121,10 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(_ *config.Config, o *overrides) {
 			o.environ = []string{"NATS_DAEMON_SERVICE_TOKEN_FILE="}
 		}, "NATS_DAEMON_SERVICE_TOKEN_FILE is set but empty"},
+		{"the role service without the daemon's service token", func(c *config.Config, _ *overrides) {
+			c.RoleService = true
+			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "role_service: true needs the daemon's own service token, by nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
 		{"a service token file that is not there", func(c *config.Config, _ *overrides) {
 			c.NatsDaemonServiceTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_service_token_file names a service token file that could not be read: open: no such file or directory"},
