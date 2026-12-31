@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // namedStopRun is one row of flow_runs. Step runs are rows of step_starts, which a leave can end
@@ -117,7 +116,10 @@ func (r *ownerRig) admitReadChild(key string) {
 // child admitted at generation 2: it opens the root's design gate on an approval, after which the
 // admission asks for a read of the root's tasks (the issue worker starts the root's selected work
 // from it; the admission starts no first phase of a root) and takes a child of the root that a read
-// binds to it, starting the child's architect and opening its flow run.
+// binds to it, starting the child's architect and opening its flow run. A stop from another project
+// reaches the child as Dispatch's issue.stopped notice in the child's own log, which the issue
+// worker applies with the notice's own sequence (ownerRig.deliverNotice, daemon applyStopNotice):
+// the child's own todo after that notice ends the hold.
 func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -126,12 +128,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 		stop func(rig *ownerRig)
 	}{
 		{name: "a person's backlog", by: ownerChild, stop: func(rig *ownerRig) { rig.personMove(ownerChild, "backlog", false) }},
-		{name: "a stop from another project", by: "OTHER-1", stop: func(rig *ownerRig) {
-			fact := intake.StopReached{Issue: ownerChild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
-			if result, err := applyRankedFact(rig.t, rig.t.Context(), rig.pool, "dispatch", "stop-reached", fact, rig.engine, rig.admission); err != nil || result.Refusal != nil {
-				rig.t.Fatalf("apply the stop of %s by %s: refusal %+v, error %v", ownerChild, fact.By, result.Refusal, err)
-			}
-		}},
+		{name: "a stop from another project", by: "OTHER-1", stop: func(rig *ownerRig) { rig.deliverNotice(ownerChild, "OTHER-1", 1) }},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
