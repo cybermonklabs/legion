@@ -708,12 +708,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
-// keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
-// roles at the default size. The requirement is one connection per caller that can be using one at
-// the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
-// of the worker role, so a process without it reserves none and opens no lease connection
-// (LeaseCallersFor).
+// (duty.Hold: the delivery intake's, the Legion state intake's, the CI intake's and the hosted CI
+// intake's) and the keyword fill's hold are taken on, and the keyword fill's batches run on, in a
+// process running all roles at the default size. The requirement is one connection per caller that
+// can be using one at the same moment, and it is a caller and not a lease or a hold that needs one.
+// Every caller below is of the worker role, so a process without it reserves none and opens no
+// lease connection (LeaseCallersFor).
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.

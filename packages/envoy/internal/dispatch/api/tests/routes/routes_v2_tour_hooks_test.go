@@ -34,8 +34,9 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	return tour
 }
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
+// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each, but
+// the hosted CI routes, which tests/access/hosted_ci_test.go walks, and holds each step to what
+// every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
@@ -69,7 +70,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
+		// A hosted CI route admits a GitHub-hosted job's Actions OIDC token alone, which no tour
+		// step's credential is; tests/access/hosted_ci_test.go sends each of them.
+		visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+			return core.ApiRouteV2BoundForTest(route) && route.Caller.Kind != core.CallerHostedCI
+		})
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)

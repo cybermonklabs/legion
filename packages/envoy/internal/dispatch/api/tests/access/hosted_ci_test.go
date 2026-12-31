@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -342,4 +344,52 @@ func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
 	requireHostedCIRefusal(t, "a census past its deadline",
 		apitest.AgentRequest(t, rig.handler, http.MethodPut, receiptPath(again.CensusID, third), hostedCIReceipt(again.CensusID, []string{third}), late),
 		http.StatusGone, "HOSTED_CI_CENSUS_EXPIRED", "")
+}
+
+// Each hosted CI route the /api/v2 rules bind is sent with an admitted token and input it serves,
+// and its answer is held to the committed /api/v2 document for that operation and status. The walk
+// fails naming each such route of the composition it did not send. TestV2RouteTour leaves these
+// routes out of its coverage, since no tour step's credential is an Actions OIDC token, so a new
+// hosted CI route is walked here or this test fails.
+func TestEveryHostedCIRouteAnswersItsContract(t *testing.T) {
+	t.Parallel()
+	rig := newHostedCIRig(t, hostedCIGranted)
+	rig.seedServedRun(t)
+	contract := testserver.NewTourContract(t)
+	hosted := func(route core.ApiRouteForTest) bool {
+		return core.ApiRouteV2BoundForTest(route) && route.Caller.Kind == core.CallerHostedCI
+	}
+	visits := apptest.VisitsOf(t, true, hosted)
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range apptest.Table(true) {
+		if hosted(route) {
+			routes[apptest.RouteName(route)] = route
+		}
+	}
+	send := func(name, path string, body any, token string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		route, bound := routes[name]
+		if !bound {
+			t.Fatalf("the composition binds no hosted CI route %s", name)
+		}
+		response := apitest.AgentRequest(t, rig.handler, route.Method, path, body, token)
+		visits.Add(route)
+		if response.Code != status {
+			t.Fatalf("%s at %s answered %d %s, want %d", name, path, response.Code, response.Body.String(), status)
+		}
+		contract.Hold(t, route, response)
+		return response
+	}
+	send("POST "+hostedCIFactsPath, hostedCIFactsPath, hostedCIFacts(hostedCIRepository), rig.mint(t, "push", "30000001", nil), http.StatusOK)
+	producer := rig.mint(t, "workflow_dispatch", "30000301", nil)
+	registered := apitest.DecodeBody[struct {
+		RequestID string `json:"request_id"`
+	}](t, send("POST "+hostedCIRequestsPath, hostedCIRequestsPath, map[string]any{"version": 1, "scope": hostedCIScope(hostedCIWorkflow)}, producer, http.StatusCreated))
+	answer := apitest.DecodeBody[hostedci.Answer](t,
+		send("GET "+hostedCIRequestsPath+"/{request_id}", hostedCIRequestsPath+"/"+registered.RequestID, nil, producer, http.StatusOK))
+	if answer.State != hostedci.StateProduce || answer.CensusID == "" {
+		t.Fatalf("the read of the one registration answered %+v, want produce of a new census", answer)
+	}
+	send("PUT /api/v2/hosted-ci/census/{census_id}/receipt", receiptPath(answer.CensusID, registered.RequestID),
+		hostedCIReceipt(answer.CensusID, []string{registered.RequestID}), producer, http.StatusCreated)
 }
