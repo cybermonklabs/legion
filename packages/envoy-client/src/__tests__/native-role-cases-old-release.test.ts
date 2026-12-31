@@ -253,7 +253,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     await bench.run(0.5);
     expect(holdOf(bench)).toBeUndefined();
     bench.service.role("reviewer").restore(before);
-    await bench.run(2 * MINUTE);
+    await runTo(bench, 18 * MINUTE + 1);
     expect(holdOf(bench)).toBeUndefined();
   });
 
@@ -275,7 +275,7 @@ describe("a restore brings back an epoch of this session under a newer one", () 
     bench.service.role("reviewer").restore(before);
     await bench.run(0.5);
     void bench.program.mail.holder(REVIEWER);
-    await bench.run(10 * MINUTE);
+    await bench.run(6.5 * MINUTE);
     expect(holdOf(bench)).toBeUndefined();
   });
 

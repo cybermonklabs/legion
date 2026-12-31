@@ -122,7 +122,7 @@ export type RoleEvent =
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
-  | { readonly kind: "push"; readonly epoch: bigint }
+  | { readonly kind: "push"; readonly epoch?: bigint }
   | { readonly kind: "beat" }
   | { readonly kind: "down" }
   | { readonly kind: "up" | "rights" }
@@ -348,9 +348,11 @@ class Step {
       case "answer":
         this.#answered(event.call, event.answer);
         break;
-      case "push":
-        if (event.epoch === epochOf(lease)) this.#set({ mail: pushed(mail) });
+      case "push": {
+        const held = epochOf(lease);
+        if ((event.epoch ?? held) === held) this.#set({ mail: pushed(mail) });
         break;
+      }
       case "beat":
         this.#set({ lease: heartbeat(lease, now) });
         break;

@@ -15,7 +15,7 @@ export interface Flight {
   isServed: boolean;
   isSettled: boolean;
   isPutOff: boolean;
-  isFromBeforeRestore: boolean;
+  isSlowLook: boolean;
   served: RoleAnswer | undefined;
   servedAt?: number;
   turn?: number;
@@ -50,7 +50,7 @@ export class Calls {
       isServed: false,
       isSettled: false,
       isPutOff: false,
-      isFromBeforeRestore: false,
+      isSlowLook: false,
       served: undefined,
     };
     this.all.push(flight);
