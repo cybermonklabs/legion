@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rolestandin",
+    srcs = ["rolestandin.go"],
+    data = ["//packages/contracts:fixtures/envoy-native/role-service.json"],  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/notify/rolestandin",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/notify",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
+        "//packages/envoy/testcheckout",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
