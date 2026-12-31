@@ -2970,25 +2970,16 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	exec := func(statement string, arguments ...any) {
-		if err == nil {
-			if _, err = tx.Exec(ctx, statement, arguments...); err != nil {
-				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
-			}
+	extraTriggers := []string{"issues_embeddings_enqueue", "search_coverage_issues_rows"}
+	if err := withIssueFixtureTriggers(ctx, tx, extraTriggers, func(exec func(string, ...any)) {
+		exec(insert, arguments...)
+		exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
+	}, func(exec func(string, ...any)) {
+		for batch := range slices.Chunk(keys, 500) {
+			exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
+			exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
 		}
-	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-		disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
-	exec(insert, arguments...)
-	exec(apitest.EnqueueIssueEmbeddings(`$1::text[]`), keys)
-	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-		enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
-	for batch := range slices.Chunk(keys, 500) {
-		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
-		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
