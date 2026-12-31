@@ -749,22 +749,34 @@ async function openWithOuterPicked(
   return { inner, outer, outerOption };
 }
 
-async function pressInDocument(page: Page, documents: Locator, where: string): Promise<void> {
+async function pressInDocument(
+  page: Page,
+  documents: Locator,
+  where: string,
+  covers: readonly string[]
+): Promise<void> {
   const controls = await documents.evaluate((box) =>
     [...box.querySelectorAll<HTMLElement>("a[href], button, select, [tabindex]")]
       .filter(
         (element) => element.closest("[data-ask-card]")?.closest("[data-ask-documents]") !== box
       )
-      .filter((element) => !element.isContentEditable)
+      .filter((element) => !element.isContentEditable && element.checkVisibility())
       .map((element, index) => {
         element.setAttribute("data-e2e-control", String(index));
-        return element.getAttribute("aria-label") ?? element.textContent?.slice(0, 40) ?? "";
+        return element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 40) ?? "";
       })
   );
-  console.log(`${where}: controls in the document outside any question: ${controls.join(" | ")}`);
-  expect(controls.length, `${where}: the document draws a control to press in`).toBeGreaterThan(0);
-  for (const [index] of controls.entries()) {
-    await documents.locator(`[data-e2e-control="${index}"]`).focus();
+  console.log(
+    `${where}: shown controls in the document outside any question: ${controls.join(" | ")}`
+  );
+  expect(controls.length, `${where}: the document shows a control to press in`).toBeGreaterThan(0);
+  expect(controls, `${where}: the document's shown controls`).toEqual(
+    expect.arrayContaining([...covers])
+  );
+  for (const [index, name] of controls.entries()) {
+    const control = documents.locator(`[data-e2e-control="${index}"]`);
+    await control.focus();
+    await expect(control, `${where}: ${name} holds the focus as Ctrl+Enter goes`).toBeFocused();
     await page.keyboard.press("ControlOrMeta+Enter");
   }
 }
@@ -838,7 +850,7 @@ test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's do
       `${where}: 2 picks in the focused question`
     ).toBeChecked();
     await expect(outerOption, `${where}: the opened decision keeps its own pick`).toBeChecked();
-    await pressInDocument(page, outer.locator("[data-ask-documents]"), where);
+    await pressInDocument(page, outer.locator("[data-ask-documents]"), where, ["Define"]);
     await page.waitForTimeout(1000);
     expect(await stateOf(ids.outer), `${where}: the opened decision is not sent`).toBe("open");
     expect(await ownText(outer), `${where}: the opened decision's own card is unchanged`).toBe(
@@ -919,7 +931,7 @@ test("Ctrl+Enter on a control of an approval request's document leaves the reque
     const card = await openedFresh(page, askId)();
     const documents = card.locator("[data-ask-documents]");
     await expect(documents.getByRole("link", { name: "a link" })).toBeVisible({ timeout: 30_000 });
-    await pressInDocument(page, documents, where);
+    await pressInDocument(page, documents, where, ["Version 1", "a link", "Define"]);
     await page.waitForTimeout(1000);
     expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
     await card.getByRole("button", { exact: true, name: "Approve" }).first().click();
