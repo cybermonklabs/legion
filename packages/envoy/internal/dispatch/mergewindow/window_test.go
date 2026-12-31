@@ -404,6 +404,17 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
 			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
 		})
+		t.Run("the merge bot leaves out the layer below a holder whose issue results are unread", func(t *testing.T) {
+			s := window(pull(21, issueAt("ACME", 4), layerOf(9, "main")),
+				pull(22, issueAt("ACME", 5), layerOf(9, "b21")),
+				pull(23, issueAt("ACME", 20)))
+			const fact = "the Dispatch results of #22's issue"
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 22: {Unread: fact, ResultsUnread: true}, 23: {Take: true}}}
+			edges := conflictEdges("h23", "h22")
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for whether #22 holds it; "+fact)
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
+		})
 		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
 			s := window(
 				pull(21, issueAt("ACME", 40), layerOf(9, "main")),
