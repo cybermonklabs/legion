@@ -39,13 +39,13 @@ func newQuestionMapETagSeal(keys [][]byte) core.QuestionMapETagSeal {
 	return seal
 }
 
-func (s *server) questionMapAAD(ctx context.Context, trees bool, kind, canonicalID string, who model.Actor) []byte {
+func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
 	cred, _ := graphstore.ActingCredentialBytes(who)
-	return []byte(core.SightedTag(ctx, fmt.Sprintf(
+	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nschema=%q\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.Deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
-	)))
+	)
 }
 
 func parseQuestionMapIfNoneMatch(headerValues []string) []string {
