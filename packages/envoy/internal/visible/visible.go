@@ -93,6 +93,8 @@ type Reader struct {
 	// none of them.
 	TokenProjects        []string
 	CheckTooOld, NoToken bool
+
+	daemon bool
 }
 
 // ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
@@ -158,6 +160,9 @@ type Copy struct {
 	frame  copyrules.StoredFrame
 	origin string
 	text   frameprojects.Text
+	// OriginUnknown is true for a message that was handed over and whose first subject nobody can tell.
+	// Its origin is then its own subject. Only a session that may see every project gets such a copy.
+	OriginUnknown bool
 	// Projects are those that the message belongs to and that neither its subjects nor its text show:
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
@@ -233,7 +238,40 @@ func JudgeWake(reader Reader, private PrivateList, copied Copy) (Answer, error) 
 	return verdict.Answer, verdict.Err
 }
 
+// JudgeHandOff says whether a Legion daemon may get copied now, a message to session, in that session's
+// place. The daemon gets the text as it is stored, so the answer is never Cut: a copy that holds anything
+// of a private project is Withheld.
+//
+// The daemon sees every public project. What a cut hides from every session but one, such as the other
+// session that a comment names, keeps nothing from it. Neither does what an event holds for the servers
+// alone, nor a result of a check that does not say which project recorded it. A message of Slack waits as
+// for a session. An error means what Verdict.Err says.
+func JudgeHandOff(session string, private PrivateList, copied Copy) (Answer, error) {
+	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, NoToken: true, daemon: true}
+	verdict := judgeStored(daemon, private, copied, private.sightOf(copied.OriginFamily()))
+	if verdict.Answer == Cut {
+		return Withheld, nil
+	}
+	return verdict.Answer, verdict.Err
+}
+
 func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
+	verdict := judgeStored(reader, private, copied, origin)
+	if verdict.Data == nil {
+		return verdict
+	}
+	shown, err := frameprojects.WithoutListenerFields(verdict.Data)
+	if err != nil {
+		return Verdict{Answer: Withheld, Err: err}
+	}
+	if verdict.Answer == Whole && !bytes.Equal(shown, verdict.Data) {
+		verdict.Answer = Cut
+	}
+	verdict.Data = shown
+	return verdict
+}
+
+func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
 	if err := copied.refusal(); err != nil {
 		return Verdict{Answer: Withheld, Err: err}
 	}
@@ -262,6 +300,9 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	if !copied.ProjectsKnown {
 		worst = max(worst, min(unread, reader.seesEvery(private)))
 	}
+	if copied.OriginUnknown {
+		worst = max(worst, reader.seesEvery(private))
+	}
 	var event *eventFacts
 	if text.Event != nil {
 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
@@ -276,17 +317,6 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	if verdict.Answer == Whole {
 		verdict.Data = text.Data
 	}
-	if verdict.Data == nil {
-		return verdict
-	}
-	shown, err := frameprojects.WithoutListenerFields(verdict.Data)
-	if err != nil {
-		return Verdict{Answer: Withheld, Err: err}
-	}
-	if verdict.Answer == Whole && !bytes.Equal(shown, verdict.Data) {
-		verdict.Answer = Cut
-	}
-	verdict.Data = shown
 	return verdict
 }
 
@@ -395,9 +425,10 @@ func judge(reader Reader, private PrivateList, worst sight, named []string, read
 		Session: reader.Session, Replaced: reader.Replaced,
 		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
 		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
-		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },
+		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
 		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
 		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
+		KeepsUnsourced:    reader.daemon,
 	})
 	mayGoOutWhole := waits || reader.Member == FullMember && !listed
 	switch {
@@ -555,12 +586,18 @@ func (c Copy) isInputTo(sessions []string) bool {
 	})
 }
 
-func (r Reader) isAddressedBy(subject string) bool {
-	session := contracts.SubjectSession(subject)
+// Addressee returns the session that a message on subject is for: the one that an agent subject or a
+// per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+// empty for every other subject, also for that of an instruction of the daemon.
+func Addressee(subject string) string {
 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
-		session = owner
+		return owner
 	}
-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return contracts.SubjectSession(subject)
+}
+
+func (r Reader) isAddressedBy(subject string) bool {
+	return r.is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
 func (r Reader) is(session string) bool {

@@ -46,6 +46,11 @@ func from(origin string, copied Copy) Copy {
 	return copied
 }
 
+func originUnknown(copied Copy) Copy {
+	copied.OriginUnknown = true
+	return copied
+}
+
 func of(copied Copy, projects ...string) Copy {
 	copied.Projects = projects
 	return copied
@@ -229,6 +234,7 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
 	limitedSuccessor.Replaced = []string{replaced}
+	handedOn := from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other)))
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
 
@@ -441,6 +447,22 @@ func TestJudge(t *testing.T) {
 			copied: on(contracts.LegacyAgentSubject(replaced), envelope(t, contracts.LegacyAgentSubject(replaced), "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
 		{name: "handed-on-direct-message", reader: full("INFRA"), list: listed,
 			copied: from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), want: Whole},
+		{name: "direct-message-handed-on-to-a-replaced-session", reader: successor("INFRA"), list: listed, copied: handedOn, want: Whole},
+		{name: "limited-direct-message-handed-on-to-a-replaced-session", reader: limitedSuccessor, list: listed, copied: handedOn, want: Whole},
+		{name: "direct-message-under-the-name-of-a-session-not-known", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "limited-direct-message-under-the-name-of-a-session-not-known", reader: limitedSuccessor, list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+
+		{name: "origin-unknown", reader: full("INFRA"), list: listed, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-no-project-private", reader: full("INFRA"), list: allPublic, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-limited", reader: limited("INFRA"), list: allPublic, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-list-unread", reader: full("INFRA", "PRIV"), list: unlisted, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-list-partial", reader: full("INFRA", "PRIV"), list: partial, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-rights-unread", reader: rightsUnread(), list: listed, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-names-another-session", reader: full("INFRA", "PRIV"), list: listed,
+			copied: originUnknown(issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`)), want: Cut, keeps: "one", lacks: other},
 		{name: "instruction-to-the-replaced-session", reader: successor("INFRA"), list: listed, copied: instruction(replaced), want: AnotherSession},
 		{name: "instruction-to-the-replaced-session-handed-on", reader: successor("INFRA"), list: listed,
 			copied: from(instruction(replaced).frame.Subject(), sent), want: AnotherSession},
@@ -529,6 +551,48 @@ func TestAWakeHasTheAnswerOfItsCopy(t *testing.T) {
 			}
 			if copied := Judge(row.reader, row.list, row.copied); got != copied.Answer || !errors.Is(err, copied.Err) {
 				t.Errorf("answer %d, error %v; the copy has %d, %v", got, err, copied.Answer, copied.Err)
+			}
+		})
+	}
+}
+
+func TestALegionDaemonGetsAMessageWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	listed, allPublic := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListWhole}
+	const mention = `{"blocked_by":["PRIV-2"]}`
+	checked := func(of string) Copy {
+		return issueCopy(t, "INFRA", "check.state_changed", `{"roles":["tester"],"results":["r-1"]`+of+`}`)
+	}
+	for _, row := range []struct {
+		name   string
+		list   PrivateList
+		copied Copy
+		want   Answer
+		err    error
+	}{
+		{"public-project", listed, issueCopy(t, "PUB", "issue.updated", `{}`), Whole, nil},
+		{"public-project-list-unread", PrivateList{}, issueCopy(t, "PUB", "issue.updated", `{}`), NotNow, nil},
+		{"private-project", listed, issueCopy(t, "PRIV", "issue.updated", `{}`), Withheld, nil},
+		{"mention-of-a-private-project", listed, issueCopy(t, "INFRA", "issue.updated", mention), Withheld, nil},
+		{"mention-no-project-private", allPublic, issueCopy(t, "INFRA", "issue.updated", mention), Whole, nil},
+		{"mention-list-unread", PrivateList{}, issueCopy(t, "INFRA", "issue.updated", mention), NotNow, nil},
+		{"another-session", listed, issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`), Whole, nil},
+		{"for-the-servers-alone", listed, issueCopy(t, "INFRA", "issue.updated", `{"references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}]}`), Whole, nil},
+		{"result-of-a-public-project", listed, checked(`,"result_sources":[{"project":"PUB","role":"tester"}]`), Whole, nil},
+		{"result-of-a-private-project", listed, checked(`,"result_sources":[{"project":"PRIV","role":"tester"}]`), Withheld, nil},
+		{"result-that-names-no-project", listed, checked(""), Whole, nil},
+		{"slack", listed, plain(t, slackLane, "slack"), Whole, nil},
+		{"slack-list-absent", PrivateList{State: ListAbsent}, plain(t, slackLane, "slack"), NotNow, nil},
+		{"private-name", allPublic, recordCopy(t, planOfPriv, `{}`), Withheld, nil},
+		{"text-that-cannot-be-cut", listed, issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`), Withheld, roleframe.ErrAmbiguousKey},
+		{"a-refused-frame", allPublic, Copy{}, Withheld, Refusal(copyrules.ForgedTopic)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			copied := row.copied
+			copied.ProjectsKnown = true
+			if got, err := JudgeHandOff(reads, row.list, copied); got != row.want || !errors.Is(err, row.err) {
+				t.Errorf("answer %d, error %v, want %d, %v", got, err, row.want, row.err)
 			}
 		})
 	}
@@ -673,6 +737,8 @@ func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 		{"role", full(), on(roleLane, directMessage(t, reads)), false},
 		{"inherited-agent", successor(), on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), true},
 		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
+		{"handed-on-to-a-replaced-session", successor(), from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other))), true},
+		{"under-the-name-of-a-session-not-known", successor(), on(contracts.LegacyAgentSubject(other), directMessage(t, other)), false},
 		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

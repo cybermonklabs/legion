@@ -4,13 +4,13 @@
 # must fail: TestALimitedMemberGetsTheMailOfItsOwnSubagents/of-the-replaced-session
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -418,9 +418,6 @@
- 
- func (r Reader) isAddressedBy(subject string) bool {
- 	session := contracts.SubjectSession(subject)
+@@ -590,9 +590,6 @@
+ // per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+ // empty for every other subject, also for that of an instruction of the daemon.
+ func Addressee(subject string) string {
 -	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
--		session = owner
+-		return owner
 -	}
- 	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+ 	return contracts.SubjectSession(subject)
  }
  

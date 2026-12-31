@@ -550,6 +550,8 @@ const quoted = (bytes: number) => bytes + 2;
  *  it: the two differ for a word field with `openWords`. */
 export function plainTextMaxBytes(field: FormField, side: "read" | "written" = "read"): number {
   switch (field.kind) {
+    case "subject":
+      return SUBJECT_MAX_BYTES;
     case "uint":
     case "time":
       return rangeOf(field).most.toString().length;
