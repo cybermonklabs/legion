@@ -65,7 +65,7 @@ func newBacklogReopenRigOf(t *testing.T, child bool) *backlogReopenRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool := st.Pool()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
