@@ -275,6 +275,7 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 	if len(ids) == 0 || !ViewerHidesRows(ctx) {
 		return ids, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
 	if err != nil {
 		return nil, err
@@ -293,15 +294,15 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	ids, err := s.seenWriteEvents(ctx, ids)
+	visible, err := s.seenWriteEvents(ctx, ids)
 	if err != nil {
-		slog.Warn("dispatch: read which of a write's events its caller sees", "error", err)
+		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
 		answer.Known = false
 	}
-	if len(ids) == 0 {
+	if len(visible) == 0 {
 		return answer
 	}
-	answer.EventIDs = ids
+	ids, answer.EventIDs = visible, visible
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer

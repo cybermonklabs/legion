@@ -52,6 +52,7 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 	if result.Supersession == nil || !ViewerHidesRows(ctx) {
 		return nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var issue string
 	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, result.Supersession.Supersedes).Scan(&issue); err != nil {
 		return err
