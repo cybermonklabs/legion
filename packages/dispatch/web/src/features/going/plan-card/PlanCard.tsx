@@ -1207,7 +1207,10 @@ function RunWords({
       <span className="inline-flex h-5 shrink-0 items-center">
         <Sparkle />
       </span>
-      <div className={`min-w-0 flex-1 break-words text-sm leading-prose ${textPrimaryOnSurface}`}>
+      <div
+        className={`min-w-0 flex-1 break-words text-sm leading-prose [&_:is(th,td)>p]:min-w-[max(1em,min(var(--proof-cell-line,0px),6em))]! ${textPrimaryOnSurface}`}
+        data-plan-words=""
+      >
         <MarkdownBody
           chips
           knownIssueKeys={model.items}
