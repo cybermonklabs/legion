@@ -635,8 +635,17 @@ account (`<slug>[bot]`) as its author; a comment of another person or App with t
 does not count. The bot stores the time of each write before it sends it. While no comment of
 the App shows that first line, it writes again only two minutes after the last write
 (`mergewindow.CheckCreateSettledAfter`), the time GitHub's list may take to show a comment that
-it took.
+it took. Its reads and writes of the comments count as the merge bot's calls to GitHub, in
+`/metrics` and the hourly count. Where GitHub refuses the comment for good (the App lacks
+`pull_requests: write`, or GitHub answers 403, 404, 410 or 422), the bot logs a warning, records
+the refusal in `merge_bot_tell_attempts`, and writes that comment no more: the departure stays
+untold. It tries again after any other failure, such as a 5xx or 401 answer, a rate limit, or no
+answer.
 A `from_fork` notice with no issue stays recorded without a comment.
+
+Each time the bot tells departures and notices, it reads at most 100 of them: first the ones it
+never failed to tell, then the others by their last failure, the oldest first, so departures that
+fail again and again cannot keep a new one from being told.
 
 ## Cancelled-group and setup recovery
 
@@ -1120,8 +1129,9 @@ the ordinary mergeability fields remain for rollback.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
-`merge_bot_tell_attempts` records when the bot last wrote a departure comment on a pull request
-with no issue, until `merge_bot_tells` records that comment.
+`merge_bot_tell_attempts` records the bot's tries at telling a departure: when it last wrote a
+departure comment on a pull request with no issue, the time and error of its last failed try, and
+when GitHub refused the comment for good, until `merge_bot_tells` records the departure as told.
 Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
 infrastructure retry deadline; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
