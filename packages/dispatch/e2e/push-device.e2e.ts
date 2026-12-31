@@ -890,6 +890,7 @@ pushTest(
           .locator("a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])")
           .count();
         await tabTo(page, toggle, "the box opened again", stops + 1, "Shift+Tab");
+        await page.waitForTimeout(16_000); // PROBE: hold past one 15 s send attempt
         await page.keyboard.press("Space");
         await afterPress(page);
         expect(
