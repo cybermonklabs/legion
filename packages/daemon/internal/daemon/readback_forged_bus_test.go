@@ -100,7 +100,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	})
 
 	t.Run("an id stored for another issue", func(t *testing.T) {
-		own := r.issueUpdated(stored, "in_progress", 2)
+		own := r.issueUpdated(stored, "backlog", 2)
 		r.store(own)
 		onOther := r.issueUpdated(other, "in_progress", 9)
 		onOther.ID = own.ID
@@ -110,17 +110,26 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.serveStoredHistory(stored)
+		r.board.show(stored, "backlog")
+		r.board.feed(stored, own.Seq)
 		r.handled(r.publish(own))
-		if root := r.recorded(stored); root.LastDispatchSeq > 2 {
-			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want at most 2", stored, own.ID, root.LastDispatchSeq)
+		wantReads := []liveDispatchIDRead{{Issue: other, ID: own.ID}, {Issue: stored, ID: own.ID}}
+		if reads := r.board.idReadsOf(own.ID); !slices.Equal(reads, wantReads) {
+			t.Fatalf("the Dispatch reads of event %d = %v; want %v", own.ID, reads, wantReads)
 		}
-		if reads := r.board.idReadsOf(own.ID); len(reads) == 0 || reads[0].Issue != other ||
-			slices.ContainsFunc(reads[1:], func(read liveDispatchIDRead) bool { return read.Issue != stored }) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's once and then only %s's", own.ID, reads, stored)
+		if root := r.recorded(stored); root.LastDispatchSeq != own.Seq || root.DispatchStatus != "backlog" ||
+			root.StoppedBy != stored || !r.processed(own.ID) {
+			t.Fatalf("%s is at sequence %d, status %q, stopped by %q; want its event %d applied at sequence %d and its own stop",
+				stored, root.LastDispatchSeq, root.DispatchStatus, root.StoppedBy, own.ID, own.Seq)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)
 		}
+	})
+
+	t.Run("a missing event alongside a failed close read", requireMissingEventKeepsCloseReadFailure)
+	t.Run("a missing stop notification retries after another failure", func(t *testing.T) {
+		proof := newLiveProofThrough(t, workflowConfig(t, r.cfg.NatsURLs[0]), r.js, true)
+		requireMissingStopWarning(t, newBusRigOn(proof))
 	})
 }

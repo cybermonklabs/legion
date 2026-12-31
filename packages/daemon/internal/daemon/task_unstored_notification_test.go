@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type laggingWorkflowClient struct {
@@ -69,5 +73,39 @@ func TestANotificationAheadOfTheWorkflowReadIsAnsweredUnconfirmed(t *testing.T) 
 				t.Fatalf("the reconcile of a notification ahead of the workflow read read events by id %v; want none", board.reads)
 			}
 		})
+	}
+}
+
+type failedCloseIssueRead struct {
+	record.Store
+	err error
+}
+
+func (r failedCloseIssueRead) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
+	return nil, r.err
+}
+
+func requireMissingEventKeepsCloseReadFailure(t *testing.T) {
+	const project, issue = "LEGION", "LEGION-7"
+	hint := intake.IssueHint{Issue: issue, Kind: "issue.updated", Event: 7005, Revision: 5, Lifecycle: true}
+	closeReadErr := errors.New("could not read the issue for the committed close")
+	board := &countedEventBoard{}
+	client := laggingWorkflowClient{snapshot: dispatch.WorkflowSnapshot{
+		Issue: issue, Project: project, Revision: 5, Status: record.DoneStatus,
+	}}
+	q := &taskIssueQueue{client: client, work: &workflowRuntime{
+		pool: isolatedOutboxPool(t), records: failedCloseIssueRead{err: closeReadErr},
+		dispatch: board, dispatchProject: project,
+	}}
+	err := q.reconcile(t.Context(), hint)
+	if want := []liveDispatchIDRead{{Issue: issue, ID: 7005}}; !slices.Equal(board.reads, want) {
+		t.Fatalf("the Dispatch reads = %v; want %v", board.reads, want)
+	}
+	var notStored *intake.DispatchEventNotStoredError
+	if !errors.As(err, &notStored) || notStored.Issue != issue || notStored.Event != 7005 || notStored.Revision != 5 {
+		t.Fatalf("the worker answered %v; want the missing event 7005 of %s at revision 5", err, issue)
+	}
+	if !errors.Is(err, closeReadErr) {
+		t.Fatalf("the worker answered %v; want it to retain the independent close read failure", err)
 	}
 }
