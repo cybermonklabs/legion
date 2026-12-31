@@ -1,4 +1,6 @@
 set -uo pipefail
+# first of all, before anything is fetched or built: is this another machine than the one that must not be disturbed
+here=$(curl -fsS --max-time 5 --retry 3 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/id); [ -n "$here" ] || { echo "PROVES NOTHING: this machine's id cannot be read"; exit 1; }; [ "$here" != "${NOT_ON:?no machine named to stay away from}" ] || { echo 'REFUSED: this is the machine that must not be disturbed'; exit 1; }; echo "NAMED MACHINE $here, another one than $NOT_ON"
 H=0b2a82802cf8e022553786178dbf9d14dc53b1df; B2=; M=3cdc0742bbd365e6410ca0c6ea834b7d0d983fed; WANT=c7a39bd2ef97886f5e9c651d6db06b737206b33b
 [ "$(git rev-parse HEAD)" = $H ] || { echo "NOT THE HEAD"; exit 71; }
 for c in $M $B2 012c2576388c8f45af4c84eec6bef50e7422692e; do git cat-file -e "$c^{commit}" 2>/dev/null || git fetch -q --no-tags https://github.com/cybermonklabs/legion.git $c || { echo "CANNOT FETCH $c"; exit 71; }; done
