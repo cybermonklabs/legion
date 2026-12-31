@@ -8,11 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -79,18 +77,18 @@ func TestWorkHeldBehindTwoSourcesWaitsForNoSequenceOfEither(t *testing.T) {
 const captureIssueSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 
 type earlierCreation struct {
-	consumerNaming
+	jetstream.JetStream
 	by time.Duration
 }
 
-func (n earlierCreation) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := n.consumerNaming.info(ctx, name)
+func (n earlierCreation) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := n.JetStream.Consumer(ctx, stream, name)
 	if err != nil {
 		return nil, err
 	}
-	shown := *info
-	shown.Created = info.Created.Add(-n.by)
-	return &shown, nil
+	shown := *consumer.CachedInfo()
+	shown.Created = shown.Created.Add(-n.by)
+	return infoConsumer{info: &shown}, nil
 }
 
 func remakeStream(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, consumer jetstream.ConsumerConfig) error {
@@ -132,7 +130,7 @@ func TestATargetOfAnEarlierStreamCoversNothingOfTheOneThatReplacesIt(t *testing.
 			if err := remakeStream(ctx, served, stream, config); err != nil {
 				t.Fatal(err)
 			}
-			consumers.names = earlierCreation{consumers.names, row.clock}
+			consumers.js = earlierCreation{consumers.js, row.clock}
 			masked.uncounted = true
 			if position, err := consumers.DispatchPosition(ctx, old); err != nil || position.Reached(old) || position.CoveredThrough >= old.sequence {
 				t.Fatalf("the new consumer's position = %+v, %v, want it not to reach a target of the earlier one", position, err)
@@ -229,17 +227,17 @@ func TestOnlyAChangeOfTheRankProjectsThatTookEffectMovesTheSource(t *testing.T) 
 }
 
 type afterReads struct {
-	consumerNaming
+	jetstream.JetStream
 	left atomic.Int32
 	run  func()
 }
 
-func (n *afterReads) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := n.consumerNaming.info(ctx, name)
+func (n *afterReads) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := n.JetStream.Consumer(ctx, stream, name)
 	if n.left.Add(-1) == 0 {
 		n.run()
 	}
-	return info, err
+	return consumer, err
 }
 
 func TestAReadThatSeesTwoConsumersGivesNoTargetAndNoPosition(t *testing.T) {
@@ -293,13 +291,13 @@ func TestAReadThatSeesTwoConsumersGivesNoTargetAndNoPosition(t *testing.T) {
 				if err := row.read(ctx, consumers); err != nil {
 					t.Fatalf("control: the read of unchanged consumers = %v", err)
 				}
-				hook := &afterReads{consumerNaming: consumers.names, run: func() {
+				hook := &afterReads{JetStream: consumers.js, run: func() {
 					if err := change.run(ctx, consumers); err != nil {
 						t.Errorf("%s: %v", change.name, err)
 					}
 				}}
 				hook.left.Store(int32(row.reads(len(consumers.dispatchConsumers()))))
-				consumers.names = hook
+				consumers.js = hook
 				err := row.read(ctx, consumers)
 				if hook.left.Load() > 0 {
 					t.Fatalf("control: the read ended before the change, with %d reads left", hook.left.Load())
@@ -335,101 +333,66 @@ func (j lostCreate) CreateConsumer(ctx context.Context, stream string, config je
 	return consumer, j.answer.after(ctx, err)
 }
 
-type lostOpen struct {
-	consumerNaming
-	answer *lostAnswer
-}
-
-func (n lostOpen) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	consumer, err := n.consumerNaming.open(ctx, config)
-	return consumer, n.answer.after(ctx, err)
-}
-
 func TestADispatchReaderMadeAgainWithoutAnAnswerAsksForRecovery(t *testing.T) {
 	t.Parallel()
-	for _, fresh := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fresh names %t", fresh), func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			pool := migratedPool(t)
-			js, stream, _ := freshJetStream(t)
-			answer := &lostAnswer{}
-			var served jetstream.JetStream = lostCreate{js, answer}
-			spec := consumerSpec(&lockedBuffer{})
-			physical := func() string { return dispatchConsumerName(spec.Project) }
-			if fresh {
-				cutover(t, pool, consumernames.CutoverDone)
-				served, spec = js, freshSpec(t, &lockedBuffer{}, js)
-				physical = func() string { return currentName(t, pool, dispatchConsumerName(spec.Project)) }
-			}
-			clock := clocktest.New(time.Now())
-			spec.Clock = clock
-			var asked atomic.Int64
-			spec.DispatchGap = func() { asked.Add(1) }
-			consumers := openLagConsumers(t, served, pool, spec)
-			t.Cleanup(consumers.Close)
-			if fresh {
-				consumers.names = lostOpen{consumers.names, answer}
-			}
-			if err := stream.DeleteConsumer(ctx, physical()); err != nil {
-				t.Fatal(err)
-			}
-			attempt, end := clock.WithTimeout(ctx, 5*time.Second)
-			defer end()
-			answer.expire = func() {
-				clock.Advance(5 * time.Second)
-				<-attempt.Done()
-			}
-			answer.lose.Store(true)
-			if err := consumers.SetRankProjects(attempt, []string{"ACME"}); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("control: the attempt whose answer comes after its deadline = %v, want the deadline", err)
-			}
-			if _, err := stream.Consumer(ctx, physical()); err != nil {
-				t.Fatalf("control: NATS did not make the reader again: %v", err)
-			}
-			before := asked.Load()
-			if err := consumers.SetRankProjects(attempt, []string{"ACME"}); err == nil {
-				t.Fatal("control: an attempt after its deadline succeeded")
-			}
-			if got := asked.Load() - before; got != 0 {
-				t.Fatalf("an attempt that failed asked for recovery %d times, want none before the reader is known to exist", got)
-			}
-			for range 2 {
-				if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got := asked.Load() - before; got != 1 {
-				t.Errorf("a reader made again without an answer asked for recovery %d times once it was found, want once", got)
-			}
-		})
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	answer := &lostAnswer{}
+	spec := consumerSpec(&lockedBuffer{})
+	clock := clocktest.New(time.Now())
+	spec.Clock = clock
+	var asked atomic.Int64
+	spec.DispatchGap = func() { asked.Add(1) }
+	consumers := openLagConsumers(t, lostCreate{js, answer}, migratedPool(t), spec)
+	t.Cleanup(consumers.Close)
+	if err := stream.DeleteConsumer(ctx, dispatchConsumerName(spec.Project)); err != nil {
+		t.Fatal(err)
+	}
+	attempt, end := clock.WithTimeout(ctx, 5*time.Second)
+	defer end()
+	answer.expire = func() {
+		clock.Advance(5 * time.Second)
+		<-attempt.Done()
+	}
+	answer.lose.Store(true)
+	if err := consumers.SetRankProjects(attempt, []string{"ACME"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("control: the attempt whose answer comes after its deadline = %v, want the deadline", err)
+	}
+	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); err != nil {
+		t.Fatalf("control: NATS did not make the reader again: %v", err)
+	}
+	before := asked.Load()
+	if err := consumers.SetRankProjects(attempt, []string{"ACME"}); err == nil {
+		t.Fatal("control: an attempt after its deadline succeeded")
+	}
+	if got := asked.Load() - before; got != 0 {
+		t.Fatalf("an attempt that failed asked for recovery %d times, want none before the reader is known to exist", got)
+	}
+	for range 2 {
+		if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := asked.Load() - before; got != 1 {
+		t.Errorf("a reader made again without an answer asked for recovery %d times once it was found, want once", got)
 	}
 }
 
 func TestADispatchReaderMadeAgainWhileTheDaemonRunsAsksForRecovery(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name         string
-		fresh, saved bool
+		name  string
+		saved bool
 	}{
-		{"a fixed name", false, false},
-		{"a fixed name with a saved place", false, true},
-		{"a fresh name", true, false},
+		{"with no saved place", false},
+		{"with a saved place", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			pool := migratedPool(t)
-			js, stream, _ := freshJetStream(t)
+			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
-			physical := func(*testing.T, *pgxpool.Pool) string { return dispatchConsumerName(spec.Project) }
-			if row.fresh {
-				cutover(t, pool, consumernames.CutoverDone)
-				spec = freshSpec(t, &lockedBuffer{}, js)
-				physical = func(t *testing.T, pool *pgxpool.Pool) string {
-					return currentName(t, pool, dispatchConsumerName(spec.Project))
-				}
-			}
 			var asked atomic.Int64
 			spec.DispatchGap = func() { asked.Add(1) }
 			spec.HandoffIssue = func(_ context.Context, _ IssueHint, complete func(error)) bool { complete(nil); return true }
@@ -450,7 +413,7 @@ func TestADispatchReaderMadeAgainWhileTheDaemonRunsAsksForRecovery(t *testing.T)
 			if got := asked.Load() - before; got != 0 {
 				t.Fatalf("control: an update of the running reader asked for recovery %d times, want none", got)
 			}
-			if err := stream.DeleteConsumer(ctx, physical(t, pool)); err != nil {
+			if err := stream.DeleteConsumer(ctx, dispatchConsumerName(spec.Project)); err != nil {
 				t.Fatal(err)
 			}
 			reconnects := js.Conn().Stats().Reconnects

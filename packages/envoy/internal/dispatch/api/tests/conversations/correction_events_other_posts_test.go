@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +29,7 @@ func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 		}
 		path := declared.Pattern
 		kind := refs.ItemKind(declared.ID.Kind)
-		if _, _, err := api.PostHistoryOwnerForTest(kind); err != nil {
+		if _, _, err := conversations.PostHistoryOwnerForTest(kind); err != nil {
 			continue
 		}
 		if held, twice := routes[kind]; twice {
@@ -82,7 +82,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		"anchor":     map[string]any{"artifact": "spec", "quote": "fox"},
 		"suggestion": map[string]string{"replace_with": "dog"},
 	}, "alice")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", map[string]any{}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.PutCommentState(t, handler, accepted.ID, "accepted", "alice"); response.Code != http.StatusOK {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
 	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
