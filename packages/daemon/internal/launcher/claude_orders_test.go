@@ -84,6 +84,11 @@ type keeperOrderStep struct {
 	take func(r *keeperOrderRig, s *keeperOrderState) string
 }
 
+type keeperOrderPhase struct {
+	steps                 int
+	restore, action, read time.Duration
+}
+
 type keeperOrderRig struct {
 	t       *testing.T
 	row     keeperOrderRow
@@ -94,6 +99,7 @@ type keeperOrderRig struct {
 	claim   string
 	paths   [keeperOrderFiles]string
 	k       *claudeKeeper
+	phase   keeperOrderPhase
 }
 
 func newKeeperOrderRig(t *testing.T, row keeperOrderRow, dsn, dsnFile string, worker int) *keeperOrderRig {
@@ -624,11 +630,19 @@ func (r *keeperOrderRig) olderSaves(s *keeperOrderState) string {
 
 func (r *keeperOrderRig) after(s keeperOrderState, step keeperOrderStep) (next keeperOrderState, fault string) {
 	next = s
+	r.phase.steps++
+	began := time.Now()
 	r.put(&next)
+	r.phase.restore += time.Since(began)
+	began = time.Now()
 	if fault = step.take(r, &next); fault != "" {
+		r.phase.action += time.Since(began)
 		return next, fault
 	}
+	r.phase.action += time.Since(began)
+	began = time.Now()
 	r.get(&next)
+	r.phase.read += time.Since(began)
 	for i, row := range s.saved {
 		if row.there && next.saved[i].mtime < row.mtime {
 			return next, "the time of a saved row goes back"
@@ -730,6 +744,7 @@ func (row keeperOrderRow) begin(r *keeperOrderRig) keeperOrderState {
 
 func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWalk {
 	t.Helper()
+	setupBegan := time.Now()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_orders")
 	rigs := make([]*keeperOrderRig, keeperOrderWorkers)
 	for i := range rigs {
@@ -737,11 +752,20 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 	}
 	w := &keeperOrderWalk{nodes: []keeperOrderNode{{state: row.begin(rigs[0]), parent: -1}}}
 	seen := map[string]struct{}{w.nodes[0].state.key(rigs[0].main()): {}}
+	setup := time.Since(setupBegan)
+	var dispatch, reduce time.Duration
+	defer func() {
+		t.Logf("keeper phase %s setup=%s dispatch=%s reduce=%s states=%d steps=%d", t.Name(), setup, dispatch, reduce, len(w.nodes), w.tried)
+		for i, r := range rigs {
+			t.Logf("keeper worker %s id=%d steps=%d restore=%s action=%s read=%s", t.Name(), i, r.phase.steps, r.phase.restore, r.phase.action, r.phase.read)
+		}
+	}()
 	type outcome struct {
 		state       keeperOrderState
 		step, fault string
 	}
 	for from := 0; from < len(w.nodes); {
+		levelBegan := time.Now()
 		level := w.nodes[from:]
 		outcomes := make([][]outcome, len(level))
 		work := make(chan int)
@@ -761,6 +785,8 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 		}
 		close(work)
 		workers.Wait()
+		dispatch += time.Since(levelBegan)
+		reduceBegan := time.Now()
 		for i, found := range outcomes {
 			for _, o := range found {
 				w.tried++
@@ -776,6 +802,7 @@ func walkKeeperOrders(t *testing.T, row keeperOrderRow, most int) *keeperOrderWa
 			}
 		}
 		from += len(level)
+		reduce += time.Since(reduceBegan)
 		if len(w.nodes) > most {
 			w.fails(0, "", "the walk is cut, so it proves nothing")
 			return w
