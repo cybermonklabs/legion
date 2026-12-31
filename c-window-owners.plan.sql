@@ -1,4 +1,5 @@
-/* read only: which owners the repair of the windows could settle here, and which it could only wait for or refuse */
+/* read only: which owners the repair of the windows could settle here, and which it could only wait for or refuse,
+beside the loaded copy */
 \pset tuples_only on
 \pset format unaligned
 \pset fieldsep ' '
