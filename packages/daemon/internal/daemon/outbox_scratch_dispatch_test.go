@@ -1463,6 +1463,7 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
+	started := time.Now()
 	err := command.Start()
 	if err != nil {
 		t.Fatalf("start scratch Dispatch: %v", err)
@@ -1481,6 +1482,7 @@ func (d *scratchDispatch) start() {
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
+	fmt.Fprintf(os.Stderr, "scratch Dispatch start-to-ready for %s: %s\n", t.Name(), time.Since(started))
 }
 
 func scratchAppKey(t *testing.T) string {
