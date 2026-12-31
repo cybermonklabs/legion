@@ -207,7 +207,7 @@ const everyMark = `select jsonb_build_object(
 	'documents', (select jsonb_agg(jsonb_build_array(artifact_id, version)) from user_document_reads where login = $1),
 	'issues', (select jsonb_agg(jsonb_build_array(issue_key, pinned)) from user_issue_state where login = $1))::text`
 
-// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds the v1 writes of a person's own marks to a row of
+// TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone holds the writes of a person's own marks to a row of
 // HIDDEN: a write that names one answers as one that names a row nobody holds, a write over a whole
 // Inbox counts none, and neither changes a stored mark. The same write changes a mark of a person who
 // reads HIDDEN. Of the fields of PUT /api/v1/me/agents/{session_id}/state it sends pinned alone:
@@ -266,9 +266,10 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		{"dismiss a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, false), false, false},
 		{"restore a comment's thread", http.MethodPost, dismiss, thread(kindCommentThread), missingID, named("reply:", thread(kindCommentThread), true), true, false},
 		{"restore a conversation", http.MethodPost, dismiss, conversation, missingID, named("agent:", conversation, true), true, false},
-		{"snooze a question", http.MethodPut, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID,
+		{"snooze a question", http.MethodPatch, "/api/v2/me/marks/ask/{id}", thread(kindOpenQuestion), missingID,
 			fixed(map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}), false, false},
-		{"end a question's snooze", http.MethodDelete, "/api/v1/me/asks/{id}/snooze", thread(kindOpenQuestion), missingID, fixed(nil), true, false},
+		{"end a question's snooze", http.MethodPatch, "/api/v2/me/marks/ask/{id}", thread(kindOpenQuestion), missingID,
+			fixed(map[string]any{"snoozed_until": nil}), true, false},
 		{"read a question's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindQuestionThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a comment's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindCommentThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
 		{"read a message's thread", http.MethodPut, "/api/v1/me/threads/{id}/read", thread(kindMessageThread), missingID, fixed(map[string]any{"read_through": now}), false, false},
