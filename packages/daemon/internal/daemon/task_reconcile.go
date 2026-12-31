@@ -2025,6 +2025,9 @@ func (q *taskIssueQueue) retryAfter(ctx context.Context, hint intake.IssueHint) 
 }
 
 func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {
+	if hint.Revision > 0 {
+		return
+	}
 	q.mu.Lock()
 	if q.retryReads == nil {
 		q.retryReads = make(map[string]int64)
