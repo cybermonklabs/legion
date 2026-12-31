@@ -79,7 +79,10 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
 		}
-		redeliveryInterval := webhookRedeliveryInterval(boot)
+		redeliveryInterval := redeliver.Interval
+		if boot.RedeliveryInterval > 0 {
+			redeliveryInterval = boot.RedeliveryInterval
+		}
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
@@ -247,12 +250,6 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
 	return stopCIPolling
-}
-
-// webhookRedeliveryInterval is how often the webhook redelivery sweep runs: redeliver.Interval, or
-// a test process's DISPATCH_TEST_REDELIVERY_INTERVAL.
-func webhookRedeliveryInterval(boot bootConfig) time.Duration {
-	return cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {

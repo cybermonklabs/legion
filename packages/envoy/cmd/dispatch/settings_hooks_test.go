@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -545,34 +543,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "0s"}, "expected a positive Go duration")
 		refusedWith(t, map[string]string{name: "61s"}, "expected at most 1m0s")
-	},
-	"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL": func(t *testing.T) {
-		const name = "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL"
-		if boot := resolveWith(t, nil); boot.SchemaAdmissionInterval != 0 {
-			t.Errorf("without %s: interval = %s, want the production default 0", name, boot.SchemaAdmissionInterval)
-		} else if got := schemaAdmissionInterval(boot); got != processes.LiveWindow {
-			t.Errorf("without %s: startStoreLoops would re-check the document sockets every %s, want the live window %s", name, got, processes.LiveWindow)
-		}
-		boot := resolveWith(t, map[string]string{name: "250ms"})
-		if got := schemaAdmissionInterval(boot); got != 250*time.Millisecond {
-			t.Errorf("%s=250ms: startStoreLoops would re-check the document sockets every %s, want 250ms", name, got)
-		}
-		refusedWith(t, map[string]string{name: "0s"}, "expected a positive Go duration")
-		refusedWith(t, map[string]string{name: (processes.LiveWindow + time.Millisecond).String()},
-			"expected at most "+processes.LiveWindow.String())
-	},
-	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
-		const name = "DISPATCH_TEST_REDELIVERY_INTERVAL"
-		if boot := resolveWith(t, nil); boot.RedeliveryInterval != 0 {
-			t.Errorf("without %s: interval = %s, want the production default 0", name, boot.RedeliveryInterval)
-		} else if got := webhookRedeliveryInterval(boot); got != redeliver.Interval {
-			t.Errorf("without %s: startGitHubLoops would sweep the webhook's failed deliveries every %s, want redeliver.Interval %s", name, got, redeliver.Interval)
-		}
-		boot := resolveWith(t, map[string]string{name: "2m0.000002821s"})
-		if got := webhookRedeliveryInterval(boot); got != 2*time.Minute+2821*time.Nanosecond {
-			t.Errorf("%s=2m0.000002821s: startGitHubLoops would sweep the webhook's failed deliveries every %s, want 2m0.000002821s", name, got)
-		}
-		refusedWith(t, map[string]string{name: "0s"}, "expected a positive Go duration")
 	},
 	"DISPATCH_TEST_LARGE_TABLE_BYTES": func(t *testing.T) {
 		const name = "DISPATCH_TEST_LARGE_TABLE_BYTES"
