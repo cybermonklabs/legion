@@ -378,6 +378,8 @@ func TestStagingAHalfStackedOnAWaitingLayerWaitsForThatLayer(t *testing.T) {
 		}
 		if pr.Number == 2 {
 			pr.BaseRef = "branch-1"
+			setStagingGitHubInputs(&pr, "head-1")
+			pr.GitHubReadiness.Rules.Ref = botBranch
 		}
 		r.readiness.Snapshot.PullRequests[i] = pr
 	}
