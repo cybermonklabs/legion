@@ -107,6 +107,32 @@ describe("rule 12: a page that brings no mail and leaves a read owed is no progr
       rig.answer("mail", page(copies, through, rest));
       expect(notices(rig)).toEqual([{ kind: "mail-silent", since: 0 }, { kind: "mail-answers" }]);
     });
+
+  for (const [isNamed, through] of [
+    [true, 8n],
+    [true, 7n],
+    [false, 8n],
+  ] as const)
+    test(`a page that ends at ${through} for a replaced session whose place the read ${isNamed ? "names as 7" : "leaves out"}`, () => {
+      const replaced = "01a267a6-17fb-7979-a5bc-036fb89fb69b";
+      const rig = waiting(false);
+      emptyPages(rig, 0n, 61);
+      const { call } = rig.last("mail");
+      const attempts = rig.state.attempts.map((open) => {
+        if (open.kind !== "mail" || open.call !== call || !isNamed) return open;
+        const after = new Map([...open.read.after, [replaced, 7n] as const]);
+        return { ...open, read: { ...open.read, after } };
+      });
+      rig.state = { ...rig.state, attempts };
+      const places = new Map([
+        [session, zero],
+        [replaced, { ...zero, seq: through }],
+      ]);
+      rig.answer("mail", page([], 0n, { through: places, retry_after_ms: 2000 }));
+      expect(notices(rig).at(-1)?.kind).toBe(
+        isNamed && through > 7n ? "mail-answers" : "mail-silent"
+      );
+    });
 });
 
 describe("rule 12: no other answer than a page with mail ends a standstill of the reads", () => {

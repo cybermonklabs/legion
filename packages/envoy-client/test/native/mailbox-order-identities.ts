@@ -254,13 +254,10 @@ export class MailboxIdentities {
       const highest = message.highest.get(this.#store);
       if (message.at === "in hand" || message.canBeForgotten || highest === undefined) continue;
       if (highest > answered || highest > own) continue;
-      if (!isHostHandled) {
-        message.highest.delete(this.#store);
-        message.since.delete(this.#store);
-        continue;
-      }
-      message.canBeForgotten = true;
-      message.since.clear();
+      message.highest.delete(this.#store);
+      message.since.delete(this.#store);
+      if (!isHostHandled) continue;
+      message.canBeForgotten = message.highest.size === 0;
       for (const [seq, spot] of this.#here)
         if (spot.message_id === id && seq <= answered) this.#prefix.set(seq, spot);
     }

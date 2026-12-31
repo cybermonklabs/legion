@@ -1,4 +1,37 @@
-import { type Event, READ, type Run } from "./mailbox-order-events";
+import type { SessionPlace } from "@legion/contracts/envoy-native";
+import type { NamedControl } from "./mailbox-order-broken";
+import { type Event, READ, RECEIPT, type Run } from "./mailbox-order-events";
+import { MailboxLibrary, type Page } from "./mailbox-order-library";
+import type { Receipt } from "./mailbox-order-service";
+
+/** @internal Forgets a handled message wholly once one mailbox has confirmed it, though another one can still show it. */
+class Forgetter extends MailboxLibrary {
+  readonly #handled = new Set<string>();
+  readonly #forgotten = new Set<string>();
+
+  override finishes(id: string, isByHost: boolean): void {
+    super.finishes(id, isByHost);
+    if (isByHost) this.#handled.add(id);
+  }
+
+  override answers(receipt: Receipt, answer: SessionPlace, now: number): void {
+    for (const id of this.#handled) {
+      const shown = receipt.store === this.store ? this.shown(id) : undefined;
+      if (shown !== undefined && shown.seq <= answer.seq) this.#forgotten.add(id);
+    }
+    super.answers(receipt, answer, now);
+  }
+
+  override page(...args: Parameters<MailboxLibrary["page"]>): Page {
+    const page = super.page(...args);
+    if (!page.isTaken) return page;
+    const isAgain = (id: string): boolean => this.#forgotten.delete(id);
+    const copies = args[1].copies.filter(
+      (copy) => page.copies.includes(copy) || isAgain(copy.message_id)
+    );
+    return { ...page, copies };
+  }
+}
 
 const AWAY: readonly Event[] = [
   "a message is stored",
@@ -55,6 +88,27 @@ export const LEFT_RUNS: readonly Run[] = [
       "a message is stored",
       "a live copy arrives",
       "the read is answered",
+    ],
+  },
+];
+
+export const LEFT_CONTROLS: readonly NamedControl[] = [
+  {
+    name: "a message that the present mailbox has confirmed and the one before shows again",
+    statement: "twice",
+    library: () => new Forgetter(),
+    order: [
+      "a message is stored",
+      ...READ,
+      "the mailboxes are restored",
+      "a lost message is copied again",
+      "a heartbeat is answered",
+      ...READ,
+      "the host handles the first",
+      ...RECEIPT,
+      "the mailbox before comes back",
+      "a heartbeat is answered",
+      ...READ,
     ],
   },
 ];
