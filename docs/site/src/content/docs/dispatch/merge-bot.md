@@ -138,7 +138,8 @@ A candidate needs an affirmative mergeability answer for its current head and ba
 merely the window's readiness from being in the queue. Its current head needs strict success for
 each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` tests the
 pull-request head merged into its base branch: the small tests that the comparison base's selector
-picks for the changed packages, and with the build service the docs site's typecheck and build.
+picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
+every pull request.
 GitHub reports it on the head; it does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off
@@ -978,7 +979,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   details require access to the linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
-  heads. Missing membership, entry evidence or tests does not imply agreement.
+  heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
+  see every project reads no test name there: no record proves which pull requests a run tested.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
