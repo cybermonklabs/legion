@@ -27,3 +27,5 @@
 alter table issues
     add column row_version bigint not null default 1,
     add column priority_seq bigint not null default 0;
+
+-- Evidence for the pull-request daemon rollback check (INFRA-10310). Do not merge.
