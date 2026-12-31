@@ -56,6 +56,7 @@ type groupReview struct {
 	Basis    basis   `json:"basis,omitempty"`
 	Cites    word    `json:"cites,omitempty"`
 	Evidence word    `json:"evidence,omitempty"`
+	Differs  []word  `json:"differs,omitempty"`
 }
 
 func (g *group) text() word {

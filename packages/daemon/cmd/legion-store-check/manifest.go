@@ -103,12 +103,17 @@ type change struct {
 	Basis      basis          `json:"basis,omitempty"`
 	Cites      word           `json:"cites,omitempty"`
 	Evidence   word           `json:"evidence,omitempty"`
+
+	differs []word
 }
 
-func (e *change) unproven() *change {
+func (e *change) unproven(differs []word) *change {
 	held := *e
 	held.Verdict, held.Basis, held.Cites = verdictHold, "", ""
-	held.Reason = "The rows do not prove what this entry says of them, so it does not let them go. It says: " + e.Reason
+	held.Reason, held.differs = "The rows do not prove what this entry says of them, so it does not let them go. It says: "+e.Reason, differs
+	if len(differs) > 0 {
+		held.Reason += " What the store held before the move gives this start another value in: " + joined(differs, ", ") + "."
+	}
 	held.Evidence = cmp.Or(e.Evidence, "the coordinator's decision on each of these rows.")
 	return &held
 }

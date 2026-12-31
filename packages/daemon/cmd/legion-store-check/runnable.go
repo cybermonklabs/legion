@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"time"
@@ -12,14 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func readRunnable(ctx context.Context, conn *pgx.Conn) ([]string, error) {
-	rows, err := conn.Query(ctx, "select id, kind, issue, payload from outbox where kind = 'supervise' and payload->>'op' in ('start', 'end_session')")
+func readRunnable(ctx context.Context, conn *pgx.Conn, derived []string) ([]string, error) {
+	rows, err := conn.Query(ctx, "select id, kind, issue, payload from outbox where kind = 'supervise' and payload->>'op' in ('start', 'end_session') and first_publish is null")
 	if err != nil {
 		return nil, err
 	}
@@ -37,11 +41,11 @@ func readRunnable(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	}
 	runnable := []string{}
 	for _, row := range queued {
-		runs := false
+		id, runs := strconv.FormatInt(row.ID, 10), false
 		err := guarded(func() error {
 			return store.TransactWith(ctx, conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				runs, err = outboxRuns(ctx, tx, row, sessions)
+				runs, err = outboxRuns(ctx, tx, row, slices.Contains(derived, id), sessions)
 				return err
 			})
 		})
@@ -49,13 +53,13 @@ func readRunnable(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 			return nil, err
 		}
 		if err == nil && runs {
-			runnable = append(runnable, strconv.FormatInt(row.ID, 10))
+			runnable = append(runnable, id)
 		}
 	}
 	return runnable, nil
 }
 
-func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, sessions *sessionNames) (bool, error) {
+func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, derived bool, sessions *sessionNames) (bool, error) {
 	decoded, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return false, err
@@ -63,7 +67,8 @@ func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, sessions *
 	payload, _ := decoded.(record.SuperviseRequest)
 	token, named := agentOf(row.Issue, payload.Role, payload.Claim)
 	issue, err := record.NewStore().Issue(ctx, tx, row.Issue)
-	if err != nil || issue == nil || !named || payload.Tree != issue.Tree || payload.Generation != issue.GenerationOf(payload.Op, payload.Role) {
+	if err != nil || issue == nil || !named || !saysOnlyJudgedFields(row, payload.Op, derived) ||
+		payload.Tree != issue.Tree || payload.Generation != issue.GenerationOf(payload.Op, payload.Role) {
 		return false, err
 	}
 	var stored bool
@@ -85,25 +90,35 @@ func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, sessions *
 	if launches, err := canLaunch(ctx, tx, *issue, payload.Role); err != nil || !launches {
 		return false, err
 	}
-	if works, err := issueTakesStart(ctx, tx, *issue, payload, held); err != nil || !works || payload.Phase == "" {
-		return works, err
+	if fits, err := textCanBeSent(ctx, tx, *issue, payload, held.Pending); err != nil || !fits {
+		return false, err
 	}
-	return stepTakesStart(ctx, tx, *issue, token, payload)
+	if works, err := issueTakesStart(ctx, tx, *issue, payload, held); err != nil || !works {
+		return false, err
+	}
+	if payload.Phase != "" {
+		if works, err := stepTakesStart(ctx, tx, *issue, token, payload); err != nil || !works {
+			return false, err
+		}
+	}
+	waits, err := waitsForAPerson(ctx, tx, *issue, token, payload, stored, held)
+	return !waits, err
 }
 
 func stopReaches(payload record.SuperviseRequest, held supervise.Claim) bool {
-	return payload.Phase == "" && payload.PodUID == "" &&
-		(payload.TurnStart == nil || !held.LastTurnStart.Truncate(time.Microsecond).After(*payload.TurnStart))
+	return payload.TurnStart == nil || !held.LastTurnStart.Truncate(time.Microsecond).After(*payload.TurnStart)
 }
 
 func canLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	if _, err := issue.Repository(); err != nil {
 		return false, err
 	}
-	if !claim.IsBuiltin(role) {
-		if _, found, err := record.NewStore().PlanRoleOf(ctx, tx, issue.Key, string(role)); err != nil || !found {
-			return false, err
-		}
+	planned, found, err := record.NewStore().PlanRoleOf(ctx, tx, issue.Key, string(role))
+	if err != nil || !found && !claim.IsBuiltin(role) {
+		return false, err
+	}
+	if !fitsOneFrame(planned.Prompt) {
+		return false, nil
 	}
 	project, err := claim.ProjectToken(claim.ProjectOfKey(issue.Key))
 	if err != nil {
@@ -113,25 +128,75 @@ func canLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Ro
 	return found && !tree.CleanupStarted, err
 }
 
-func hasItsOwnCondition(payload record.SuperviseRequest) bool {
-	return payload.FirstMessage || payload.News || payload.CheckLook != 0 || !payload.CheckOpenedAt.IsZero() || payload.RetroRun != 0 ||
-		payload.RetroWake || payload.WaitID != "" || payload.OwnerStep != nil || payload.AfterSignOff || payload.Awaiting != nil || payload.Kept != nil ||
-		payload.MinPluginContract != 0
+func fitsOneFrame(text string) bool {
+	length, err := shimwire.FrameLen(shimwire.LauncherStart{Files: map[string]string{runtime.SystemPromptFile: text}})
+	return err == nil && length <= shimwire.MaxFrameBytes/2
+}
+
+func textCanBeSent(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, unread *supervise.Delivery) (bool, error) {
+	plan, err := record.NewStore().Plan(ctx, tx, issue.Key, payload.Generation)
+	if err != nil {
+		return false, err
+	}
+	waiting := []supervise.Delivery{{Task: payload.Task, PlanTask: payload.PlanTask, Phase: payload.Phase, Generation: payload.Generation}}
+	if unread != nil {
+		waiting = append(waiting, *unread)
+	}
+	for _, sent := range waiting {
+		text := sent.Task
+		if plan != nil && sent.Phase != "" && sent.Generation != 0 {
+			text = workflow.SentTask(text, sent.PlanTask, plan)
+		}
+		var reports, news string
+		if err := tx.QueryRow(ctx, `select coalesce((select string_agg(body, '') from shared_return_reports where issue = $1 and generation = $2 and task = $3), ''),
+			coalesce((select string_agg(to_jsonb(c)::text, '') from design_changes c
+				join design_gates g on g.artifact_id = c.artifact_id and g.approved_version = c.to_version where g.issue = $4), '')`,
+			issue.Key, int64(payload.Generation), sent.PlanTask, issue.Tree).Scan(&reports, &news); err != nil || !fitsOneFrame(text+reports+news) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func reachesItsAgent(row int64, payload record.SuperviseRequest, held supervise.Claim) bool {
-	given := payload.Entry > 0 && !payload.ResendEntry && payload.Entry <= held.GivenEntryOf(payload.Role) || slices.Contains(held.DeliveredRows, row)
 	superseded := row < held.LastStartRow && held.SessionOfAnotherAgent(payload.Agent)
-	if given || superseded || held.State == supervise.StateFailed && payload.RuleResume {
+	if superseded || slices.Contains(held.DeliveredRows, row) || held.State == supervise.StateFailed && payload.RuleResume {
 		return false
 	}
-	return payload.Phase == "" || held.Pending == nil || held.HoldsEntryOf(payload.Role, payload.Entry) ||
-		!held.Pending.StillWorked(payload.Generation, payload.Phase, supervise.StateQueued)
+	unread := held.Pending
+	if unread == nil {
+		return true
+	}
+	if held.NeedsPluginContract(unread.MinPluginContract) || unread.TaskLaunch != nil && payload.Task != "" {
+		return false
+	}
+	return payload.Phase == "" || !unread.StillWorked(payload.Generation, payload.Phase, supervise.StateQueued) ||
+		held.HoldsEntryOf(payload.Role, payload.Entry) && isTheTaskOf(payload, held.Issue, *unread)
+}
+
+func isTheTaskOf(payload record.SuperviseRequest, issue string, unread supervise.Delivery) bool {
+	if unread.Relaunch() || unread.RetroWake() || unread.UpdateAsk() {
+		return false
+	}
+	start := supervise.Delivery{Task: payload.Task, RoundNamed: payload.RoundNamed, PlanTask: payload.PlanTask, Agent: payload.Agent,
+		Branch: cmp.Or(payload.Branch, claim.IssueBranch(issue)), PhaseAssignmentEntry: payload.Entry,
+		ID: unread.ID, Reason: unread.Reason, MinPluginContract: unread.MinPluginContract, Generation: unread.Generation, Entry: unread.Entry,
+		Role: unread.Role, Phase: unread.Phase, PhaseAssignment: unread.PhaseAssignment, PhaseAssignmentRevision: unread.PhaseAssignmentRevision,
+		QueuedAt: unread.QueuedAt, DeliveredAt: unread.DeliveredAt, MarkedBy: unread.MarkedBy, Interrupted: unread.Interrupted,
+		Prompted: unread.Prompted, OutOfMemory: unread.OutOfMemory, SendFailures: unread.SendFailures,
+		LastSendFailureAt: unread.LastSendFailureAt, LastSendError: unread.LastSendError, AnsweredFailures: unread.AnsweredFailures,
+		AnsweredTold: unread.AnsweredTold, IssuedSends: unread.IssuedSends, ShimRecord: unread.ShimRecord,
+		ProviderErrorRetries: unread.ProviderErrorRetries, ProviderErrorNote: unread.ProviderErrorNote}
+	if payload.StartAt != nil {
+		start.StartAt = supervise.StartAt(*payload.StartAt)
+	}
+	unread.PlanTask, unread.Agent, unread.Branch = cmp.Or(unread.PlanTask, start.PlanTask), cmp.Or(unread.Agent, start.Agent), unread.BranchOf(issue)
+	unread.PhaseAssignmentEntry, unread.StartAt = cmp.Or(unread.PhaseAssignmentEntry, start.PhaseAssignmentEntry), cmp.Or(unread.StartAt, start.StartAt)
+	return reflect.DeepEqual(unread, start)
 }
 
 func issueTakesStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, held supervise.Claim) (bool, error) {
-	if hasItsOwnCondition(payload) || payload.CanStartReleasedAcceptanceArchitect(issue) ||
-		payload.Role == claim.RoleArchitect && (payload.Phase != "" || issue.Phase == phase.Admitted && !held.Launched()) {
+	if payload.CanStartReleasedAcceptanceArchitect(issue) {
 		return false, nil
 	}
 	records := record.NewStore()
@@ -144,7 +209,7 @@ func issueTakesStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload
 			return false, err
 		}
 	}
-	if payload.Agent != "" || held.State != supervise.StateQueued || held.SessionAgent == "" {
+	if payload.Agent != "" || held.SessionAgent == "" {
 		return true, nil
 	}
 	role, agent, stands, err := workflow.StandingStepAgent(ctx, records, tx, issue)

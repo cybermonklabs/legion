@@ -788,10 +788,15 @@ Each line has a table, a condition, the line of the daemon's source from which t
 The report counts each class before and after, and a row that is added to a class needs an entry too, also in a table that the move makes, so a second start or a second attempt is refused.
 An entry compares agents as the daemon names them (`record.ClaimOrOwn`), so a start that names its agent and one that leaves it to the daemon are starts of one agent.
 A start that names no agent of its issue and project counts as no start, so an entry for an added start holds it.
-A start that settles an obligation must be for the agent whose open attempt that obligation names, and carry the entry of that attempt.
+The check makes each start that a migration queues or changes again, from the store before the move (`owed_starts.sql` and `resumed_starts.sql`).
+The queued start must have the same value in every field, so its text, its agent and its obligation are the ones that the store held (`derived_after`, made by `deriveStarts`).
+A field with another value holds the start, and the finding names the field.
 An entry that keeps a queued start or the queued stop of a session also needs the new daemon to run it (`runnable_after`, made by `outboxRuns`).
 The check asks the daemon's own functions, each on the moved store: whether the row serves the current run and tree of the issue, whether the issue and its step still stand, and whether its agent can take it.
-A start or a stop is held if its result depends on Dispatch, on a time limit or on the moment when the daemon acts.
+A start or a stop is held if its result depends on Dispatch, on a person, on a setting, on a time limit or on the moment when the daemon acts.
+It is also held if it has a field that the check does not judge (`saysOnlyJudgedFields` in `waits.go`), so a new field of the daemon holds until someone reviews it.
+If the agent already holds an unread task of the same entry, the daemon sends that task in place of the start, so each field of it must be the one that the start gives (`isTheTaskOf` in `runnable.go`).
+A start may stay where the daemon makes it wait and a stored fact of the daemon ends that wait, for example until a slot is free.
 The condition must also find the control row, which the query adds to the table and nothing stores; otherwise the class is not counted, and the run cannot end with exit 0.
 The control row shows a wrong condition, and not one that is too narrow.
 At the end the check restores the dump again and compares it with the first restore, row by row.

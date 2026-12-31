@@ -28,6 +28,7 @@ type comparison struct {
 	before    *agents
 	after     *agents
 	runnable  []string
+	derived   *derivations
 	everyLoss func(*judgedTable, []loss) error
 }
 
@@ -93,7 +94,10 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 		if c.after, err = readAgents(ctx, c.is); err != nil {
 			return nil, err
 		}
-		if c.runnable, err = readRunnable(ctx, c.is); err != nil {
+		if c.derived, err = c.deriveStarts(ctx); err != nil {
+			return nil, err
+		}
+		if c.runnable, err = readRunnable(ctx, c.is, c.derived.rows); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +153,7 @@ func (c *comparison) exact() bool { return c.causes == nil }
 func (g *group) said() string {
 	said := ""
 	for _, review := range g.Reviews {
-		said += " " + string(review.ID) + "=" + string(review.Verdict)
+		said += " " + string(review.ID) + "=" + string(review.Verdict) + " " + string(joined(review.Differs, " "))
 	}
 	return said + "|" + string(joined(g.Unreviewed, " "))
 }
@@ -535,7 +539,7 @@ func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) e
 			if failed < 0 {
 				unreviewed = append(unreviewed, column)
 			} else if entry := unproven[n][failed]; !slices.ContainsFunc(entries, func(e *change) bool { return e.ID == entry.ID }) {
-				entries = append(entries, entry.unproven())
+				entries = append(entries, entry.unproven(c.derived.differences(c.names, t.label, one.now)))
 			}
 		}
 		c.add(t, one, entries, unreviewed, 1)
@@ -555,10 +559,11 @@ func (c *comparison) hold(ctx context.Context, entry *change, losses []loss, at 
 		for i, n := range at {
 			old[i], now[i] = losses[n].old, losses[n].now
 		}
-		rows, err := read.conn.Query(ctx, "with "+agentsAs("agents_before", 3)+", "+agentsAs("agents_after", 6)+`, runnable_after as (select unnest($9::text[]) as id)
+		rows, err := read.conn.Query(ctx, "with "+agentsAs("agents_before", 3)+", "+agentsAs("agents_after", 6)+`, runnable_after as (select unnest($9::text[]) as id),
+			derived_after as (select id, cause, payload::jsonb from unnest($10::text[], $11::text[], $12::text[]) as derived(id, cause, payload))
 			select given.place::int from unnest($1::text[], $2::text[]) with ordinality as given(o, n, place),
 			lateral (select nullif(given.o, '')::jsonb as old, nullif(given.n, '')::jsonb as new) as pair where (`+read.condition+`) order by 1`,
-			slices.Concat([]any{old, now}, c.before.arguments(), c.after.arguments(), []any{c.runnable})...)
+			slices.Concat([]any{old, now}, c.before.arguments(), c.after.arguments(), []any{c.runnable, c.derived.rows, c.derived.causes, c.derived.payloads})...)
 		if err != nil {
 			return nil, err
 		}
@@ -592,7 +597,7 @@ func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed
 		}
 	}
 	for _, entry := range entries {
-		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(strings.Join(entry.Cause, ", ")), entry.Verdict, entry.Reason, entry.Basis, entry.Cites, entry.Evidence})
+		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(strings.Join(entry.Cause, ", ")), entry.Verdict, entry.Reason, entry.Basis, entry.Cites, entry.Evidence, entry.differs})
 	}
 	for _, column := range unreviewed {
 		if column == "" {
