@@ -24,6 +24,7 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	stored := func(origin string) int64 {
 		return maxPayload - without - int64(len(native.HeaderOriginSubject+": "+origin+"\r\n"))
 	}
+	keyed := int64(len(KeptKeyedHeader + ": true\r\n"))
 	const claimed = "_.legion-acme-acme-5-tester"
 	marked := func(topic, mark string) contracts.Envelope { return contracts.Envelope{Topic: topic, Role: mark} }
 	agentSubject := contracts.AgentSubject("ACME", "ses_"+strings.Repeat("s", 400))
@@ -35,6 +36,7 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		data         int64
 		want         string
 	}{
+		{"a copy with room for its keyed mark", roleSubject(long), named(long), stored(roleSubject(long)) - keyed, keeps},
 		{"a copy at its limit", roleSubject(long), named(long), stored(roleSubject(long)), keeps},
 		{"a copy one byte past it", roleSubject(long), named(long), stored(roleSubject(long)) + 1, loses},
 		{"a copy at the limit with no origin", roleSubject(long), named(long), maxPayload - without, loses},
@@ -50,9 +52,8 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		{"a copy whose role topic has a dot too many", roleSubject(long), marked(roleSubject("ACME.fit.x"), ""), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose agent topic names its project, which the private-project rule does not read", agentSubject, marked(agentSubject, "fit"), stored(agentSubject) + 1, refuses},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}}
+		judge := func(t *testing.T, header nats.Header) nats.Header {
+			t.Helper()
 			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload)
 			var refused *OriginTooLargeError
 			got := keeps
@@ -78,6 +79,19 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 			}
 			if tooLarge, _ := errors.AsType[*MessageTooLargeError](err); got == fails && tooLarge.Size != row.data+without {
 				t.Errorf("the refusal gives %d bytes, want the %d of the copy with no origin, which is what has to fit", tooLarge.Size, row.data+without)
+			}
+			return fitted
+		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judge(t, nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}})
+		})
+		t.Run(row.name+", marked as keyed", func(t *testing.T) {
+			t.Parallel()
+			header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}, KeptKeyedHeader: {"true"}}
+			fitted := judge(t, header)
+			if carries, fits := fitted.Get(KeptKeyedHeader) != "", row.data+keyed <= stored(row.origin); carries != fits || header.Get(KeptKeyedHeader) == "" {
+				t.Errorf("the copy carries its mark: %t, want %t, and its caller's header %q", carries, fits, header.Get(KeptKeyedHeader))
 			}
 		})
 	}
