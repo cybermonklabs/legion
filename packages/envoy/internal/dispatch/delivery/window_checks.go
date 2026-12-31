@@ -386,31 +386,27 @@ func withWindowCheckRules(ctx context.Context, rules windowCheckRules) context.C
 	return context.WithValue(ctx, windowCheckRulesKey{}, rules)
 }
 
-type windowReadAtKey struct{}
+type windowReadKey struct{}
 
-func withWindowReadAt(ctx context.Context, at time.Time) context.Context {
-	return context.WithValue(ctx, windowReadAtKey{}, at)
+type windowRead struct {
+	at       time.Time
+	ownCIJob string
+}
+
+func withWindowRead(ctx context.Context, at time.Time, ownCIJob string) context.Context {
+	return context.WithValue(ctx, windowReadKey{}, windowRead{at: at, ownCIJob: ownCIJob})
 }
 
 func windowObservedAt(ctx context.Context) time.Time {
-	if at, ok := ctx.Value(windowReadAtKey{}).(time.Time); ok {
-		return at
+	if read, ok := ctx.Value(windowReadKey{}).(windowRead); ok {
+		return read.at
 	}
 	return time.Now()
 }
 
-type windowOwnCIKey struct{}
-
-// withWindowOwnCI gives a window check read the deployment's own CI job (ENVOY_MERGE_BOT_OWN_CI_JOB),
-// which mergewindow.RequiredCheckStartedAt times after Legion's own CI cutover. Where no job is
-// configured it is empty, and no cutover is timed.
-func withWindowOwnCI(ctx context.Context, job string) context.Context {
-	return context.WithValue(ctx, windowOwnCIKey{}, job)
-}
-
 func windowOwnCIJob(ctx context.Context) string {
-	job, _ := ctx.Value(windowOwnCIKey{}).(string)
-	return job
+	read, _ := ctx.Value(windowReadKey{}).(windowRead)
+	return read.ownCIJob
 }
 
 func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head string, read mergewindow.CheckReads) (bool, error) {

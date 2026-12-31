@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -121,7 +120,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	defer rollbackOnItsOwnContext(ctx, tx)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
 	keepDelayedRead := func() (bool, error) {
-		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
+		if _, observed := ctx.Value(windowReadKey{}).(windowRead); !observed {
 			return false, nil
 		}
 		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)

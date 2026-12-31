@@ -1883,7 +1883,7 @@ func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(
 	ci.set(holderWindowHead(state), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), nil); err != nil {
+	if _, err := recordLegacyWindowObservation(withWindowRead(t.Context(), intakeRead, ""), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), nil); err != nil {
 		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
 	}
 	var rows int
@@ -1909,7 +1909,7 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 	}
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), nil); err != nil {
+	if _, err := recordLegacyWindowObservation(withWindowRead(t.Context(), intakeRead, ""), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), nil); err != nil {
 		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
 	}
 	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
@@ -1943,7 +1943,7 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 		state cistore.State
 		at    time.Time
 	}{{completed, now}, {queued, earlier}} {
-		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), nil); err != nil {
+		if _, err := recordLegacyWindowObservation(withWindowRead(t.Context(), read.at, ""), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), nil); err != nil {
 			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
 		}
 	}

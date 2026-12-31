@@ -651,7 +651,7 @@ func TestEventWindowCheckReadKeepsItsOriginalRequiredStart(t *testing.T) {
 	at := time.Unix(1700000000, 0).UTC()
 	record := func(ctx context.Context, now time.Time) {
 		t.Helper()
-		if _, err := recordWindowObservation(withWindowReadAt(ctx, now), pool, repo, 7, head, view, nil); err != nil {
+		if _, err := recordWindowObservation(withWindowRead(ctx, now, ""), pool, repo, 7, head, view, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -687,10 +687,10 @@ func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
 	}
 	late := windowBuildView(2, "failure")
 	late.Evidence = mustWindowEvidence(t, ctx, pool, head)
-	if _, err := recordWindowObservation(withWindowReadAt(ctx, start.Add(time.Minute)), pool, repo, 7, head, late, nil); err != nil {
+	if _, err := recordWindowObservation(withWindowRead(ctx, start.Add(time.Minute), ""), pool, repo, 7, head, late, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recordWindowObservation(withWindowReadAt(ctx, start), pool, repo, 7, head, early, nil); err != nil {
+	if _, err := recordWindowObservation(withWindowRead(ctx, start, ""), pool, repo, 7, head, early, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowChecksRowOfSeven(t, ctx, pool); got != "failed=[build] source=lane generation=2" {
@@ -714,11 +714,11 @@ func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
 		t.Run(job, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
-			ctx = withWindowOwnCI(ctx, job)
+			now := time.Unix(1700000000, 0).UTC()
+			ctx = withWindowRead(ctx, now, job)
 			const repo, head = "cybermonklabs/legion", "head"
 			cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
 			before := windowCheckRules{repo: repo, required: []string{"title", job}, apps: map[string][]int64{"title": {17}, job: {15368}}}
-			now := time.Unix(1700000000, 0).UTC()
 			tx, err := pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -775,7 +775,7 @@ func TestNoOwnCIJobConfiguredTimesNoCutover(t *testing.T) {
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "ci", App: 15368, Running: true}}, nil, time.Unix(1700000000, 0).UTC())
-	if _, err := recordWindowFirstCheckRead(withWindowCheckRules(withWindowOwnCI(ctx, ""), cutover), tx, repo, 1, head, read); err != nil {
+	if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, cutover), tx, repo, 1, head, read); err != nil {
 		t.Fatal(err)
 	}
 	var started *time.Time

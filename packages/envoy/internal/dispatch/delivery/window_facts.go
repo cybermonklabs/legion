@@ -274,7 +274,7 @@ func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []strin
 	var wrote bool
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		wrote, err = recordWindowFields(withWindowReadAt(ctx, now), tx, repos, flatPayload(fields), fields)
+		wrote, err = recordWindowFields(withWindowRead(ctx, now, ""), tx, repos, flatPayload(fields), fields)
 		return err
 	})
 	return wrote, err

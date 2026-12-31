@@ -354,7 +354,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	ctx = withWindowOwnCI(withWindowReadAt(ctx, in.readTime()), in.attributor.ownCIJob)
+	ctx = withWindowRead(ctx, in.readTime(), in.attributor.ownCIJob)
 	return applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 }
 

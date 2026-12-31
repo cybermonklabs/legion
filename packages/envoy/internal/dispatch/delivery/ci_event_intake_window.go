@@ -81,7 +81,7 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if readClock == nil {
 		readClock = time.Now
 	}
-	ctx = withWindowReadAt(ctx, readClock())
+	ctx = withWindowRead(ctx, readClock(), w.OwnCIJob)
 	var errs []error
 	for _, number := range numbers {
 		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {
@@ -114,7 +114,7 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 			}
 		}
 	}
-	_, err := recordWindowObservation(withWindowOwnCI(ctx, w.OwnCIJob), pool, repo, number, sha, view, ask)
+	_, err := recordWindowObservation(ctx, pool, repo, number, sha, view, ask)
 	return err
 }
 
