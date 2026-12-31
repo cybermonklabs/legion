@@ -821,7 +821,7 @@ export function AskBody({
       at={displayedAsk.created_at}
       author={displayedAsk.author}
       marks={marks}
-      rewrite={isApproval ? undefined : rewriting.badge}
+      rewrite={isApproval || completed !== null ? undefined : rewriting.badge}
     />
   ) : null;
   if (completed !== null) {

@@ -226,3 +226,23 @@ for (const [state, answer] of [
     }
   });
 }
+
+test("a framed card's settled rewritten question draws no wording toggle that changes nothing", async () => {
+  const ask = answeredAsk({
+    question: "Which train ships first?",
+    rewrite: {
+      at: "2026-10-08T00:30:00Z",
+      by: "person",
+      original: { body: "Train?" },
+      state: "rewritten",
+    },
+  });
+  const { view } = renderCard(<AskCard ask={ask} head={HEAD} initialThread={thread(ask)} />);
+  try {
+    await screen.findByText("Which train ships first?");
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: /^(Rewritten|Original)$/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
