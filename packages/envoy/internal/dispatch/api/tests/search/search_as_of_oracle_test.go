@@ -254,9 +254,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // is among the hundred of its kind that a page can show. The rest reach the page as a number.
 func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
-	counts := cutReadsCounts.scaled(0.25)
-	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
-	built := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
 	ctx, database := t.Context(), built.database
 	var at time.Time
 	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {

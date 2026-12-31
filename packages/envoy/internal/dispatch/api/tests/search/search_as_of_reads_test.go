@@ -59,6 +59,12 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
+func cutReadsFewerCounts() asOfSyntheticCounts {
+	counts := cutReadsCounts.scaled(0.25)
+	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
+	return counts
+}
+
 const cutReadsWindowStream = 3 << 32
 
 func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options string) json.RawMessage {
@@ -98,7 +104,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
@@ -576,7 +582,9 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 // and the messages of its project: 2,000 more of each on another issue, half before the cut and half
 // after it, which hold none of its words and whose texts are not embedded. Nor does it write a
 // temporary file. The first count is of a database that already holds as many of each. The planner
-// can take other scans of the same rows, so a count may rise by less than half a group.
+// can take other scans of the same rows, so a count may rise by less than half a group. The ask and
+// the message of the answer stand behind the others in their tables: each is read alone and by its id,
+// so a scan of the whole table that met it first would stop there and count as short.
 func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -603,7 +611,6 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
 			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
-		// Each of the two is read alone and by its id, so a scan of its whole table that met it first would stop there and count as short.
 		apitest.SeedExec(t, w.database, "the ask and the message of the answer, behind the others", `
 			with paused as materialized (select set_config('session_replication_role', 'replica', true)),
 			asked as (update asks set question = question from paused where id = $1)

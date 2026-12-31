@@ -171,7 +171,8 @@ func requireNoWord(t *testing.T, answer searchAnswer, word, why string) {
 
 // The pages of a search at a past time hold the hundred comments that its reader may read and that hold
 // the word most often, in that order and none beyond, though comments of a private project and
-// comments deleted since hold it more often.
+// comments deleted since hold it more often. This does not prove that the ranking keeps exactly a
+// hundred: one that keeps more costs time and changes no answer, so no answer can show it.
 func TestTheBestHundredCommentsAtACutFillThePages(t *testing.T) {
 	t.Parallel()
 	const beyond = 6
