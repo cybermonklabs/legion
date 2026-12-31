@@ -141,7 +141,10 @@ for (const [form, noRouteAnswer] of [
 test("an /api/v2 404 problem other than NO_ROUTE is not sent again", async () => {
   const stub = scriptedFetch([
     () =>
-      problemAnswer(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
+      problemAnswer(404, "Not Found", {
+        code: "COMMENT_NOT_FOUND",
+        error: "no comment has the id c-1",
+      }),
   ]);
   const wait = recordedSleep();
   const api = createApiClient(stub.fetch, undefined, wait.sleep);
@@ -284,7 +287,8 @@ test("the pods of named agents are read at v2", async () => {
   ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
 
-  expect(await api.listAgentPods(["planner/1"])).toEqual([pod]);
+  const pods: unknown = await api.listAgentPods(["planner/1"]);
+  expect(pods).toEqual([pod]);
   expect(stub.requests.map(({ path }) => path)).toEqual(["/api/v2/agents/pods?id=planner%2F1"]);
 });
 
