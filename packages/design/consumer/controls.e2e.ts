@@ -146,6 +146,8 @@ const FOCUSABLE = [
   "More",
   "Approve",
   "Decline",
+  "Approve v3",
+  "Request changes",
   "Title",
   "Key",
   "Summary",
@@ -213,6 +215,25 @@ for (const width of [1440, 390]) {
         )
         .map((ring) => `${ring.name}: ${ring.style} ${ring.width} ${ring.offset} ${ring.color}`)
     ).toEqual([]);
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`a compact button has words of 12 px and sides of 8 px at ${width} px`, async ({ page }) => {
+    await open(page, width);
+    const drawn = await page
+      .locator('[data-row="compact"]')
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { fontSize, fontWeight, paddingLeft, paddingRight } = getComputedStyle(button);
+          return [button.textContent, fontSize, fontWeight, paddingLeft, paddingRight];
+        })
+      );
+    expect(drawn).toEqual([
+      ["Approve v3", "12px", "500", "8px", "8px"],
+      ["Request changes", "12px", "500", "8px", "8px"],
+    ]);
   });
 }
 
