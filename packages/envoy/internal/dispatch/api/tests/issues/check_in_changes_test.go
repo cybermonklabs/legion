@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -574,7 +575,7 @@ func TestDeletingTheThreadsFirstCommentRemovesItsCheckIn(t *testing.T) {
 		t.Fatalf("after a reply's delete the issue's check-in reads %+v, want %s active", got, view.ID)
 	}
 
-	requireStatus(t, "alice deletes the thread's first comment", f.send(t, http.MethodDelete, "/api/v2/comments/"+thread, nil, "alice"), http.StatusOK, "")
+	f.deleteRemoves(t, view, "alice", model.Actor{Kind: "user", ID: "alice"})
 	if got := f.readIssue(t, f.Issue, "bob").CheckIn; got != nil {
 		t.Fatalf("after the first comment's delete the issue's check-in reads %+v, want none", got)
 	}
@@ -588,7 +589,51 @@ func TestDeletingTheThreadsFirstCommentRemovesItsCheckIn(t *testing.T) {
 	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 0 {
 		t.Fatalf("the session lists %+v after the delete, want no check-in", listed)
 	}
-	f.turnOn(t, f.thread(t, "Report here from now on."), apitest.AnswersSession, "bob")
+	agents := f.Comment(t, map[string]any{"body": "Report here from now on."}, apitest.AnswersSession)
+	next := f.turnOn(t, agents, apitest.AnswersSession, "bob")
+	f.deleteRemoves(t, next, apitest.AnswersSession, model.Actor{Kind: "session", ID: apitest.AnswersSession})
+	f.turnOn(t, f.thread(t, "Report here at last."), apitest.AnswersSession, "bob")
+}
+
+// deleteRemoves deletes the first comment of view's thread as as, and holds that the delete stores
+// the removed check_in.changed of view with actor as its actor and publishes it live.
+func (f checkInFixture) deleteRemoves(t *testing.T, view checkInView, as string, actor model.Actor) {
+	t.Helper()
+	published, stop := f.Deps.Events.Subscribe()
+	defer stop()
+	requireStatus(t, as+" deletes the thread's first comment", f.send(t, http.MethodDelete, "/api/v2/comments/"+view.ThreadID, nil, as), http.StatusOK, "")
+	var stored model.Actor
+	if err := f.Database.Pool.QueryRow(t.Context(), `select actor from events where type = $1 and payload->>'check_in_id' = $2 and payload->>'change' = $3`,
+		model.CheckInChanged, view.ID, model.CheckInChangeRemoved).Scan(&stored); err != nil {
+		t.Fatalf("read the actor of the removed change of %s: %v", view.ID, err)
+	}
+	if stored.Kind != actor.Kind || stored.ID != actor.ID {
+		t.Fatalf("the removed change of %s stores actor %+v, want %s %s", view.ID, stored, actor.Kind, actor.ID)
+	}
+	for {
+		event := testwait.Receive(t, "the live check_in.changed that removes "+view.ID, published)
+		if event.Type == "" {
+			t.Fatalf("the event subscription closed before the removed change of %s was published", view.ID)
+		}
+		if event.Type != model.CheckInChanged {
+			continue
+		}
+		raw, err := json.Marshal(event.Payload)
+		if err != nil {
+			t.Fatalf("encode a published check_in.changed payload: %v", err)
+		}
+		var change model.CheckInChangedPayload
+		if err := json.Unmarshal(raw, &change); err != nil {
+			t.Fatalf("decode a published check_in.changed payload %s: %v", raw, err)
+		}
+		if change.CheckInID != view.ID || change.Change != model.CheckInChangeRemoved {
+			continue
+		}
+		if event.Actor.Kind != actor.Kind || event.Actor.ID != actor.ID {
+			t.Fatalf("the published removed change of %s has actor %+v, want %s %s", view.ID, event.Actor, actor.Kind, actor.ID)
+		}
+		return
+	}
 }
 
 func TestACheckInRefusesAThreadOffTheIssueAndABadBody(t *testing.T) {
