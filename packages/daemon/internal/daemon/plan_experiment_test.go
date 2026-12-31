@@ -126,6 +126,7 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{planningExperiment(config.ExperimentOn, arm.variant)}}
 			r.experimentSource = seeded(11)
 			r.boot()
+			recordOutboxWrites(t, r.pool)
 			parent := r.create(asSession, experimentTitles[0], map[string]any{"labels": []string{"legion"}})
 			grant := r.admit(parent.Key)
 			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
@@ -158,7 +159,11 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 				t.Fatalf("%s, drawn into %s with its owner's plan given before it started, runs the plan %+v; want a plan of the source %s and the group %s",
 					child.Key, arm.group, selected.Plan, arm.source, arm.group)
 			}
-			told := writtenNotices(t, r.pool, child.Key, "plan-not-taken")
+			var told []record.Notice
+			testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+				told = writtenNotices(t, r.pool, child.Key, "plan-not-taken")
+				return len(told) != 0 || !arm.told
+			})
 			if got := len(told) == 1 && told[0].Role == claim.RoleArchitect; got != arm.told {
 				t.Fatalf("the plan-not-taken notices of %s = %+v; want one to the architect: %v", child.Key, told, arm.told)
 			}
