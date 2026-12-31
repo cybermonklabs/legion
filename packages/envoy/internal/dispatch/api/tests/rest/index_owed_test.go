@@ -193,6 +193,56 @@ func TestTheDecisionsNameTheDocumentsWhoseQuestionsTheyCanLack(t *testing.T) {
 	}
 }
 
+func TestATargetInADocumentWhoseIndexIsOwedIsNotGone(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
+	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Targets", apitest.TwoRequirements)
+	owner, notes, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/artifact/notes-md#b-", "dispatch://"+issue.Key+"/spec#b-"
+	callout := func(id, words string) string { return ":::callout{#" + id + "}\n" + words + "\n:::\n\n" }
+	apitest.UploadDocument(t, handler, owner, "notes.md", callout("reworded", "The old words.")+callout("same", "The same words."))
+	apitest.UploadDocument(t, handler, owner, "notes.md",
+		callout("reworded", "The new words.")+callout("same", "The same words.")+callout("added", "The added words.")+paragraphsOverTheBound())
+
+	type target struct {
+		words      string
+		gone, owed bool
+	}
+	references := []string{notes + "same", notes + "reworded", notes + "added", notes + "mistyped", spec + "r1", spec + "mistyped"}
+	read := func(when, login string, want ...target) {
+		t.Helper()
+		for _, route := range testserver.ReferenceTargetsRoutes {
+			_, members, _ := route.Read(t, handler, references, apitest.ListReadOptions{Login: login, Trees: true})
+			for index, member := range members {
+				want := want[index]
+				if member.Gone != want.gone || member.IndexOwed != want.owed || !strings.Contains(member.Name, want.words) ||
+					(member.Name == "") != (want.words == "") || (member.TextTree == nil) != (want.words == "") {
+					t.Errorf("%s, %s answers %s %s as %+v, want %+v", when, route.Path, login, references[index], member, want)
+				}
+			}
+		}
+	}
+	same, requirement, unknown := references[:1], target{words: "lists every open ask"}, target{gone: true}
+	read("before the pass", "alice",
+		target{words: "The same words.", owed: true}, target{words: "The old words.", owed: true}, target{owed: true}, target{owed: true}, requirement, unknown)
+	apitest.WithHiddenDocument(t, database, issue.Key+"/notes-md", func() {
+		read("while the document is hidden", "bob", unknown, unknown, unknown, unknown, requirement, unknown)
+	})
+	etags := map[string]string{}
+	for _, route := range testserver.ReferenceTargetsRoutes {
+		response, _, _ := route.Read(t, handler, same, apitest.ListReadOptions{})
+		etags[route.Path] = apitest.ListETagOf(t, response, route.Path)
+	}
+
+	testserver.ReconcileBlockIndexPass(t, deps)
+	read("after the pass", "alice",
+		target{words: "The same words."}, target{words: "The new words."}, target{words: "The added words."}, unknown, requirement, unknown)
+	for _, route := range testserver.ReferenceTargetsRoutes {
+		if response, _, _ := route.Read(t, handler, same, apitest.ListReadOptions{Etag: etags[route.Path]}); response.Code != http.StatusOK {
+			t.Errorf("%s answers status %d to the ETag of an answer with the mark, want 200 without it", route.Path, response.Code)
+		}
+	}
+}
+
 func TestAnAnswerCountsTheOwedDocumentsThatItDoesNotName(t *testing.T) {
 	t.Parallel()
 	const documents, named = 22, 20

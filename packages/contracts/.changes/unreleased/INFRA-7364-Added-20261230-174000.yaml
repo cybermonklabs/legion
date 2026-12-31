@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Issue coverage, the approval request answer, the issue's decisions and the `/api/v2` issue tree have an optional `index_owed`: the documents whose newest text the block index does not hold yet, as `documents`, and the count of those it does not name, as `more`.
+  Issue coverage, the approval request answer, the issue's decisions and the `/api/v2` issue tree have an optional `index_owed`: the documents whose newest text the block index does not hold yet, as `documents`, and the count of those it does not name, as `more`. A reference target that is a block of such a document has `index_owed: true`, and is not `gone` where the index does not hold the block.
 time: 2026-12-30T17:40:00Z
 custom:
   Issue: INFRA-7364

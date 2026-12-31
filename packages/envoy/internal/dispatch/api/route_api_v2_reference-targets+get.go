@@ -46,8 +46,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 "+
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
-			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
+			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. "+
+			"A member naming a block of a document whose newest version the block index does not hold yet also carries "+
+			"index_owed: true. Its name and its text_tree can then be of an earlier text, and a block that the index does "+
+			"not hold is not gone and has the name \"\", whether the newest version holds it or not. "+
+			"This answers no edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
 		Handler:  (&server{Server: s}).listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
 		Query:    referenceTargetsV2Query{},

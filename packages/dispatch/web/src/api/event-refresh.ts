@@ -544,7 +544,16 @@ function indexedDocumentTargets(id: string): RefreshTarget[] {
         BLOCK_READS.has(query.queryKey[2]) && ofDocument(data, query, client),
     },
     { queryKey: ["decisions"], when: ofDocument },
+    {
+      queryKey: ["reference-targets"],
+      when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
+    },
+    prioritiesCiting(targetOwesItsIndex),
   ];
+}
+
+function targetOwesItsIndex(target: unknown): boolean {
+  return field(target, "index_owed") === true;
 }
 
 function readsHoldingDocument(id: string): RefreshTarget[] {
@@ -1928,18 +1937,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
       queryKey: ["reference-targets"],
       when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
     },
-    prioritiesCiting(names),
+    prioritiesCiting((target) => names(field(target, "ref"))),
   ];
 }
 
-function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
+function prioritiesCiting(cites: (target: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
       rowsOf<unknown>(field(data, "priorities")).some((row) =>
-        rowsOf<unknown>(field(row, "description_references")).some((member) =>
-          names(field(member, "ref"))
-        )
+        rowsOf<unknown>(field(row, "description_references")).some(cites)
       ),
   };
 }

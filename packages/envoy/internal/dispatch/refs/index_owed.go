@@ -1,8 +1,15 @@
 package refs
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -45,4 +52,34 @@ func IndexOwed(documents string) string {
 			from ` + documents + ` behind_documents
 		) owing
 		having count(*) > 0)`
+}
+
+// BlockIndexesBehind answers which of documents, each a document's ref_key, the block index is behind of. It leaves
+// out each document that who may not see.
+func BlockIndexesBehind(ctx context.Context, q store.Queryer, who model.Actor, documents []string) (map[string]bool, error) {
+	if len(documents) == 0 {
+		return nil, nil
+	}
+	args := []any{documents, VisibilityArg(who)}
+	viewer, err := readerArgument(binder(&args), who)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, `
+		select a.ref_key from artifacts a
+		where a.ref_key = any($1) and a.kind = 'doc'
+		  and `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2")+documentAccess("a", viewer)+`
+		  and `+BlockIndexBehind("a.id"), args...)
+	if err != nil {
+		return nil, fmt.Errorf("read which documents owe their block index: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which documents owe their block index: %w", err)
+	}
+	behind := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		behind[key] = true
+	}
+	return behind, nil
 }
