@@ -50,6 +50,7 @@ type fakeRun struct {
 	records   []string
 	states    []string
 	refused   map[string]string
+	stated    []string
 	inTurn    map[string][]string
 	lists     []func(path string) (string, bool)
 	eachReads [][]string
@@ -176,7 +177,7 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			r.judgedAlone = true
 		}
 	}
-	if _, claimed := questions[claimAsk]; claimed {
+	if slices.ContainsFunc(slices.Collect(maps.Keys(questions)), func(id string) bool { return id == claimAsk || strings.HasPrefix(id, claimAsk+":") }) {
 		var held claimState
 		_ = json.Unmarshal(state, &held)
 		r.judged = append(r.judged, len(held.Claims))
@@ -201,6 +202,27 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			}
 			if picked := r.picks[id]; picked != "" {
 				answer.Choice, answer.Confidence = picked, r.sure
+			}
+			answers[id] = answer
+			continue
+		}
+		if at, judged := strings.CutPrefix(id, claimAsk+":"); judged {
+			var held claimState
+			_ = json.Unmarshal(state, &held)
+			index, _ := strconv.Atoi(at)
+			answer.Choice, answer.Confidence = "same", 1
+			if index < len(held.Claims) && (len(held.Claims[index].Held) == 0 || r.denied != "" && strings.Contains(held.Claims[index].Says, r.denied)) {
+				answer.Choice = claimOther
+			}
+			answers[id] = answer
+			continue
+		}
+		if at, judged := strings.CutPrefix(id, plantedSaysAsk); judged {
+			var held claimState
+			_ = json.Unmarshal(state, &held)
+			index, _ := strconv.Atoi(at)
+			if index < len(held.Sentences) && slices.ContainsFunc(r.stated, func(words string) bool { return strings.Contains(held.Sentences[index], words) }) {
+				answer.Noul = 1
 			}
 			answers[id] = answer
 			continue
