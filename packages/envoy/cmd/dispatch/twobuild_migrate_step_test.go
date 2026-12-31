@@ -293,7 +293,7 @@ func (b *twoBuilds) awaitSchemaRead(t *testing.T, what string) {
 		t.Fatal(err)
 	}
 	migrateSQL(t, b.database, `select pg_notify($1, '')`, schemanodes.Channel)
-	testwait.Eventually(t, what, func() bool {
+	testwait.Eventually(t, what+": the "+b.previousName()+"'s select of the highest attributes->>'version' of the block types, waiting for graph_nodes (schemanodes.Read at that release; where it reads them by another statement, this wait looks for the wrong one)", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (
 			select from pg_locks held join pg_stat_activity reader on reader.pid = held.pid
 			where held.relation = 'public.graph_nodes'::regclass and not held.granted
