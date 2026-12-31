@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index f3d3ea1672b..7f3b8faac27 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -440,7 +440,7 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
+ 	if !held {
+ 		return fmt.Sprintf("%s:%s in tree %s, whose launch confirms its session", c.Token, c.State, c.Tree), nil
+ 	}
+-	if !c.UnfinishedLaunch() {
++	if c.Token != "" {
+ 		return "", release
+ 	}
+ 	s := supervision{supervisor: r.supervisor, runtime: r.supervisor.deps.Runtime}

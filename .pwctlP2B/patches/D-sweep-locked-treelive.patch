@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index d7686f9d8fb6..26b4c5f76682 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -1432,13 +1432,10 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
+ 		return err
+ 	}
+ 	defer release()
+-	// The act is decided on one read of the store, which also says whether the tree on the label is live, and that
+-	// read holds back every move of the issue and every change of its trees until the act is made, so a move that
+-	// commits after the read cannot meet a delete or a relabel decided before it.
++	if live, err := r.store.TreeLive(ctx, r.project, tree); err != nil || live {
++		return err
++	}
+ 	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
+-		if read.LabelLive {
+-			return nil
+-		}
+ 		home, held, _ := homeFrom(read, issue, tree)
+ 		if home != "" && (labelValue(home) == tree || held != "") {
+ 			return nil

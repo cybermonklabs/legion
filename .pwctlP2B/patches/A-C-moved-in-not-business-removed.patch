@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8e521228cf3..ec3b91e3c13 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3945,7 +3945,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
+ 		return "", false, err
+ 	}
+ 	if !held.RunsNothing() {
+-		if held.Tree == issue.Tree {
++		if false {
+ 			// The claim moved into the issue's tree and runs there: the end, decided on its run in the tree it left,
+ 			// was refused (supervise.ErrEndOutdated), and nothing it runs now is this stop's to end.
+ 			return "", false, nil

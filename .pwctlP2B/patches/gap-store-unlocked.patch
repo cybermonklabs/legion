@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/store/tree_lifecycle.go b/packages/daemon/internal/store/tree_lifecycle.go
+index b8174232910..ec191a3ce6b 100644
+--- a/packages/daemon/internal/store/tree_lifecycle.go
++++ b/packages/daemon/internal/store/tree_lifecycle.go
+@@ -429,7 +429,8 @@ func (s *Store) ActOnIssueHome(ctx context.Context, project, issue, tree string,
+ 	defer cancel()
+ 	scope := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, Trees: []string{tree}}
+ 	what := fmt.Sprintf("act on the Sandbox of %s labelled for tree %s", issue, tree)
+-	return ReadScoped(held, s.pool, what, scope, func(ctx context.Context, tx pgx.Tx) error {
++	_, _ = what, scope
++	return TransactWith(held, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+ 		home, err := s.readIssueHome(ctx, tx, project, issue, tree, "")
+ 		if err != nil {
+ 			return fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)

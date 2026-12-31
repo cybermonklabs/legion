@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index 06bedbb6a5e..0775f89dba5 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -104,7 +104,7 @@ func (r *replacedRun) carries(run endRun, generation uint64) bool {
+ // cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on. A run
+ // that names its row is also refused once startRow, the outbox row the claim's run started from, is later.
+ func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, startRow int64, next bool, replaced *replacedRun) error {
+-	if run.kind != runOf && run.kind != runInTree {
++	if run.kind != runOf && run.kind != runInTree || true {
+ 		return nil
+ 	}
+ 	var why string

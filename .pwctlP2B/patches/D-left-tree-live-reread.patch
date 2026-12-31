@@ -1,0 +1,30 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index 5f04d3308f8..8882223566c 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1295,7 +1295,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
+ 			}
+ 			home, held, _ := homeFrom(read, l.spec.Issue, s.Labels[labelTree])
+ 			if home != "" && home != l.spec.Tree {
+-				return nil, launchOfLeftTree(l, home, read.TreeLive)
++				live, err := r.store.TreeLive(ctx, r.project, home)
++				if err != nil {
++					return nil, err
++				}
++				return nil, launchOfLeftTree(l, home, live)
+ 			}
+ 			// A role of the issue that still runs in the tree on the label holds the Sandbox: the launch waits, and
+ 			// a later read relabels it and keeps its pod once that role has stopped. Only a Sandbox with no home
+@@ -1372,7 +1376,11 @@ func (r *Runtime) refuseLeftTree(ctx context.Context, l launch) error {
+ 	if read.Tree == "" || read.Tree == l.spec.Tree {
+ 		return nil
+ 	}
+-	return launchOfLeftTree(l, read.Tree, read.TreeLive)
++	live, err := r.store.TreeLive(ctx, r.project, read.Tree)
++	if err != nil {
++		return err
++	}
++	return launchOfLeftTree(l, read.Tree, live)
+ }
+ 
+ // launchOfLeftTree refuses launch l of a tree its issue left for tree home, whose liveness live is read with home in

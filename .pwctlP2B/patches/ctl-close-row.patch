@@ -1,0 +1,154 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 184b0be0524..59b7882378d 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3782,13 +3782,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
+ 			return nil
+ 		}
+-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
++		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+ 			if errors.Is(err, supervise.ErrEndOutdated) {
+-				return r.outdatedTreeClose(row, payload, machine, err)
++				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
+ 			}
+ 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+ 		}
+-		// The team's tasks go only after the close ended the claim: a claim the close leaves alone keeps both.
++		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+ 		if r.releaseOutsideForTeam != nil {
+ 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+ 				return err
+@@ -4058,11 +4058,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 	}
+ 	left := false
+ 	if machine, found := r.supervisor.Machine(token); found {
+-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
++		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+ 			if !errors.Is(err, supervise.ErrEndOutdated) {
+ 				return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
+ 			}
+-			if err := r.outdatedTreeClose(row, payload, machine, err); err != nil {
++			if err := r.treeCloseOfAClaimThatLeft(row, payload, machine, err); err != nil {
+ 				return true, err
+ 			}
+ 			left = true
+@@ -4072,7 +4072,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 		return true, err
+ 	}
+ 	if !left {
+-		// The team's tasks go only after the close ended the claim: a claim the close leaves alone keeps both.
++		// The team's tasks go only after the close ended the claim: a claim that moved out of the tree keeps both.
+ 		if r.releaseOutsideForTeam != nil {
+ 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
+ 				return true, err
+@@ -4091,18 +4091,12 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
+ 	return true, nil
+ }
+ 
+-// outdatedTreeClose answers a tree close the claim's machine refused (supervise.ErrEndOutdated). A claim that moved out
+-// of the closed tree, or that a start written after the close's row started again, runs nothing that is the close's to
+-// end, so the close finishes without acting on it: a later start's run has its own end, as a retro after a close does.
+-// A claim the machine's view still shows in the tree at no later start waits for the row to run again and decide on
+-// where the claim is then.
+-func (r *outbox) outdatedTreeClose(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
++// treeCloseOfAClaimThatLeft answers a tree close the claim's machine refused because the claim is in another tree
++// (supervise.ErrEndOutdated): the claim moved out of the closed tree, and nothing it runs is the close's to end, so
++// the close finishes without acting on it. A claim the machine's view still shows in the tree waits for the row to run
++// again and decide on where the claim is then.
++func (r *outbox) treeCloseOfAClaimThatLeft(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
+ 	c := machine.View().Claim
+-	if c.Tree == payload.Tree && row.ID > 0 && c.LastStartRow > row.ID {
+-		r.log.Info("outbox tree close of a claim a later start started again; it leaves that run alone", "row", row.ID, "issue", row.Issue,
+-			"tree", payload.Tree, "claim", c.Token, "startRow", c.LastStartRow)
+-		return nil
+-	}
+ 	if c.Tree == payload.Tree {
+ 		return wait.Routine(wait.Errorf("close the tree %s of claim %s: the row runs again and decides on where the claim is then: %w",
+ 			payload.Tree, c.Token, refused))
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index af44fa1901a..9c5a350042e 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -27,9 +27,9 @@ func endFenced(c Claim, request RequestEnd) bool {
+ }
+ 
+ // ErrEndOutdated refuses an end decided on a run the claim no longer holds: since the end was decided, the
+-// claim moved to another tree, started another process generation, or, for a close that names its row, was started
+-// again by a start written after it. The end cuts and ends nothing; its sender reads the claim again and decides anew.
+-var ErrEndOutdated = errors.New("the claim moved to another tree, started another process generation or was started again after this end was decided")
++// claim moved to another tree or started another process generation. The end cuts and ends nothing; its sender reads
++// the claim again and decides anew.
++var ErrEndOutdated = errors.New("the claim moved to another tree or started another process generation after this end was decided")
+ 
+ // endRun is the run of its claim an end was decided on. The zero endRun names none: only this package's
+ // tests send such an end, since every sender in the daemon and the API names one (the daemon's
+@@ -38,8 +38,6 @@ type endRun struct {
+ 	kind       runKind
+ 	tree       string
+ 	generation uint64
+-	// row is the outbox row a close was decided at (DecidedAt), or 0 where the end names none.
+-	row int64
+ }
+ 
+ type runKind int
+@@ -71,15 +69,7 @@ func (r RequestEnd) AnyRun() RequestEnd {
+ // In names on the close the tree it was decided on. The machine refuses the close with ErrEndOutdated once the claim
+ // is in another tree, so the close of a tree never ends the run of a claim that moved out of it.
+ func (r RequestTreeClose) In(tree string) RequestTreeClose {
+-	r.run.kind, r.run.tree = runInTree, tree
+-	return r
+-}
+-
+-// DecidedAt names on a close that In names the outbox row it was decided at. The machine refuses the close with
+-// ErrEndOutdated once the claim stands at a later start row, so a tree's close never ends a run that a start written
+-// after the close began, such as the retro of a child whose own close came after its root's.
+-func (r RequestTreeClose) DecidedAt(row int64) RequestTreeClose {
+-	r.run.row = row
++	r.run = endRun{kind: runInTree, tree: tree}
+ 	return r
+ }
+ 
+@@ -101,9 +91,8 @@ func (r *replacedRun) carries(run endRun, generation uint64) bool {
+ // endOutdated is the one judgment of an end's run: it refuses the request with ErrEndOutdated unless run is the
+ // claim's run in tree at generation, or, for a close, the claim's run in tree. next also takes the generation after
+ // run's: a start in flight that an end cut can write it after the cut, and that start was the end's run when the end
+-// cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on. A run
+-// that names its row is also refused once startRow, the outbox row the claim's run started from, is later.
+-func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, startRow int64, next bool, replaced *replacedRun) error {
++// cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on.
++func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool, replaced *replacedRun) error {
+ 	if run.kind != runOf && run.kind != runInTree {
+ 		return nil
+ 	}
+@@ -111,8 +100,6 @@ func endOutdated(request string, run endRun, state ClaimState, tree string, gene
+ 	switch {
+ 	case tree != run.tree:
+ 		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
+-	case run.row > 0 && startRow > run.row:
+-		why = fmt.Sprintf("it was decided at outbox row %d, and a start written at row %d started the claim again", run.row, startRow)
+ 	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1) && !replaced.carries(run, generation):
+ 		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
+ 	default:
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 699360aee64..80744422771 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1008,7 +1008,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
+ 		m.startMu.Lock()
+ 		replaced := m.replacedRun(m.startWrote)
+ 		m.startMu.Unlock()
+-		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, m.claim.LastStartRow, endCut, replaced); err != nil {
++		if err := endOutdated(request, run, m.claim.State, m.claim.Tree, m.claim.Generation, endCut, replaced); err != nil {
+ 			m.log.Info("supervise: this end was decided on a run the claim no longer holds; it ends nothing", "error", err)
+ 			return err
+ 		}
+@@ -2971,7 +2971,7 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt st
+ 		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
+ 		return false, nil
+ 	}
+-	if err := endOutdated("end", run, "", m.startTree, m.startRun(), m.cancelRow, false, m.replacedRun(m.startRun())); err != nil {
++	if err := endOutdated("end", run, "", m.startTree, m.startRun(), false, m.replacedRun(m.startRun())); err != nil {
+ 		m.log.Info("supervise: this end was decided on a run other than the start in flight, so that start goes on", "why", why,
+ 			"error", err)
+ 		return false, err

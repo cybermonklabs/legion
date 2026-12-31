@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index 5f04d3308f8..a51b72d4d99 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1317,7 +1317,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
+ 				}
+ 				// Only a Sandbox whose issue has no home in that read ends its pod, and not while a role of the
+ 				// issue may still run outside this launch's tree in that same read.
+-				if read.RunsElsewhere != "" {
++				again, err := r.store.ReadIssueHome(ctx, r.project, l.spec.Issue, "", l.spec.Tree)
++				if err != nil {
++					return nil, err
++				}
++				if again.RunsElsewhere != "" {
+ 					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+ 						l.name, s.Labels[labelTree], tree, read.RunsElsewhere)
+ 				}

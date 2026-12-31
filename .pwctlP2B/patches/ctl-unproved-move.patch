@@ -1,0 +1,42 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index d41f074ce40..184b0be0524 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -79,7 +79,6 @@ type outbox struct {
+ 	wakeFoldTasks         func(string)
+ 	requestRoster         func()
+ 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
+-	noticeUnprovedEnd     func(context.Context, store.SavedTaskLaunch, error) error
+ 	prepareReport         func(supervise.Claim)
+ 	notices               notify.Roles
+ 	reportSender          func(context.Context, notify.Message) error
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 9fa7db946fe..ee652fd0cff 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -454,13 +454,6 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
+ 	if searched != nil {
+ 		why += ": " + searched.Error()
+ 	}
+-	// The move waits on a start that nothing proves ended, as the launch path does, so the architect hears of it as
+-	// from that path (noticeUnprovedTaskEnd), once it has stayed unproved for unprovedEndNoticeAfter.
+-	if held := (unprovedEnd{}); errors.As(searched, &held) && r.noticeUnprovedEnd != nil {
+-		if err := r.noticeUnprovedEnd(ctx, held.launch, searched); err != nil {
+-			why += "; the architect is not told of it: " + err.Error()
+-		}
+-	}
+ 	return why, nil
+ }
+ 
+diff --git a/packages/daemon/internal/daemon/workflow_supervision_attach.go b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+index da40db4c699..0df50d3570b 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision_attach.go
++++ b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+@@ -69,7 +69,6 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
+ 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+ 	runner.requestClose, runner.closeState = w.requestClose, w.closeState
+ 	runner.refreshSelectedClaims = w.refreshSelectedClaimStates
+-	runner.noticeUnprovedEnd = w.noticeUnprovedTaskEnd
+ 	if w.stateRun != "" {
+ 		runner.queueWorkerEvent = w.queueWorkerEvent
+ 	}

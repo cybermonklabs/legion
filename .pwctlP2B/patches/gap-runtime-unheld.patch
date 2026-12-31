@@ -1,0 +1,39 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/cleanup.go b/packages/daemon/internal/runtime/sandbox/cleanup.go
+index 7b79fd3dc3f..c2229c774a7 100644
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -67,7 +67,7 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
+ 	// its trees until the act is made, so a move that commits after the read cannot meet a delete decided before it.
+ 	// The wait for the deleted Sandbox to go comes after the hold.
+ 	var kept, deleted bool
+-	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
++	err = r.actOnReadHome(ctx, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
+ 		kept, deleted = false, false
+ 		home, held, waits := homeFrom(read, issue, label)
+ 		switch {
+@@ -293,3 +293,12 @@ func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string, uid type
+ 		}
+ 	}
+ }
++
++// actOnReadHome (control only): the act on a read of the home, with no hold between the read and the act.
++func (r *Runtime) actOnReadHome(ctx context.Context, issue, tree string, act func(context.Context, runtime.IssueHome) error) error {
++	read, err := r.store.ReadIssueHome(ctx, r.project, issue, tree, "")
++	if err != nil {
++		return err
++	}
++	return act(ctx, read)
++}
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index d7686f9d8fb..b2e7a10ca1e 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -1435,7 +1435,7 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
+ 	// The act is decided on one read of the store, which also says whether the tree on the label is live, and that
+ 	// read holds back every move of the issue and every change of its trees until the act is made, so a move that
+ 	// commits after the read cannot meet a delete or a relabel decided before it.
+-	err = r.store.ActOnIssueHome(ctx, r.project, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
++	err = r.actOnReadHome(ctx, issue, tree, func(ctx context.Context, read runtime.IssueHome) error {
+ 		if read.LabelLive {
+ 			return nil
+ 		}

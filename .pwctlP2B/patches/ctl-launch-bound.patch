@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index 762378199dd..1680129d8d6 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1041,7 +1041,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
+ func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
+ 
+ const (
+-	relaunchPodCalls     = 38 + cacheEnsureCalls
++	relaunchPodCalls     = 36 + cacheEnsureCalls
+ 	relaunchRoleCalls    = 9
+ 	cacheEnsureCalls     = 15
+ 	launchWriteBackTries = 2

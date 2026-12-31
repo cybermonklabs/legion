@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index db8498d5607..4b33ba49929 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2893,7 +2893,7 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
+ // caller that holds startMu; nil when the start began from a claim that ran nothing or wrote no generation, since an
+ // end of a run that had ended stands for no start after it.
+ func (m *Machine) replacedRun(to uint64) *replacedRun {
+-	if !m.startLive || to == 0 {
++	if true || !m.startLive || to == 0 {
+ 		return nil
+ 	}
+ 	return &replacedRun{tree: m.startTree, from: m.startBase, to: to}
