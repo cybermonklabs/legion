@@ -162,6 +162,7 @@ go_library(
         "transaction_schema.go",
         "tree.go",
         "typed_sources.go",
+        "unquoted_removal.go",
         "upload_alike.go",
         "upload_anchors.go",
         "upload_rebuild.go",
