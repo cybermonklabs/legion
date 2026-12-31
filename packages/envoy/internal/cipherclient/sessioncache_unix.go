@@ -189,7 +189,10 @@ func takeSessionCacheLock(ctx context.Context, root *os.Root, name string, creat
 		if err != nil {
 			return nil, nil
 		}
-		if err := flockSessionCache(ctx, file, wait); err != nil {
+		if !create || !wait {
+			err = flockSessionCache(ctx, file, wait)
+		}
+		if err != nil {
 			lookup.failed("close cache lock", file.Close())
 			if err == unix.EWOULDBLOCK && !wait {
 				return nil, nil
