@@ -125,6 +125,10 @@ func (rig *originRig) write(t *testing.T) {
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', id::text, 'part_of', 'issue', issue_key, statement_timestamp(), author, 0, true from comments where issue_key = $1 and ask_id is null
 	`, rig.issue)
+	apitest.SeedExec(t, rig.Database, "each agent's approval of the document", `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		select $1::uuid, 1, 'approved', author from comments where id::text = any($2::text[])
+	`, rig.document, slices.Collect(maps.Values(rig.comments)))
 	resolved := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is shut."}))
 	apitest.RequireTaken(t, "resolve a comment", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/comments/"+resolved+"/resolve", map[string]any{}), http.StatusOK)
 	deleted := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is open."}))
@@ -193,6 +197,7 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues/" + rig.issue + "/asks", names: everyone},
 			originRead{path: version + "/issues/" + rig.issue + "/events", names: everyone, events: true},
 			originRead{path: version + "/artifacts/" + rig.document + "/events", names: everyone, events: true},
+			originRead{path: version + "/artifacts/" + rig.document + "/reviews", names: everyone},
 			originRead{path: version + "/issues/" + rig.issue + "/collaborators", names: everyone},
 			originRead{path: version + "/reference-targets?" + targets.Encode(), names: everyone},
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
