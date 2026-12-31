@@ -439,7 +439,7 @@ console.log(JSON.stringify(output));
       await rm(dir, { recursive: true, force: true });
     }
   },
-  90_000
+  35_000
 );
 
 test("an owner correction teaches from the Dispatch repair writer's fallback ID", () => {

@@ -289,5 +289,5 @@ test.each(["file", "document"] as const)(
       await rm(directory, { recursive: true, force: true });
     }
   },
-  90_000
+  40_000
 );
