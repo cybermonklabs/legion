@@ -33,6 +33,37 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
+type SearchKeywordListsForTest = SearchKeywordLists
+
+const (
+	SearchKindListsForTest          = SearchKindLists
+	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
+	SearchOneKeywordListForTest     = SearchOneKeywordList
+)
+
+type SearchKeywordListDepthsForTest struct {
+	Rows, Scan, KindRows, KindScan int
+	Again                          bool
+}
+
+func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
+	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
+}
+
+var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
+
+var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
+
+const SearchKeywordListLengthsForTest = searchKeywordListLengths
+
+var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
+
+const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
+
+const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
+
+const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
+
 var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
 
 const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
@@ -161,7 +192,7 @@ type RelatedMeaningSlotFieldsForTest struct {
 	Slots MeaningSlots
 }
 
-const FillDoneForTest = fillDone
+const FillDoneForTest = FillDone
 
 const FillNotDoneForTest = FillNotDone
 

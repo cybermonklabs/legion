@@ -1,13 +1,23 @@
 package core
 
 import (
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
+
+func ClaimAskBlock(tx pgx.Tx, facts asks.Facts) error {
+	if facts.BlockArtifactID == nil {
+		return nil
+	}
+	return store.ClaimDocument(tx, facts.Owner(), *facts.BlockArtifactID)
+}
 
 // AskRecovery is what the answer to the opening of an ask holds beside the ask's row, kept for a
 // repeat of the request. It names the ask's issue or document, so that the key takes its project.

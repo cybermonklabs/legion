@@ -444,17 +444,43 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner core.Owner, askID 
 	return route, sessionRoutes, nil
 }
 
-func (s *Server) beginCommentWrite(ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite) (commentWrite, error) {
+func (s *Server) beginCommentWrite(
+	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, place func(context.Context, pgx.Tx) error,
+) (commentWrite, error) {
 	var lock store.OwnerLock
 	var status *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
-		return err
+		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
+			return err
+		}
+		return place(ctx, tx)
 	})
 	if err != nil {
 		return commentWrite{}, err
 	}
 	return commentWrite{tx: tx, lock: lock, status: status, CommentResolution: resolved}, nil
+}
+
+type commentPlace struct {
+	responds *respondsTo
+	thread   CommentThreadTarget
+	repair   refs.ItemRepair
+}
+
+func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader model.Actor, owner core.Owner, input core.CommentInput) (commentPlace, error) {
+	under, responds, err := CommentTreePlace(ctx, tx, reader, owner, input)
+	if err != nil {
+		return commentPlace{}, err
+	}
+	place := commentPlace{responds: responds}
+	if place.thread, place.repair, err = s.NormalizeCommentThreadTarget(ctx, tx, actor, owner, input); err != nil {
+		return commentPlace{}, err
+	}
+	place.thread.Under = under
+	if root := place.thread.ReplyRoot; root != nil {
+		return place, core.ClaimCommented(tx, *root)
+	}
+	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor)
 }
 
 func (s *Server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner core.Owner, route commentRoute, write core.ClosedWrite) (store.OwnerLock, *string, error) {
@@ -586,12 +612,16 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 	}
+	var place commentPlace
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
+			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {
+				place, err = s.commentPlaceOf(ctx, tx, actor, validated.Reader, owner, input)
+				return err
+			})
 		},
 		core.Errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
@@ -608,17 +638,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	place, responds, err := CommentTreePlace(r.Context(), tx, validated.Reader, owner, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	threadTarget, repair, err := s.NormalizeCommentThreadTarget(r.Context(), tx, actor, owner, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	threadTarget.Under = place
+	responds, threadTarget, repair := place.responds, place.thread, place.repair
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)

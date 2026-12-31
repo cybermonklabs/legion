@@ -207,13 +207,17 @@ func bm25Padding(words int) string {
 }
 
 func bm25BodyList(read searchkit.SearchBM25ReadForTest) []string {
-	var body []string
+	return bm25List(read, searchkit.SearchListKeywordForTest)
+}
+
+func bm25List(read searchkit.SearchBM25ReadForTest, name string) []string {
+	var rows []string
 	for at, list := range searchkit.SearchBM25ReadListsForTest(&read) {
-		if list == searchkit.SearchListKeywordForTest {
-			body = append(body, searchkit.SearchBM25ReadKindsForTest(&read)[at]+" "+searchkit.SearchBM25ReadIdsForTest(&read)[at])
+		if list == name {
+			rows = append(rows, searchkit.SearchBM25ReadKindsForTest(&read)[at]+" "+searchkit.SearchBM25ReadIdsForTest(&read)[at])
 		}
 	}
-	return body
+	return rows
 }
 
 func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {

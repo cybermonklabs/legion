@@ -3,6 +3,7 @@ package searchkit
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +39,7 @@ var (
 func relatedMeaningBoundQuery(exclude string, seen int) string {
 	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
-		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0))
+		searchMeaningRankedPageOver(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, core.SearchKindLists))
 }
 
 func relatedOpener(matches, seen int) string {

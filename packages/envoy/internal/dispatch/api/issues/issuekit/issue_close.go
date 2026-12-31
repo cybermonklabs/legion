@@ -50,6 +50,9 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		if err := c.RefuseChangedRequest(held); err != nil {
 			return false, err
 		}
+		if held.RefusedForChecks() {
+			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
+		}
 		c.Record = &held
 		return true, nil
 	}
@@ -96,6 +99,29 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, fmt.Errorf("record close request %s of %s: %w", c.RequestID, before.Key, err)
 	}
 	c.Record = &record
+	return true, nil
+}
+
+// judgeCheckRefusalAgain answers a repeat of a request that was refused for the issue's checks. When
+// the issue is still open at the revision the request expected and nothing blocks the close now, it
+// deletes the refusal and lets the close go ahead, and the close's own record replaces the refusal in
+// the same transaction. Otherwise the first answer stands.
+func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
+	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
+) (bool, error) {
+	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
+		blockers, err := s.VerifiedCloseBlockers(ctx, tx, before, read, c.Sees, c.Inclusions)
+		if err != nil {
+			return false, err
+		}
+		if len(blockers) == 0 {
+			if _, err := tx.Exec(ctx, `delete from issue_close_requests where issue_key = $1 and request_id = $2`, before.Key, c.RequestID); err != nil {
+				return false, fmt.Errorf("judge close request %s of %s again: %w", c.RequestID, before.Key, err)
+			}
+			return false, nil
+		}
+	}
+	c.Record = &held
 	return true, nil
 }
 
@@ -194,7 +220,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
-	closeProductionChecks(workflow, &failed, &pending)
+	closeProductionChecks(workflow, checks, &failed, &pending)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -284,8 +310,8 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	return missing, reasons
 }
 
-func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending *closeCheckList) {
-	if !workflow.Plan.TaskForm() {
+func closeProductionChecks(workflow *workflowstore.TaskWorkflow, checks []displaymodel.CheckBlock, failed, pending *closeCheckList) {
+	if !workflow.Plan.TaskForm() || !checkkit.ConfiguresPostMergeWork(checks) {
 		return
 	}
 	for _, task := range workflow.Plan.Tasks {
@@ -656,18 +682,27 @@ func lockCloseDeploys(ctx context.Context, tx pgx.Tx, closes ...core.CloseDeploy
 	return nil
 }
 
+// confirmVerifiedCloseInputs compares the check inputs of a verified close with the inputs it read
+// before it took its locks.
+func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer, key string, read *verifiedCloseCheckRead) error {
+	if read == nil {
+		return core.ErrStaleCloseChecks
+	}
+	inputs, _, err := s.closeCheckInputsFor(ctx, q, key, true)
+	if err != nil {
+		return err
+	}
+	if !read.inputs.Equal(inputs) {
+		return core.ErrStaleCloseChecks
+	}
+	return nil
+}
+
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
 ) ([]closeBlock, error) {
-	if read == nil {
-		return nil, core.ErrStaleCloseChecks
-	}
-	inputs, _, err := s.closeCheckInputsFor(ctx, q, issue.Key, true)
-	if err != nil {
+	if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
 		return nil, err
-	}
-	if !read.inputs.Equal(inputs) {
-		return nil, core.ErrStaleCloseChecks
 	}
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err

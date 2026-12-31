@@ -1312,6 +1312,8 @@ github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.Me
 github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.MeaningSlots	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	MeaningSlots	field
 github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.SearchHedgeAfter	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	SearchHedgeAfter	field
 github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.SearchAddedIssues	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	SearchAddedIssues	field
+github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.SearchOneKeywordList	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	SearchOneKeywordList	field
+github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.SearchOneListRestricted	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	SearchOneListRestricted	field
 github.com/sjawhar/envoy/internal/dispatch/api	deps_search.go	SearchDepsInput.SearchItemsWorkerRuns	github.com/sjawhar/envoy/internal/dispatch/api/search	SearchDepsInput	SearchItemsWorkerRuns	field
 github.com/sjawhar/envoy/internal/dispatch/api	display_trees.go	varyOnDisplayTrees	github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit		VaryOnDisplayTrees	func
 github.com/sjawhar/envoy/internal/dispatch/api	document_project.go	documentRowOf	github.com/sjawhar/envoy/internal/dispatch/api/usecases		documentRowOf	private_func
@@ -2410,6 +2412,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	server_testhooks.go	everyRouteDep
 github.com/sjawhar/envoy/internal/dispatch/api	server_testhooks.go	server.wireDeliveryCommitHook	github.com/sjawhar/envoy/internal/dispatch/api	server	wireDeliveryCommitHook	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	session_tuples.go	RunSessionTuples	github.com/sjawhar/envoy/internal/dispatch/api/usecases		RunSessionTuples	func
 github.com/sjawhar/envoy/internal/dispatch/api	sight.go	server.readsWithItsListedProject	github.com/sjawhar/envoy/internal/dispatch/api	server	readsWithItsListedProject	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	sight.go	server.holdOwnListedProject	github.com/sjawhar/envoy/internal/dispatch/api/usecases	Server	HoldOwnListedProject	method
 github.com/sjawhar/envoy/internal/dispatch/api	sight.go	server.holdToSight	github.com/sjawhar/envoy/internal/dispatch/api	server	holdToSight	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	sight.go	sightReadsPathRow	github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit		SightReadsPathRow	func
 github.com/sjawhar/envoy/internal/dispatch/api	sight.go	server.documentSocketViewer	github.com/sjawhar/envoy/internal/dispatch/api/usecases	Server	documentSocketViewer	private_method

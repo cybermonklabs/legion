@@ -150,6 +150,21 @@ type IssueCloseRequest struct {
 	Sees       func(project string) bool             `json:"-" dispatch:"private"`
 	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
+	// RepeatsCheckRefusal is true for a repeat of a request that was refused for the issue's checks
+	// (RefusedForChecks): such a repeat is judged again instead of returned at once.
+	RepeatsCheckRefusal bool `json:"-" dispatch:"private"`
+}
+
+// StoredAnswer reads the answer stored for a repeat that is judged again (RepeatsCheckRefusal). A
+// repeat that cannot be judged again returns it, as a repeat of any other answer does, so a failed
+// read changes no answer the request already had. It reads the store, not the early lookup's copy: a
+// close whose commit did not report back may have replaced the refusal.
+func (c *IssueCloseRequest) StoredAnswer(ctx context.Context, q Queryer, issue string) (IssueCloseRecord, bool) {
+	if !c.RepeatsCheckRefusal {
+		return IssueCloseRecord{}, false
+	}
+	held, found, err := c.ReadHeld(ctx, q, issue)
+	return held, found && err == nil
 }
 
 func (c *IssueCloseRequest) NeedsManagingParent() bool {
@@ -171,6 +186,14 @@ func (c *IssueCloseRequest) Mark(actor model.Actor) *model.IssueCloseMark {
 		return &model.IssueCloseMark{Disposition: model.IssueCloseCancelled, RequestID: &c.RequestID, Actor: actor, Reason: c.Reason}
 	}
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.RequestID, Actor: actor}
+}
+
+// RefusedForChecks reports a refusal for the issue's checks. A write of the project's gated steps
+// can change which checks verified close counts without a new revision of the issue, so a repeat of
+// its request is judged again (judgeCheckRefusalAgain).
+func (record *IssueCloseRecord) RefusedForChecks() bool {
+	return record.Outcome == closeOutcomeRefused && record.Code != nil &&
+		(*record.Code == apicode.CloseCheckPending.Name() || *record.Code == apicode.CloseCheckFailed.Name())
 }
 
 func (record *IssueCloseRecord) Refuse(code apicode.Code, reason string) {

@@ -2027,6 +2027,7 @@ sight.go	privacyStoresReachRows	access
 sight.go	reachPath	core/requestkit
 sight.go	rowHeld	core/requestkit
 sight.go	server.documentSocketViewer	usecases
+sight.go	server.holdOwnListedProject	usecases
 sight.go	server.holdToSight	api
 sight.go	server.readsWithItsListedProject	api
 sight.go	sightClassRefusal	access

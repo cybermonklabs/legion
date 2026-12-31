@@ -59,6 +59,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	agents_known.go	Server.Known
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.resolveAnchor	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	resolveAnchor	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.snapshotAnchor	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	snapshotAnchor	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	AnchorTheWriteLeft	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit		AnchorTheWriteLeft	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.claimAnchorDocument	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	claimAnchorDocument	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.anchorDocument	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	anchorDocument	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.LoadAnchorArtifact	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	LoadAnchorArtifact	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	anchors.go	Server.ReadAnchorArtifact	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ReadAnchorArtifact	method
@@ -509,6 +510,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer	github
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.Server	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	Server	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.HoldOwner	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	HoldOwner	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.HoldAsk	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	HoldAsk	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	claimAskBlock	github.com/sjawhar/envoy/internal/dispatch/api/core		ClaimAskBlock	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.ClaimQuoted	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	ClaimQuoted	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.PlaceUnder	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	PlaceUnder	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	placeAskUnder	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit		PlaceAskUnder	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	ask_uses.go	askServer.RefuseDeleted	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	askServer	RefuseDeleted	method
@@ -1891,6 +1894,35 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	R
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	RelatedStageReasonForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		RelatedStageReasonForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	RelatedTermsSQLForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		RelatedTermsSQLForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	ScanBM25ReadForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		ScanBM25ReadForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	ScanKeywordListForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		ScanKeywordListForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchEngineReadingForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchEngineReadingForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListsForTest	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKindListsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKindListsForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKindListsByOwnRowsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKindListsByOwnRowsForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchOneKeywordListForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchOneKeywordListForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	ServerSearchKeywordListsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		ServerSearchKeywordListsForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListDepthsForTest	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.Rows	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	Rows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.Scan	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	Scan	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.KindRows	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	KindRows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.KindScan	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	KindScan	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.Again	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	Again	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListReadSQLForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListReadSQLForTest	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListDepthsForTest.depths	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepthsForTest	Depths	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListScoreForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListScoreForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListOwnTextScoreForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListOwnTextScoreForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListOwnProbesForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListOwnProbesForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListExactForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListExactForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListCountedForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListCountedForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListLengthStepsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListLengthStepsForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListLengthsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListLengthsForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListLengthOfForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListLengthOfForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListUnseenForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListUnseenForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListRowsKeptForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListRowsKeptForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListRowsReachedForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListRowsReachedForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListReadOrderForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListReadOrderForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchKeywordListScanForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordListScanForTest	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchStatementTextsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchStatementTextsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchAsOfEditedAtForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchAsOfEditedAtForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchAsOfEntryIssueAtCutForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchAsOfEntryIssueAtCutForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchAsOfIssueStatusForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchAsOfIssueStatusForTest	var
@@ -1920,11 +1952,13 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	S
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25DepthsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25DepthsForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25DepthsRescoreForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25DepthsRescoreForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25FiltersForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25FiltersForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25CountLabelForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25CountLabelForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25LabelForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25LabelForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25NameQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25NameQueryForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25DocumentNameQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25DocumentNameQueryForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25NewestIndexForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25NewestIndexForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25OwnerFilterForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25OwnerFilterForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25OwnerFilterOfForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25OwnerFilterOfForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ParamsCountForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ParamsCountForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ParamsForForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ParamsForForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ParamsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ParamsForTest	type
@@ -1946,8 +1980,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	S
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadIdsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadIdsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadKindsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadKindsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadListsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadListsForTest	func
-github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadMatchedForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadMatchedForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadPathForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadPathForTest	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadMatchedForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadMatchedForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadOrderForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadOrderForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadParamsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadParamsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchBM25ReadSQLForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchBM25ReadSQLForTest	var
@@ -2026,7 +2060,6 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	S
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchParametersVersionsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersVersionsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchParametersViewerForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersViewerForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchPartsGateSQLForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchPartsGateSQLForTest	const
-github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchProjectScopeForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchProjectScopeForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchProjectScopeOfReadableForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchProjectScopeOfReadableForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchQuerierForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchQuerierForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_search_testhooks.go	SearchReadingWordsOfForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchReadingWordsOfForTest	func
@@ -3096,19 +3129,21 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	S
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKeywordScanForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKeywordScanForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKindsCandidateKindsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKindsCandidateKindsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKindsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKindsForTest	type
-github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKindsStatementsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKindsStatementsForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKindsStatementsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKindsStatementsForTest	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchKindsStatementsOfForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchKindsStatementsOfForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchMeaningFloorForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchMeaningFloorForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchMeaningQueryArgumentsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchMeaningQueryArgumentsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchMeaningRankedPageForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchMeaningRankedPageForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchMeaningScanForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchMeaningScanForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchMeaningSeenParamForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchMeaningSeenParamForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersBm25CountForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersBm25CountForTest	var
-github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersBm25ReadForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersBm25ReadForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersBm25ReadForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersBm25ReadForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersBuiltinForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersBuiltinForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersCountScanForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersCountScanForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersFieldsForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Author	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Author	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.KeywordsOnly	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	KeywordsOnly	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Lists	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Lists	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Kinds	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Kinds	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Limit	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Limit	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.MissingIndexes	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	MissingIndexes	field
@@ -3125,8 +3160,11 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	S
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Until	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Until	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Versions	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Versions	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Viewer	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Viewer	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.WideRows	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	WideRows	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersFieldsForTest.Who	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParametersFieldsForTest	Who	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersForTest	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersListsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersListsForTest	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersWideRowsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersWideRowsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersKindsForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersKindsForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersLimitForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersLimitForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	bridge_shared_testhooks.go	SearchParametersOffsetForTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchParametersOffsetForTest	func
@@ -3697,6 +3735,11 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	commentWri
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.resolveCommentDeliveries	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	resolveCommentDeliveries	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.readCommentRoutes	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	readCommentRoutes	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.beginCommentWrite	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	beginCommentWrite	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	commentPlace	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit		commentPlace	private_type
+github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	commentPlace.responds	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	commentPlace	responds	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	commentPlace.thread	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	commentPlace	thread	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	commentPlace.repair	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	commentPlace	repair	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.commentPlaceOf	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	commentPlaceOf	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.lockCommentOwner	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	lockCommentOwner	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.CreateCommentFor	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	CreateCommentFor	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	comment_create.go	Server.ValidateAndWriteComment	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	ValidateAndWriteComment	method
@@ -4794,6 +4837,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.Me
 github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.MeaningSlots	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	MeaningSlots	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.SearchHedgeAfter	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	SearchHedgeAfter	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.SearchAddedIssues	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	SearchAddedIssues	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.SearchOneKeywordList	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	SearchOneKeywordList	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.SearchOneListRestricted	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	SearchOneListRestricted	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	deps_search.go	SearchDeps.SearchItemsWorkerRuns	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchDeps	SearchItemsWorkerRuns	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	design_gate_changes.go	designGateRecord	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		DesignGateRecord	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	design_gate_changes.go	designGateRecord.Gates	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit	DesignGateRecord	Gates	field
@@ -5144,7 +5189,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillReco
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillRecordReadBound	github.com/sjawhar/envoy/internal/dispatch/api/core		FillRecordReadBound	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillState	github.com/sjawhar/envoy/internal/dispatch/api/core		FillState	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillNotDone	github.com/sjawhar/envoy/internal/dispatch/api/core		FillNotDone	const
-github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillDone	github.com/sjawhar/envoy/internal/dispatch/api/core		fillDone	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillDone	github.com/sjawhar/envoy/internal/dispatch/api/core		FillDone	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillUnread	github.com/sjawhar/envoy/internal/dispatch/api/core		FillUnread	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillRecordRead	github.com/sjawhar/envoy/internal/dispatch/api/core		fillRecordRead	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	fill_record_read.go	fillRecordRead.last	github.com/sjawhar/envoy/internal/dispatch/api/core	fillRecordRead	last	private_field
@@ -6020,10 +6065,14 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseReq
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.sees	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	Sees	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.byToken	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	byToken	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.Record	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	Record	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.RepeatsCheckRefusal	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	RepeatsCheckRefusal	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.StoredAnswer	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	StoredAnswer	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.needsManagingParent	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	NeedsManagingParent	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.authorize	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	Authorize	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.mark	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	Mark	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	Server.judgeVerifiedClose	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit	Server	judgeVerifiedClose	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	IssueCloseRecord.refusedForChecks	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRecord	RefusedForChecks	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	Server.judgeCheckRefusalAgain	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit	Server	judgeCheckRefusalAgain	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	IssueCloseRecord.refuse	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRecord	Refuse	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	issueCloseRequest.queueClosed	github.com/sjawhar/envoy/internal/dispatch/api/core	IssueCloseRequest	QueueClosed	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeBlock	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		closeBlock	private_type
@@ -6036,6 +6085,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeBlock.Bl
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	namedAndCounted	github.com/sjawhar/envoy/internal/dispatch/api/core		namedAndCounted	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeBlockers	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		closeBlockers	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	undeliveredPlannedMerges	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		undeliveredPlannedMerges	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	ConfiguresPostMergeWork	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		ConfiguresPostMergeWork	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeProductionChecks	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		closeProductionChecks	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	CloseProtectedMergeWait	github.com/sjawhar/envoy/internal/dispatch/api/core		CloseProtectedMergeWait	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	readCloseJoinProjects	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		readCloseJoinProjects	private_func
@@ -6069,6 +6119,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	checkedDeploy
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	LockCloseReads	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		LockCloseReads	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	lockCloseDeploys	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		lockCloseDeploys	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeDeployReads.confirm	github.com/sjawhar/envoy/internal/dispatch/api/core	CloseDeployReads	Confirm	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	Server.confirmVerifiedCloseInputs	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit	Server	confirmVerifiedCloseInputs	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	Server.VerifiedCloseBlockers	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit	Server	VerifiedCloseBlockers	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeCheckList	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit		closeCheckList	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	issue_close.go	closeCheckList.keys	github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit	closeCheckList	keys	private_field
@@ -7381,6 +7432,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardP
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.telemetry	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	telemetry	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.ranked	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	ranked	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.Reader	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	Reader	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.misses	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	misses	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.times	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	times	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardReadTimes	github.com/sjawhar/envoy/internal/dispatch/api/core		legionBoardReadTimes	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardReadTimes.cards	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardReadTimes	cards	private_field
@@ -7405,6 +7457,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardT
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	nonNil	github.com/sjawhar/envoy/internal/dispatch/api/core		nonNil	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.cardsByProject	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	cardsByProject	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.readRecorded	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	readRecorded	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	withheldReadError	github.com/sjawhar/envoy/internal/dispatch/api/core		withheldReadError	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	readDaemonRead	github.com/sjawhar/envoy/internal/dispatch/api/core		readDaemonRead	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.readCurrent	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	readCurrent	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	legion_board.go	legionBoardPopulation.observeProject	github.com/sjawhar/envoy/internal/dispatch/api/core	legionBoardPopulation	observeProject	private_method
@@ -8103,6 +8156,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	ProjectOwner	github
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	OwnerOf	github.com/sjawhar/envoy/internal/dispatch/api/core		OwnerOf	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	Owner.Event	github.com/sjawhar/envoy/internal/dispatch/api/core	Owner	Event	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	OwnerForArtifact	github.com/sjawhar/envoy/internal/dispatch/api/core		OwnerForArtifact	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	ClaimDocument	github.com/sjawhar/envoy/internal/dispatch/api/core		ClaimDocument	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	ClaimCommented	github.com/sjawhar/envoy/internal/dispatch/api/core		ClaimCommented	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	DeletedDocument	github.com/sjawhar/envoy/internal/dispatch/api/core		DeletedDocument	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	ReadsDeleted	github.com/sjawhar/envoy/internal/dispatch/api/core		ReadsDeleted	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	owner.go	RefusesDeleted	github.com/sjawhar/envoy/internal/dispatch/api/core		RefusesDeleted	const
@@ -8360,6 +8415,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personNodeNo
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	tieStoredJoin	github.com/sjawhar/envoy/internal/dispatch/api/graph		tieStoredJoin	private_var
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	_#1	github.com/sjawhar/envoy/internal/dispatch/api/graph		_	private_var
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personPageShownQuery	github.com/sjawhar/envoy/internal/dispatch/api/graph		personPageShownQuery	private_var
+github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personPageShownHidingQuery	github.com/sjawhar/envoy/internal/dispatch/api/graph		personPageShownHidingQuery	private_var
+github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personPageShown	github.com/sjawhar/envoy/internal/dispatch/api/graph		personPageShown	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personNodeKindsBesideComments	github.com/sjawhar/envoy/internal/dispatch/api/core		PersonNodeKindsBesideComments	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	inAskedProjects	github.com/sjawhar/envoy/internal/dispatch/api/core		InAskedProjects	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	person_nodes.go	personNodesQuery	github.com/sjawhar/envoy/internal/dispatch/api/graph		personNodesQuery	private_var
@@ -8401,6 +8458,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	L
 github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	ManagedPlanDocument	github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit		ManagedPlanDocument	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	PlanDocumentWriteRefusal	github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit		PlanDocumentWriteRefusal	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	Server.RequirePlanDocumentWrite	github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit	Server	RequirePlanDocumentWrite	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	PlanDocumentWriteText	github.com/sjawhar/envoy/internal/dispatch/api/core		PlanDocumentWriteText	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	plan_document_authority.go	PlanDocumentChecksText	github.com/sjawhar/envoy/internal/dispatch/api/core		PlanDocumentChecksText	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	plans.go	PlanRecordInput	github.com/sjawhar/envoy/internal/dispatch/api/core		PlanRecordInput	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	plans.go	PlanRecordInput.Actor	github.com/sjawhar/envoy/internal/dispatch/api/core	PlanRecordInput	Actor	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	plans.go	PlanRecordInput.PlanWrite	github.com/sjawhar/envoy/internal/dispatch/api/core	PlanRecordInput	PlanWrite	field
@@ -8757,6 +8816,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	pull_request_sight.go	issues
 github.com/sjawhar/envoy/internal/dispatch/api/core	pull_request_sight.go	issuesOfBranch	github.com/sjawhar/envoy/internal/dispatch/api/core		issuesOfBranch	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	pull_request_sight.go	NamesHiddenIssue	github.com/sjawhar/envoy/internal/dispatch/api/core		NamesHiddenIssue	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	qualified_need_fleet.go	qualifiedNeedReaderFloor	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		qualifiedNeedReaderFloor	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	qualified_need_fleet.go	QualifiedNeedText	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		QualifiedNeedText	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	qualified_need_fleet.go	QualifiedNeedFleetSharesGraph	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		QualifiedNeedFleetSharesGraph	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	qualified_need_fleet.go	QualifiedNeedActivationMissing	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		QualifiedNeedActivationMissing	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	question_map_etag.go	QuestionMapETagPrefix	github.com/sjawhar/envoy/internal/dispatch/api/core		QuestionMapETagPrefix	const
@@ -9364,6 +9424,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	response_compression.go	Answ
 github.com/sjawhar/envoy/internal/dispatch/api/core	response_compression.go	WriteOnly	github.com/sjawhar/envoy/internal/dispatch/api/core		WriteOnly	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	response_compression.go	WriteOnly.Writer	github.com/sjawhar/envoy/internal/dispatch/api/core	WriteOnly	Writer	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	checkResultRole	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		checkResultRole	private_var
+github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	checkResultRequest	github.com/sjawhar/envoy/internal/dispatch/api/core		CheckResultRequest	var
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	switchedRunBranchPrefix	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		switchedRunBranchPrefix	private_var
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckWhenAfterMerge	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		CheckWhenAfterMerge	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckWhenDefaultBranch	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		CheckWhenDefaultBranch	const
@@ -9383,6 +9444,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.Skipped	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	CheckResultInput	Skipped	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.Excluded	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	CheckResultInput	Excluded	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.Screenshots	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	CheckResultInput	Screenshots	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.RequestID	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	CheckResultInput	RequestID	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	CheckResultInput.Ran	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	CheckResultInput	Ran	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	ResultWrite	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		ResultWrite	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	ResultWrite.CheckResultInput	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	ResultWrite	CheckResultInput	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	results.go	ResultWrite.CarriedFrom	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit	ResultWrite	CarriedFrom	field
@@ -9997,6 +10060,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	sta
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	keepIndexedWords	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		keepIndexedWords	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	seedPreparedCheckWords	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		SeedPreparedCheckWords	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	CheckBlocksOf	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		CheckBlocksOf	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	RequiredCheckBlocksOf	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		RequiredCheckBlocksOf	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	readVerificationChecks	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		readVerificationChecks	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	LiveCheckBlocks	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		LiveCheckBlocks	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	results_settled_check.go	completeLiveCheckIndex	github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit		completeLiveCheckIndex	private_func
@@ -10720,6 +10784,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatementsAr
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatementsAroundKey.kinds	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchStatementsAroundKey	kinds	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatementsAroundKey.missing	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchStatementsAroundKey	missing	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatementsAroundKey.builtin	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchStatementsAroundKey	builtin	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatementsAroundKey.lists	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchStatementsAroundKey	lists	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	SearchKinds.statementsAround	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchKinds	statementsAround	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	SearchParameters.statements	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	statements	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchStatements.build	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchStatements	build	private_method
@@ -10799,6 +10864,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	Server.BeginKeywor
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	Server.BeginMeaningRead	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	Server	BeginMeaningRead	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	SearchParameters.readScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	readScan	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	SearchParameters.countScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	countScan	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchListCountSavepoint	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchListCountSavepoint	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchCountWorkMemSize	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchCountWorkMemSize	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchCountWorkMem	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchCountWorkMem	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search.go	searchCountWorkMemReset	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchCountWorkMemReset	private_const
@@ -11044,13 +11110,18 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Par
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Params.addIssue	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchBM25Params	addIssue	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Params.count	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchBM25Params	count	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Params.vectors	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchBM25Params	vectors	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Params.lists	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchBM25Params	lists	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ParamsFor	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ParamsFor	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Params.withVectors	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchBM25Params	withVectors	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ReadParams	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ReadParams	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Filters	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25Filters	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25FiltersOn	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25FiltersOn	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25FiltersOf	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25FiltersOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25FiltersBy	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25FiltersBy	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Condition	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25Condition	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25OwnerFilter	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25OwnerFilter	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25OwnerFilterOf	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25OwnerFilterOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25OwnerTest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25OwnerTest	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25KindFilter	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25KindFilter	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25NameQuery	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25NameQuery	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25DocumentNameQuery	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25DocumentNameQuery	private_func
@@ -11081,7 +11152,9 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Pro
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25BodyScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25BodyScan	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ReadsKindIndex	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ReadsKindIndex	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ConditionFirst	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ConditionFirst	private_func
-github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25MatchesFirst	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25MatchesFirst	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ConditionMatches	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ConditionMatches	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Matching	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchBM25Matching	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25MatchesOrScan	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchBM25MatchesOrScan	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ConditionCandidatesName	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ConditionCandidatesName	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ConditionCandidates	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ConditionCandidates	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchConditionWordsBudget	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchConditionWordsBudget	private_const
@@ -11094,12 +11167,18 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Con
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ConditionBounded	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ConditionBounded	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25RescoredScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25RescoredScan	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25KindScore	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25KindScore	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25CandidateText	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchBM25CandidateText	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TextScore	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TextScore	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TextScoreOf	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TextScoreOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TextScoreIn	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchBM25TextScoreIn	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ProbeName	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ProbeName	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ProbePadding	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchBM25ProbePadding	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Probe	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25Probe	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25ProbeOf	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25ProbeOf	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TermsScore	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TermsScore	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TermWeight	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TermWeight	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TitleNameOfRow	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TitleNameOfRow	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TitleScans	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TitleScans	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25RankedTitleScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25RankedTitleScan	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25FewTitlesScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25FewTitlesScan	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25TitleTests	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25TitleTests	private_func
@@ -11117,6 +11196,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Tot
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Matches	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25Matches	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25MatchesOn	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25MatchesOn	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25Counted	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25Counted	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25CountLabel	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25CountLabel	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchBM25CountSQL	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25CountSQL	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	countBM25	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		countBM25	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	SearchParameters.countsAfter	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	countsAfter	private_method
@@ -11139,6 +11219,11 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.or	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchEngine	or	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.exclude	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchEngine	exclude	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.nodes	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchEngine	nodes	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchQueryParts	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchQueryParts	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchQueryParts.words	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchQueryParts	Words	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchQueryParts.conditions	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchQueryParts	Conditions	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchWordsAlone	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchWordsAlone	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.parts	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchEngine	parts	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchEngine.broadened	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchEngine	broadened	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchQuerier	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchQuerier	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25.go	searchQuerier.QueryRow	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchQuerier	QueryRow	method
@@ -11187,6 +11272,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25_author.go	search
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25_author.go	searchBM25AuthorCount	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25AuthorCount	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25_author.go	countAuthorFirst	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		countAuthorFirst	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25_author.go	searchBM25AuthorFirst	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25AuthorFirst	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_bm25_author.go	searchBM25AuthorMatches	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBM25AuthorMatches	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_builtin.go	searchBuiltinPath	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBuiltinPath	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_builtin.go	searchVectorByteLimit	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchVectorByteLimit	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_builtin.go	searchBuiltinWords	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchBuiltinWords	private_const
@@ -11233,6 +11319,99 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_exact_number.go	searc
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_items.go	SearchItemsWorkerGap	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchItemsWorkerGap	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_items.go	SearchItemsWorkerRetry	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchItemsWorkerRetry	const
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_items.go	SearchItemsWorkerRetryMax	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		SearchItemsWorkerRetryMax	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchKeywordListRows	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListRows	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchKeywordListWideRows	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListWideRows	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListScan	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchKeywordListMatches	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListMatches	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDeeper	github.com/sjawhar/envoy/internal/dispatch/api/core		searchKeywordListDeeper	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListUnwritten	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListUnwritten	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListAnswered	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListAnswered	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListPathPrefix	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListPathPrefix	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListReadOrder	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListReadOrder	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListDepths	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.rows	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	Rows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.scan	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	Scan	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.kindRows	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	KindRows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.kindScan	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	KindScan	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.again	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	Again	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListProductionDepths	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListProductionDepths	private_var
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListDepths.deeper	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListDepths	Deeper	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListKindIndex	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListKindIndex	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListLengths	github.com/sjawhar/envoy/internal/dispatch/api/core		searchKeywordListLengths	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOneChunk	github.com/sjawhar/envoy/internal/dispatch/api/core		searchKeywordListOneChunk	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListItemText	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListItemText	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListLengthSteps	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListLengthSteps	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListLengthOf	github.com/sjawhar/envoy/internal/dispatch/api/core		searchKeywordListLengthOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListScoreOf	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListScoreOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListCounted	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListCounted	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListScore	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListScore	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListScoreBy	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListScoreBy	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListLongText	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListLongText	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOwnProbe	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListOwnProbe	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListNoted	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListNoted	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOwnProbes	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListOwnProbes	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOwnProbeOf	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListOwnProbeOf	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListUnseen	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListUnseen	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOwnTextScore	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListOwnTextScore	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListMiscounted	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListMiscounted	private_var
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListIndexScan	private_type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.index	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	index	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.text	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	text	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.tests	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	tests	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.rows	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	rows	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.unseen	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	unseen	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.limited	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	limited	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListIndexScan.settled	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListIndexScan	settled	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListUncutText	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListUncutText	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListOneText	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListOneText	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListHeld	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListHeld	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListSources	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.scans	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Scans	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.scored	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Scored	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.exact	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Exact	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.unseen	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Unseen	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.ofKind	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	OfKind	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.rows	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Rows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.guesses	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Guesses	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSources.among	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListSources	Among	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListCandidates	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListCandidates	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListWords	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListWords	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListSettled	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListSettled	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListScored	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListScored	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListCounts	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListCounts	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListReadSQL	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListReadSQL	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListGate	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListGate	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListGate.source	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListGate	Source	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListGate.holds	github.com/sjawhar/envoy/internal/dispatch/api/core	SearchKeywordListGate	Holds	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListComplete	private_type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.gates	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	gates	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.kinds	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	kinds	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.counts	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	counts	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.upTo	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	upTo	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.total	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	total	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.countedLimit	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	countedLimit	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.answered	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	answered	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.unanswered	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	unanswered	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListComplete.scored	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	searchKeywordListComplete	scored	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListExact	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListExact	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListHoldsAll	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListHoldsAll	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListBest	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListBest	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListRanked	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchKeywordListRanked	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListRowsKept	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListRowsKept	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListRowsReached	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListRowsReached	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchParameters.keywordListPath	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	keywordListPath	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordLists	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordLists	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKindLists	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKindLists	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKindListsByOwnRows	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKindListsByOwnRows	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchOneKeywordList	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchOneKeywordList	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	Server.searchKeywordLists	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	Server	searchKeywordLists	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchKeywordListReadyFailedLine	github.com/sjawhar/envoy/internal/dispatch/api/core		SearchKeywordListReadyFailedLine	const
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	Server.searchKeywordListReady	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	Server	searchKeywordListReady	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchParameters.readPathName	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	readPathName	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	readKeywordList	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		readKeywordList	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	scanKeywordList	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		scanKeywordList	private_func
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	SearchParameters.keywordListRead	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	keywordListRead	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_keyword_list.go	searchPageCut	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchPageCut	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_meaning_before_arms.go	searchMeaningCandidates	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchMeaningCandidates	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_meaning_before_arms.go	searchMeaningIssueArm	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchMeaningIssueArm	private_func
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_meaning_before_arms.go	searchUnfiltered	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit		searchUnfiltered	private_func
@@ -11842,6 +12021,8 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchPara
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.Versions	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	Versions	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.missingIndexes	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	missingIndexes	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.builtin	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	builtin	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.lists	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	lists	private_field
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.wideRows	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	wideRows	private_field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.Who	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	Who	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.Viewer	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	Viewer	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.LogKey	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	LogKey	field
@@ -11850,6 +12031,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchPara
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.boundClock	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	boundClock	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.projectScope	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	projectScope	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.namesProjects	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	namesProjects	private_method
+github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.everyProjectOfARestrictedMember	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	everyProjectOfARestrictedMember	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.projectArgument	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	projectArgument	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.readableProjects	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	readableProjects	private_method
 github.com/sjawhar/envoy/internal/dispatch/api/core	search_request.go	SearchParameters.findNothing	github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit	SearchParameters	findNothing	private_method
@@ -12146,6 +12328,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	EncodeJSON	github.
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.AppendEvent	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	AppendEvent	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.AppendCausingEvent	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	AppendCausingEvent	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.Publish	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Publish	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.PublishFirst	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	PublishFirst	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.Clock	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Clock	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.Log	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	Log	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	server.go	Server.PollClock	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	PollClock	method
@@ -12374,6 +12557,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	Serve
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.MeaningBound	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	MeaningBound	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.WriteSearchBudget	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	WriteSearchBudget	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.MeaningVectorExactWindows	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	MeaningVectorExactWindows	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.KeywordListWideRows	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	KeywordListWideRows	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.SearchFallbackBudget	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	SearchFallbackBudget	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.SlotWait	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	SlotWait	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.SearchBound	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	SearchBound	field
@@ -12383,6 +12567,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	Serve
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.MeaningStatementBound	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	MeaningStatementBound	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.RelatedRecordRetrying	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	RelatedRecordRetrying	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.MeaningVectorsFill	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	MeaningVectorsFill	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.KeywordListReady	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	KeywordListReady	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	ServerSearchState.SearchReadSettled	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerSearchState	SearchReadSettled	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	meaningSetting	github.com/sjawhar/envoy/internal/dispatch/api/core		MeaningSetting	type
 github.com/sjawhar/envoy/internal/dispatch/api/core	server_search_state.go	meaningSetting.name	github.com/sjawhar/envoy/internal/dispatch/api/core	MeaningSetting	Name	field
@@ -12525,8 +12710,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	ShownIssueKey	githu
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	ProjectRowsSeen	github.com/sjawhar/envoy/internal/dispatch/api/core		ProjectRowsSeen	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	SeenIssueKeys	github.com/sjawhar/envoy/internal/dispatch/api/core		SeenIssueKeys	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	seenIssueKeysOf	github.com/sjawhar/envoy/internal/dispatch/api/core		seenIssueKeysOf	private_func
-github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	askSeen	github.com/sjawhar/envoy/internal/dispatch/api/core		askSeen	private_func
-github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	AsksSeen	github.com/sjawhar/envoy/internal/dispatch/api/core		AsksSeen	func
+github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	LegionWaitsSeen	github.com/sjawhar/envoy/internal/dispatch/api/core		LegionWaitsSeen	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	SeenIssues	github.com/sjawhar/envoy/internal/dispatch/api/core		SeenIssues	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	MissesProject	github.com/sjawhar/envoy/internal/dispatch/api/core		MissesProject	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	sight.go	CallerMissesProject	github.com/sjawhar/envoy/internal/dispatch/api/core		CallerMissesProject	func
@@ -13157,6 +13341,7 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetr
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryNotConfiguredNote	github.com/sjawhar/envoy/internal/dispatch/api/core		telemetryNotConfiguredNote	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryPrivateProjectNote	github.com/sjawhar/envoy/internal/dispatch/api/core		telemetryPrivateProjectNote	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryPrivateCardsNote	github.com/sjawhar/envoy/internal/dispatch/api/core		telemetryPrivateCardsNote	private_const
+github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryFailedNote	github.com/sjawhar/envoy/internal/dispatch/api/core		telemetryFailedNote	private_const
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryStatus	github.com/sjawhar/envoy/internal/dispatch/api/core		telemetryStatus	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryStatus.State	github.com/sjawhar/envoy/internal/dispatch/api/core	telemetryStatus	State	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	telemetry_status.go	telemetryStatus.Note	github.com/sjawhar/envoy/internal/dispatch/api/core	telemetryStatus	Note	field
@@ -13768,6 +13953,12 @@ github.com/sjawhar/envoy/internal/dispatch/api/core	v2_threads.go	MissingMessage
 github.com/sjawhar/envoy/internal/dispatch/api/core	v2_threads.go	Server.RequireMessageV2	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	RequireMessageV2	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	v2_threads.go	Server.CommentPageV2	github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit	Server	CommentPageV2	method
 github.com/sjawhar/envoy/internal/dispatch/api/core	visible_sessions.go	Server.ProjectVisibleSessions	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ProjectVisibleSessions	method
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedRefusal	github.com/sjawhar/envoy/internal/dispatch/api/core		WordsChangedRefusal	var
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedBody	github.com/sjawhar/envoy/internal/dispatch/api/core		WordsChangedBody	type
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedBody.Code	github.com/sjawhar/envoy/internal/dispatch/api/core	WordsChangedBody	Code	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedBody.Error	github.com/sjawhar/envoy/internal/dispatch/api/core	WordsChangedBody	Error	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedBody.Node	github.com/sjawhar/envoy/internal/dispatch/api/core	WordsChangedBody	Node	field
+github.com/sjawhar/envoy/internal/dispatch/api/core	words_changed.go	WordsChangedBody.CurrentWordsRevision	github.com/sjawhar/envoy/internal/dispatch/api/core	WordsChangedBody	CurrentWordsRevision	field
 github.com/sjawhar/envoy/internal/dispatch/api/core	workflow_people.go	WorkflowPeopleSession	github.com/sjawhar/envoy/internal/dispatch/api/core		WorkflowPeopleSession	func
 github.com/sjawhar/envoy/internal/dispatch/api/core	workflow_people.go	workflowIssueAsk	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit		workflowIssueAsk	private_type
 github.com/sjawhar/envoy/internal/dispatch/api/core	workflow_people.go	workflowIssueAsk.WorkflowAsk	github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit	workflowIssueAsk	WorkflowAsk	field

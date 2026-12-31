@@ -14,6 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// HoldOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
+func (s *Server) HoldOwnListedProject(r *http.Request) error {
+	caller, _, _ := core.AdmittedCallerOf(r)
+	viewer, carried := core.ViewerFrom(r.Context())
+	if !carried || !core.WritesByItsListAlone(caller.Credential) {
+		return nil
+	}
+	listed, err := s.CallerProject(r)
+	if err == nil {
+		apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
+	}
+	return err
+}
+
 func (s *Server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documents.DocumentSocketReaderKey{}).(documents.DocumentSocketReader)
 	if !judged || s.Deps.Store == nil {

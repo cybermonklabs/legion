@@ -5,6 +5,8 @@ import (
 
 	"fmt"
 
+	"slices"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -12,6 +14,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// ConfiguresPostMergeWork reports whether a Verification's checks configure work after the merge:
+// an after_merge or default_branch check that names no ci_check. Only then is a generated
+// production task ready, and only then does it hold the verified close. The answer does not depend
+// on the checks' results: a Verification result is not bound to one merge, and the production
+// task's own report is.
+func ConfiguresPostMergeWork(checks []displaymodel.CheckBlock) bool {
+	return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return (check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch) && check.CICheck == ""
+	})
+}
 
 // OpenCheckDefectIDs returns the failing results of the issue's after_merge checks that Dispatch keeps
 // as defects of the open issue: each recorded while the issue was open, on an issue whose workflow

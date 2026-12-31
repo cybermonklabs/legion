@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +73,10 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 				return markdown, err == nil && strings.Contains(markdown, "page line")
 			})
 			if between.deleted {
-				markDeletedAndRestored(t, handler, database, artifactID, 1)
+				anotherProcess, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+					Store: storetest.Reopened(t, database, func(*pgxpool.Config) {}), Settle: time.Hour, TestHooks: true, DocumentTestHooks: true,
+				})
+				markDeletedAndRestored(t, anotherProcess, database, artifactID, 1)
 			} else {
 				page.CloseAndWait(t)
 				if err := documents.Evict(context.Background(), artifactID); err != nil {

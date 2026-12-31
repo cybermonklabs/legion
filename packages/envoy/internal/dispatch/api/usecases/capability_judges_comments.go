@@ -53,6 +53,11 @@ func (s *Server) judgeCommentEdit(ctx context.Context, q core.Queryer, caller co
 	if _, err := conversationkit.Of(s.Server).CommentArtifactName(ctx, q, comment); err != nil {
 		return access.MissingRowAtCall(err, conversations.AnchorDocumentAtCall())
 	}
+	if input.WordsRevision != nil {
+		if err := refs.RefuseChangedWords(ctx, q, refs.ItemComment, comment.ID, *input.WordsRevision); err != nil {
+			return nil, err
+		}
+	}
 	if prose {
 		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, comment.ID)
 		if err != nil {

@@ -215,6 +215,9 @@ func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		if err == nil {
 			locked, err = ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
 		}
+		if err == nil && markWrite {
+			err = core.ClaimDocument(tx, artifact)
+		}
 		return err
 	})
 	if err != nil {
@@ -513,6 +516,11 @@ func (s *Server) storeArtifact(
 		if destination, err = documentkit.Of(s.Server).LockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
 			return err
 		}
+		if !destination.Created {
+			if err := core.ClaimDocument(tx, destination.Artifact); err != nil {
+				return err
+			}
+		}
 		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, destination.Uploaded(target, kind), actor)
 	})
 	if err != nil {
@@ -680,6 +688,7 @@ func (s *Server) storeArtifact(
 			r.Context(), tx, core.RouteName(r.Context()), *target.IssueKey, actor, documentkit.AdviceAsks{}, *destination.IssueStatus, "", false,
 		)
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
@@ -704,7 +713,6 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), core.AppendedEvents(published...)...)
 	var blocks *displaymodel.DocumentBlocks
 	if kind == "doc" {
 		blocks = documentkit.DocumentBlocksFor(documentReadBack, documentMarkdown)
@@ -1270,6 +1278,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1278,7 +1287,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), core.AppendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),

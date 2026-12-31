@@ -63,6 +63,8 @@ type CheckResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
+	Ran             *bool        `json:"ran"`
 }
 
 type ResultWrite struct {
@@ -341,6 +343,14 @@ func (input CheckResultInput) Refusal() error {
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return core.InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
+	}
+	if input.RequestID != "" && !core.CheckResultRequest.MatchString(input.RequestID) {
+		return core.InputErrorf("request_id", apicode.ResultInput,
+			"request_id is optional, and names the request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -")
+	}
+	if input.Ran != nil && !*input.Ran && input.Verdict != "fail" {
+		return core.Errorf(apicode.ResultContradicts,
+			"a check that did not run (ran false) proves nothing, so its verdict is fail; this one is %s", input.Verdict)
 	}
 	if !commitid.Valid(input.Commit) {
 		return core.InputErrorf("commit", apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -48,6 +49,8 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	lists          core.SearchKeywordLists
+	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -71,6 +74,10 @@ func (p SearchParameters) projectScope() searchProjectScope {
 
 func (p SearchParameters) namesProjects() bool {
 	return p.Project != "" || p.projectScope() == searchSeveralProjects
+}
+
+func (p SearchParameters) everyProjectOfARestrictedMember() bool {
+	return p.Viewer.Restricted && !p.namesProjects()
 }
 
 func (p SearchParameters) projectArgument() any {

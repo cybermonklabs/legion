@@ -19,7 +19,7 @@ type FillState int32
 
 const (
 	FillNotDone FillState = iota
-	fillDone
+	FillDone
 	FillUnread
 )
 
@@ -49,7 +49,7 @@ func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(con
 			}
 			state = FillUnread
 		case done:
-			state = fillDone
+			state = FillDone
 		}
 		r.last.Store(int32(state))
 		r.rereadAt.Store(reread)
@@ -66,5 +66,5 @@ func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(con
 func (r *fillRecordRead) held(c clock.Clock) (last FillState, held bool) {
 	held = c.Now().UnixNano() < r.rereadAt.Load()
 	last = FillState(r.last.Load())
-	return last, held || last == fillDone
+	return last, held || last == FillDone
 }

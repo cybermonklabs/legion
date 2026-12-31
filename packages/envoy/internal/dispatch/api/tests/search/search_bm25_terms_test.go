@@ -11,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -268,11 +268,23 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 // order moves.
 func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	t.Parallel()
+	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, kindLists)
+}
+
+// TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordList holds the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, oneList)
+}
+
+func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: searchkit.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	narrow := testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest)
 	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchkit.SearchBM25NarrowForTest, parameters))
 	withTerms := map[searchkit.SearchBM25PathForTest][]string{}
@@ -283,6 +295,9 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[searchkit.SearchBM25NarrowForTest], loops)
 	}
 	noFallback := strings.Replace(narrow, ", "+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+")", ")", 1)
+	if lists == oneList {
+		noFallback = strings.ReplaceAll(narrow, core.SearchKeywordListCountedForTest, "select null::text[], null::int[], null::int")
+	}
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}

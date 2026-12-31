@@ -1,0 +1,21 @@
+# nats-catchup-old-mail-unprotected: the operator can delete the consumer kept for catch-up's reads of old mail.
+# package: ./natsgrant/
+# must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -12,7 +12,6 @@
+ 	"github.com/sjawhar/envoy/consumernames"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/listenerwire/native"
+ 	"github.com/sjawhar/envoy/topology"
+ )
+ 
+@@ -245,7 +244,6 @@
+ 		pc.add(name, consumerCatchup, "", 0)
+ 	}
+ 	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
+-	pc.addOn(native.MailboxStream, catchupOldMailDurable, consumerCatchup, "", 0)
+ 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
+ 		name := bus.RetentionDurableName(generation)
+ 		pc.add(name, consumerRetention, "", generation)

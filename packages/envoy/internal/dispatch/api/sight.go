@@ -5,18 +5,14 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, _ := core.AdmittedCallerOf(r)
-		if viewer, carried := core.ViewerFrom(r.Context()); carried && core.WritesByItsListAlone(caller.Credential) {
-			listed, err := s.CallerProject(r)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
+		if err := usecases.Of(s.Server).HoldOwnListedProject(r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}

@@ -31,16 +31,16 @@ func searchBM25NewestCommentVector(viewer string) string {
       else s.search end)`
 }
 
-func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, index string) string {
+func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, score string, limit int, filters string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
-          ` + searchBM25TextScoreOf("normalized.text", index) + ` as first, null::float8 as second
-   ` + searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`) + `
+          ` + score + ` as first, null::float8 as second
+   ` + searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`, filters) + `
   where projected.search @@ ` + searchBM25AnyWord("$1") + searchBM25ProjectedCondition(p) + `
   order by first, candidate.written_at desc, candidate.id
-  limit ` + strconv.Itoa(contracts.SearchKindDepth) + `)`
+  limit ` + strconv.Itoa(limit) + `)`
 }
 
-func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate string) string {
+func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate, filters string) string {
 	viewer := searchParam(p.viewer)
 	author := searchParam(p.author)
 	return `from (select s.id, s.written_at, c.body
@@ -53,7 +53,7 @@ func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params
            select status_item.* from search_items status_item
             where status_item.kind = 'comment' and status_item.id = c.id::text
            offset 0) s
-         where ` + projects.of("s.project_key") + searchBM25FiltersOn(projects, 0, p, "") + `
+         where ` + projects.of("s.project_key") + filters + `
         offset 0) candidate
    cross join lateral (select public.search_text(` + refs.StatusCommentProjectedSQL("candidate.body", viewer) + `) as text offset 0) normalized
    cross join lateral (select public.search_vector('', normalized.text) as search offset 0) projected`
