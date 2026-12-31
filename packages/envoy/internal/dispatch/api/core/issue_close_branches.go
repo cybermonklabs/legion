@@ -178,7 +178,7 @@ func (read closeBranchWaitRead) judge(key string, branches *closeBranchReads) er
 		}
 	}
 	slices.Sort(reads)
-	return Errorf(apicode.CloseBranchUnread, "%s cannot close yet: %s merged more than an hour after Dispatch's last read of their repositories' default branches. "+
+	return Errorf(apicode.CloseDefaultBranchUnread, "%s cannot close yet: %s merged more than an hour after Dispatch's last read of their repositories' default branches. "+
 		"%s Ask again after %s; Dispatch stores no answer to this request_id. From %s Dispatch counts these merges on its stored record of the branch.",
 		key, strings.Join(closeWaitNames(read.holding), ", "), strings.Join(slices.Compact(reads), " "),
 		askAfter.UTC().Format(time.RFC3339), countedAt.UTC().Format(time.RFC3339))

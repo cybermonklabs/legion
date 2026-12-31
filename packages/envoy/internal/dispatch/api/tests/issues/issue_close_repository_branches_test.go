@@ -367,7 +367,7 @@ func TestACloseThatGitHubRefusesTheBranchReadClosesOnTheStoredBranch(t *testing.
 	}
 }
 
-// A read that fails for a passing reason (5xx here) refuses the close with 503 CLOSE_BRANCH_UNREAD,
+// A read that fails for a passing reason (5xx here) refuses the close with 503 CLOSE_DEFAULT_BRANCH_UNREAD,
 // which names the failed read and when to ask again, and stores no answer to the request_id. A
 // second close within the hour reads nothing, and GET shows the wait without a read. Once the
 // failed read is an hour old and GitHub answers, the same request_id reads the branch and closes.
@@ -379,7 +379,7 @@ func TestAPassingFailureOfTheBranchReadLeavesTheRequestIDToBeAskedAgain(t *testi
 	request := uuid.NewString()
 	before := r.reads.Load()
 	first := r.close(t, request)
-	testserver.WantCloseError(t, first, apicode.CloseBranchUnread)
+	testserver.WantCloseError(t, first, apicode.CloseDefaultBranchUnread)
 	for _, want := range []string{r.repo + "#71", "read of the default branch of " + r.repo + " failed", "Ask again after", "stores no answer"} {
 		if !strings.Contains(first.Body.String(), want) {
 			t.Errorf("the 503 %s does not say %q", first.Body.String(), want)
@@ -391,7 +391,7 @@ func TestAPassingFailureOfTheBranchReadLeavesTheRequestIDToBeAskedAgain(t *testi
 	if records := r.CloseRecords(t); records != 0 {
 		t.Fatalf("the 503 stored %d close answers, want none", records)
 	}
-	testserver.WantCloseError(t, r.closeReading(t, 0), apicode.CloseBranchUnread)
+	testserver.WantCloseError(t, r.closeReading(t, 0), apicode.CloseDefaultBranchUnread)
 	state := r.CloseState(t, testserver.TourPerson("alice"))
 	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || !slices.Contains(state.Blockers[0].Keys, r.repo+"#71") {
 		t.Errorf("GET close blockers %+v, want the delivery blocker naming %s#71", state.Blockers, r.repo)
@@ -455,7 +455,7 @@ func TestAMergeThroughAPullRequestStoredWithoutMergedAtWaitsFromItsEvent(t *test
 	r.merge(t, 72, 0, apitest.MergeCommit, otherMerge, "")
 	apitest.SeedExec(t, r.Database, "the joined pull request without merged_at",
 		`update pull_request_heads set merged_at = null, event_at = now() where repo = $1 and number = 72`, r.repo)
-	testserver.WantCloseError(t, r.closeReading(t, 1), apicode.CloseBranchUnread)
+	testserver.WantCloseError(t, r.closeReading(t, 1), apicode.CloseDefaultBranchUnread)
 }
 
 // A recent read of the merge window counts as a read of the branch, so a merge an hour after the

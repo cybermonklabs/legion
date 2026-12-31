@@ -1,2 +1,0 @@
-v2 problem v2 CLOSE_BRANCH_UNREAD 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#close_branch_unread","title":"Service Unavailable","status":503,"detail":"m","code":"CLOSE_BRANCH_UNREAD","error":"m"}
-v2 v2 CLOSE_BRANCH_UNREAD 503, v1 none	503	application/json	{}	{"code":"CLOSE_BRANCH_UNREAD","error":"m"}
