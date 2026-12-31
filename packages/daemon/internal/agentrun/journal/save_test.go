@@ -121,7 +121,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	var turn, first string
 	begin := func(kind Kind, message string) func() error {
 		return func() error {
-			begun, err := j.BeginTurn(kind, message, "", "")
+			begun, err := j.BeginTurn(kind, message, "", 0, false)
 			turn = begun.ID
 			return err
 		}
@@ -151,6 +151,9 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"Busy before the stop", busy("message-3")},
 		{"Stop", func() error { return j.Stop(turn) }},
 		{"EndTurn stopped", end(Ending{Reason: launcherwire.EndReasonCompleted})},
+		{"BeginTurn of the program after the stop", begin(KindProgram, "")},
+		{"Settle", func() error { return j.Settle(turn) }},
+		{"EndTurn settled", end(Ending{Reason: launcherwire.EndReasonFailed})},
 		{"Confirm", func() error { return j.Confirm(first) }},
 		{"ClearLaunch", j.ClearLaunch},
 		{"NewRun again", func() error { return j.NewRun("run-2") }},
@@ -299,7 +302,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		}
 		r.must(restarted.Close())
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1", "", "")
+	turn, err := r.BeginTurn(KindWork, "message-1", "", 0, false)
 	check("BeginTurn", err)
 	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
 		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)

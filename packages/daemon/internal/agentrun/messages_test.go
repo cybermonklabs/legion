@@ -32,7 +32,10 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 			Content struct {
 				Text string `json:"text"`
 			} `json:"content"`
-			Meta map[string]string `json:"_meta"`
+			Meta struct {
+				Actor string   `json:"dev.theorem.legion/actingFor"`
+				Went  []string `json:"dev.theorem.legion/deliveryIds"`
+			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
@@ -40,9 +43,11 @@ func stateOf(t *testing.T, params json.RawMessage) string {
 	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
-		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta[legionacp.KeyActingFor])
+		return fmt.Sprintf("%s: %s, by %s", update.Message, update.Content.Text, update.Meta.Actor)
 	case legionacp.UpdateMessageState:
 		return update.Message + " is " + update.State
+	case legionacp.UpdateSessionRewound:
+		return strings.Join(update.Meta.Went, ", ") + " went"
 	default:
 		return ""
 	}
@@ -322,6 +327,31 @@ func TestTwoClientsSendTheSameMessageAtOnce(t *testing.T) {
 	})
 }
 
+func TestAMessageThatAClientSteeredIsNotBusyForTheDaemon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		reads := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			text := <-turn.Steers()
+			turn.Until(reads)
+			turn.ShowSteered(text)
+			return turn.Hold()
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		asked := r.turn("m-81", "Use main.")
+		pass(time.Second)
+		close(reads)
+		if started, ok := asked.next().(launcherwire.TurnStarted); !ok || started.Turn != r.running() {
+			t.Errorf("the daemon heard %+v of a message that is in the turn, want that it started with the turn %s", started, r.running())
+		}
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
 func TestAPersonsMessageStartsATurnAfterTheLastNewTry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -557,7 +587,7 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() != "Do it." {
-						return tc.outcome
+						return tc.outcome.WithoutRow()
 					}
 					turn.Show()
 					<-turn.Steers()

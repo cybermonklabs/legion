@@ -8,10 +8,9 @@
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
-// A stop ends the turn that it names and no other, with one exception: ACP's session/cancel names the
-// conversation and not the turn, so when the named turn ends by itself in the same instant and the
-// program then starts a turn of its own, the stop can end that one, which then ends as completed and is
-// not continued.
+// A stop ends the turn that it names, and all that the program had or waited to do at that moment. ACP's
+// session/cancel names the conversation and not the turn, so when the program starts a turn of its own in
+// the same instant, the stop can cut off that one too.
 //
 // The runner knows no pod, no pane and no connection to the daemon: the caller brings a Host and a
 // Daemon. What differs between agent programs is in one Program each, such as package claudecode.
@@ -48,7 +47,6 @@ const (
 	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
 
-	// commandTry is how long the dispatch command has for the one send of its own.
 	commandTry = time.Minute
 )
 
@@ -130,12 +128,14 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		log:      settings.Log,
 		journal:  kept,
 		changed:  make(chan struct{}),
+		steps:    1,
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
-		claims:   make(map[string][]written),
 		saved:    make(map[string]bool),
 		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
@@ -168,13 +168,22 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	r := newRunner(settings, kept)
 	r.program, r.host, r.daemon = program, host, daemon
 	r.readWriters()
+	if err := r.readShells(); err != nil {
+		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+	}
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.findEarlier()
 		r.items = r.heldItems()
 	}
-	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
@@ -196,6 +205,7 @@ type runner struct {
 	reading sync.Mutex
 	sending sync.Mutex
 	telling sync.Mutex
+	setting sync.Mutex
 
 	mu           sync.Mutex
 	changed      chan struct{}
@@ -206,16 +216,17 @@ type runner struct {
 	wantsTask    bool
 	closing      bool
 	turn         *turn
-	past         int
+	steps        int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
-	claims       map[string][]written
 	saved        map[string]bool
 	played       part
 	untaken      map[string]bool
@@ -223,16 +234,26 @@ type runner struct {
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	copies       map[string]*acpclient.Session
+	shells       []*shellRun
+	shell        *shellRun
+	serving      context.Context
 	running      []journal.Held
+	listed       []journal.Held
 	cut          []journal.Held
 	dead         bool
 	passed       map[string]bool
 	gotAt        map[string]time.Time
+	gave         map[string]*turn
+	halted       bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
+	var closing context.CancelFunc
+	r.serving, closing = context.WithCancel(life)
+	defer closing()
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
@@ -269,6 +290,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.closing = true
 	r.notify()
 	r.mu.Unlock()
+	closing()
 	if process != nil {
 		r.kill(process, conn)
 	}
@@ -396,16 +418,22 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
 	}
+	if agent := conn.Agent(); string(agent.Meta[legionacp.KeyMessageID]) != "true" {
+		about := cmp.Or(agent.AgentInfo, &acp.Implementation{Name: "the adapter"})
+		return process, conn, exited, fmt.Errorf("%s %s: %w", about.Name, about.Version, ErrNoMessageID)
+	}
 	return process, conn, exited, r.open(ctx, conn)
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
+	r.findWriters(r.settings.Conversation)
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -418,11 +446,15 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 			return err
 		}
 	}
+	if err := r.chooseAgain(ctx, session); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
+	r.hub.Open(opened.ID, r.agent(conn), r.withoutPlan(session.ConfigOptions()), sourcesOf(opened))
+	r.loseShells()
 	if !r.owes() {
 		r.calls = nil
 	}

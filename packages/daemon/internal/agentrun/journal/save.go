@@ -44,28 +44,33 @@ type state struct {
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 	Held         []Held            `json:"held,omitempty"`
+	Taking       []string          `json:"taking,omitempty"`
+	Choices      []Choice          `json:"choices,omitempty"`
 	Halted       bool              `json:"halted,omitempty"`
 }
 
 type entry struct {
-	Turn      string             `json:"turn,omitempty"`
-	Actor     string             `json:"actor,omitempty"`
-	Words     string             `json:"words,omitempty"`
-	Unsure    bool               `json:"unsure,omitempty"`
-	Proof     launcherwire.Proof `json:"proof,omitempty"`
-	ProofTurn string             `json:"proof_turn,omitempty"`
-	Deferred  bool               `json:"deferred,omitempty"`
-	Stopped   bool               `json:"stopped,omitempty"`
-	Dropped   bool               `json:"dropped,omitempty"`
-	Own       bool               `json:"own,omitempty"`
-	Inside    bool               `json:"inside,omitempty"`
-	Pointed   string             `json:"pointed,omitempty"`
-	Alone     bool               `json:"alone,omitempty"`
-	Lost      int                `json:"lost,omitempty"`
-	Since     time.Time          `json:"since,omitzero"`
-	Went      time.Time          `json:"went,omitzero"`
-	Window    Window             `json:"window,omitzero"`
-	At        time.Time          `json:"at"`
+	Turn         string             `json:"turn,omitempty"`
+	Sent         []string           `json:"sent,omitempty"`
+	Conversation string             `json:"conversation,omitempty"`
+	Actor        string             `json:"actor,omitempty"`
+	Blocks       int                `json:"blocks,omitempty"`
+	Noted        []string           `json:"noted,omitempty"`
+	Client       bool               `json:"client,omitempty"`
+	Proof        launcherwire.Proof `json:"proof,omitempty"`
+	ProofTurn    string             `json:"proof_turn,omitempty"`
+	Deferred     bool               `json:"deferred,omitempty"`
+	Stopped      bool               `json:"stopped,omitempty"`
+	Dropped      bool               `json:"dropped,omitempty"`
+	Own          bool               `json:"own,omitempty"`
+	Inside       bool               `json:"inside,omitempty"`
+	Pointed      string             `json:"pointed,omitempty"`
+	Alone        bool               `json:"alone,omitempty"`
+	Lost         int                `json:"lost,omitempty"`
+	Since        time.Time          `json:"since,omitzero"`
+	Went         time.Time          `json:"went,omitzero"`
+	TakenBack    bool               `json:"taken_back,omitempty"`
+	At           time.Time          `json:"at"`
 }
 
 func (m entry) went(now time.Time) time.Time {
@@ -75,7 +80,7 @@ func (m entry) went(now time.Time) time.Time {
 	return cmp.Or(m.Went, now)
 }
 
-func (m entry) into() bool { return m.Inside && m.Proof == "" && m.Words == "" }
+func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
 
 func (m entry) unread() bool { return m.Inside && m.Proof != "" }
 
@@ -83,7 +88,7 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Noted: m.Noted, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
 	}
 }
 
@@ -94,7 +99,7 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 			m.Pointed = ""
 			s.Messages[id] = m
 		}
-		if m.Turn != open.ID || m.Proof != "" || m.Words == "" {
+		if m.Turn != open.ID || m.Proof != "" || !m.Client {
 			continue
 		}
 		switch own := id == open.Message; {
@@ -106,21 +111,6 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 			m.Alone = true
 		}
 		s.Messages[id] = m
-	}
-}
-
-func (s *state) doubt() {
-	same := map[string]int{}
-	for _, m := range s.Messages {
-		if m.Proof == "" && m.Words != "" {
-			same[m.Words]++
-		}
-	}
-	for id, m := range s.Messages {
-		if m.Proof == "" && same[m.Words] > 1 {
-			m.Unsure = true
-			s.Messages[id] = m
-		}
 	}
 }
 
@@ -140,13 +130,7 @@ func (s *state) lastEnd() (End, bool) {
 	return End{}, false
 }
 
-func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
-	if before, known := s.lastEnd(); known {
-		window.Since = before.At
-	}
-	return window
-}
+func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
 	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
@@ -163,10 +147,13 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 			s.Retry = Retry{}
 		}
 	case launcherwire.EndReasonInterrupted:
-		if len(end.Saved) == 0 {
+		if len(end.Saved) == 0 && !s.rests(kind) {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
 		}
 	case launcherwire.EndReasonFailed:
+		if s.rests(kind) {
+			return
+		}
 		s.Retry.Failures++
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry

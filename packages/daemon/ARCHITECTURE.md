@@ -82,7 +82,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -103,7 +103,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
-  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
   When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
   After a stopped or failed turn it can also go into a turn that runs.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
@@ -117,28 +116,59 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
-  When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
-  So its one turn says both: that something is unread, and that the result may be lost.
+  When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
+  Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
+  Only a message whose own turn ended well is saved without that, when the launcher did not find its row.
 
 - A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
-  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
-  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
-  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
-  When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+
+- The launcher gives each try of a message an ID of its own in the `_meta` of the request (`dev.theorem.legion/messageId`), and the journal has that ID before the program gets the message.
+  The program saves the message under that ID, so the launcher looks for the IDs of all tries and never compares words (`proof.go`): the same words from two people stay two messages.
+  Claude Code can write several waiting messages into one row, and that row then has the ID of each one, in their order.
+  No released adapter keeps the ID, so the build of the image changes the adapter (`docker/change-acp-adapter.sh`), and the changed adapter says so in its answer to `initialize`.
+  No program promises to keep it, so `scripts/e2e/agent-view.sh --case message-ids` must pass for each new version of a program or an adapter.
+  The launcher does not start an agent whose adapter does not say so: without the ID, a new launcher could not tell whether the program has a message, and could give it a second time.
+
+- When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
-  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
-  So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
+  Where that file does not tell, the clients see no writer, and never a guessed one.
+
+- A client that may write can also change the agent itself through that socket, and the runner does each of these four things for every program.
+  A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
+  As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
+  Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
+  The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
+  A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
+  The journal has each setting that a client chose in this conversation, in order, and the runner sets them again at each start, before the clients see the session, because the program forgets them.
+  Plan mode is refused, because an agent of Legion has no tool to leave it.
+  A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  A copy is of the whole conversation, so one that names a cursor is refused.
+  What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
+  A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
+  A message can be taken back (`rewind.go`) when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
+  A program that does not answer within a minute is ended, because nobody can tell what its conversation holds.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
+
+- A launcher can end before it found a message in the conversation.
+  So at a start the runner looks for each message without a proof before the program sends the conversation again, and those lines have the ID and the writer too (`findWriters` in `writers.go`).
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
-  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  The launcher reaches the files of a Claude Code or Codex conversation, the journal, the `!` commands, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
   What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.

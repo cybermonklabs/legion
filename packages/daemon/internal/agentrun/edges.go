@@ -11,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
@@ -22,6 +23,10 @@ var (
 	ErrProgramEnded = errors.New("the agent program ended")
 	// ErrNoFurtherTurn says that the program can run no further turn.
 	ErrNoFurtherTurn = errors.New("it can run no further turn")
+	// ErrNoMessageID says that the adapter before the program does not keep the runner's ID of a message, so
+	// nobody could tell which messages the program has. The runner then sends it nothing.
+	ErrNoMessageID = errors.New("the adapter does not say that it keeps the ID of a message (" + legionacp.KeyMessageID +
+		"), so no message goes to it: the image must change it with change-acp-adapter.sh")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )
@@ -68,12 +73,27 @@ type Settings struct {
 	Log            *slog.Logger
 }
 
-// Command is a command with its whole environment.
+// Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
+// and is nil when only the error matters. The error output can have words of the host too.
 type Command struct {
 	Argv        []string
 	Environment []string
 	Directory   string
+	Output      io.Writer
 }
+
+// ExitError is the error of Host.Run for a command that ended by itself with a Code other than 0. The
+// Code is 128 and the number of the signal when a signal ended the command.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+// Error is the text of Err.
+func (e *ExitError) Error() string { return e.Err.Error() }
+
+// Unwrap gives Err.
+func (e *ExitError) Unwrap() error { return e.Err }
 
 // Host is the program that holds the runner: the launcher in a pod, or the one in a pane. It knows
 // how a process starts there, and as whom.
@@ -81,8 +101,9 @@ type Command struct {
 // Start starts the agent program and returns when it runs. Its context bounds the start, and not
 // the program. The error output of the program is the host's.
 //
-// Run runs a command to its end, and its error says what the command wrote. When the context ends,
-// Run ends the command and returns. The runner calls it also before the program starts, and after
+// Run runs a command to its end, as a process of the agent, and its error says what the command wrote.
+// When the command is over, Run ends each process that it left. When the context ends, Run ends the
+// command and returns the context's error. The runner calls it also before the program starts, and after
 // Process.End.
 type Host interface {
 	Start(ctx context.Context, command Command) (Process, error)
@@ -168,13 +189,16 @@ type Daemon interface {
 // conversation again, and has sent all of them when Open returns. When the program does not know the
 // conversation, the error is ErrConversationGone.
 //
-// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
-// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
-// not return. When the adapter answers that the program behind it has ended, Ask returns an
-// ErrNoFurtherTurn, and the runner ends the program.
+// Ask sends a request that changes nothing, also after a client changed a setting, and that the program
+// itself must answer, also during a turn. An adapter that stands before the program cannot answer it alone,
+// so Ask of a program that hangs does not return. When the adapter answers that the program behind it has
+// ended, Ask returns an ErrNoFurtherTurn, and the runner ends the program.
 //
 // Withholds names the program's commands that no client may use, each with the reason that the client
 // gets. A message that begins with one never goes in, and the clients do not see the command.
+//
+// PlanSetting names the program's setting whose value "plan" is its plan mode. No client can choose that
+// value or sees it offered, because no tool of an agent of Legion leaves the plan mode.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -191,14 +215,19 @@ type Daemon interface {
 // Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
 // it reads compactions.
 //
-// Background gives the ID and the Name of each background job that runs, always in the same order. When the
-// program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
-// tells the agent itself gives none.
+// Background gives the ID and the Name of each background job that runs. When the program dies, the runner tells the
+// agent which jobs these were. A job that started in the turn that runs can be missing until that turn ends. One
+// that has ended still runs here until its end is told: a program that begins a turn with the result itself drops it
+// with the Signal of that turn, and for the others a Signal has it in Ended. Until then such a job can have Blocks,
+// its result. A program that tells the agent itself gives none. A job that runs again, such as a subagent with a
+// further task, has another ID: the journal knows for days what it told of the first.
 //
-// Shows gives each place where the conversation, as the program keeps it on the disk, shows this prompt of
-// the runner, the oldest first. Place says where the model can see a message there, whoever put it there,
-// and gives the zero Place when it cannot. Both can come at any time, also several at once.
+// Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
+// under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
+// is there. Size says how many blocks of such a row a message is.
+//
+// Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
+// cannot. Shows and Place can come at any time, also several at once.
 type Program interface {
 	Skills() (host, directory string)
 	Command() Command
@@ -206,14 +235,24 @@ type Program interface {
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
+	PlanSetting() acp.SessionConfigId
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
-	Shows(conversation string, sought Sought) ([]Place, error)
+	Shows(conversation string, sent []string) (Shown, error)
+	Size(blocks []acp.ContentBlock) int
 	Place(conversation string, sought Sought) (Place, error)
+}
+
+// Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
+// change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
+// answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
+// offers no side question.
+type Forker interface {
+	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.
@@ -223,8 +262,9 @@ type Program interface {
 // prompt: when it takes that prompt, and again with the result that answers it. From then on the
 // program has the prompt in its memory for as long as it lives, also when the conversation on the disk
 // does not show it, so the runner never gives it the same prompt again. Result says that the
-// program gave the result of the turn that runs. What follows before Idle is a late message of that
-// turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
+// program gave the result of the turn that runs. It ends a turn that the program started itself. The turn of a
+// prompt ends with the program's answer, and what comes between the two belongs to that turn. A piece of work
+// after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
 // Ended are background jobs of the agent that ended, where the program starts no turn for them itself. Died
@@ -257,9 +297,8 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 // after each later turn.
 //
 // A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
-// prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
-// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
-// itself ended the job, and hears nothing.
+// prompt, and starts no turn: one text that begins with StoppedNote goes in as the first block of that prompt.
+// When no person stopped the turn, the model itself ended the job, and hears nothing.
 type Job struct {
 	ID     string
 	Name   string
@@ -271,43 +310,36 @@ type Job struct {
 // StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
 const StoppedNote = "The stop ended your background "
 
-// Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
-// took under this ID, or for Place the row of this ID, and Blocks only say which part of the row it is.
-// Without an ID, it is a message with exactly these Blocks, which came after Since and before Until, each in
-// another millisecond: a conversation keeps no shorter time, so a message in the same millisecond can be
-// from the other side of the limit. More says that other blocks can follow. A zero Until sets no limit.
-//
-// With Seen, Shows gives only the places after which the model answered a request that had them. The answer to a
-// request that was sent before is none, and neither are the summary of a compaction and the row of a failure.
+// Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
+// Message the one that the program gives it when it sends the conversation again. A program can write several
+// messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
+// blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
+// that the model answered a request that had it. The answer to a request that was sent before is none, and neither are
+// the summary of a compaction, the row of a failure and a person's stop.
+type Shown struct {
+	ID      string
+	Message string
+	Blocks  int
+	After   []string
+	Read    bool
+}
+
+// Sought is what Place looks for: the row with this ID, or without one a row that holds exactly these Blocks and
+// came after Since, in another millisecond, because a conversation keeps no shorter time.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock
-	More   bool
-	Seen   bool
 	Since  time.Time
-	Until  time.Time
 }
 
-// At says whether a message of this time came after Since and before Until.
+// At says whether a message of this time came after Since.
 func (s Sought) At(message time.Time) bool {
-	at := message.Truncate(time.Millisecond)
-	return at.After(s.Since.Truncate(time.Millisecond)) && (s.Until.IsZero() || at.Before(s.Until.Truncate(time.Millisecond)))
+	return message.Truncate(time.Millisecond).After(s.Since.Truncate(time.Millisecond))
 }
 
-// Place is where a conversation shows a message: the ID of its row, and how many messages came into
-// the conversation after it. Message is the ID that the program gives the message when it sends the
-// conversation again, or empty when the row does not tell. When
-// the row holds other messages too, this one is the Blocks blocks of it from Block on, and else Blocks
-// is 0.
+// Place is where a conversation shows a message: the ID of its row, and how many messages came into the
+// conversation after it.
 type Place struct {
-	Row     string `json:"row,omitempty"`
-	Later   int    `json:"-"`
-	Message string `json:"message,omitempty"`
-	Block   int    `json:"block,omitempty"`
-	Blocks  int    `json:"blocks,omitempty"`
-}
-
-func (p Place) touches(other Place) bool {
-	return p.Row != "" && p.Row == other.Row && (p.Blocks == 0 || other.Blocks == 0 ||
-		p.Block < other.Block+other.Blocks && other.Block < p.Block+p.Blocks)
+	Row   string
+	Later int
 }

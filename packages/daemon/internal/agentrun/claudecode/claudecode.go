@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -30,8 +31,13 @@ import (
 
 const (
 	modeOption  = "mode"
+	modelOption = "model"
 	modeAllowed = "bypassPermissions"
 )
+
+const stopText = `
+
+When a person stops your work, the conversation shows "[Request interrupted by user]" or "[Request interrupted by user for tool use]". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message. A message after that line is a new request, also when it asks for the same again: carry it out.`
 
 // Settings are what a start of Claude Code needs. Each path is absolute, as the program sees it.
 //
@@ -71,9 +77,19 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	mode     string
+	model    string
+	jobs     []agentrun.Job
+	unread   []agentrun.Job
+	missed   int
+
+	owed      bool
+	worked    bool
+	subagents bool
 
 	reading sync.Mutex
 	kept    conversation
+	disk    rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -87,7 +103,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -102,7 +118,9 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// Capabilities let the adapter answer a prompt at its own result while a subagent still runs. Without
+// subagents it holds that answer back until Claude Code has worked on the subagent's end. Each update of a
+// subagent then comes on a session of its own. They also ask for the output of a command while it runs.
 // They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
 // text of a file that Claude Code read.
 func (c *Claude) Capabilities() acp.ClientCapabilities {
@@ -112,9 +130,14 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	}
 }
 
-// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
-// its background jobs did not end.
-func (c *Claude) Background() []agentrun.Job { return nil }
+// Background gives the jobs of Claude Code's own list, and each one that left it until the model has its result:
+// Claude Code puts that into its next request, and can say up to three seconds later that it works. When it opens
+// the conversation again, it writes itself which jobs did not end, but it starts no turn for that.
+func (c *Claude) Background() []agentrun.Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Concat(c.unread, c.jobs)
+}
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -193,7 +216,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
+		"systemPrompt": map[string]any{"append": c.roleText + stopText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
@@ -201,14 +224,44 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "status"},
 			},
 		},
 	}
 }
 
+// Fork gives a copy without any tool. Claude Code runs the hooks of its settings also in such a copy, so
+// they are off too.
+func (c *Claude) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	c.mu.Lock()
+	model := c.model
+	c.mu.Unlock()
+	options := map[string]any{
+		"tools":             []string{},
+		"strictMcpConfig":   true,
+		"permissionPrompts": "none",
+		"settings":          map[string]any{"disableAllHooks": true},
+	}
+	if model != "" {
+		options["model"] = model
+	}
+	meta, err := acp.NewMeta(map[string]any{
+		"systemPrompt": map[string]any{"append": c.roleText},
+		"claudeCode":   map[string]any{"options": options},
+	})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	return session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: c.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+}
+
 // Ask sets the permission mode that Claude Code has already.
 func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
-	err := session.SetOption(ctx, modeOption, modeAllowed)
+	c.mu.Lock()
+	mode := c.mode
+	c.mu.Unlock()
+	err := session.SetOption(ctx, modeOption, mode)
 	if isGone(err) {
 		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
 	}
@@ -217,6 +270,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 
 // Withholds names nothing: Claude Code has no command that turns its plan mode on.
 func (c *Claude) Withholds() map[string]string { return nil }
+
+// PlanSetting names the permission mode, which has the plan mode as one of its values.
+func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
@@ -247,6 +303,11 @@ func isDocument(kind string) bool {
 			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
 			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
 		}, kind)
+}
+
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
 }
 
 func plain(kind string) string {

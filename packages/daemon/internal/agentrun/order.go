@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -19,15 +20,19 @@ const unsavedTurns = 100
 
 var errTooManyTurns = errors.New("the program started more turns than the journal could take")
 
-func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
+func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
 func (r *runner) heard(signal Signal) {
-	if !signal.says() {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.deaf {
+	r.apply(signal)
+	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
+		r.saveRunning()
+	}
+}
+
+func (r *runner) apply(signal Signal) {
+	if r.deaf || !signal.says() {
 		return
 	}
 	if signal.ofJobs() {
@@ -42,6 +47,7 @@ func (r *runner) heard(signal Signal) {
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {
 		r.program.Ending(acp.PromptResponse{}, nil)
+		r.work = nil
 		return
 	}
 	switch {
@@ -90,17 +96,37 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.settled || r.halted {
+			t.result.Reason = launcherwire.EndReasonStopped
+		}
 	}
 	t.ending = t.result
 }
 
+func (r *runner) settleTurn(t *turn) {
+	t.settled = true
+	switch open := r.turn; {
+	case open == t:
+		if err := r.failure(r.journal.Settle(t.id)); err != nil {
+			r.log.Error("the journal does not say that a stop had ended this work", "turn", t.id, "error", err)
+		}
+	case open != nil && open.kind != journal.KindProgram && !open.stopped:
+		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == t })
+	}
+}
+
 func (r *runner) took(id string) {
-	t := r.prompted()
+	t, in := r.prompted(), r.gave[id]
 	switch {
-	case t == nil || r.work == nil || slices.Contains(r.work.took, id):
+	case r.work == nil || slices.Contains(r.work.took, id):
+		return
+	case in != nil && in.stopped && (in != t || t.resulted):
+		if r.work != t {
+			r.settleTurn(r.work)
+		}
 		return
 	case r.work == t:
-	case len(t.took) > 0:
+	case t == nil || len(t.took) > 0:
 		return
 	default:
 		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == r.work })
@@ -131,6 +157,9 @@ func (r *runner) resulted() {
 		r.unread = append(r.unread, t)
 	}
 	r.readResults()
+	if t.kind == journal.KindProgram {
+		r.leave()
+	}
 }
 
 func (r *runner) readResults() {
@@ -152,6 +181,13 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
+	if !t.stopped {
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
+		r.halted = false
+	}
+	if t.resulted && r.work == t {
+		r.work = nil
+	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
@@ -163,11 +199,17 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.running = running(r.program.Background())
+	r.runsOn(running(r.program.Background()))
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
-	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped {
+	switch {
+	case t.settled:
+		ending.Reason = launcherwire.EndReasonStopped
+	case ending.Reason != launcherwire.EndReasonStopped || t.stopped:
+	case t.kind == journal.KindProgram && r.halted:
+		r.settleTurn(t)
+	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
 	if ending.Reason == launcherwire.EndReasonInterrupted {
@@ -271,6 +313,8 @@ func (r *runner) saveNext() (more bool, err error) {
 			return false, err
 		}
 		r.queue = r.queue[1:]
+		r.runsOn(r.listed)
+		r.saveRunning()
 		return true, nil
 	}
 	t := r.turn
@@ -288,16 +332,17 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	words := ""
-	if m := r.messages[t.message]; m != nil {
-		words = wordsOf(m.blocks)
-	}
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), words)
+	_, client := r.messages[t.message]
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
 	if err := r.failure(err); err != nil {
 		return err
 	}
 	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
+	if t.settled {
+		r.settleTurn(t)
+	}
+	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
@@ -327,8 +372,11 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
+	if t.shown || t.ending.Reason == launcherwire.EndReasonCompleted {
+		r.readShellsIn(t.id)
+	}
 	r.turn = nil
-	r.past++
+	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}

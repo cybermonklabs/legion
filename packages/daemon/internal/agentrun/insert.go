@@ -22,12 +22,12 @@ type item struct {
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
-	unread bool
+	lost   bool
 	told   bool
 	asked  string
 	sought bool
 	soon   bool
-	absent journal.Window
+	absent int
 	tried  *turn
 	idle   int
 	passed *turn
@@ -53,13 +53,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	for _, it := range lostItem(lost, r.hasTask()) {
-		if it.unread = slices.ContainsFunc(lost, func(job journal.Held) bool { return r.journal.Message(job.ID).Into }); it.unread {
-			it.blocks = []acp.ContentBlock{acp.TextBlock(unreadNote + "\n\n" + it.blocks[0].Text.Text)}
-		}
-		items = append(items, it)
-	}
-	return items
+	return append(items, lostItem(lost, r.hasTask())...)
 }
 
 func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
@@ -92,9 +86,9 @@ func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	}
 	text += "\n\nLook at what each job did before you start it again."
 	if taskAgain {
-		text += goOn(true)
+		text += anew
 	}
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}, lost: true}}
 }
 
 func (r *runner) hold(jobs ...journal.Held) {
@@ -123,21 +117,29 @@ func (r *runner) add(job Job) {
 	r.notify()
 }
 
+func (r *runner) waits(it *item) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.items, it)
+}
+
 func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
 
-func (r *runner) runsOn() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	jobs := running(r.program.Background())
-	if slices.Equal(jobs, r.running) {
-		return
+func (r *runner) runsOn(listed []journal.Held) (changed bool) {
+	jobs := slices.Clone(listed)
+	r.listed = listed
+	if len(r.queue) > 0 {
+		for _, job := range r.running {
+			if !slices.ContainsFunc(jobs, func(runs journal.Held) bool { return runs.ID == job.ID }) {
+				jobs = append(jobs, job)
+			}
+		}
 	}
+	changed = !slices.Equal(jobs, r.running)
 	r.running = jobs
-	if r.turn == nil {
-		r.saveRunning()
-	}
+	return changed
 }
 
 func running(jobs []Job) (held []journal.Held) {
@@ -182,21 +184,27 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
-	var quiet []*item
+	var items []*item
 	var lines []string
 	for _, it := range r.items {
-		if it.quiet && !it.sought {
-			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
+		if !it.sought && (it.quiet || it.lost && r.journal.Message(it.id).State == journal.MessageUnknown) {
+			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(quiet) == 0 {
+	if len(items) == 0 && !slices.ContainsFunc(r.shells, r.unreported) {
 		return nil
 	}
-	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
-	for _, it := range quiet {
-		r.given(it, t, Sought{Blocks: note, More: true, Since: time.Now().Add(-time.Millisecond)}, true)
+	if err := r.failure(r.journal.Note()); err != nil {
+		r.log.Error("the journal does not say that a note goes before this prompt, so the next one takes it", "turn", t.id, "error", err)
+		return nil
 	}
-	return note
+	for _, it := range items {
+		r.given(it, t, t.id, true)
+	}
+	if lines = append(lines, r.shellReports(t)...); len(lines) == 0 {
+		return nil
+	}
+	return []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 }
 
 func (r *runner) insert(ctx context.Context) {
@@ -218,7 +226,7 @@ func (r *runner) insert(ctx context.Context) {
 }
 
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing {
+	if r.session == nil || r.closing || r.rewinding {
 		return nil
 	}
 	items := slices.Clone(r.items)
@@ -237,25 +245,23 @@ func (r *runner) nextItem() func() {
 				return func() { r.startFor(it) }
 			}
 		case it.sought, t != nil && t.message == it.id:
-		case message.Window != it.absent:
+		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
-		case r.startsFor(it):
+		case r.starts(it):
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
+			r.steering++
 			return func() { r.steer(it, t, session) }
 		}
 	}
 	return nil
 }
 
-func (r *runner) startsFor(it *item) bool {
-	if r.session == nil || r.closing || !r.free() || r.owes() || it.unread && r.journal.Halted() {
-		return false
-	}
+func (r *runner) starts(it *item) bool {
 	retry, _ := r.journal.Retry()
-	return retry.Failures == 0 || it.unread && !r.triesAgain() && r.journal.Message(it.id).Window == journal.Window{}
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !(it.lost && r.journal.Halted())
 }
 
 func (r *runner) startFor(it *item) {
@@ -266,16 +272,13 @@ func (r *runner) startFor(it *item) {
 	r.mu.Lock()
 	var err error
 	switch {
+	case !slices.Contains(r.items, it):
 	case len(blocks) == 0:
 		r.went(it)
-	case it.told:
-	case r.startsFor(it):
+	case it.told, it.sought, !slices.Contains(r.items, it):
+	case r.starts(it):
 		it.blocks = blocks
-		kind := journal.KindWork
-		if it.unread {
-			kind = journal.KindPointing
-		}
-		err = r.begin(kind, it.id, blocks)
+		err = r.begin(journal.KindWork, it.id, blocks)
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -285,7 +288,8 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
-	switch err := r.failure(r.journal.Into(t.id, it.id)); {
+	sent, err := r.journal.Into(t.id, it.id, legionacp.ActorLegion, r.program.Size(it.blocks))
+	switch err := r.failure(err); {
 	case errors.Is(err, journal.ErrNotOpen):
 		return
 	case err != nil:
@@ -293,10 +297,14 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 		_ = backoff.Sleep(r.life, retryDelay)
 		return
 	}
-	since := time.Now().Add(-time.Millisecond)
-	err := session.Steer(r.life, it.blocks, nil)
+	r.mu.Lock()
+	r.gave[sent] = t
+	r.mu.Unlock()
+	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.steering--
+	r.notify()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)
 	if it.tried != t {
 		it.tried, it.idle = t, 0
@@ -315,30 +323,39 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	case err != nil && inside:
 		r.log.Warn("the program did not say whether it took the end of a job", "job", it.id, "error", err)
 	}
-	r.given(it, t, Sought{Blocks: it.blocks, Since: since}, inside)
+	r.given(it, t, sent, inside)
 }
 
-func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
+func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
-	turn := t.id
-	if it.quiet {
-		turn = ""
-	}
 	it.soon = inside
+	went, note := time.Now(), sent == t.id
 	r.seek(it, func() bool {
 		over := !t.runs()
-		shown, read := r.find(&sent{id: it.id, turn: turn, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
-		if !shown && !(over && it.quiet && t.answered()) {
+		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
+		if !there && !(over && note && t.answered()) {
 			return over && read && inside && r.notIn(it)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if there && !r.prove(it.id, nil, r.lineOf(t, note, shown, went)) {
+			return false
+		}
 		r.went(it)
-		if !shown {
+		if !there {
 			r.hub.MessageState(it.id, legionacp.MessageSaved)
 		}
 		return true
 	})
+}
+
+func (r *runner) lineOf(t *turn, note bool, shown Shown, went time.Time) written {
+	line := r.partOf(shown, t.blocks)
+	if note && line.Message != "" {
+		line.Block, line.Blocks = line.Block-1, 1
+	}
+	line.At = went
+	return line
 }
 
 func (r *runner) notIn(it *item) bool {
@@ -352,16 +369,18 @@ func (r *runner) notIn(it *item) bool {
 func (t *turn) answered() bool { return t.ending.Reason == launcherwire.EndReasonCompleted }
 
 func (r *runner) settled(it *item) bool {
-	message := r.journal.Message(it.id)
-	if message.State == journal.MessageStarted {
+	if r.journal.Message(it.id).State == journal.MessageStarted {
 		return true
 	}
-	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message) {
+	r.mu.Lock()
+	steps := r.steps
+	r.mu.Unlock()
+	if !r.absent(it.id) {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	it.absent = message.Window
+	it.absent = steps
 	if t := r.unshown[it.id]; t != nil && t.answered() {
 		r.log.Error("the model answered the end of a job, and the conversation does not show it", "job", it.id, "turn", t.id)
 		r.told(it)
@@ -372,7 +391,7 @@ func (r *runner) settled(it *item) bool {
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
-		for wait := firstLook; !look(); wait = min(2*wait, slowestLook) {
+		for wait := firstLook; r.waits(it) && !look(); wait = min(2*wait, slowestLook) {
 			if backoff.Sleep(r.life, wait) != nil {
 				return
 			}

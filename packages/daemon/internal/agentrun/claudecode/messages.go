@@ -66,12 +66,24 @@ func (r result) prompt() string {
 // Update reads the model of the turn, whether Claude Code works, and which subagents it has. What a
 // subagent says on its own session says nothing of the turn.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.children[update.SessionID] {
+	if c.Nested(update) {
 		return agentrun.Signal{}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch update.Kind {
+	case "config_option_update":
+		if update.Typed != nil {
+			for _, option := range update.Typed.Update.ConfigOptionUpdate.ConfigOptions {
+				switch {
+				case option.Select == nil:
+				case option.Select.Id == modeOption:
+					c.mode = string(option.Select.CurrentValue)
+				case option.Select.Id == modelOption:
+					c.model = string(option.Select.CurrentValue)
+				}
+			}
+		}
 	case "subagent_update", "compaction_update", "usage_update":
 		var params struct {
 			Update struct {
@@ -91,6 +103,7 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 		c.turn.model = cmp.Or(params.Update.Meta.Model, c.turn.model)
 		return agentrun.Signal{Working: params.Update.Status == "in_progress"}
 	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
+		c.worked = true
 		return agentrun.Signal{Working: true}
 	}
 	return agentrun.Signal{}
@@ -127,12 +140,22 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	var raw struct {
 		Message json.RawMessage `json:"message"`
 	}
+	type listed struct {
+		ID          string `json:"task_id"`
+		Description string `json:"description"`
+		Parent      string `json:"parent_task_id"`
+		Ambient     bool   `json:"ambient"`
+		Type        string `json:"task_type"`
+	}
 	var message struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		State   string `json:"state"`
-		Command string `json:"command_uuid"`
-		Status  int    `json:"error_status"`
+		Type    string   `json:"type"`
+		Subtype string   `json:"subtype"`
+		State   string   `json:"state"`
+		Command string   `json:"command_uuid"`
+		Status  int      `json:"error_status"`
+		Phase   string   `json:"status"`
+		Prompts []any    `json:"user_message_uuids"`
+		Tasks   []listed `json:"tasks"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -144,11 +167,42 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
-		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
+		idle := message.State == "idle" && !(c.owed && c.worked)
+		c.owed = false
+		if idle {
+			c.unread, c.missed = c.unread[c.missed:], 0
+		}
+		return agentrun.Signal{Running: message.State == "running", Idle: idle}
+	case message.Subtype == "status" && message.Phase == "requesting":
+		c.unread, c.missed, c.worked = nil, 0, true
+		return agentrun.Signal{Running: len(message.Prompts) == 0}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+	case message.Subtype == "background_tasks_changed":
+		before := c.jobs
+		c.jobs, c.subagents = nil, false
+		for _, task := range message.Tasks {
+			c.subagents = c.subagents || task.Type == "local_agent"
+			if task.Ambient || slices.ContainsFunc(message.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
+				continue
+			}
+			run := "job:" + task.ID + "#"
+			job := agentrun.Job{ID: run + strconv.FormatInt(time.Now().UnixMilli(), 10), Name: task.Description + " (" + task.ID + ")"}
+			if task.Parent != "" {
+				job.Name += " of the subagent " + task.Parent
+			}
+			if at := slices.IndexFunc(before, func(known agentrun.Job) bool { return strings.HasPrefix(known.ID, run) }); at >= 0 {
+				job.ID = before[at].ID
+			}
+			c.jobs = append(c.jobs, job)
+		}
+		for _, job := range before {
+			if !slices.ContainsFunc(message.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
+				c.unread = append(c.unread, job)
+			}
+		}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {
@@ -158,6 +212,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.spent = max(c.spent, ended.Cost)
 		c.over = append(c.over, c.turn)
 		c.turn = turn{}
+		c.owed, c.worked, c.missed = !c.subagents, false, len(c.unread)
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
@@ -189,6 +244,8 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(false)}
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
+	case ended.result != nil && strings.HasPrefix(ended.result.End, "aborted_"):
+		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result != nil && ended.result.Failed:
 		ending.Reason = launcherwire.EndReasonFailed
 		ending.Error = ended.failure(errors.New(ended.result.said()))
