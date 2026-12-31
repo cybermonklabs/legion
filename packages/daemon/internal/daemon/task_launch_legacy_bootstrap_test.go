@@ -619,6 +619,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if boots, unknown := forecastStarts(t); boots || unknown == "" {
 				t.Fatalf("the release must report the start of an architect whose task import is pending as not known: %t, %q", boots, unknown)
 			}
+			messenger := &outbox{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", taskStore: st, now: time.Now,
+				log: quietLogger(), supervisor: r.sup, dispatch: releasedImportForecastClient{releasedImportRosterClient: client, snapshot: snapshot}}
+			if waited := messenger.awaitsBootStart(ctx, machine.View(), "the role message"); waited != nil {
+				t.Fatalf("a message to an architect whose task import is pending waits for a start the release reports as not known: %v", waited)
+			}
 			if tc.unproved != "" {
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				err := w.prepareTaskWorkflow(ctx, owner.Issue)
