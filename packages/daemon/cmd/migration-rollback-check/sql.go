@@ -128,9 +128,9 @@ func classifyMigration(sql, earlier string) (migration, error) {
 			}
 		}
 		part, refusal := classifyStatement(stmt)
-		pathChange := searchPathChange(stmt)
-		if pathChange != "" {
-			refusal = errors.New(pathChange)
+		readChange := unrecordableChange(stmt)
+		if readChange != "" {
+			refusal = errors.New(readChange)
 		}
 		checks := addedColumnChecks(stmt)
 		changes := part.changes
@@ -173,10 +173,10 @@ func classifyMigration(sql, earlier string) (migration, error) {
 		if refusal != nil {
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
-			if pathChange != "" {
-				// The evaluator reads each operator as pg_catalog's, which PostgreSQL finds first unless
-				// the search path names pg_catalog after another schema.
-				problem = fmt.Errorf("%s, and no record can accept a change of the search path: %s", pathChange, text)
+			if readChange != "" {
+				// The evaluator reads each operator as pg_catalog's built-in one, which PostgreSQL finds
+				// first unless the search path names pg_catalog after another schema.
+				problem = fmt.Errorf("%s, which can change how PostgreSQL reads a CHECK, so no record can accept it: %s", readChange, text)
 				refused = statementRefusal{err: problem}
 			}
 			problems = append(problems, problem)
@@ -261,11 +261,14 @@ func createdName(stmt *pgquery.Node) string {
 	return name
 }
 
-// searchPathChange says how a statement can change the search path, for its session or for sessions
-// that start later, or is "". A function's own SET search_path clause applies only while the
-// function runs, so it is no such change. Of a DO block or function body, which is procedural text,
-// only the name search_path is read.
-func searchPathChange(stmt *pgquery.Node) string {
+// unrecordableChange says how a statement can change what the CHECK evaluator assumes, so that no
+// record can accept it, or is "": it sets the search path, for its session or for sessions that
+// start later, or it writes a system catalog, which holds the settings sessions start with and the
+// operators, casts and types a CHECK uses. A function's own SET search_path clause applies only
+// while the function runs, so it is no such change. Of a DO block or function body, which is
+// procedural text, only the name search_path is read; a record of one that does not name it audits
+// what it changes.
+func unrecordableChange(stmt *pgquery.Node) string {
 	setsPath := func(set *pgquery.VariableSetStmt) bool {
 		return set != nil && (strings.EqualFold(set.GetName(), "search_path") || set.GetKind() == pgquery.VariableSetKind_VAR_RESET_ALL)
 	}
@@ -275,9 +278,16 @@ func searchPathChange(stmt *pgquery.Node) string {
 	case setsPath(stmt.GetAlterRoleSetStmt().GetSetstmt()), setsPath(stmt.GetAlterDatabaseSetStmt().GetSetstmt()), setsPath(stmt.GetAlterSystemStmt().GetSetstmt()):
 		return "sets or resets the search_path that later sessions start with"
 	case bodyNamesSearchPath(stmt.GetDoStmt().GetArgs()), bodyNamesSearchPath(stmt.GetCreateFunctionStmt().GetOptions()):
-		return "has a body that names search_path"
+		return "has a body that names search_path, whose effect the rollback check cannot read"
 	}
 	var change string
+	writes := func(target *pgquery.RangeVar) {
+		// An unqualified pg_ name finds pg_catalog's relation first.
+		schema, name := target.GetSchemaname(), target.GetRelname()
+		if change == "" && (schema == "pg_catalog" || (schema == "" && strings.HasPrefix(name, "pg_"))) {
+			change = "writes the system catalog pg_catalog." + name
+		}
+	}
 	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {
 		switch node := message.(type) {
 		case *pgquery.FuncCall:
@@ -294,10 +304,21 @@ func searchPathChange(stmt *pgquery.Node) string {
 			} else if strings.EqualFold(setting.GetSval(), "search_path") {
 				change = "calls set_config on search_path"
 			}
+		case *pgquery.InsertStmt:
+			writes(node.GetRelation())
 		case *pgquery.UpdateStmt:
-			// An update of the view pg_settings calls set_config.
-			if change == "" && node.GetRelation().GetRelname() == "pg_settings" {
-				change = "updates pg_settings"
+			writes(node.GetRelation())
+		case *pgquery.DeleteStmt:
+			writes(node.GetRelation())
+		case *pgquery.MergeStmt:
+			writes(node.GetRelation())
+		case *pgquery.CopyStmt:
+			if node.GetIsFrom() {
+				writes(node.GetRelation())
+			}
+		case *pgquery.TruncateStmt:
+			for _, relation := range node.GetRelations() {
+				writes(relation.GetRangeVar())
 			}
 		}
 	})

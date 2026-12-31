@@ -30,8 +30,9 @@ import (
 // type until PostgreSQL chooses one from the operators it can find. The column's type must be
 // PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or type
 // of the migration could take, and a CHECK after a refused statement that a record accepts refuses on
-// its own. A statement that changes the search path refuses with no finding a record can list, so
-// what remains is the search path a migration's session starts with.
+// its own. A statement that changes the search path or writes a system catalog refuses with no
+// finding a record can list. What remains is the search path a migration's session starts with, and
+// what a record's audit shows of a statement the check cannot read, such as a DO block.
 // Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
 // undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
 // text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
