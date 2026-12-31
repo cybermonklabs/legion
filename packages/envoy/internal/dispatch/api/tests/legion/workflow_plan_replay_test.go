@@ -3,14 +3,19 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -78,5 +83,71 @@ func TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged(t *testing
 	}
 	if after := rowVersions(); after != firstRows {
 		t.Fatalf("repeated selection rewrote the current slot or attempt: before %v, after %v", firstRows, after)
+	}
+}
+
+func TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
+		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if workflow.PlanCustody == nil {
+		t.Fatalf("missing the source's plan task: %+v", workflow)
+	}
+	apitest.WantStatus(t, "the holding team takes the source's plan task",
+		source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon, apitest.OutsideTaskTakeBody(
+			holder.Issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
+	replaced := holder.Worker(t, "session-architect")
+	apitest.WantStatus(t, "replace the holding team's architect",
+		holder.Call(t, http.MethodPut, "/role-holder-session-set", holder.Daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": "session-architect-new"}},
+		}), http.StatusOK)
+	current := holder.Worker(t, "session-architect-new")
+	selection := func(generation int, task string) map[string]any {
+		return map[string]any{"source": "default", "generation": generation, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer"}, {"id": task, "role": "tester"},
+		}}
+	}
+
+	var href string
+	var body map[string]any
+	var receipt model.PlanRecord
+	for round := range 8 {
+		href, body = "/plans/"+uuid.NewString(), selection(round+2, fmt.Sprintf("current-%d", round))
+		requests := []*http.Request{
+			source.RequestFor(t, http.MethodPut, href, current, body),
+			source.RequestFor(t, http.MethodPut, "/plans/"+uuid.NewString(), replaced, selection(round+2, fmt.Sprintf("replaced-%d", round))),
+		}
+		committed := len(apitest.PlanEventsOf(t, source.Database, source.Issue.Key))
+		answers := make([]*httptest.ResponseRecorder, len(requests))
+		start := make(chan struct{})
+		var sent sync.WaitGroup
+		for i, request := range requests {
+			sent.Go(func() {
+				<-start
+				answers[i] = source.Serve(request)
+			})
+		}
+		close(start)
+		sent.Wait()
+		apitest.WantStatus(t, "the replaced architect cannot decide the plan", answers[1], http.StatusForbidden)
+		receipt = apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "the current architect decides the plan", answers[0], http.StatusOK))
+		if events := apitest.PlanEventsOf(t, source.Database, source.Issue.Key)[committed:]; len(events) != 1 ||
+			!reflect.DeepEqual(events[0].Record.PlanRecord, receipt) {
+			t.Fatalf("round %d committed plan events %+v, want only the current architect's %+v", round, events, receipt)
+		}
+	}
+
+	events := apitest.PlanEventsOf(t, source.Database, source.Issue.Key)
+	again := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "replay the current architect's decision under its key",
+		source.Call(t, http.MethodPut, href, current, body), http.StatusOK))
+	if !reflect.DeepEqual(again, receipt) {
+		t.Fatalf("replayed decision answered %+v, want the original receipt %+v", again, receipt)
+	}
+	if after := apitest.PlanEventsOf(t, source.Database, source.Issue.Key); !reflect.DeepEqual(after, events) {
+		t.Fatalf("replayed decision changed committed plan events: before %+v, after %+v", events, after)
 	}
 }
