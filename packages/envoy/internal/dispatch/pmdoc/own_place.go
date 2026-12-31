@@ -155,7 +155,8 @@ func (f *QuoteFinder) SameWords(from Range, own []Range, other *QuoteFinder, to 
 
 // MarkedOutside says whether text outside ranges carries the mark.
 func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
-	return slices.ContainsFunc(markedParts(f.marks[mark]), func(part markedPart) bool { return !withinOne(part.Range, ranges) })
+	joined := JoinRanges(ranges)
+	return slices.ContainsFunc(markedParts(f.marks[mark]), func(part markedPart) bool { return !withinOne(part.Range, joined) })
 }
 
 // NamesSeveral says whether several blocks carry the id that row names.
@@ -202,6 +203,7 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			placed = append(placed, other.Range)
 		}
 	}
+	placed = JoinRanges(placed)
 	first, inOneRun := -1, true
 	for _, part := range parts {
 		switch piece := (PlacePart{Range: part.Range, Quote: part.text}); {
@@ -237,8 +239,22 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	return place, true, nil
 }
 
-func withinOne(inner Range, ranges []Range) bool {
-	return slices.ContainsFunc(ranges, func(r Range) bool { return r.From <= inner.From && inner.To <= r.To })
+// JoinRanges returns the stretches that ranges cover, in document order, with a gap between each and the next.
+func JoinRanges(ranges []Range) []Range {
+	var joined []Range
+	for _, r := range slices.SortedFunc(slices.Values(ranges), func(one, other Range) int { return one.From - other.From }) {
+		if last := len(joined) - 1; last >= 0 && r.From <= joined[last].To {
+			joined[last].To = max(joined[last].To, r.To)
+		} else {
+			joined = append(joined, r)
+		}
+	}
+	return joined
+}
+
+func withinOne(inner Range, joined []Range) bool {
+	at := sort.Search(len(joined), func(index int) bool { return inner.To <= joined[index].To })
+	return at < len(joined) && joined[at].From <= inner.From
 }
 
 func (f *PlaceFinder) holdsUnread(place Range) bool {
@@ -591,10 +607,14 @@ func (f *PlaceFinder) blocksNamed(id string) []BlockSpan {
 // KeepMarksWithin returns doc with each mark that kept names off all text outside its ranges, or false where no such text
 // carries one. The document it returns shares each unchanged node with doc.
 func KeepMarksWithin(doc *Node, kept map[MarkRef][]Range) (*Node, bool) {
+	joined := make(map[MarkRef][]Range, len(kept))
+	for mark, ranges := range kept {
+		joined[mark] = JoinRanges(ranges)
+	}
 	pieces := map[*Node][]*Node{}
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "text" {
-			if left := keptPieces(node, pos, end, kept); left != nil {
+			if left := keptPieces(node, pos, end, joined); left != nil {
 				pieces[node] = left
 			}
 		}
@@ -625,18 +645,19 @@ func withPieces(node *Node, pieces map[*Node][]*Node) *Node {
 	return &copied
 }
 
-func keptPieces(node *Node, pos, end int, kept map[MarkRef][]Range) []*Node {
+func keptPieces(node *Node, pos, end int, joined map[MarkRef][]Range) []*Node {
 	keeps := func(mark Mark, piece Range) bool {
-		ranges, named := kept[MarkRef{Type: mark.Type, ID: mark.Attrs.ID().Value()}]
-		return !named || slices.ContainsFunc(ranges, func(r Range) bool { return r.From <= piece.From && piece.To <= r.To })
+		ranges, named := joined[MarkRef{Type: mark.Type, ID: mark.Attrs.ID().Value()}]
+		return !named || withinOne(piece, ranges)
 	}
 	if !slices.ContainsFunc(node.Marks, func(mark Mark) bool { return !keeps(mark, Range{From: pos, To: end}) }) {
 		return nil
 	}
 	cuts := []int{pos, end}
 	for _, mark := range node.Marks {
-		for _, r := range kept[MarkRef{Type: mark.Type, ID: mark.Attrs.ID().Value()}] {
-			for _, cut := range [2]int{r.From, r.To} {
+		ranges := joined[MarkRef{Type: mark.Type, ID: mark.Attrs.ID().Value()}]
+		for at := sort.Search(len(ranges), func(index int) bool { return pos < ranges[index].To }); at < len(ranges) && ranges[at].From < end; at++ {
+			for _, cut := range [2]int{ranges[at].From, ranges[at].To} {
 				if pos < cut && cut < end {
 					cuts = append(cuts, cut)
 				}

@@ -132,7 +132,7 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		default:
 			decision.doubtful[key] = true
 		}
-		decision.kept[row.Mark] = kept
+		decision.kept[row.Mark] = pmdoc.JoinRanges(kept)
 	}
 	for index, row := range rows {
 		if kept := decision.kept[row.Mark]; decision.doubtful[marks[index].rowKey()] && len(kept) > 0 {

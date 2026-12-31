@@ -441,6 +441,7 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 		{name: "no range", kept: map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: nil}, want: "red:a red|own:the blue one x", taken: true},
 		{name: "one of its places", kept: map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {{From: 12, To: 20}}}, want: "red:a red|own:the [blue one] x", taken: true},
 		{name: "both its places", kept: map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {{From: 3, To: 6}, {From: 8, To: 20}}}, want: text},
+		{name: "ranges out of order, one in another, one at the end of another", kept: map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {{From: 16, To: 20}, {From: 12, To: 16}, {From: 13, To: 14}}}, want: "red:a red|own:the [blue one] x", taken: true},
 		{name: "a part of its text", kept: map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: {{From: 17, To: 30}}}, want: "red:a red|own:the blue [one] x", taken: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

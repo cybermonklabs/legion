@@ -680,6 +680,47 @@ func TestAnUploadPutsNoMarkOnWordsWithoutIt(t *testing.T) {
 	}
 }
 
+func TestAnUploadThatWrapsOneParagraphOfACommentLeavesEachMarkOnItsWords(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	const drawn = "Intro. | [blue sky] | [green sea now] | Tail."
+	for _, row := range []struct{ name, markdown, find, with, drawn string }{
+		{"the first out of a quote block", "> blue sky\n\ngreen sea", "> blue sky", "blue sky", drawn},
+		{"the first into a quote block", "blue sky\n\ngreen sea", "blue sky", "> blue sky", drawn},
+		{"the last out of a quote block", "blue sky\n\n> green sea", "> green sea now", "green sea now", drawn},
+		{"the last into a quote block", "blue sky\n\ngreen sea", "green sea now", "> green sea now", drawn},
+		{"the last one list level down", "- blue sky\n- green sea", "- green sea now", "  - green sea now", drawn},
+		{"the last one list level up", "- blue sky\n  - green sea", "  - green sea now", "- green sea now", drawn},
+		{"the middle of three into a quote block", "blue sky\n\ngreen sea\n\nred sun", "green sea now", "> green sea now", "Intro. | [blue sky] | [green sea now] | [red sun] | Tail."},
+	} {
+		for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete, onePlaceOpenComment, onePlaceOpenAsk} {
+			for _, settled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, a settlement before it %t", kind.name, row.name, settled), func(t *testing.T) {
+					d := newOnePlaceText(t, service, "Intro.\n\n"+row.markdown+"\n\nTail.\n")
+					d.anchorOnBlocks(t, kind, markedBlocks(row.drawn)...)
+					d.peerEdits(t, changeWords(2, "sea", "sea now"))
+					if settled {
+						d.settle(t)
+					}
+					d.upload(t, row.find, row.with)
+					d.requireDrawn(t, "after the upload", row.drawn)
+					if kind.suggests == "" {
+						return
+					}
+					if err := d.accept(bob); err != nil {
+						t.Fatalf("accept %s: %v", kind.name, err)
+					}
+					left := withoutSpace(strings.ReplaceAll(drawPlaces(liveTree(t, service, d.artifactID), "", ""), "|", ""))
+					if want := "Intro." + kind.with + "Tail."; left != want {
+						t.Errorf("the accept of %s left the text %q, want %q", kind.name, left, want)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestARowThatKeptItsWholeQuoteKeepsEachPieceOfIt(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)

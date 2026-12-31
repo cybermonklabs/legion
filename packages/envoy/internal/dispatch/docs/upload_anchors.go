@@ -3,6 +3,7 @@ package docs
 import (
 	"math"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -44,11 +45,12 @@ func uploadPartsOf(place pmdoc.OwnPlace, quote string) []uploadPart {
 		wholes = []pmdoc.PlacePart{{Range: place.Range, Quote: place.Quote}}
 	}
 	var parts []uploadPart
+	next := 0
 	for _, whole := range wholes {
 		at := len(parts)
 		parts = append(parts, uploadPart{PlacePart: whole, kind: placePart, needed: suggests && whole.Range.From < place.First.To})
-		for _, piece := range place.Pieces {
-			if piece.Range != whole.Range && liesIn(piece.Range, whole.Range) {
+		for ; next < len(place.Pieces) && place.Pieces[next].Range.From < whole.Range.To; next++ {
+			if piece := place.Pieces[next]; piece.Range != whole.Range && liesIn(piece.Range, whole.Range) {
 				parts = append(parts, uploadPart{PlacePart: piece, kind: placePiece, whole: at, needed: suggests && liesIn(piece.Range, place.First)})
 				parts[at].needed = false
 				if !strings.Contains(quote, whole.Quote) {
@@ -287,9 +289,11 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 		}
 		var places []pmdoc.Range
 		for _, own := range marked {
+			first := sort.Search(last, func(index int) bool { return own.From < lies[index+1].Content.From })
+			end := sort.Search(last, func(index int) bool { return own.To <= lies[index+1].Content.From })
 			place := pmdoc.Range{
-				From: own.From - lies[0].Content.From + standing[0].Content.From,
-				To:   min(own.To-lies[last].Content.From+standing[last].Content.From, standing[last].Content.To),
+				From: own.From - lies[first].Content.From + standing[first].Content.From,
+				To:   min(own.To-lies[end].Content.From+standing[end].Content.From, standing[end].Content.To),
 			}
 			if place.From < place.To {
 				places = append(places, place)
