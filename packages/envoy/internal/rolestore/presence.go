@@ -29,7 +29,7 @@ type presences struct {
 // before the record was looked for, the answer has the age of the new one, and a missing record does not
 // count as gone.
 func (p presences) Read(ctx context.Context, session, process string) (rolelease.Presence, error) {
-	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
 	writer, err := atLeader(ctx, func(ctx context.Context) (presence.ServiceRecord, error) {
 		return presence.ReadServiceRecord(ctx, p.js)

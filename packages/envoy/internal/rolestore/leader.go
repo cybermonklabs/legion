@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -16,8 +14,9 @@ import (
 )
 
 const (
-	storeLimit = 5 * time.Second
-	leaderTry  = storeLimit / 4
+	storeLimit       = 5 * time.Second
+	unavailableAfter = 500 * time.Millisecond
+	leaderTry        = unavailableAfter + bus.LeaderAskLimit + 250*time.Millisecond
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
@@ -46,16 +45,10 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 	return bus.RequestConfirmedOnConn(ctx, c.conn, subject, data)
 }
 
-func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
-	request, err := json.Marshal(struct {
-		Subjects string `json:"subjects_filter,omitempty"`
-	}{subjects})
-	if err != nil {
-		return jetstream.StreamInfo{}, err
-	}
+func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
 		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
-			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, request)
+			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 			if err != nil {
 				return jetstream.StreamInfo{}, err
 			}
@@ -73,10 +66,7 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (
 			if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 				return jetstream.StreamInfo{}, err
 			}
-			if err := bus.RefuseCrossed(stream, answer.Config.Name); err != nil {
-				return jetstream.StreamInfo{}, err
-			}
-			return answer.StreamInfo, bus.RefuseCrossed(subjects, slices.Collect(maps.Keys(answer.State.Subjects))...)
+			return answer.StreamInfo, bus.RefuseCrossed(stream, answer.Config.Name)
 		})
 	})
 	if err != nil {

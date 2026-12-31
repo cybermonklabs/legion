@@ -61,7 +61,7 @@ func believesAll(string) func(uint64, []byte) error { return func(uint64, []byte
 func (b *Bucket) stream() string { return "KV_" + b.kv.Bucket() }
 
 func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
-	return streamInfo(ctx, b.conn, b.stream(), "")
+	return streamInfo(ctx, b.conn, b.stream())
 }
 
 // Read puts the last good value of a spoiled key back before it answers, or leaves the key empty if it had
