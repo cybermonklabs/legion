@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -306,6 +307,44 @@ func TestAWaitingTopicBringsItsGap(t *testing.T) {
 	require.False(t, gaps[0].OpenStart)
 	require.Contains(t, r.ask(fresh, native.SessionListStatusStored, add(first)).List.Topics, publicTopic)
 	require.Empty(t, r.gaps(fresh), "no mail of a new session came before its first list")
+}
+
+func TestAWaitingTopicOfALostListCountsFromTheNextWholeList(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	r.ask(session, native.SessionListStatusEnded, native.SessionListRequest{End: r.signIn(session, ownTopic).ListID})
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	older := r.copy(session)
+	r.advance(time.Minute)
+	lost := r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic, publicTopic)).List
+	seq, entry := r.entry(session)
+	require.Equal(t, []string{publicTopic}, entry.List.Waiting.Topics)
+
+	require.NoError(t, r.js.DeleteMsg(bus.Stream, seq))
+	r.changeCopy(session, func(copied *stores.ListCopy) { *copied = older })
+	r.advance(time.Hour)
+	none = r.ask(session, native.SessionListStatusNoList, startOn(&lost.SessionListBase))
+	asked := r.clock.Now().UnixMilli()
+	second := r.ask(session, native.SessionListStatusStored, wholeAfter(none, &lost.SessionListBase, ownTopic, publicTopic))
+	require.NotNil(t, second.Gap, "the loss of the first whole list")
+	require.Equal(t, []string{publicTopic}, second.Later.Topics)
+	_, entry = r.entry(session)
+	require.Equal(t, []string{publicTopic}, entry.List.Waiting.Topics)
+	since := entry.List.Waiting.Since
+	require.GreaterOrEqual(t, since, asked, "the topic waits since the second whole list")
+	r.changeRecord(session, func(record *stores.Session) {
+		record.Gaps = nil
+		delete(record.Fields, "gaps")
+	})
+
+	r.advance(time.Hour)
+	r.listsPrivate()
+	alone := native.SessionListRequest{Base: &second.List.SessionListBase, Add: []string{publicTopic}}
+	require.Contains(t, r.ask(session, native.SessionListStatusStored, alone).List.Topics, publicTopic)
+	gaps := r.gaps(session)
+	require.Len(t, gaps, 1)
+	require.Equal(t, since, gaps[0].Since)
+	require.False(t, gaps[0].OpenStart)
 }
 
 func TestASessionThatWasAwayForLongHearsOfItOnce(t *testing.T) {
