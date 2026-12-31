@@ -59,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { noteEndedRoute } from "./event-compatibility";
 import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -1253,7 +1254,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {
