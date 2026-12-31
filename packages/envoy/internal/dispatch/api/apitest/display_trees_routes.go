@@ -190,7 +190,7 @@ var nodeTextsAReadFills = map[string][]string{
 	"GET /api/v1/references":             {"node.text"},
 	"GET /api/v2/references":             {"node.text"},
 	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
-	"GET /api/v2/issues/{key}/decisions": {"items.[].links.[].to.text"},
+	"GET /api/v2/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "items.[].links.[].to.text"},
 }
 
 func (path StoredTextPath) NoReadFills(route string) bool {
@@ -243,12 +243,14 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/message-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":                {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments":        {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/comment-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,

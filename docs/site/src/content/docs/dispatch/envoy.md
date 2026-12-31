@@ -712,8 +712,7 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
-`notifications.envoy.github_rate.`, `notifications.envoy.list.`, `notifications.envoy.refused_message_end.`
-or `notifications.team.program.`, and a daemon's agent input
+`notifications.envoy.` or `notifications.team.program.`, and a daemon's agent input
 (`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
 `legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
@@ -1542,6 +1541,9 @@ The table holds no consumer delete, since the delete names the project and
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
 admits by its service token under a `daemon/-/*` entry, which the service answers with the same set.
 A `daemon/-/-` entry grants the `-dispatch-server` delete for the account's own projects.
+It grants no delete of `legion-go-<project>-github`, and a daemon with scoped intake asks for none, so
+a consumer of that name from an earlier release stays on the stream. It holds back no message, and
+nothing under that entry can read it.
 A user of either hub that should delete the retired consumers sets `permissions` in place of
 `daemon` and includes the table's entries, the applicable delete subjects for its project and a
 copy of the publish denies that the hub renders for `daemon: true`, as above.

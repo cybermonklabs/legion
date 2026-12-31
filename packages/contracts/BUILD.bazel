@@ -832,6 +832,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/nativeclient:__pkg__",
+        "//packages/envoy/natsgrant:__pkg__",
     ],
 )
 
