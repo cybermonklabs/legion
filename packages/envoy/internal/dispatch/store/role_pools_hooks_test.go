@@ -65,7 +65,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	}{
 		{roles.All, PoolSizes{}},
 		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(8), Leases: new(40)}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
 		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {

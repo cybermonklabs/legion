@@ -14,7 +14,7 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: the server's health checks beside the tests, `pg_isready` in CI and `legion-testpg`'s `ensure` in a pod), over `SlotConnections`, and at least 1 (`testdb`'s `slotCount`); a binary reads the three settings from its server when it takes its slots.
-So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1191 has 59, and `//bazel/postgres:server_pg_stat` at 200 has 9.
+So it is the server's own: with Postgres's default superuser reserve of 3, a CI job's Postgres service (`.github/workflows/ci.yaml`) and a Bazel target's own server (`bazel/postgres/pg_server.sh`) at `max_connections=1255` have 62 slots, a pod's `legion-testpg` (`packages/daemon/docker/legion-testpg`) at 1183 has 58, and `//bazel/postgres:server_pg_stat` at 200 has 9.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 `DISPATCH_TEST_SLOTS_DIR=<dir>` sets the budget's root directory; unset or empty, it falls back to `<os.TempDir()>/dispatch-test-slots`.
 The take sets the root's mode to 1777, so it must name a directory of the budget's own, never `$HOME` or another private directory.
@@ -62,8 +62,17 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
 
 `store.MinBudget()` counts each pool at its minimum (`minimumPoolSizes` in `packages/envoy/internal/dispatch/store/testhooks.go`), the smallest size at which the pool still serves every caller with no deadlock.
 
-- `Shared` is 2: the decisions step holds one connection for its session lock while its statements take another, one at a time, and the lock watch of the index retirement reads on a second connection while its statement runs on the first.
-  In a process whose roles leave out `worker`, the background index builds do the same; a worker process gives them a pool of their own (`store.IndexBuildConnections`), which no budget scales.
+- `Shared` is 3.
+  A caller that holds a connection asks for no second one on the same context (`poolguard.ErrNestedAcquire`), except these.
+  The decisions step holds one for its session lock and waits, until it is served, for another for each statement or transaction of its pass; a process runs one step.
+  The files backfill does the same for its lock, in a command of its own that builds no graph.
+  An index build's lock watch, and a holder's diagnosis after a timed-out wait, wait for theirs only within a bound, and a watch then keeps it until the statement ends.
+  A search's helper waits a few milliseconds, and the inbox read gives its second connection up where its first half ends before it has one.
+  The meaning graph builds of a worker process can hold theirs for hours: one for each build in flight, at most 2 × `DISPATCH_MEANING_GRAPH_BUILD_CPUS`, and one for each build's lock watch.
+  Together they leave two connections of the pool to all other callers (`graphPassReserve`), one for the decisions step's lock and one for whoever has a statement to run: in a pool too small for a watch beside each build the builds run without one, and in a smaller pool fewer of them are in flight.
+  The pass waits for a build's connection only within a bound, and a pass that can start nothing, for want of a connection or because a key it probes is held, ends once nothing of its own is in flight.
+  So at three connections the graphs build one at a time, and no caller waits for them to end: each is served once a caller that asks for no second connection gives its own back.
+  The pass's own session, and the sessions and lock watches of the other background index builds, come from a pool of their own in a worker process (`store.IndexBuildConnections`), which no budget scales.
 
 - `Leases` is 3: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.
 

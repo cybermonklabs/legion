@@ -116,8 +116,10 @@ type Pool struct {
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
-	closed       bool
-	healthClosed bool
+	closed            bool
+	healthClosed      bool
+	repeatBacklog     atomic.Int64
+	repeatBacklogRead atomic.Bool
 }
 
 // Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
@@ -721,7 +723,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -828,7 +830,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
 // fill one more, the meaning vector fill one more, the key fill one more, the check states settler
-// one more, the HNSW freeze one more, the delivery resume one more, the four sequential boot repairs
+// one more, the HNSW freeze one more, the delivery resume one more, the three sequential boot repairs
 // one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
 // more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
 // embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
@@ -1174,10 +1176,12 @@ const HNSWFreezeConnections = 1
 
 // IndexBuildConnections is the pool the background index builds of a process whose roles include
 // worker take their connections from (the pool table's row "background index builds"): the owed
-// index build (BuildOwedIndexes), the search index build (BuildSearchIndexes) and the
-// meaning-vector index build (BuildMeaningVectorIndexes) each hold two through a build, the session
-// that holds its key and the lock watch that reads what that session waits for, and each takes its
-// session before it takes its key and reads the others', so all three can hold theirs at once. In
+// index build (BuildOwedIndexes) and the search index build (BuildSearchIndexes) each hold two
+// through a build, the session that holds its key and the lock watch that reads what that session
+// waits for, and the meaning graph pass (BuildMeaningVectorIndexes) holds one, the session that
+// holds its key and starts its builds, so all three can hold theirs at once. The graph builds that
+// the pass starts, up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS, and their lock watches are more
+// than a pool of a fixed size can hold, so they run on the shared pool (graphPassReserve). In
 // such a process the shared pool's setting counts these, set or not, so the shared pool is the
 // setting less these (PoolRow.indexBuildsShare), and like the HNSW freeze's connection the pool is the
 // same at every test budget. A store whose roles do not include worker opens no such pool: its
@@ -1213,10 +1217,12 @@ const HealthRetirementConnections = healthRetirementAllowance
 // connection of its own beside the migration's, to read what the migration's backend waits for, and
 // closes it when the migration's statement returns. And a concurrent index build that a stopping
 // worker process leaves running keeps its backend past the process (buildOutlivingContext): one for
-// each of the search, meaning-vector and owed index builds, each kept to one at a time by the key
-// the backend holds. So a deployment declares the last two to the infra component's connection
-// budget as process kinds of their own (otherProcesses): the lock watch once, since one migration
-// runs at a time, and the outlived builds three times.
+// each of the search and owed index builds, each kept to one at a time by the key the backend
+// holds, and up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS for the meaning graphs, which
+// MeaningGraphBuildsKey keeps to the builds of one pass. So a deployment declares the last two to
+// the infra component's connection budget as process kinds of their own (otherProcesses): the lock
+// watch once, since one migration runs at a time, and the outlived builds four times at the default
+// of one graph build CPU.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -1500,12 +1506,14 @@ func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
 
 // IndexBuilds is the pool the background index builds of a process whose roles include worker take
 // their session and their lock watch from (IndexBuildConnections): two connections each for the
-// owed index build, the search index build and the meaning-vector index build, each held for a
-// whole build, which can run for hours. On the shared pool they would hold connections every
+// owed index build and the search index build, and one for the meaning graph pass, each held for a
+// whole build or pass, which can run for hours. On the shared pool they would hold connections every
 // request reads through for that whole time. It refuses where the roles do not include worker,
-// whose builds take both from the shared pool. Like the rooms pool it is outside the nested-acquire
-// guard: a build holds its session while its lock watch takes a second connection of this pool,
-// and nothing that holds one of these waits for a connection of the shared pool.
+// whose builds take all of theirs from the shared pool. Like the rooms pool it is outside the
+// nested-acquire guard: a build holds its session while its lock watch takes a second connection of
+// this pool. The meaning graph pass holds its session while it waits for a shared connection for a
+// build, but only within the store's Timeout, and no holder of a shared connection waits for one of
+// these, so the two pools cannot deadlock.
 func (p *Pool) IndexBuilds() (*pgxpool.Pool, error) {
 	return p.separate(&p.indexBuilds, indexBuildsPool, nil)
 }
@@ -1795,10 +1803,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
-	for _, request := range p.requests {
-		separates = append(separates, request.pool)
-	}
+	separates := p.separatePoolsLocked()
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1825,6 +1830,29 @@ func (p *Pool) Close() {
 	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
 	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
 	p.healthRetirementsDone.Wait()
+}
+
+func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
+	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	for _, request := range p.requests {
+		pools = append(pools, request.pool)
+	}
+	return pools
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
+	}
 }
 
 // Config returns a copy of the pool's configuration.
@@ -2416,6 +2444,18 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
+type commitCheckKey struct{}
+
+// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
+// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
+// since a step runs statements and what check compares can change while they run. An error rolls the
+// transaction back, and Commit returns it as a *BeforeCommitError. A transaction opened with no
+// BeforeCommit step on a context the pool does not track makes no such call: nothing runs between
+// its Commit and the database's, so its caller's own check there is already the last.
+func WithCommitCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
+}
+
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -2437,6 +2477,12 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
+			_ = Rollback(ctx, t.Tx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
+	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
 			_ = Rollback(ctx, t.Tx)
 			return &BeforeCommitError{Err: err}
 		}
