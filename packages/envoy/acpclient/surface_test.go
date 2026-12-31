@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -478,6 +479,7 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	t.Parallel()
 	c, a := connect(t, loads, nil, newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
+	s.options = []acp.SessionConfigOption{{}}
 	done := make(chan error, 1)
 	go func() { done <- s.SetOption(t.Context(), "model", "sonnet") }()
 	m := a.next(acp.AgentMethodSessionSetConfigOption)
@@ -490,6 +492,9 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("SetOption = %v", err)
 	}
+	if kept := s.ConfigOptions(); len(kept) != 1 {
+		t.Errorf("after an answer without settings the session keeps %+v, want the settings of before", kept)
+	}
 }
 
 // Configure gives the settings of the answer, and SetMode names the mode. Both let the handler have what
@@ -501,6 +506,9 @@ func TestAChangeOfASettingWaitsForTheUpdatesBeforeItsAnswer(t *testing.T) {
 			options, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: "ses-1", ConfigId: "effort", Value: "max"}})
 			if err != nil || len(options) != 1 || options[0].Select == nil {
 				return "", fmt.Errorf("the settings %+v: %w", options, err)
+			}
+			if kept := s.ConfigOptions(); !reflect.DeepEqual(kept, options) {
+				return "", fmt.Errorf("the session keeps the settings %+v, want the ones of the answer", kept)
 			}
 			return string(options[0].Select.CurrentValue), nil
 		},

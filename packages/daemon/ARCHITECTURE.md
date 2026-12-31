@@ -118,17 +118,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
 
 - A client that may write can also change the agent itself through that socket, and the runner does each of these four things for every program.
-  A `!` command (`shell.go`) runs beside the program, with its directory, its environment and its namespaces, also during a turn, one at a time and for at most 120 seconds.
+  A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
+  As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt ends with what ran and what came out, and the clients do not see that as words of the person.
   A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
   Plan mode is refused, because an agent of Legion has no tool to leave it.
   A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A message can be taken back (`rewind.go`) when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
   When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
   Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
   The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
+  A program that does not answer within a minute is ended, because nobody can tell what its conversation holds.
   When the stop came before the program wrote the message down, the program refuses the cursor.
   Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
   The agent reads again of a `!` command that only a taken-back prompt told it of.

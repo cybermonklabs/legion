@@ -167,6 +167,17 @@ func TestASettingChangesAlsoDuringATurnAndAllClientsSeeIt(t *testing.T) {
 	})
 }
 
+func TestAClientSeesTheSettingsAsTheStartLeftThem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Settings, r.agent.InAnswer = map[string]string{"model": "haiku", "effort": "low", "mode": "auto"}, true
+		r.launch()
+		if got := settingsIn(r.view("watch").joined); got != settingsAre("low", "bypassPermissions", "haiku") {
+			t.Errorf("the state at the join has the settings %q, want the mode that the launcher set at the start", got)
+		}
+	})
+}
+
 func TestNoClientChoosesThePlanMode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := settable(t)

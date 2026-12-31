@@ -212,6 +212,38 @@ func TestAnUnreadMessageThatWasTakenBackGetsNoTurn(t *testing.T) {
 	})
 }
 
+func TestAnUnreadMessageGetsItsTurnAfterATakeBackThatFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		s.unseen.Store(true)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			time.Sleep(30 * time.Second)
+			return "notFound", nil
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do m-2." {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			time.Sleep(10 * time.Second)
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		pass(10500 * time.Millisecond)
+		asked := writer.takesBack("m-2")
+		pass(29 * time.Second)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+		pass(time.Minute)
+		writer.gets(asked, `{"rewound":false,"reason":"not_found"}`)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "you have not read yet")
+	})
+}
+
 func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
@@ -363,6 +395,30 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheWordsOfAMessageThatWasTakenBackGoInAgainAsANewOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		held := false
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." && !held {
+				held = true
+				return turn.Hold()
+			}
+			return turn.Reply("OK")
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1")
+		writer.prompt("m-2", "Do it.")
+		asked := writer.takesBack("m-2")
+		pass(time.Minute)
+		writer.gets(asked, rewound)
+		again := other.prompt("m-3", "Do it.")
+		pass(time.Minute)
+		other.gets(again, `{"stopReason":"end_turn"}`)
+		writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do it., by "+ana, "m-2 went", "m-3: Do it., by "+ben, "m-3 is saved")
+	})
 }
 
 func TestAMessageThatTheProgramWritesDownAfterItsStop(t *testing.T) {
@@ -632,6 +688,78 @@ func TestTheEndOfAJobThatWasTakenBackDoesNotComeAgain(t *testing.T) {
 	})
 }
 
+func TestTheEndOfAJobDuringATakeBackDoesNotComeAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			time.Sleep(2 * time.Second)
+			return "", nil
+		}
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		asked := writer.takesBack("m-2")
+		r.jobEnds("job-1", "The job is done.")
+		pass(time.Hour)
+		writer.gets(asked, rewound)
+		r.crash()
+		r.launch()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+	})
+}
+
+func TestALauncherThatDiesDuringATakeBackLeavesTheMessageTakenBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.host.shell = prints("On branch main\n", nil)
+		goes := make(chan struct{})
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			<-goes
+			return "", nil
+		}
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1")
+		writer.asksShell("m-2", "git status")
+		writer.sends("m-3", "m-4")
+		writer.takesBack("m-3")
+		time.AfterFunc(time.Second, func() { close(goes) })
+		r.dies()
+		writer = r.viewAs(ana, "write")
+		writer.isTakenBack("m-3", "m-4")
+		pass(time.Hour)
+		writer.sends("m-5")
+		wantPrompts(t, r, "Do m-1.", "Do m-3.", "Do m-4.", "On branch main")
+	})
+}
+
+func TestAProgramThatDoesNotAnswerATakeBackIsEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			time.Sleep(2 * time.Minute)
+			return "", nil
+		}
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		writer.takesBack("m-2")
+		pass(59 * time.Second)
+		if len(r.ended) != 0 {
+			t.Fatal("the program had less than a minute to answer")
+		}
+		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+		}
+		r.launch()
+		writer = r.viewAs(ana, "write")
+		writer.isTakenBack("m-2")
+		pass(time.Hour)
+		writer.sends("m-3")
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
+	})
+}
+
 func TestNothingElseGoesInWhileAMessageIsTakenBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
@@ -647,7 +775,7 @@ func TestNothingElseGoesInWhileAMessageIsTakenBack(t *testing.T) {
 		if _, err := r.daemon.orders().Compact(t.Context(), r.opened, ""); !errors.Is(err, agentrun.ErrBusy) {
 			t.Errorf("a compaction got %v, want ErrBusy", err)
 		}
-		pass(time.Minute)
+		pass(50 * time.Second)
 		wantPrompts(t, r, "Do m-1.", "Do m-2.")
 		close(goes)
 		writer.gets(first, rewound)

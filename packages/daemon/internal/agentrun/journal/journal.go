@@ -657,9 +657,25 @@ func (j *Journal) TakeBack(messages ...string) error {
 			m.TakenBack, m.Inside, m.At = true, false, now
 			s.Messages[message] = m
 		}
-		s.Owed, s.Retry = nil, Retry{}
+		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
 		return nil
 	})
+}
+
+// Take records that the launcher now asks the program to take these messages back, before it knows
+// whether the program does. TakeBack ends that, and so does Take without messages.
+func (j *Journal) Take(messages ...string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Taking = messages
+		return nil
+	})
+}
+
+// Taking gives the messages of the last Take that nothing ended.
+func (j *Journal) Taking() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Taking)
 }
 
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the

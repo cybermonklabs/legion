@@ -44,9 +44,13 @@ func (s *Session) Meta() map[string]any { return s.meta }
 // Session is the session id that this connection has joined with Attach.
 func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
 
-// ConfigOptions are the settings in the answer that opened the session, with the value of each at that
-// time. A later change comes only as an update.
-func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
+// ConfigOptions are the settings in the newest answer that had them: the one that opened the session, or the
+// one to SetOption or Configure. Any other change comes only as an update.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	return s.options
+}
 
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
@@ -291,6 +295,11 @@ func (s *Session) Configure(ctx context.Context, r acp.SetSessionConfigOptionReq
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(resp.ConfigOptions) > 0 {
+		s.c.mu.Lock()
+		s.options = resp.ConfigOptions
+		s.c.mu.Unlock()
 	}
 	return resp.ConfigOptions, s.c.settle(ctx)
 }

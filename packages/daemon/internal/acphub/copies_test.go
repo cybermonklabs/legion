@@ -105,6 +105,9 @@ func TestWhoMayUseACopy(t *testing.T) {
 		if refusal := watcher.refused(acp.AgentMethodSessionFork, fork); refusal.Code != legionacp.CodeNotAuthorized {
 			t.Errorf("a client that watches got %v for session/fork", refusal)
 		}
+		if refusal := asker.refused(acp.AgentMethodSessionFork, map[string]any{"sessionId": session, "cwd": "/", "cursorId": "before:2"}); refusal.Code != -32602 {
+			t.Errorf("session/fork at a cursor got %v, want -32602", refusal)
+		}
 		asker.answer(asker.ask(acp.AgentMethodSessionFork, fork))
 		prompt := map[string]any{"sessionId": "copy", "prompt": []acp.ContentBlock{acp.TextBlock("Why?")}, "_meta": map[string]any{legionacp.KeyDeliveryID: "m-1"}}
 		if refusal := other.refused(acp.AgentMethodSessionPrompt, prompt); refusal.Code != legionacp.CodeSessionNotFound {

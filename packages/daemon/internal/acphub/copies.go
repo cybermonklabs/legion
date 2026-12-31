@@ -44,15 +44,22 @@ func (h *Hub) release(session string) {
 }
 
 func (c *client) fork(ctx context.Context, asked request) *acp.RequestError {
-	var params acp.UnstableForkSessionRequest
+	var params struct {
+		SessionID string   `json:"sessionId"`
+		Cursor    string   `json:"cursorId"`
+		Meta      acp.Meta `json:"_meta"`
+	}
 	if err := json.Unmarshal(asked.Params, &params); err != nil {
 		return invalid(err)
 	}
-	if _, refusal := c.may(string(params.SessionId), params.Meta); refusal != nil {
+	if _, refusal := c.may(params.SessionID, params.Meta); refusal != nil {
 		return refusal
 	}
 	if c.hub.hello().AgentCapabilities.SessionCapabilities.Fork == nil {
 		return acp.NewMethodNotFound(asked.Method)
+	}
+	if params.Cursor != "" {
+		return acp.NewInvalidParams(map[string]string{"error": "a copy is of the whole conversation, and takes no cursor"})
 	}
 	result, refusal := c.hub.agent.Fork(ctx)
 	if refusal != nil {
