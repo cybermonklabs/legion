@@ -123,9 +123,11 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
 	}
-	asks := make([]string, 0, len(n.asks))
-	for id := range n.asks {
-		asks = append(asks, id)
+	asks := make([]string, 0, len(n.asks.ids))
+	if n.verdict == verdictInsideSchema {
+		for id := range n.asks.ids {
+			asks = append(asks, id)
+		}
 	}
 	slices.Sort(asks)
 	touched := make([]touchedJSON, len(n.touched))

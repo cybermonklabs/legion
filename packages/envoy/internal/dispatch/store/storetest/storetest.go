@@ -115,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2026,8 +2027,8 @@ func connectPostgres(server url.URL, application, what string, end time.Time, bo
 	return conn, nil
 }
 
-// postgresConfig is the configuration of a connection connectPostgres opens, for a caller that
-// adds to it.
+// postgresConfig is the configuration of a connection connectPostgres opens, with the advisory-lock
+// registry's tracing and write clock (advisorystore.TraceConn), for a caller that adds to it.
 func postgresConfig(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.ConnConfig, error) {
 	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
 	if err != nil {
@@ -2038,6 +2039,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
 	}
 	config.RuntimeParams["application_name"] = application
+	advisorystore.TraceConn(config)
 	return config, nil
 }
 

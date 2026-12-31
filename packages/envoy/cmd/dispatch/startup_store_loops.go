@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -23,6 +25,22 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
+var keywordPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the keyword fill paused: database load reached the bound",
+	Continues: "dispatch: the keyword fill continues: database load fell below the bound",
+	ReadError: "dispatch: the keyword fill could not read database load",
+}
+
+var bm25CountsPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: BM25 count fill paused: database load reached the bound",
+	Continues: "dispatch: BM25 count fill continues: database load fell below the bound",
+	ReadError: "dispatch: BM25 count fill could not read database load",
+}
+
+func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
+	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
+}
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -56,6 +74,10 @@ func (startup *startupState) startStoreLoops() {
 			}
 		})
 	}
+	runner.startJob(jobKeyFill, func() {
+		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
+	})
+	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -67,11 +89,11 @@ func (startup *startupState) startStoreLoops() {
 		// kept for one release: file-search-roll-repair
 		api.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
 	})
-	runner.startJob(jobSearchWordCountsWalk, func() {
-		api.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
+	runner.startJob(jobSearchCounts, func() {
+		api.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
 	})
-	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFill(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+	runner.startJob(jobAnchorArtifactSpellingFill, func() {
+		api.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {

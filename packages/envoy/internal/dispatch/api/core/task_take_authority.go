@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/jackc/pgx/v5"
@@ -122,7 +123,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +143,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			for _, pointer := range pointers {
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
-					return nil, Errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
 				}
 				cited[block.ID] = append(cited[block.ID], ref)
 			}
