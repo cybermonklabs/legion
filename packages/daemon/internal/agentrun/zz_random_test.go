@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math/rand"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,7 +138,7 @@ func (m *zzModel) shows(text string, inside bool) {
 
 // play is the program's script. It writes a row only before a request, or after the last one of the turn.
 func (m *zzModel) play(turn *agentruntest.Turn) agentruntest.Outcome {
-	roll := func(n int) int { return m.rng.Intn(n) }
+	roll := func(n int) int { return m.rng.IntN(n) }
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	life := m.lives
@@ -289,7 +289,7 @@ func TestZZRandom(t *testing.T) {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				m := &zzModel{rng: rand.New(rand.NewSource(int64(seed))), start: time.Now(), items: make(map[string]*zzItem), counted: make(map[string]int)}
+				m := &zzModel{rng: rand.New(rand.NewPCG(uint64(seed), 1)), start: time.Now(), items: make(map[string]*zzItem), counted: make(map[string]int)}
 				zzRun(t, m)
 				mu.Lock()
 				defer mu.Unlock()
@@ -315,13 +315,13 @@ func TestZZRandom(t *testing.T) {
 
 func zzRun(t *testing.T, m *zzModel) {
 	r, _ := scripted(t)
-	m.tries = m.rng.Intn(4)
+	m.tries = m.rng.IntN(4)
 	r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, m.tries
 	r.agent.Play = m.play
 	roll := func(n int) int {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		return m.rng.Intn(n)
+		return m.rng.IntN(n)
 	}
 	r.launch()
 	v := r.viewAs(ana, "write")
@@ -357,7 +357,7 @@ func zzRun(t *testing.T, m *zzModel) {
 	}
 	dies := func() {
 		m.mu.Lock()
-		how := m.rng.Intn(3)
+		how := m.rng.IntN(3)
 		m.lives++
 		if m.turn != "" {
 			m.ends("died")
