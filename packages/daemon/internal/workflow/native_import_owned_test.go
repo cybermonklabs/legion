@@ -68,9 +68,10 @@ func stageNativeImport(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	})
 }
 
-// Review 6566709761 of #17649: a fact that wrote only the title of an issue the upgrade staged ended its legacy join
-// wait and started the positional step. No settle ends a legacy join wait now, whether the native import owns the
-// issue or not, so the fact writes the title and leaves the wait and the step as they were.
+// Review 6566709761 of #17649: before #17464's ownership guard, a fact that wrote only the title of an issue the
+// upgrade staged ended its legacy join wait and started the positional step. No settle ends a legacy join wait now,
+// whether the native import owns the issue or not, so the fact writes the title and leaves the wait and the step as
+// they were.
 func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range nativeImportCases {
