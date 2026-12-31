@@ -250,7 +250,7 @@ func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool,
 	return !HoldsBlockText(s.sum, markdown, node)
 }
 
-// storedParents is the parent that the index stores for each of nodes.blocks, "" for none.
+// storedParents is the parent that the index of this version holds for each of nodes.blocks, "" for none.
 func storedParents(nodes versionNodes) []string {
 	stored := make([]string, len(nodes.blocks))
 	placed, parents, _ := placeBlocks(nodes)

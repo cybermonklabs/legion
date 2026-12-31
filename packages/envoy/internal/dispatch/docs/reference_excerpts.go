@@ -251,8 +251,7 @@ type renderedVersion struct {
 	publicationSeq *int64
 	ages           *refs.TextAges
 	// planned is versionBlocks' answer, for a caller that has read it in the same transaction.
-	planned *refs.VersionBlocks
-	// mostWrites is refs.VersionBlocks.MostWrites.
+	planned    *refs.VersionBlocks
 	mostWrites int
 }
 
