@@ -1,0 +1,23 @@
+# nats-native-session-without-the-acp-relay: a native session lacks its three rights at the ACP relay, so Dispatch reaches no ACP agent there.
+# package: ./natsgrant/
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+# must fail: TestOnlyASessionAndDispatchReachTheACPRelay
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -1,7 +1,6 @@
+ package natsgrant
+ 
+ import (
+-	"github.com/sjawhar/envoy/acprelay"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+ )
+@@ -25,8 +24,6 @@
+ 	}
+ 	live := liveView(sessionID, bus.SessionReplies(sessionID))
+ 	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
+-	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
+ 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
+-	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
+ 	return built(grant), nil
+ }
