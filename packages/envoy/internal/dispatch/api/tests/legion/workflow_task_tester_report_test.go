@@ -229,6 +229,36 @@ func TestTaskTesterReportWithoutACommitTellsTheOwnerOnce(t *testing.T) {
 	}
 }
 
+// R7: a tester's report that waits on a check of a pull request that closes without a merge does
+// not stay in testing for ever: the report ends as one whose input was replaced, the task can run
+// again, and the architect is told once. Control: keep the report waiting, and nothing runs.
+func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	owner := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	pending := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "closed", f.Issue.Key)
+	for range 2 {
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
+	}
+	after := f.Workflow(t)
+	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || !apitest.TaskSlotIn(t, after, "test").Ready {
+		t.Fatalf("after its pull request closed unmerged the report decided %q (pass stands %t, slot ready %t), want it ended and the task ready",
+			got.Decision, got.PassStands, apitest.TaskSlotIn(t, after, "test").Ready)
+	}
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, receipt.ID) {
+		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, receipt.ID)
+	}
+}
+
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
