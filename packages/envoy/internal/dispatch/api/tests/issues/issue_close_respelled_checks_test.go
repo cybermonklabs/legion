@@ -62,10 +62,21 @@ type closeWordsRig struct {
 
 func newCloseWordsRig(t *testing.T) *closeWordsRig {
 	t.Helper()
+	return newCloseWordsRigOn(t, nil)
+}
+
+func newCloseWordsRigOn(t *testing.T, wire *closeWireProfile) *closeWordsRig {
+	t.Helper()
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
 	options.Settle, options.BrowserPeers, options.DeferBlockIndexBlocks = time.Hour, true, 20
 	options.CiRecord = apitest.NewCIRecordRig(t)
+	if wire != nil {
+		wire.install(t, &options)
+	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	if wire != nil {
+		handler = wire.wrap(handler)
+	}
 	apitest.DeliverCIRuns(t, options.CiRecord, apitest.CloseRepo, apitest.HeadCommit,
 		[]map[string]any{apitest.CompletedRun(14, apitest.CiCheckRun, "success")})
 	return &closeWordsRig{
@@ -203,7 +214,9 @@ func (rig *closeWordsRig) setAttribute(t *testing.T, peer *apitest.SyncedPeer, d
 
 func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	t.Parallel()
-	rig := newCloseWordsRig(t)
+	wire := &closeWireProfile{}
+	defer wire.report(t)
+	rig := newCloseWordsRigOn(t, wire)
 	if !pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "each call.", closeWordsAnotherSpelling, 1), closeWordsSentence) ||
 		pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "__init__", closeWordsAnotherReading, 1), closeWordsSentence) {
 		t.Fatal("want one stored sentence that reads as this build's and one that does not")
@@ -259,6 +272,7 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		for _, route := range closeWordsRoutes {
 			number++
 			t.Run(test.name+"/"+route.name, func(t *testing.T) {
+				defer wire.beginRow(t.Name())()
 				issue, document := rig.passedIssue(t, number, test.verification, test.written, test.respelled, test.later...)
 				if test.change != nil {
 					test.change(t, issue, document)
@@ -284,6 +298,7 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		for _, edit := range []string{"no edit", "an edit of another block"} {
 			number++
 			t.Run("another spelling, a failed result, "+edit+"/"+route.name, func(t *testing.T) {
+				defer wire.beginRow(t.Name())()
 				issue, document := rig.issueWithResult(t, number, "fail", recorded, "each call.", spelling)
 				if edit != "no edit" {
 					peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
