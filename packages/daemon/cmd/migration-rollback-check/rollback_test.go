@@ -1802,41 +1802,49 @@ func TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement(t *testing.T) {
 // TestACheckAfterARefusedStatementRefusesOnItsOwn classifies #18041's statement after a refused
 // statement that a record could accept. A SET or a DO block earlier in its migration, or a lasting
 // statement of an earlier migration, can change how PostgreSQL reads the CHECK, so the CHECK refuses
-// with its own statement's finding, in place of what the evaluator reads, even where it reads the
-// CHECK as false. A CREATE TRIGGER before it, or a SET after it, changes nothing.
+// with its own statement's finding, in place of what the evaluator reads, also where the evaluator
+// cannot decide it. A CHECK the evaluator reads as false for its default keeps that refusal, which
+// has no finding, and the statement's finding covers only its other CHECKs. A CREATE TRIGGER before
+// it, or a SET after it, changes nothing.
 func TestACheckAfterARefusedStatementRefusesOnItsOwn(t *testing.T) {
 	t.Parallel()
 	const addColumn = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);"
 	const addFalse = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0);"
+	const addUndecided = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1));"
+	const addFalseAndTrue = "alter table issues add column a bigint not null default -1 check (a >= 0), add column b bigint not null default 0 check (b >= 0);"
 	const set = "set local search_path = public, pg_catalog;"
 	const do = "do $$ begin end $$;"
-	const after = "adds a CHECK constraint to public.issues.links_seq after the refused statement "
-	const reads = ", which can change how PostgreSQL reads the CHECK"
-	for _, tc := range []struct{ name, before, alter, then, earlier, want string }{
-		{"a SET before it", set, addColumn, "", "", after + "SET sha256:" + fileSum(set) + reads},
-		{"a DO block before it", do, addColumn, "", "", after + "DO sha256:" + fileSum(do) + reads},
-		{"a SET before a CHECK the evaluator reads as false", set, addFalse, "", "", after + "SET sha256:" + fileSum(set) + reads},
-		{"a lasting statement of an earlier migration", "", addColumn, "", "the refused statement DO sha256:00 in earlier.up.sql", after + "DO sha256:00 in earlier.up.sql" + reads},
-		{"a CREATE TRIGGER before it", "create trigger probe_fence after insert on probe for each row execute function probe_fence();", addColumn, "", "", ""},
-		{"a SET after it", "", addColumn, set, "", ""},
+	after := func(columns, statement string) string {
+		return "adds a CHECK constraint to " + columns + " after the refused statement " + statement + ", which can change how PostgreSQL reads the CHECK"
+	}
+	const falseForDefault = "adds a CHECK constraint to public.issues.links_seq that is false for its default -1"
+	type change struct{ risk, finding string }
+	for _, tc := range []struct {
+		name, before, alter, then, earlier string
+		want                               []change
+	}{
+		{"a SET before it", set, addColumn, "", "", []change{{after("public.issues.links_seq", "SET sha256:"+fileSum(set)), "ALTER TABLE sha256:" + fileSum(addColumn)}}},
+		{"a DO block before it", do, addColumn, "", "", []change{{after("public.issues.links_seq", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addColumn)}}},
+		{"a DO block before a CHECK the evaluator cannot decide", do, addUndecided, "", "", []change{{after("public.issues.links_seq", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addUndecided)}}},
+		{"a SET before a CHECK the evaluator reads as false", set, addFalse, "", "", []change{{falseForDefault, ""}}},
+		{"a DO block before a CHECK the evaluator reads as false", do, addFalse, "", "", []change{{falseForDefault, ""}}},
+		{"a DO block before a false CHECK and a CHECK the evaluator passes", do, addFalseAndTrue, "", "", []change{
+			{"adds a CHECK constraint to public.issues.a that is false for its default -1", ""},
+			{after("public.issues.b", "DO sha256:"+fileSum(do)), "ALTER TABLE sha256:" + fileSum(addFalseAndTrue)},
+		}},
+		{"a lasting statement of an earlier migration", "", addColumn, "", "the refused statement DO sha256:00 in earlier.up.sql", []change{{after("public.issues.links_seq", "DO sha256:00 in earlier.up.sql"), "ALTER TABLE sha256:" + fileSum(addColumn)}}},
+		{"a lasting statement of an earlier migration before a CHECK the evaluator reads as false", "", addFalse, "", "the refused statement DO sha256:00 in earlier.up.sql", []change{{falseForDefault, ""}}},
+		{"a CREATE TRIGGER before it", "create trigger probe_fence after insert on probe for each row execute function probe_fence();", addColumn, "", "", nil},
+		{"a SET after it", "", addColumn, set, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, _ := classifyMigration(strings.TrimSpace(tc.before+"\n"+tc.alter+"\n"+tc.then), tc.earlier)
-			var got []string
-			for _, change := range result.changes {
-				got = append(got, change.description())
+			var got []change
+			for _, c := range result.changes {
+				got = append(got, change{c.description(), c.finding})
 			}
-			if tc.want == "" {
-				if len(got) != 0 {
-					t.Errorf("changes = %q, want none", got)
-				}
-				return
-			}
-			if len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("changes = %q, want only %q", got, tc.want)
-			}
-			if want := "ALTER TABLE sha256:" + fileSum(tc.alter); result.changes[0].finding != want {
-				t.Errorf("finding = %q, want %q", result.changes[0].finding, want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("changes = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -1866,9 +1874,11 @@ func TestOnlyARefusedStatementThatCanOutlastItsMigrationReachesTheNext(t *testin
 
 // TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck runs check on a candidate whose first
 // new migration holds a statement that a record accepts and whose second adds a CHECKed column. After
-// a DO block the CHECK refuses, also when git lists the second migration first, and a record of the
-// second migration that lists its ALTER TABLE statement's finding accepts it, even a CHECK the
-// evaluator reads as false. After a SET, which ends with its migration, #18041's CHECK passes.
+// a DO block #18041's CHECK refuses, also when git lists the second migration first, and asks for a
+// record of its own: a record of the second migration that lists its ALTER TABLE statement's finding
+// accepts it. A CHECK the evaluator reads as false for its default stays refused with no finding,
+// also under that record of its exact file. After a SET, which ends with its migration, #18041's
+// CHECK passes.
 func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T) {
 	const first = daemon + "/internal/store/migrations/20990101000000_probe_first.up.sql"
 	const second = daemon + "/internal/store/migrations/20990101000001_probe_links_seq.up.sql"
@@ -1880,6 +1890,7 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 		return second + ": adds a CHECK constraint to public.issues.links_seq after the refused statement " + doFinding + " in " + first +
 			", which can change how PostgreSQL reads the CHECK\nrecord finding: ALTER TABLE sha256:" + fileSum(alter)
 	}
+	falseForDefault := second + ": adds a CHECK constraint to public.issues.links_seq that is false for its default -1"
 	for _, tc := range []struct {
 		name, statement, finding, alter string
 		recordCheck, reversed           bool
@@ -1888,7 +1899,8 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 		{"a DO block", do, doFinding, addColumn, false, false, refused(addColumn)},
 		{"a DO block, with git listing the second migration first", do, doFinding, addColumn, false, true, refused(addColumn)},
 		{"a DO block, and a record of the CHECK", do, doFinding, addColumn, true, false, ""},
-		{"a DO block, and a record of a CHECK the evaluator reads as false", do, doFinding, addFalse, true, false, ""},
+		{"a DO block, and a CHECK the evaluator reads as false", do, doFinding, addFalse, false, false, falseForDefault},
+		{"a DO block, and a record of a CHECK the evaluator reads as false", do, doFinding, addFalse, true, false, falseForDefault},
 		{"a SET", "set local lock_timeout = '1s';", "SET sha256:" + fileSum("set local lock_timeout = '1s';"), addColumn, false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1924,6 +1936,12 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+			if err != nil && !strings.Contains(tc.want, "record finding:") && strings.Contains(err.Error(), "record finding: ALTER TABLE") {
+				t.Errorf("check = %v, want no record finding for the ALTER TABLE statement", err)
+			}
+			if strings.Contains(out.String(), "accepted by record: the second probe's audit") {
+				t.Errorf("output = %q, want the second migration's record to accept nothing", out.String())
 			}
 		})
 	}
@@ -2060,6 +2078,59 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 				return
 			}
 			if want := tc.reason + ", which can change how PostgreSQL reads a CHECK, so no record can accept it: " + tc.sql; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("check = %v, want the refusal %q", err, want)
+			}
+			if err != nil && strings.Contains(err.Error(), "record finding:") {
+				t.Errorf("check = %v, want no record finding", err)
+			}
+			if strings.Contains(out.String(), "accepted by record") {
+				t.Errorf("output = %q, want no refusal accepted", out.String())
+			}
+		})
+	}
+}
+
+// TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition runs check on one statement at
+// a time under a record of its exact file that lists the statement's finding. The rule for a CHECK on
+// an added column reads the default of the table the column is added to, but PostgreSQL also adds the
+// CHECK to each inheritance child, and a child that already has a column of that name keeps its own
+// default. So a statement that creates an inheritance child or a partition, or makes a table one,
+// refuses with no finding, also inside CREATE SCHEMA or CREATE FOREIGN TABLE, and the record accepts
+// nothing. A statement that removes a child or a partition stays a refusal the record accepts, and a
+// partitioned table with no partition passes.
+func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *testing.T) {
+	for _, tc := range []struct{ name, sql, kind, reason string }{
+		{"CREATE TABLE INHERITS", "create table probe_child (x integer default -1) inherits (probe_parent);", "CREATE", "creates public.probe_child as an inheritance child of public.probe_parent"},
+		{"CREATE TABLE INHERITS from two parents", "create table probe_child () inherits (probe_parent, store.probe_other);", "CREATE", "creates public.probe_child as an inheritance child of public.probe_parent, store.probe_other"},
+		{"CREATE TABLE PARTITION OF", "create table probe_part partition of probe_parent for values in (1);", "CREATE", "creates public.probe_part as a partition of public.probe_parent"},
+		{"CREATE FOREIGN TABLE INHERITS", "create foreign table probe_child () inherits (probe_parent) server probe_server;", "CREATE FOREIGN TABLE", "creates public.probe_child as an inheritance child of public.probe_parent"},
+		{"CREATE FOREIGN TABLE PARTITION OF", "create foreign table probe_part partition of probe_parent for values in (1) server probe_server;", "CREATE FOREIGN TABLE", "creates public.probe_part as a partition of public.probe_parent"},
+		{"CREATE SCHEMA with a table that inherits", "create schema probe create table probe.probe_child () inherits (public.probe_parent);", "CREATE SCHEMA", "creates probe.probe_child as an inheritance child of public.probe_parent"},
+		{"ALTER TABLE INHERIT", "alter table probe_child inherit probe_parent;", "ALTER TABLE", "makes public.probe_child an inheritance child of public.probe_parent"},
+		{"ALTER TABLE ATTACH PARTITION", "alter table probe_parent attach partition store.probe_part for values in (1);", "ALTER TABLE", "attaches store.probe_part as a partition of public.probe_parent"},
+		{"control: ALTER TABLE NO INHERIT", "alter table probe_child no inherit probe_parent;", "ALTER TABLE", ""},
+		{"control: ALTER TABLE DETACH PARTITION", "alter table probe_parent detach partition probe_part;", "ALTER TABLE", ""},
+		{"control: a partitioned table with no partition", "create table probe_parent (id integer) partition by list (id);", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.kind == "" {
+				if _, err := classifyMigration(tc.sql, ""); err != nil {
+					t.Errorf("classifyMigration(%q) = %v, want no refusal", tc.sql, err)
+				}
+				return
+			}
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.reason == "" {
+				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
+					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
+				}
+				return
+			}
+			if want := tc.reason + ", which the rule for a CHECK on an added column assumes no table has, so no record can accept it: " + tc.sql; err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("check = %v, want the refusal %q", err, want)
 			}
 			if err != nil && strings.Contains(err.Error(), "record finding:") {
