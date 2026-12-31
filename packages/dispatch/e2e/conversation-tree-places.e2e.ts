@@ -437,3 +437,49 @@ test("opening the answer moves no row of the window unless the field would be ou
     });
   }
 });
+
+// SLOW(>=2s): two tabs of one browser on one issue, each a page load, and a held answer.
+test("tree-line-two-tabs-typing: a new row opened again before its save is answered keeps its field and every letter typed on, while a second tab shows the same tree", async ({
+  browser,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Two tabs, one new row" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const [begun, more, rest] = ["A new row", ", opened again", " and read by everyone."];
+  const written = async () =>
+    (await readNodes(key)).map((node) => node.text).filter((text) => text?.startsWith(begun));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const answer = await route.fetch();
+      await held.promise;
+      await route.fulfill({ response: answer });
+    });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const other = await context.newPage();
+    await other.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(rowOf(other, top)).toBeVisible();
+    await page.bringToFront();
+    await openRowAfter(page, top);
+    await page.keyboard.type(begun);
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toEqual([begun]);
+    await page.keyboard.press("e");
+    const field = treeOf(page).getByRole("textbox");
+    await expect(field).toBeFocused();
+    await page.keyboard.type(more, { delay: 40 });
+    held.resolve();
+    await page.keyboard.type(rest, { delay: 40 });
+    await page.waitForTimeout(500);
+    await expect(field, "each letter stays").toHaveValue(`${begun}${more}${rest}`);
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toEqual([`${begun}${more}${rest}`]);
+    await expect(treeOf(other)).toContainText(`${begun}${more}${rest}`);
+  } finally {
+    await context.close();
+  }
+});
