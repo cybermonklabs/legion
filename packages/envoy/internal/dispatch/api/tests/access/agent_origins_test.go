@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -604,4 +606,35 @@ func TestAThreadsFollowersKeepTheReaderOfTitles(t *testing.T) {
 	rig.MakePrivate(t)
 	require("while a project is private", apitest.UnlistedPerson, false)
 	require("while a project is private", apitest.ListedPerson, true)
+}
+
+func TestARepeatedFollowAnswersWhatItsCallerSeesNow(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	type keyedFollow struct{ login, session, key, answer string }
+	follow := func(of keyedFollow) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPut,
+			"/api/v2/comments/"+rig.comments[agentOfBoth]+"/followers/"+of.session, map[string]any{}, of.login, of.key)
+	}
+	var sent []keyedFollow
+	for _, login := range []string{apitest.UnlistedPerson, apitest.ListedPerson} {
+		for _, session := range []string{agentOfBoth, agentNamingPrivate} {
+			first := keyedFollow{login: login, session: session, key: uuid.NewString()}
+			answer := follow(first)
+			if first.answer = answer.Body.String(); answer.Code != http.StatusOK || apitest.Replayed(answer) || !strings.Contains(first.answer, `"title":"`+originTitles[session]+`"`) {
+				t.Fatalf("while all is public, %s follows for %s: %d %s, want 200 with the title", login, session, answer.Code, first.answer)
+			}
+			sent = append(sent, first)
+		}
+	}
+	rig.MakePrivate(t)
+	for _, first := range sent {
+		want := first.answer
+		if first.login == apitest.UnlistedPerson {
+			want = strings.Replace(want, originTitles[first.session], "", 1)
+		}
+		if again := follow(first); again.Code != http.StatusOK || !apitest.Replayed(again) || again.Body.String() != want {
+			t.Errorf("while a project is private, %s repeats the follow for %s: %d %s, want the kept %s", first.login, first.session, again.Code, again.Body.String(), want)
+		}
+	}
 }

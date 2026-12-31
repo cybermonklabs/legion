@@ -23,8 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, " +
 			"unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 " +
 			"THREAD_ROOTLESS for a thread that reaches no first comment.",
-		Handler:  (&server{Server: s}).followCommentThreadV2,
-		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
+		Handler:                (&server{Server: s}).followCommentThreadV2,
+		AuthorizeStoredSuccess: (&server{Server: s}).rereadFollowerTitle,
+		Resource:               "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: conversations.CommentThreadFollower{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
