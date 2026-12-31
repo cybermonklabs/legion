@@ -70,10 +70,6 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":6,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
-	use := func(session string) string {
-		return fmt.Sprintf(`,"session_use":{"session":%q,"principal":"ada@example.com","person":"ada@example.com","service":"","held_for":null,"project_scope":"person","projects":["ACME"]}`,
-			session)
-	}
 	for _, row := range []struct {
 		name, session, asks string
 		path                string
@@ -92,7 +88,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		asked.Store(0)
 		status, body := post("/v1/oauth/introspect", "application/x-www-form-urlencoded", form.Encode())
-		if want := plain(row.session) + row.path + use(row.session) + "}\n"; status != http.StatusOK || body != want {
+		if want := plain(row.session) + row.path + "}\n"; status != http.StatusOK || body != want {
 			t.Errorf("the introspection %s = %d %s, want 200 %s", row.name, status, body, want)
 		}
 		if got := asked.Load(); got != row.questions {
@@ -103,7 +99,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	asked.Store(0)
 	token := mint("session-batch")
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q]}`, token)); status != http.StatusOK ||
-		body != `{"results":[{"answer":`+plain("session-batch")+use("session-batch")+"}}]}\n" || asked.Load() != 0 {
+		body != `{"results":[{"answer":`+plain("session-batch")+"}}]}\n" || asked.Load() != 0 {
 		t.Errorf("the batch route = %d %s after %d questions, want the answer without a path and no question", status, body, asked.Load())
 	}
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q],"envoy_path":"stored"}`, token)); status != http.StatusBadRequest ||
