@@ -329,6 +329,29 @@ func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 	}
 }
 
+func TestAtListenerAnAnswerNamesNobodyOnAnAttemptThatNamesNobody(t *testing.T) {
+	t.Parallel()
+	const first, next = "s-role-holder", "s-role-next"
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.RolesAtService = nil, false })
+			post := rig.seed(t, kind)
+			rig.reads.set(holds(first, "steer"))
+			if answer := rig.answer(t, post, first, "error"); answer.Code != http.StatusOK {
+				t.Fatalf("the report of the role's holder: status=%d body=%s, want 200", answer.Code, answer.Body.String())
+			}
+			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.session != "" {
+				t.Errorf("after the report the attempt is %+v, want it failed, naming nobody", got)
+			}
+			rig.reads.set(holds(next, "steer"))
+			if answer := rig.answer(t, post, first, "body"); answer.Code != http.StatusForbidden {
+				t.Errorf("a reply once the role is given up: status=%d body=%s, want 403", answer.Code, answer.Body.String())
+			}
+		})
+	}
+}
+
 func TestTheIntentOfARolesPostRemembersALostAnswerHoweverItEnds(t *testing.T) {
 	t.Parallel()
 	const first, next = "s-role-holder", "s-role-next"
@@ -340,9 +363,19 @@ func TestTheIntentOfARolesPostRemembersALostAnswerHoweverItEnds(t *testing.T) {
 		line  string
 	}
 	both := []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage}
+	// keepsTheCause is what the intent says while a later try is on its way, which another copy of the
+	// comment can read.
+	keepsTheCause := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
+		if intent := testserver.IntentOfPost(t, rig.database, post.ID); core.DerefForTest(intent.LastError) != rolesend.UnconfirmedCause {
+			t.Errorf("during the next try the intent says %q, want %q", core.DerefForTest(intent.LastError), rolesend.UnconfirmedCause)
+		}
+	}
 	answered := func(answer rolesend.Answer) func(*testing.T, *roleSendRig, listenerwire.DispatchPost) {
 		return func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
 			rig.sender.tell(answer)
+			if rig.sender.during == nil {
+				rig.sender.during = func(rolesend.Request) { keepsTheCause(t, rig, post) }
+			}
 			requireRelayed(t, rig.server, post.ID)
 		}
 	}

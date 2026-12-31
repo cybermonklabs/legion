@@ -338,15 +338,16 @@ const (
 	twoLostAnswers      = `update delivery_intents set last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1`
 
 	// tryBegins is what a try writes before its send. A process that stops during the send leaves no more.
-	tryBegins       = `update delivery_intents set first_tried_at = coalesce(first_tried_at, now()), last_error = null where post_id = $1`
-	tryIsUndone     = `update delivery_intents set first_tried_at = null where post_id = $1`
-	tryTookNothing  = `update delivery_intents set first_tried_at = now(), last_error = 'Envoy did not take it' where post_id = $1`
-	tryFoundNobody  = `with tried as (update delivery_intents set first_tried_at = now() where post_id = $1) update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`
-	keptForItsRole  = `with kept as (update delivery_intents set first_tried_at = now(), state = 'queued' where post_id = $1) update comment_deliveries set state = 'queued' where comment_id = $1`
-	retriedAsBtw    = `update comment_deliveries set delivery = 'btw' where comment_id = $1`
-	mentionedAsBtw  = `update comment_mentions set delivery = 'btw' where comment_id = $1`
-	lostThenToNext  = `with sent as (update delivery_intents set state = 'sent', last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
-	deliveredToNext = `with sent as (update delivery_intents set first_tried_at = now(), state = 'sent' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
+	tryBegins         = `update delivery_intents set first_tried_at = coalesce(first_tried_at, now()), last_error = null where post_id = $1`
+	lostAndTriedAgain = `update delivery_intents set first_tried_at = now(), last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1`
+	tryIsUndone       = `update delivery_intents set first_tried_at = null where post_id = $1`
+	tryTookNothing    = `update delivery_intents set first_tried_at = now(), last_error = 'Envoy did not take it' where post_id = $1`
+	tryFoundNobody    = `with tried as (update delivery_intents set first_tried_at = now() where post_id = $1) update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`
+	keptForItsRole    = `with kept as (update delivery_intents set first_tried_at = now(), state = 'queued' where post_id = $1) update comment_deliveries set state = 'queued' where comment_id = $1`
+	retriedAsBtw      = `update comment_deliveries set delivery = 'btw' where comment_id = $1`
+	mentionedAsBtw    = `update comment_mentions set delivery = 'btw' where comment_id = $1`
+	lostThenToNext    = `with sent as (update delivery_intents set state = 'sent', last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
+	deliveredToNext   = `with sent as (update delivery_intents set first_tried_at = now(), state = 'sent' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
 )
 
 func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
@@ -379,6 +380,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "of two mentions", mentions: []mention{{"role:a", next, "sent"}, {"role:B", next, "sent"}}, arrange: twoLostAnswers, key: keyOf("role:B")},
 		{name: "a process stopped during the send", mentions: onItsWay, arrange: tryBegins, key: keyOf(other)},
 		{name: "a process stopped during the send, and the next try reached another session", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext, key: keyOf(other)},
+		{name: "within the batch's read a try loses its answer, and the next one begins", mentions: onItsWay, meanwhile: lostAndTriedAgain, key: keyOf(other)},
 		{name: "a process stopped after a try that found nobody to send to", mentions: onItsWay, arrange: tryFoundNobody},
 		{name: "the role service keeps the mention for the reader's role", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, skip: true},
 		{name: "none: the role service keeps the mention for the reader's role, and the reader lacks its mode", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, takes: []string{"btw"}},

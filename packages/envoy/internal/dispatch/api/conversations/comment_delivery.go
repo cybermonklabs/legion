@@ -1081,7 +1081,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4, error_author = $5, session_id = $6
+			set state = 'failed', error = $4, error_author = $5, session_id = nullif($6, '')
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
 			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session,
@@ -1148,7 +1148,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = $5
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, '')
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session); err != nil {
 		s.WriteHandlerError(w, r, err)
