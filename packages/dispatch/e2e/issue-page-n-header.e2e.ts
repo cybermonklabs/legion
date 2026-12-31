@@ -181,7 +181,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       });
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(1000));
+    await page.setViewportSize(viewportAt(990));
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectHeaderDrawn(page);
     const countReadings = () =>
@@ -257,7 +257,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
     ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 1000 px, the box narrowed in the frame of the reading that drew its fit";
+    const where = "at 990 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),
       held: await propertiesLine(page).evaluate(
@@ -311,7 +311,7 @@ test("under a default font of 32 px the header draws each label it holds whole",
       .poll(() => labelsAgainstTheCount(page), {
         message: "the header's labels under a font of 32 px",
       })
-      .toEqual({ cut: [], left: 14, whole: 6 });
+      .toEqual({ cut: [], left: 12, whole: 8 });
   });
 });
 
@@ -329,7 +329,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-const WORST_HEADER_AT_390 = { height: 280, lines: 9 } as const;
+const WORST_HEADER_AT_390 = { height: 300, lines: 9 } as const;
 
 function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
   const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);

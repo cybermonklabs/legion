@@ -29,18 +29,14 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, id string) (gaps []string, unread bool, err error) {
-	artifact, err := s.LoadArtifact(ctx, q, id)
-	if err != nil {
-		return nil, false, err
-	}
+func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool) {
 	if !core.IsSpecDocument(artifact) {
-		return []string{}, false, nil
+		return []string{}, false
 	}
 	coverage, err := s.IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
-		return []string{}, true, nil
+		return []string{}, true
 	}
-	return missingCheckGaps(coverage), false, nil
+	return missingCheckGaps(coverage), false
 }

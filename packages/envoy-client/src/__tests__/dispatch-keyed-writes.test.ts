@@ -17,8 +17,9 @@ import {
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import { readsKey, routeAnswer, routeOf } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
+import { WRITE_ROUTES } from "../dispatch-commands/api";
 import { askOnceWithin, DRY_RUN_DEADLINE_MS } from "../dispatch-commands/context";
 import {
   AirlockTunnelRefusedError,
@@ -35,6 +36,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
 const reset = () =>
   Object.assign(new TypeError("The socket connection was closed"), { code: "ECONNRESET" });
@@ -178,7 +180,7 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
   issue_key: "DSP-1",
   body: "Shipped.",
 });
-const uploaded = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+const uploaded = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
   artifact: { id: "artifact-1" },
 });
 
@@ -320,15 +322,15 @@ describe("DispatchClient's unkeyed read-only POST", () => {
 });
 
 describe("DispatchClient's writes", () => {
-  test("send one Idempotency-Key per write call and none on a read, PUT or DELETE", async () => {
+  test("send one Idempotency-Key per write call and none on a read or a PUT or DELETE to /api/v1", async () => {
     const { fetchImpl, sent } = scripted([
       json(posted),
       json(posted),
       json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
       json(
-        routeAnswer("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", {
-          project: "DSP",
-          repo: "acme/infra",
+        routeAnswer("POST /api/v2/projects/{key}/architecture-syncs", {
+          items: [],
+          total: 0,
         })
       ),
       json(
@@ -344,11 +346,11 @@ describe("DispatchClient's writes", () => {
     await dispatch.comment("DSP-1", comment);
     await dispatch.comment("DSP-1", comment);
     await dispatch.updateIssue("DSP-1", { status: "testing", actor });
-    await dispatch.syncArchitectureSource("DSP", "acme/infra");
+    await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
     await dispatch.getIssue("DSP-1");
-    await dispatch.followAsk("ask-1", "session-1", actor);
-    await dispatch.unfollowAsk("ask-1", "session-1", actor);
+    await dispatch.followCommentThread("comment-1", "session-1", actor);
+    await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
 
     const keys = sent.map((request): string | undefined => request.headers["Idempotency-Key"]);
     expect(sent.map((request) => request.method)).toEqual([
@@ -366,11 +368,118 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
   });
 
+  test("send a key of its call with each PUT and DELETE to /api/v2 whose route reads one, and none with another", async () => {
+    const calls: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
+      ...CALLS,
+      sendRoute: (dispatch) =>
+        Promise.allSettled(
+          WRITE_ROUTES.map(({ method, pattern }) =>
+            dispatch.sendRoute(method, pattern.replaceAll(/\{[^}]+\}/g, "a"), "{}")
+          )
+        ),
+    };
+    expect(clientMethodNames().sort()).toEqual(Object.keys(calls).sort());
+    const changes: { by: string; key: string | null; route: string | undefined }[] = [];
+    for (const [by, call] of Object.entries(calls)) {
+      const recording = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        const { method = "GET" } = init ?? {};
+        if ((method === "PUT" || method === "DELETE") && pathname.startsWith("/api/v2/")) {
+          const key = new Headers(init?.headers).get("Idempotency-Key");
+          changes.push({ by, key, route: routeOf(method, pathname) });
+        }
+        return json({});
+      }) as typeof fetch;
+      await call(client(recording, pacing().retry)).catch(() => undefined);
+    }
+
+    expect(
+      changes.filter(
+        ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
+      )
+    ).toEqual([]);
+    expect(changes.filter(({ route }) => route === undefined).map(({ by }) => by)).toEqual([
+      "acceptCommentDelivery",
+    ]);
+    const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
+      "acceptCommentDelivery",
+      "answerAsk",
+      "deleteArtifact",
+      "deleteMessage",
+      "followAsk",
+      "reportUnsubscribeRequest",
+      "reportWorkflowRun",
+      "resolveAsk",
+      "retractResult",
+      "sendRoute",
+      "unfollowAsk",
+      "writePersonWait",
+    ]);
+    expect(changes.filter(({ key }) => key === null)).toEqual(
+      [
+        "PUT /api/v2/projects/{key}/legion/daemon",
+        "DELETE /api/v2/projects/{key}/legion/daemon",
+        "PUT /api/v2/settings/delivery",
+      ].map((route) => ({ by: "sendRoute", key: null, route }))
+    );
+  });
+
+  test("ask again for a person's wait under its key when the first answer is lost", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const wait = {
+      ask_id: "00000000-0000-4000-8000-000000000002",
+      ask_revision: 8,
+      deadline: "2026-12-31T12:00:00Z",
+    };
+    const stored = { ...wait, declared: { event_id: 4 }, id };
+    const { fetchImpl, sent } = scripted([reset(), json(stored), json(stored)]);
+    const dispatch = client(fetchImpl, pacing().retry);
+
+    expect(await dispatch.writePersonWait("DSP-1", id, wait)).toEqual(stored as never);
+    await dispatch.writePersonWait("DSP-1", id, wait);
+
+    const [first, repeat, next] = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(repeat).toBe(first as string);
+    expect(next).not.toBe(first as string);
+  });
+
+  test("ask again for the report of an unsubscribe under its key when the first answer is lost, and take a 204", async () => {
+    const { fetchImpl, sent } = scripted([reset(), new Response(null, { status: 204 })], {
+      judged: beforeTheLayer,
+    });
+
+    await client(fetchImpl, pacing().retry).reportUnsubscribeRequest("session-1", "dispatch-7");
+
+    const [first, repeat] = sent.map(({ headers }) => headers["Idempotency-Key"]);
+    expect(first).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(repeat).toBe(first as string);
+  });
+
+  test("a stopped caller ends a person's wait", async () => {
+    const stop = new AbortController();
+    const { fetchImpl, sent } = scripted([
+      () => {
+        stop.abort(new Error("the session restarts"));
+        return Promise.reject(reset());
+      },
+    ]);
+    const input = { answer_event_id: 12, disposition: "received" as const };
+
+    await expect(
+      client(fetchImpl, pacing().retry).writePersonWait("DSP-1", "wait-1", input, stop.signal)
+    ).rejects.toThrow();
+
+    expect(sent).toHaveLength(1);
+  });
+
   test("send a caller's own key on every attempt of its write, and mint one only where it gives none", async () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
-      json(routeAnswer("POST /api/v1/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
+      json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
       json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
@@ -1027,14 +1136,14 @@ describe("DispatchClient's writes", () => {
     for (const [call, url, answer, result] of [
       [
         (dispatch: DispatchClient) => dispatch.markdownRoundTrip("# Notes\n", false),
-        "http://dispatch.test/api/v1/markdown/round-trip",
+        "http://dispatch.test/api/v2/markdown-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
       [
         (dispatch: DispatchClient) =>
           dispatch.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
-        "http://dispatch.test/api/v1/markdown/file-round-trip",
+        "http://dispatch.test/api/v2/markdown-file-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
@@ -1217,8 +1326,14 @@ describe("DispatchClient's writes", () => {
 
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
-      failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));
-    const put = "PUT http://dispatch.test/api/v1/asks/ask-1/followers/session-1";
+      failure(
+        client(fetchImpl, pacing().retry, signal).followCommentThread(
+          "comment-1",
+          "session-1",
+          actor
+        )
+      );
+    const put = "PUT http://dispatch.test/api/v1/comments/comment-1/followers/session-1";
 
     const dropped = scripted([new TypeError("fetch failed")]);
     const transport = await follow(dropped.fetchImpl);

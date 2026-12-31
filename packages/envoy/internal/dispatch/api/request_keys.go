@@ -364,6 +364,12 @@ type keyedRequestInspector func(r *http.Request, discarded bool) (established bo
 func (s *server) prepareKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, inspect keyedRequestInspector,
 ) (*http.Request, *preparedKeyedRequest, bool) {
+	invocation, err := parseInvocation(r)
+	if err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return r, nil, false
+	}
+	r = withInvocation(r, invocation)
 	key, present, err := core.RequestKeyHeader(r)
 	switch {
 	case !present:
@@ -428,9 +434,7 @@ func (s *server) prepareKeyedBody(
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
 	if prepared.inFlight {
-		if s.RepeatFoundInFlight != nil {
-			s.RepeatFoundInFlight()
-		}
+		s.Hooks.RunAfterRepeatFoundInFlight()
 		if expectsContinue(r) && route.ReplayBeforeClaim == nil {
 			return r, prepared, true
 		}

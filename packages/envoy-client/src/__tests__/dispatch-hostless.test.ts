@@ -80,7 +80,7 @@ const NOTES = documentOf("doc-notes", "notes.md", "notes-md");
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const PICTURED = "11111111-1111-4111-8111-111111111111";
 
-const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
@@ -93,12 +93,12 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       })
     ),
   "GET /api/v1/issues/DSP-1/artifacts": () => Response.json([SPEC, NOTES]),
-  "POST /api/v1/markdown/round-trip": (body) =>
+  "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
-  "POST /api/v1/issues/DSP-1/artifacts": (body) => {
+  "POST /api/v2/issues/DSP-1/artifacts": (body) => {
     const name = stringMember(body, "name");
-    const artifact = documentOf("doc-fresh", name, name.replaceAll(".", "-"));
-    return Response.json(routeAnswer(UPLOAD, { artifact, version: artifact.versions[0] }, 201), {
+    const { versions, ...artifact } = documentOf("doc-fresh", name, name.replaceAll(".", "-"));
+    return Response.json(routeAnswer(UPLOAD, { artifact, version: versions[0] }, 201), {
       status: 201,
     });
   },
@@ -292,7 +292,7 @@ describe("with no host, on a device sign-in", () => {
   });
 
   test.each([
-    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v1/issues/DSP-1/artifacts" },
+    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/issues/DSP-1/artifacts" },
     { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v1/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {
@@ -320,7 +320,7 @@ describe("with no host, on a device sign-in", () => {
       "GET /api/v1/issues/DSP-1/artifacts"
     );
     expect(hostless.sent.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
-      ["/api/v1/markdown/round-trip"]
+      ["/api/v2/markdown-round-trips"]
     );
     expectTradedLogin(hostless);
   });
@@ -346,7 +346,7 @@ describe("with no host, on a device sign-in", () => {
       content: "# Fresh\n",
     });
     expect(hostless.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
     ]);
     expectTradedLogin(hostless);
     expect(hostless.stateKept).toBe(false);
@@ -355,7 +355,7 @@ describe("with no host, on a device sign-in", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch artifact prints Dispatch's refusal of the text, as under a host, and keeps no ledger line", async () => {
     const refusing = {
-      "POST /api/v1/markdown/round-trip": () =>
+      "POST /api/v2/markdown-round-trips": () =>
         Response.json(
           { code: "INVALID_MARKDOWN", error: "the stand-in refuses the text" },
           { status: 422, headers: { [TEXT_REFUSAL_HEADER]: "text" } }

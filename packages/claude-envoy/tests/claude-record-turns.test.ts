@@ -20,12 +20,14 @@ import {
 } from "../src/claude-record-delivery"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
+import { createModSeat } from "../src/mod-holder"
 import {
+  ModRequestGoneError,
   ModRequestLateError,
   ModRequestNotSentError,
   ModRequestUnansweredError,
 } from "../src/mod-link"
-import { type ModSession, modSession, NoteRefused } from "../src/mod-session"
+import { ComposerSendUnsure, type ModSession, modSession, NoteRefused } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,
@@ -109,8 +111,9 @@ function routerOn(
       ...modSession({
         link: {
           connected: () => false,
-          request: async () => {
-            throw new Error("not used")
+          request: async (call) => {
+            if (call !== "session.state") throw new Error("not used")
+            return { interactive: true, idle: true, unread: [] } as never
           },
         },
         warn: () => undefined,
@@ -377,6 +380,38 @@ test("a send the mod never answered is settled by its row, with no refusal poste
   expect(replies).toBe(0)
 })
 
+test("a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name", async () => {
+  const f = await fixture("late words")
+  const seat = createModSeat(() => undefined)
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ attribute, takenBy }) => {
+      takenBy?.(seat.holder)
+      await attribute?.("55555555-5555-4555-8555-555555555555")
+      throw new ModRequestLateError("the mod did not answer in time")
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  let isOver = false
+  const ended = work.effect.then(
+    () => undefined,
+    (error: unknown) => {
+      isOver = true
+      return error
+    },
+  )
+  await work.admitted
+  await settled()
+  const isEarly = isOver
+  seat.givesUp()
+  expect(await ended).toBeInstanceOf(ModRequestGoneError)
+  expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
+    isEarly: false,
+    mayBeRepeat: true,
+  })
+})
+
 const storedPrompt = (uuid: string, content: string) => ({
   type: "user",
   sessionId,
@@ -539,6 +574,28 @@ test("a message whose words another hook changes is refused to its sender once, 
   const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
   expect((await work.effect).kind).toBe("refused")
   expect(told).toEqual([{ error: expect.any(String) }])
+})
+
+test("a Send of which the session cannot tell whether it went in is reported as not known, and not as refused", async () => {
+  const f = await fixture()
+  const told: DeliveryReplyArgs[] = []
+  const router = routerOn(f, f.runtime, {
+    deliver: () => Promise.reject(new ComposerSendUnsure("the mod did not answer in time")),
+    reply: async (_target, result) => {
+      told.push(result)
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  const end = await work.effect.then(
+    ({ kind }) => kind,
+    () => "failed",
+  )
+  expect({ end, told }).toEqual({
+    end: "stop-not-known",
+    told: [{ error: CLAUDE_STOP_NOT_KNOWN }],
+  })
 })
 
 test("a command that a Stop meets at its reservation save has not run and is named as withdrawn, also after a restart, and its Retry runs once", async () => {
@@ -1957,6 +2014,13 @@ const FORK_ENDS: readonly {
     isLogged: true,
   },
   {
+    how: "that a closed terminal took tells its person no internal error",
+    reason: "the mod that took model.fork is gone",
+    end: (reason) => new ModRequestGoneError(reason),
+    isInternal: true,
+    isLogged: true,
+  },
+  {
     how: "that the end of the link cut off tells its person that reason",
     reason: "the mod link closed before the mod answered",
     end: (reason) => new ModRequestUnansweredError(reason),
@@ -2005,6 +2069,7 @@ test.each(FORK_ENDS)("a side question $how", async ({ reason, end, isInternal, i
   await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect(told).toHaveLength(1)
   expect(told[0]?.error?.includes(reason)).toBe(!isInternal)
+  expect(told[0]?.error?.includes("10 minutes")).toBe(reason.includes("600000 ms"))
   expect(warned).toEqual(isLogged ? [expect.stringContaining(reason)] : [])
 })
 

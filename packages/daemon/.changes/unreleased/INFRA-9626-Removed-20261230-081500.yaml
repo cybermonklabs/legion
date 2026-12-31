@@ -1,8 +1,8 @@
 kind: Removed
 body: |-
-  The daemon no longer subscribes to a listener's reports of role messages that were not delivered (`notifications.envoy.exceptions.notifications.role.>`). Such a report carries the message's text, and each daemon heard the reports of every project. The answer to the daemon's own publish decides whether a notice goes again, waits or ends, as before: a notice that its architect's session does not confirm is still sent again up to three times, the first time at once where the architect is ready.
+  The daemon no longer subscribes to a listener's reports of role messages that were not delivered (`notifications.envoy.exceptions.notifications.role.>`). Such a report carries the message's text, and each daemon heard the reports of every project. The answer to the daemon's own publish decides whether a notice goes again, waits or ends.
 
-  A copy of a notice about a closed child issue's failed check is no longer made: its row is tried again instead. Copies that an earlier release queued are still delivered. The log lines `role-lane exception not re-held` and `outbox notice not re-held: the listener refused its publish, and its row retries on its own` are gone.
+  The log lines `role-lane exception not re-held` and `outbox notice not re-held: the listener refused its publish, and its row retries on its own` are gone.
 time: 2026-12-30T08:15:00Z
 custom:
   Issue: INFRA-9626

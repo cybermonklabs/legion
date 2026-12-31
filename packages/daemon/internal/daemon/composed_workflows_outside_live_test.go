@@ -127,6 +127,7 @@ type composedOutside struct {
 	architectClients map[string]*http.Client
 	streams          map[*personHandoverRig]*built
 	workerRuntimes   map[*personHandoverRig]*composedWorkerRuntime
+	decorateRuntime  func(*personHandoverRig, *composedWorkerRuntime) runtime.Runtime
 	broker           *ciphertest.Rig
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
@@ -215,8 +216,24 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				"id": 1, "account": map[string]string{"login": "example-org"}, "permissions": readPermissions,
 			})
 		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			// As GitHub does, a mint that asks for permissions on named repositories gets exactly
+			// those permissions on exactly those repositories.
+			var asked struct {
+				Permissions   map[string]string `json:"permissions"`
+				Repositories  []string          `json:"repositories"`
+				RepositoryIDs []int64           `json:"repository_ids"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&asked)
 			w.WriteHeader(http.StatusCreated)
-			mintedToken(w, "composed-workflow-app-token", readPermissions)
+			if len(asked.Permissions) == 0 || !slices.Contains(asked.RepositoryIDs, 81) && !slices.Contains(asked.Repositories, "source") {
+				mintedToken(w, "composed-workflow-app-token", readPermissions)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "composed-workflow-scoped-token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+				"repository_selection": "selected", "permissions": asked.Permissions,
+				"repositories": []map[string]any{{"id": 81, "full_name": composedSourceRepo}},
+			})
 		case req.Method == http.MethodGet && (req.URL.Path == "/repos/"+composedSourceRepo+"/actions/workflows" ||
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")
@@ -312,6 +329,9 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				rt, err := fakeRuntime(workers, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
 				if err == nil && r == home && f.launchFailure != nil {
 					return composedFailureRuntime{composedWorkerRuntime: workers, failure: f.launchFailure}, nil
+				}
+				if err == nil && f.decorateRuntime != nil {
+					return f.decorateRuntime(r, workers), nil
 				}
 				return rt, err
 			}

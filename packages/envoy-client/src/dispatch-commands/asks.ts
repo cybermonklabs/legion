@@ -442,7 +442,7 @@ export async function resolveAskCommand(context: CommandContext): Promise<Dispat
   const kind = stringArg(args, "kind") as "retracted" | "resolved";
   const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.resolveAsk(id, {
-    kind,
+    state: kind,
     reason: stringArg(args, "reason"),
     actor,
   });

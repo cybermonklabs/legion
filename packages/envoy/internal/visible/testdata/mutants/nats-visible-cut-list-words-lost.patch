@@ -1,0 +1,14 @@
+# nats-visible-cut-list-words-lost: nobody learns that a list of references was cut short, not even a session that sees every project.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items-every-private-project-in-the-rights
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -421,7 +421,6 @@
+ 		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
+ 		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
+-		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
+ 		KeepsUnsourced:    reader.daemon,
+ 	})
+ 	mayGoOutWhole := waits || reader.Member == FullMember && !listed

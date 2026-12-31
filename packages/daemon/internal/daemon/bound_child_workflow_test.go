@@ -129,10 +129,10 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 		Checks: []dispatch.WorkflowCheckSet{{Repository: "acme/widgets", Head: merge, Current: true,
 			Checks: []dispatch.WorkflowCheck{{ID: check, State: "unknown"}}}},
 	}
-	pass, err := json.Marshal([]map[string]any{{"id": passEvent, "seq": passSeq, "type": "result.recorded", "issue_key": child,
+	pass, err := json.Marshal(map[string]any{"items": []map[string]any{{"id": passEvent, "seq": passSeq, "type": "result.recorded", "issue_key": child,
 		"created_at": "2026-12-31T10:00:00Z", "actor": map[string]string{"kind": "session", "id": "tester-session"},
 		"payload": map[string]string{"result_id": "6b0d3f8e-2c1a-4e5b-9f7d-8a6c4e2b0d19", "check_block_id": check, "verdict": "pass",
-			"commit_sha": merge, "check_issue": child, "issue": child}}})
+			"commit_sha": merge, "check_issue": child, "issue": child}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 		switch {
 		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+child+"/events" && req.URL.Query().Get("ids") == "9008":
+		case req.Method == http.MethodGet && req.URL.Path == path+"/events" && req.URL.Query().Get("ids") == "9008":
 			_, _ = w.Write(pass)
 		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
 			var request dispatch.CloseRequest

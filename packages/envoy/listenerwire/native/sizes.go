@@ -5,8 +5,6 @@ import (
 	"math/bits"
 )
 
-const PresenceMaxBytes = 22725
-
 const PositionMaxBytes = 2559
 
 // OriginHeaderRoomBytes is the room that a publisher leaves free under the server's max payload in each

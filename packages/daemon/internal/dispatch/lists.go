@@ -6,17 +6,22 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 const (
-	listPageLimit = 200
-	listWalks     = 5
+	listPageLimit  = 200
+	issuePageLimit = 250
+	listWalks      = 5
 )
 
 // PositionInvalid is the code of a read that names a place after the end of an event log.
 const PositionInvalid = "POSITION_INVALID"
+
+const pageTokenExpired = "PAGE_TOKEN_EXPIRED"
 
 func wholeList[T any](ctx context.Context, c *HTTPClient, path string, id func(T) string) ([]T, error) {
 	for range listWalks {
@@ -56,11 +61,59 @@ func walkList[T any](ctx context.Context, c *HTTPClient, path string, id func(T)
 	}
 }
 
+func (c *HTTPClient) wholeIssueList(ctx context.Context, query url.Values) (issues []issueSummaryResponse, err error) {
+	query.Set("continuation", "true")
+	query.Set("limit", strconv.Itoa(issuePageLimit))
+	for range listWalks {
+		if issues, err = c.followIssueList(ctx, "/api/v2/issues?"+query.Encode()); !refusedAs(err, pageTokenExpired) {
+			return issues, err
+		}
+	}
+	return nil, err
+}
+
+func (c *HTTPClient) followIssueList(ctx context.Context, path string) ([]issueSummaryResponse, error) {
+	var issues []issueSummaryResponse
+	for {
+		var page dispatchwire.Page[issueSummaryResponse]
+		header, err := c.exchange(ctx, c.httpClient, http.MethodGet, path, "", nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		if page.Items == nil {
+			return nil, noItems(path)
+		}
+		issues = append(issues, page.Items...)
+		next, more := nextPage(header, "/api/v2/issues")
+		switch {
+		case !more && len(issues) == page.Total:
+			return issues, nil
+		case !more || len(page.Items) == 0 || len(issues) >= page.Total:
+			return nil, failedRead(path, "the pages do not make the whole list",
+				fmt.Errorf("Dispatch's pages up to GET %s hold %d issues of a list of %d, and that page names a next one: %t",
+					path, len(issues), page.Total, more))
+		}
+		path = next
+	}
+}
+
+func nextPage(header http.Header, route string) (string, bool) {
+	for _, value := range header.Values("Link") {
+		for link := range strings.SplitSeq(value, ",") {
+			target, next := strings.CutSuffix(strings.TrimSpace(link), `>; rel="next"`)
+			if next && strings.HasPrefix(target, "<"+route+"?") {
+				return target[1:], true
+			}
+		}
+	}
+	return "", false
+}
+
 func readEvents[T any](ctx context.Context, c *HTTPClient, client *http.Client, path string) ([]T, error) {
 	var page struct {
 		Items []T `json:"items"`
 	}
-	if err := c.requestThrough(ctx, client, http.MethodGet, path, "", nil, &page); err != nil {
+	if _, err := c.exchange(ctx, client, http.MethodGet, path, "", nil, &page); err != nil {
 		return nil, err
 	}
 	if page.Items == nil {

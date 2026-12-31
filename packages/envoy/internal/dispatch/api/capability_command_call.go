@@ -39,6 +39,7 @@ type commandCall struct {
 	standIns  []core.StandIn
 	linked    refs.Scope
 	closing   *core.CapabilityStepAnswer
+	elsewhere string
 	file      bool
 }
 
@@ -128,6 +129,9 @@ func commandCallOf(command string, given goingtools.Arguments) commandCall {
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
 		if id, whole := core.CommandUUID(call.text("reply_to_ask")); whole {
 			call.send("reply_to_ask", id)
+		}
+		if message, named := messageAddress(call.text("under")); named {
+			call.elsewhere = "the command sends a comment under a message as a reply to that message, on POST /api/v2/issues/{key}/messages: ask about dispatch_message with in_reply_to " + message
 		}
 		call.holdShortID("reply_to",
 			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
@@ -348,6 +352,12 @@ func dispatchLink(value string) (text.Ref, bool) {
 	link, held := text.LocateSpan(value, text.Origins{}, false)
 	path, _, _ := strings.Cut(value, "#")
 	return link, held && strings.Contains(path, "/"+link.ID)
+}
+
+func messageAddress(under string) (string, bool) {
+	link, held := dispatchLink(under)
+	id, whole := core.CommandUUID(link.ID)
+	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
 }
 
 var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)

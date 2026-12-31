@@ -22,6 +22,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -345,6 +346,11 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
+interface CodexFixtureRemoval {
+  readonly topics: readonly string[]
+  readonly left: readonly string[]
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
@@ -353,7 +359,7 @@ interface CodexFixtureRegistration {
 
 export interface ToolAnswer {
   readonly id?: number
-  readonly result?: unknown
+  readonly result?: { readonly content: readonly { readonly text?: string }[] } | null
   readonly error?: { readonly message: string }
 }
 
@@ -374,6 +380,7 @@ export function codexConversations() {
     thread: string,
     options: {
       readonly follows?: readonly string[]
+      readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
     } = {},
@@ -403,9 +410,17 @@ export function codexConversations() {
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
     const releases: string[] = []
+    const removals: CodexFixtureRemoval[] = []
+    const listed = new Map<string, Set<string>>()
+    const listedFor = (id: string): Set<string> => {
+      const topics = listed.get(id) ?? new Set<string>()
+      listed.set(id, topics)
+      return topics
+    }
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
+    let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
     let refusesReleases = false
@@ -433,10 +448,19 @@ export function codexConversations() {
           if (refusesReleases) {
             return Response.json({ error: "the listener ends no follow" }, { status: 503 })
           }
+          const isLeaving = request.method === "DELETE"
+          if (isLeaving) await options.listener?.leave()
+          const failure = isLeaving ? undefined : options.listener?.failure()
+          if (failure !== undefined) return failure
           const ended = read.body["topics"]
           const removed: readonly string[] = Array.isArray(ended) ? ended : []
           for (const topic of removed) interests.delete(topic)
-          if (request.method !== "DELETE") return Response.json({ removed })
+          if (!isLeaving) {
+            const row = listedFor(read.body["session_id"] as string)
+            for (const topic of removed) row.delete(topic)
+            removals.push({ topics: removed, left: [...row] })
+            return Response.json({ removed })
+          }
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -474,8 +498,11 @@ export function codexConversations() {
           const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
+          const failure = options.listener?.failure(topics)
+          if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&
@@ -485,13 +512,16 @@ export function codexConversations() {
             confirmedGaps.push({ ...gap })
             gap = undefined
           }
+          const withoutKey = hasGapWithoutKey ? { gap: true } : {}
+          hasGapWithoutKey = false
           return Response.json({
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
+            ...options.listener?.warnings(asking),
             delivery: {
               ...consumerDelivery(asking),
-              ...(gap === undefined ? {} : { gap: true, gap_key: gap }),
+              ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
             },
           })
         }
@@ -507,7 +537,8 @@ export function codexConversations() {
           unsubscribeReports.push(reported)
           const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
           if (at >= 0) unsubscribes.splice(at, 1)
-          return new Response(null, { status: 204 })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {
@@ -727,6 +758,7 @@ exit "$(cat "$call/exit")"
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
+        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
         return (subscribed() && registrations.length > before) || takesNoMail()
       })
     }
@@ -754,13 +786,19 @@ exit "$(cat "$call/exit")"
           .find((answer) => answer.id === id),
       )
     }
+    const askServer = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ToolAnswer> => {
+      if (server === undefined) throw new Error("no Codex Envoy server runs")
+      return await callOnce(server, stdout, name, args)
+    }
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
     ): Promise<NonNullable<ToolAnswer["result"]>> => {
       const answered = await waitUntil(`a result of ${name}`, async () => {
-        if (server === undefined) throw new Error("no Codex Envoy server runs")
-        const { result } = await callOnce(server, stdout, name, args)
+        const { result } = await askServer(name, args)
         return result == null ? undefined : { result }
       })
       return answered.result
@@ -1037,16 +1075,27 @@ exit "$(cat "$call/exit")"
     }
 
     const clockThatJumps = (ahead = 0) => {
-      const jumped = join(root, "the-clock-jumped")
+      const jumps = join(root, "clock-jumps")
+      writeFileSync(jumps, "")
       const preload = join(root, "clock-that-jumps.ts")
       writeFileSync(
         preload,
-        `import { existsSync } from "node:fs"
+        `import { spyOn } from "bun:test"
+import { statSync } from "node:fs"
+import * as timers from "node:timers/promises"
 const now = Date.now
-Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+Date.now = () => now() + ${ahead} + statSync(${JSON.stringify(jumps)}).size * 120_000
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+  const end = Date.now() + ms
+  do {
+    await delay(Math.max(0, Math.min(20, end - Date.now())), undefined, options)
+  } while (Date.now() < end)
+  return value
+})
 `,
       )
-      return { preload, jump: () => writeFileSync(jumped, "") }
+      return { preload, jump: () => appendFileSync(jumps, "1") }
     }
 
     const runHook = async (
@@ -1151,10 +1200,14 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       },
       unsubscribes,
       unsubscribeReports,
+      removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
         gap = loss
+      },
+      reportGapWithoutKey: (): void => {
+        hasGapWithoutKey = true
       },
       rollout: (of: Omit<RolloutStart, "thread"> & Partial<Pick<RolloutStart, "thread">>) => {
         const rollout = writeRollout(home, { thread, ...of })
@@ -1187,9 +1240,12 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       waiting,
       postToolUse,
       prompt,
+      askServer,
       callTool,
       startWaiting,
       sends,
+      terminate: (): void => server?.kill("SIGTERM"),
+      listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
       completions,
       recorded,
