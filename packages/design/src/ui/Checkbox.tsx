@@ -41,6 +41,7 @@ export function Checkbox({
       onClick={held ? undefined : onClick}
       onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
         onKeyDown?.(event);
+        if (held && event.key === " ") event.currentTarget.blur();
         if (!held || event.key !== "Enter" || isSendKey(event)) return;
         event.preventDefault();
       })}
