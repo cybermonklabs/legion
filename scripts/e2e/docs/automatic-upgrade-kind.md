@@ -46,7 +46,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots with the second image in its configuration while the implementer is in a turn, and the issue pod stays on the first image|
 |`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod. The workspace still contains the commit that origin has never held, and the implementer's question remains open.|
 |`the-task-stays-in-its-pod-on-the-first-image`|the same issue pod and session remain on the first image for three minutes after the turn ends|
-|`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
+|`no-controller-took-a-turn`|the project's controller sent no model request and the cluster lists no controller pod|
 
 Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set and requires both the expected failing step and the corresponding failure message.
 

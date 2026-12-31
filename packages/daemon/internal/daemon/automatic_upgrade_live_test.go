@@ -547,8 +547,8 @@ func (r *upgradeRun) publishAsk(s *upgradeStep) {
 func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {
 	s.note("control controller-minute: the upgrade waits for the project's controller to agree its minute")
 	s.await(3*time.Minute, "a turn of the project's controller agreeing the upgrade's minute", func() (bool, string) {
-		requests, launches := len(r.model.since(0, "controller")), r.launches(s, r.controller)
-		return requests > 0 || launches > 0, fmt.Sprintf("%d requests of the controller and %d launches of it", requests, launches)
+		requests, pods := len(r.model.since(0, "controller")), r.controllerPods(s)
+		return requests > 0 || pods > 0, fmt.Sprintf("%d requests and %d pods of the controller", requests, pods)
 	})
 }
 
@@ -757,11 +757,11 @@ func (r *upgradeRun) awaitTurnEnd(s *upgradeStep) {
 }
 
 func (r *upgradeRun) noController(s *upgradeStep) {
-	requests, launches := r.model.since(0, "controller"), r.launches(s, r.controller)
-	if len(requests) > 0 || launches > 0 {
-		s.fail("the project's controller took %d model requests and was launched %d times", len(requests), launches)
+	requests, pods := r.model.since(0, "controller"), r.controllerPods(s)
+	if len(requests) > 0 || pods > 0 {
+		s.fail("the project's controller sent %d model requests and has %d pods", len(requests), pods)
 	}
-	s.note("the project's controller %s sent no model request and was never launched", r.controller)
+	s.note("the project's controller %s sent no model request and has no pod", r.controller)
 }
 
 func (r *upgradeRun) noRound(s *upgradeStep) {
@@ -813,12 +813,13 @@ func (r *upgradeRun) round(s *upgradeStep) upgradeRound {
 	return round
 }
 
-func (r *upgradeRun) launches(s *upgradeStep, token claim.Token) int {
-	var n int
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from claim_launches where claim = $1`, string(token)).Scan(&n); err != nil {
-		s.fail("count the launches of %s: %v", token, err)
+func (r *upgradeRun) controllerPods(s *upgradeStep) int {
+	pods, err := r.kube.CoreV1().Pods(roleProfileNamespace).List(r.t.Context(),
+		metav1.ListOptions{LabelSelector: "legion.dev/role=" + string(claim.RoleController)})
+	if err != nil {
+		s.fail("list the project's controller pods: %v", err)
 	}
-	return n
+	return len(pods.Items)
 }
 
 func (r *upgradeRun) rootAsk() (*record.RootAsk, error) {
