@@ -40,7 +40,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			env := migrateEnv(t, dsn)
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
-			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
+			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = takeoverRepairRetry.String()
 			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
@@ -89,9 +89,9 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
+			const leaseNamespace = int32(0x4C4F4F50)
 			holderNow := func() string {
 				t.Helper()
-				const leaseNamespace = int32(0x4C4F4F50)
 				read, cancel := context.WithTimeout(ctx, holderReadBound)
 				defer cancel()
 				var holder string
@@ -112,13 +112,30 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				}
 				return holder
 			}
+			leaseHeld := func() bool {
+				t.Helper()
+				return migrateRead[bool](t, db, `
+					select exists (select from pg_locks l join pg_stat_activity owner using (pid)
+						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
+						  and owner.datname = current_database()
+						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b'))`,
+					leaseNamespace, job.name)
+			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			var holder string
-			testwait.Eventually(t, job.name+" holder to wait on the later unit", func() bool {
-				holder = holderNow()
-				return holder != ""
+			unheld := testwait.Now()
+			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
+				if job.leaseGap != 0 {
+					if leaseHeld() {
+						unheld = testwait.Now()
+					} else if gap := testwait.Now().Sub(unheld); gap > job.leaseGap {
+						t.Fatalf("%s has had no lease holder for %v", job.name, gap.Round(time.Millisecond))
+					}
+				}
+				holder := holderNow()
+				return holder, holder != ""
 			})
 			for name, process := range processes {
 				if name != holder {
@@ -237,6 +254,13 @@ const bootRepairTwoIssues = migrateProject + `
 	insert into issues (key, project_key, number, title, created_by, rank)
 	values ('REL-2', 'REL', 2, 'Later issue', '{"kind":"session","id":"old"}', 'V');`
 
+const bootRepairPlan = "00000000-0000-0000-0000-000000000001"
+
+const (
+	takeoverRepairRetry = 100 * time.Millisecond
+	takeoverLeaseGap    = bootRepairRetryMaxMultiplier*takeoverRepairRetry*11/10 + 15*time.Second
+)
+
 var bootRepairTakeovers = []struct {
 	name        string
 	seed        func(*testing.T, *store.Store)
@@ -246,6 +270,7 @@ var bootRepairTakeovers = []struct {
 	first       int
 	rule, plant string
 	writer      string
+	leaseGap    time.Duration
 	after       func(t *testing.T, db *store.Store, survivor *dispatchProcess)
 }{
 	{
@@ -264,6 +289,28 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,
 		lock:     `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
 		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
+	},
+	{
+		name: "fill-task-run-starts", first: 1, leaseGap: takeoverLeaseGap,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, migrateProject+`
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ('`+bootRepairPlan+`', 'REL-1', 'REL', 'plan', 'plan.md', 'doc', false, '{"kind":"session","id":"old"}');`)
+			migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown)
+				select $1::uuid, n, $2 from generate_series(1, 2) n`, bootRepairPlan, ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n")
+			migrateSQL(t, db, `insert into artifact_version_forms (version_id) select id from artifact_versions where artifact_id = $1`, bootRepairPlan)
+		},
+		triggers: `create trigger repair_count after update of task_run_starts on artifact_version_forms for each row execute function record_boot_repair_update('version_id');`,
+		lock: `select pg_backend_pid() from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = '` + bootRepairPlan + `' and v.number = 2 for no key update of f`,
+		done: `select count(*) from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = '` + bootRepairPlan + `' and f.task_run_starts is not null`,
+		after: func(t *testing.T, db *store.Store, survivor *dispatchProcess) {
+			survivor.awaitLoggedLine(t, taskRunStartsEndedLine)
+			if owed, err := store.TaskRunStartsOwed(testwait.Context(t), db.Pool); err != nil || owed {
+				t.Errorf("TaskRunStartsOwed after the survivor's end = %t, %v; want false", owed, err)
+			}
+		},
 	},
 	{
 		name: "issue-ask-repair", first: 1,
