@@ -192,7 +192,7 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 }
 
 func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
-	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
@@ -247,6 +247,8 @@ var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
 
+type ResolvedCheckForTest = resolvedCheck
+
 var RouteFromPolicyForTest = routeFromPolicy
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
@@ -300,7 +302,11 @@ var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
+
 var ServerKeyLeaseForTest = (*server).keyLease
+
+var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
@@ -315,6 +321,8 @@ var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessC
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
+
+var ServerRequireCIAbsenceForTest = (*server).requireCIAbsence
 
 var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
@@ -334,15 +342,21 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = (*server).socketCheckRefusal
+
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
+
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
 var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
 
@@ -393,8 +407,10 @@ var SweepPassErrorForTest = sweepPassError
 type TaggingWriterForTest = taggingWriter
 
 type TestHookFanoutFieldsForTest struct {
-	Server  *server
-	Waiting map[string]*core.TestHookWait
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
 }
 
 var TestHookRoutesForTest = testHookRoutes
