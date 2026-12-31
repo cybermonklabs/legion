@@ -171,6 +171,7 @@ import {
   type NodeOperationsWritten,
   type PageOfArtifactV2,
   type PrioritiesV2,
+  type PriorityRow,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -587,55 +588,80 @@ export class DispatchUnreachableError extends Error {
   }
 }
 
-const PRIORITY_PAGE = 200;
+const LIST_PAGE = 200;
 
-const PROJECT_DOCUMENT_PAGE = 200;
+const LIST_PAGES_AT_ONCE = 4;
 
-const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+const LIST_READINGS = 3;
 
-const PROJECT_DOCUMENT_READINGS = 3;
+export class ListMovedError extends Error {
+  override readonly name = "ListMovedError";
 
-export class ProjectDocumentsMovedError extends Error {
-  override readonly name = "ProjectDocumentsMovedError";
-
-  constructor(project: string) {
+  constructor(list: string) {
     super(
-      `The list of project ${project}'s documents changed during each of ${PROJECT_DOCUMENT_READINGS} readings, ` +
+      `The list of ${list} changed during each of ${LIST_READINGS} readings, ` +
         "so this command did not read all of it. Run the command again."
     );
   }
 }
 
-async function readProjectDocumentPages(
-  readPage: (offset: number, signal: AbortSignal) => Promise<PageOfArtifactV2>
-): Promise<ArtifactV2[] | undefined> {
+interface ListPage<Row> {
+  readonly items: readonly Row[] | null;
+  readonly total: number;
+}
+
+type ReadListPage<Page> = (
+  page: { readonly limit: number; readonly offset: number },
+  signal: AbortSignal
+) => Promise<Page>;
+
+async function readListOnce<Row extends object, Page extends ListPage<Row>>(
+  readPage: ReadListPage<Page>,
+  idOf: (row: Row) => string
+): Promise<{ first: Page; rows: Row[] } | undefined> {
   const others = new AbortController();
-  const first = await readPage(0, others.signal);
-  const step = PROJECT_DOCUMENT_PAGE - 1;
+  const pageAt = (offset: number) => readPage({ limit: LIST_PAGE, offset }, others.signal);
+  const first = await pageAt(0);
+  const step = LIST_PAGE - 1;
   const planned = Math.ceil(first.total / step);
   const pages = [first];
-  while (pages.length < planned || pages.at(-1)?.items?.length === PROJECT_DOCUMENT_PAGE) {
+  while (pages.length < planned || pages.at(-1)?.items?.length === LIST_PAGE) {
     const left = Math.max(planned - pages.length, 1);
     const offsets = Array.from(
-      { length: Math.min(left, PROJECT_DOCUMENT_PAGES_AT_ONCE) },
+      { length: Math.min(left, LIST_PAGES_AT_ONCE) },
       (_, ahead) => (pages.length + ahead) * step
     );
     try {
-      pages.push(...(await Promise.all(offsets.map((offset) => readPage(offset, others.signal)))));
+      pages.push(...(await Promise.all(offsets.map(pageAt))));
     } catch (error) {
       others.abort();
       throw error;
     }
   }
-  const documents: ArtifactV2[] = [];
+  const rows: Row[] = [];
   for (const [index, page] of pages.entries()) {
     const items = page.items ?? [];
-    const short = index < pages.length - 1 && items.length < PROJECT_DOCUMENT_PAGE;
-    const apart = index > 0 && items[0]?.id !== documents.at(-1)?.id;
+    const short = index < pages.length - 1 && items.length < LIST_PAGE;
+    const [head] = items;
+    const last = rows.at(-1);
+    const apart = index > 0 && (head && idOf(head)) !== (last && idOf(last));
     if (short || apart || page.total !== first.total) return undefined;
-    documents.push(...(index === 0 ? items : items.slice(1)));
+    rows.push(...(index === 0 ? items : items.slice(1)));
   }
-  return documents;
+  const kept = new Set(rows.map(idOf)).size;
+  return kept === rows.length && kept >= first.total ? { first, rows } : undefined;
+}
+
+async function readWholeList<Row extends object, Page extends ListPage<Row>>(
+  list: string,
+  readPage: ReadListPage<Page>,
+  idOf: (row: Row) => string
+): Promise<{ first: Page; rows: Row[] }> {
+  for (let reading = 1; reading <= LIST_READINGS; reading++) {
+    const read = await readListOnce(readPage, idOf);
+    if (read !== undefined) return read;
+  }
+  throw new ListMovedError(list);
 }
 
 export interface AsOfRead {
@@ -1762,24 +1788,23 @@ export class DispatchClient {
     includeDeleted: boolean,
     reference?: string
   ): Promise<readonly ArtifactV2[]> {
-    for (let reading = 1; reading <= PROJECT_DOCUMENT_READINGS; reading++) {
-      const documents = await readProjectDocumentPages((offset, signal) =>
+    const { rows } = await readWholeList(
+      `project ${project}'s documents`,
+      (page, signal) =>
         this.#read<PageOfArtifactV2>(
           ["api", "v2", "projects", project, "artifacts"],
           {
             issue: "none",
             ...(reference === undefined ? {} : { reference }),
             ...(includeDeleted ? { include_deleted: "true" } : {}),
-            limit: PROJECT_DOCUMENT_PAGE,
-            offset,
+            ...page,
           },
           {},
           signal
-        )
-      );
-      if (documents !== undefined) return documents;
-    }
-    throw new ProjectDocumentsMovedError(project);
+        ),
+      ({ id }: ArtifactV2) => id
+    );
+    return rows;
   }
 
   async projectArtifact(
@@ -2001,21 +2026,19 @@ export class DispatchClient {
   }
 
   async priorities(projects: readonly string[] = []): Promise<PrioritiesV2> {
-    const read = (offset: number) =>
-      this.#json<PrioritiesV2>("GET", ["api", "v2", "priorities"], undefined, {
-        project: projects,
-        include: "fault_issues",
-        limit: PRIORITY_PAGE,
-        offset,
-      });
-    const first = await read(0);
-    const items = [...(first.items ?? [])];
-    while (items.length < first.total) {
-      const { items: next } = await read(items.length);
-      if (next === null || next.length === 0) break;
-      items.push(...next);
-    }
-    return { ...first, items };
+    const { first, rows } = await readWholeList(
+      "priorities",
+      (page, signal) =>
+        this.#json<PrioritiesV2>(
+          "GET",
+          ["api", "v2", "priorities"],
+          undefined,
+          { project: projects, include: "fault_issues", ...page },
+          signal
+        ),
+      ({ id }: PriorityRow) => id
+    );
+    return { ...first, items: rows };
   }
 
   async sessionAnswers(
