@@ -80,11 +80,15 @@ func TestAPassLeavesAnOwnerThatAnotherServerFinished(t *testing.T) {
 		return copies, copies != 0
 	})
 	execFixture(t, ctx, db, "finish the owner on another server", `delete from meaning_vectors_owner_repairs`)
-	if written := copiesOf(t, db, repairedDocument, "second"); written >= 20 {
+	written := copiesOf(t, db, repairedDocument, "second")
+	if written >= 20 {
 		t.Fatalf("control: the pass had written %d of 20 copies when another server finished the owner, want it in the middle", written)
 	}
 	if pass := testwait.Receive(t, "the pass whose owner is finished", ended); pass.err != nil || pass.repaired != 1 {
 		t.Errorf("the pass whose owner another server finished ends with %d owners done, %v; want 1, not an owner that it waits for", pass.repaired, pass.err)
+	}
+	if copies := copiesOf(t, db, repairedDocument, "second"); copies != written {
+		t.Errorf("the pass wrote %d copies after another server had finished the owner, want none", copies-written)
 	}
 }
 
@@ -126,10 +130,10 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 			defer func() { _ = hidden.Rollback(context.WithoutCancel(ctx)) }()
 			pass, cancel := context.WithCancel(ctx)
 			defer cancel()
-			one, pid := singleConnection(t, db)
+			one, pid := unhurriedConnection(t, db)
 			ended := make(chan error, 1)
 			go func() {
-				_, err := meaningVectorOwnerRepairs{pool: one.Pool, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
+				_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: time.Nanosecond, turn: time.Nanosecond, pass: time.Minute}.run(pass, 10)
 				ended <- err
 			}()
 			if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {

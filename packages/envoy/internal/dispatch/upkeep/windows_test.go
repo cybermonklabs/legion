@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -174,9 +175,12 @@ const releaseBeforeEmbeddingScan = `
 	select (select count(*) from claimed), (select count(*) from settled)`
 
 func tryLockSlot(t *testing.T, f *fixture, slot upkeep.Slot) error {
-	var locked int
-	return f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
-		where slot = search_upkeep_slot($1, $2) for update nowait`, slot.Kind, slot.Owner).Scan(&locked)
+	t.Helper()
+	tx := begin(t, f, pgx.ReadCommitted)
+	exec(t, tx, `set local lock_timeout = '50ms'`)
+	_, err := tx.Exec(t.Context(), `select search_upkeep_touch_slots(array[search_upkeep_slot($1, $2)])`, slot.Kind, slot.Owner)
+	must(t, tx.Rollback(t.Context()))
+	return err
 }
 
 func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
@@ -361,7 +365,7 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 			}
 			old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
 			exec(t, old, `select from embeddings where kind = $1 and id = $2 for update`, kind, id)
-			must(t, upkeep.LockSlots(t.Context(), head, slot))
+			storetest.HoldUpkeepSlot(t, head, slot.Kind, slot.Owner)
 			stored := async(func() error {
 				if blank {
 					var claimed, settled int
@@ -448,12 +452,21 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 	}
 }
 
-// Activation's age fill tries each window's owner before it takes the windows' upkeep slots, so it
-// never holds one window's slot while it waits for another's behind a block-index pass that holds
-// that window's document. It fills the ages of the windows whose owner it took and leaves the held
-// one to the recount, which repairs every window whose age is missing.
-func TestTheAgeFillLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+// Activation's age fill waits for no window's owner lock and for no upkeep slot, so it never holds
+// one window while it waits for another behind a write. It fills the ages of the windows it took and
+// leaves a held one to the recount, which repairs every window whose age is missing.
+func TestTheAgeFillLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
+			t.Parallel()
+			ageFillBesideAHeldWindow(t, held == "owner")
+		})
+	}
+}
+
+func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
+	t.Helper()
 	ctx := t.Context()
 	f := openFixture(t, false)
 	f.api(t)
@@ -469,8 +482,11 @@ func TestTheAgeFillLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	exec(t, f.Pool, `delete from search_upkeep_window_ages`)
 
 	pass := begin(t, f, pgx.ReadCommitted)
-	must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
-	must(t, upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", heldWindow)))
+	if owner {
+		must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
+	}
 	w, _ := f.worker(t)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, pass)))
@@ -480,7 +496,7 @@ func TestTheAgeFillLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 		return number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1`, window)
 	}
 	if aged(freeWindow) != 1 || aged(heldWindow) != 0 {
-		t.Fatalf("after the activation the free window has %d age rows and the held one %d, want 1 and 0: the fill takes only the windows whose owner it took",
+		t.Fatalf("after the activation the free window has %d age rows and the held one %d, want 1 and 0: the fill leaves the held window",
 			aged(freeWindow), aged(heldWindow))
 	}
 }

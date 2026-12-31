@@ -292,14 +292,13 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-208": {Key: "LEGION-208", Title: "LEGION-208", Status: "todo", Rank: "U",
-		HandedOver: true, Seq: 20}}, 100)
+		HandedOver: true, Seq: 20}}, intake.BarrierAt(heldSource, 100))
 	tick(t, pool, admission, "tick-held")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.Admitted {
 		t.Fatalf("phase = %s, want the held root left where it stands", got)
 	}
 
-	position := intake.DispatchConsumerPosition{AckFloorStream: 100, Idle: true}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-1", position, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-1", consumerAt(admission, 100, true), admission); err != nil {
 		t.Fatalf("apply the consumer position: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {

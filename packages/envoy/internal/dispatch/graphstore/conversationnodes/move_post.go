@@ -118,7 +118,7 @@ func (b *batch) lockPost(ctx context.Context, key nodeKey, address string) error
 	if uuid.Validate(key.id) != nil {
 		return missing
 	}
-	if _, err := b.tx.Exec(ctx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
+	if err := store.ExecLockWait(ctx, b.tx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
 		return fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
 	}
 	var issue *string

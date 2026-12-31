@@ -59,6 +59,7 @@ export function Field({
   labelHidden = false,
   description,
   error,
+  invalid = error !== undefined,
   describedBy,
   children,
 }: {
@@ -66,6 +67,7 @@ export function Field({
   readonly labelHidden?: boolean;
   readonly description?: string;
   readonly error?: string;
+  readonly invalid?: boolean;
   readonly describedBy?: string;
   readonly children: ReactNode;
 }) {
@@ -92,7 +94,7 @@ export function Field({
         value={{
           id,
           describedBy: describedByIds === "" ? undefined : describedByIds,
-          invalid: error !== undefined,
+          invalid,
         }}
       >
         {children}

@@ -1,13 +1,6 @@
 package displaymodel
 
-import (
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
-
-// Deploy is model.Deploy, the payload of deploy.written, under the name its display readers use.
-type Deploy = model.Deploy
+import "time"
 
 type CheckDeploy struct {
 	Program    string    `json:"program"`
