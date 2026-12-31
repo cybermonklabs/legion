@@ -160,16 +160,22 @@ impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
         self.names.at(self.races.now.load(Relaxed));
-        let place = self.place_now(path, follow).0;
+        let place = self.place_now(path, follow, None).0;
         self.note_strangers();
         place
     }
 
     /// The same for a question of a unit that began when so many had begun or ended ([`Names::for_unit`]), with what
     /// [`Names::place_with`] found at the path itself.
-    pub fn place_asked(&mut self, path: &[u8], follow: bool, began: usize) -> (Place, Option<There>) {
+    pub fn place_asked(
+        &mut self,
+        path: &[u8],
+        follow: bool,
+        began: usize,
+        there: Option<There>,
+    ) -> (Place, Option<There>) {
         self.names.at(self.races.now.load(Relaxed)).for_unit(Some(began));
-        let place = self.place_now(path, follow);
+        let place = self.place_now(path, follow, there);
         self.names.for_unit(None);
         self.note_strangers();
         place
@@ -221,16 +227,16 @@ impl Owned {
         self.note_strangers();
     }
 
-    fn place_now(&mut self, path: &[u8], follow: bool) -> (Place, Option<There>) {
+    fn place_now(&mut self, path: &[u8], follow: bool, there: Option<There>) -> (Place, Option<There>) {
         // What the work made is no link unless it made one, so nobody has to look.
         // Where it was to be taken away, the kernel can have refused that.
         if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
             let place = self.names.place(path, false);
             if place.name == path && place.by.is_empty() {
-                return (place, None);
+                return (place, there);
             }
         }
-        self.names.place_with(path, follow)
+        self.names.place_with(path, follow, there)
     }
 
     /// The call gives the directory at this path other rights or another time.

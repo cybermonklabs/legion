@@ -231,6 +231,8 @@ pub struct World {
     pub twice: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
+    /// How many of them can change what is at a path. Each counts before anybody acts on it.
+    changes: AtomicUsize,
     /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
@@ -354,6 +356,7 @@ impl World {
             calls: AtomicU64::new(0),
             twice: AtomicU64::new(0),
             first: AtomicU64::new(0),
+            changes: AtomicUsize::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
             links_to_proc: AtomicBool::new(false),
@@ -551,8 +554,8 @@ impl State {
         self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
     }
 
-    /// Where the path of an open version leads. Nobody of the work changed that since the version was opened. `there` gets what is at the
-    /// path itself, where that took a look.
+    /// Where the path of an open version leads. Nobody of the work changed that since the version was opened. `there` is what is at the
+    /// path itself, where somebody looked already, and gets it where this takes a look.
     fn leads(
         &mut self,
         known: Option<usize>,
@@ -564,7 +567,7 @@ impl State {
         let follow = kind != LINK;
         let had = known.and_then(|place| self.answers[place].leads[usize::from(follow)].clone());
         had.unwrap_or_else(|| {
-            let (place, found) = self.owned.place_asked(path, follow, began);
+            let (place, found) = self.owned.place_asked(path, follow, began, *there);
             *there = found;
             Arc::new(place)
         })
@@ -581,7 +584,7 @@ impl State {
     ) -> bool {
         let follow = kind != LINK;
         let Some(had) = self.answers[place].leads[usize::from(follow)].clone() else { return false };
-        let (now, found) = self.owned.place_asked(path, follow, began);
+        let (now, found) = self.owned.place_asked(path, follow, began, *there);
         *there = found;
         *had != now
     }
@@ -765,18 +768,28 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let began = state.spans.began(target);
-        let mut waited_for = None;
+        let (mut waited_for, mut ahead) = (None, None);
         let (known, to, there) = loop {
             let mut known = state.places.get(&*key(path, kind)).copied();
-            let mut there = None;
             // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such
             // as nothing. A turn while this span runs is a gap at the link itself, so where this one has the answer nobody looks.
             let has = known.is_some_and(|place| state.spans.has_with(target, &Item::Path(place, kind), who.program));
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
             let is_given = state.spans.is_given(target);
-            if let Some(place) = known
-                && state.answers[place].by != target
-                && (is_given || !has)
+            let asked = known.filter(|place| state.answers[*place].by != target && (is_given || !has));
+            // Others wait for the state, so the look at what somebody was told before comes without it. It is as good as one that comes
+            // now if that version is still open, no call came since that can change anything, and the clock of the files stands
+            // where it stood.
+            let from = || (asked, self.changes.load(SeqCst), mem::tick());
+            if ahead.is_none() && asked.is_some() && right(kind).is_none() {
+                let from = from();
+                drop(state);
+                ahead = Some((from, answer::stat(path, false)));
+                state = self.state();
+                continue;
+            }
+            let mut there = ahead.filter(|(at, _)| asked.is_some() && *at == from()).map(|(_, there)| there);
+            if let Some(place) = asked
                 && state.leads_elsewhere(place, path, kind, began, &mut there)
             {
                 self.close_one(&mut state, place);
@@ -2212,6 +2225,9 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        if !order::only_asks(call) {
+            self.changes.fetch_add(1, SeqCst);
+        }
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
@@ -4847,6 +4863,72 @@ mod tests {
                     seen.gaps
                 );
             }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The look at what another unit was told comes while nobody has the state. What a unit changes then is asked anew.
+    #[test]
+    fn what_another_unit_changes_during_a_look_without_the_state_is_asked_anew() {
+        const MARK: &str = "/of-the-look-ahead";
+        let root = std::env::temp_dir().join(format!("observer-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for changes in [false, true] {
+            let file = root.join(if changes { "changed" } else { "same" });
+            std::fs::write(&file, "before").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30)); // so that its stamp stands for it
+            let asked = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
+            let settings = Settings { mark: Some(MARK.into()), ..Settings::default() };
+            let world = Arc::new(World::new(settings, &[], String::new()));
+            world.state().canary = true; // here nobody watches
+            let me = std::process::id().cast_signed();
+            world.begins(me);
+            let says = |world: &World, what: &str| drop(world.state().mark(me, format!("{MARK}/{what}").as_bytes()));
+            let [a, b] = ["a", "b"].map(|unit| {
+                says(&world, &format!("begin/{unit}"));
+                world.state().spans.span_of(unit).expect("the unit began")
+            });
+            let opens = |world: &World, unit, how: c_int| {
+                let tid = unsafe { gettid() };
+                world.state().spans.starts(tid, Some(unit));
+                let args = [asked.as_ptr() as u64, how as u64, 0, 0, 0, 0];
+                world.take(&Call { tid, nr: SYS_open as i32, arch: 0xc000_003e, args });
+            };
+            std::thread::scope(|scope| drop(scope.spawn(|| opens(&world, b, O_RDONLY)).join()));
+            let was_made = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let (goes, waits) = std::sync::mpsc::channel::<()>();
+                let (is_over, over) = std::sync::mpsc::channel::<()>();
+                let (world, file, opens, was_made) = (&world, &file, &opens, &was_made);
+                scope.spawn(move || {
+                    if waits.recv().is_ok() {
+                        if changes {
+                            opens(world, b, O_WRONLY | O_TRUNC);
+                            std::fs::write(file, "after it").unwrap();
+                        }
+                        was_made.store(true, SeqCst);
+                    }
+                    drop(is_over);
+                });
+                let meanwhile = move || {
+                    goes.send(()).unwrap();
+                    let _ = over.recv();
+                };
+                looks::tests::meanwhile(asked.as_bytes(), Box::new(meanwhile));
+                scope.spawn(move || opens(world, a, O_RDONLY));
+            });
+            assert!(was_made.load(SeqCst), "nobody looked at the file, so this shows nothing");
+            ["end/b", "end/a"].iter().for_each(|what| says(&world, what));
+            let seen = world.seen_of(Some("a"), &[], &[]);
+            let now = answer::file(asked.as_bytes(), &answer::stat(asked.as_bytes(), true));
+            let mut facts = seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
+            let is_now = facts.any(|(ask, got)| matches!(ask, Ask::File(_)) && *got == now);
+            assert!(
+                is_now,
+                "changes {changes}: the record has not what the unit read: {:?} {:?}",
+                seen.asked, seen.gaps
+            );
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

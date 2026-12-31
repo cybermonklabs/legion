@@ -12,6 +12,7 @@
 //! What two units do to each other is no question of the order ([`crate::races`]).
 
 use crate::answer;
+use crate::filter::ARCH_X86_64;
 use crate::mem::{self, Way};
 use crate::name::Place;
 use crate::notify;
@@ -301,6 +302,19 @@ pub fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 
     by_the_one.or_else(|| changes[1].then(|| at(other, one)).flatten())
 }
 
+/// Whether a call changes nothing at any path. Whatever is not known to be such a call counts as one that does.
+pub fn only_asks(call: &Call) -> bool {
+    let reads = |flags: u64| flags as i32 & (O_ACCMODE | O_CREAT | O_TRUNC) == O_RDONLY;
+    call.arch == ARCH_X86_64
+        && match call.nr.into() {
+            SYS_open => reads(call.args[1]),
+            SYS_openat => reads(call.args[2]),
+            SYS_stat | SYS_lstat | SYS_newfstatat | SYS_statx | SYS_access | SYS_faccessat | SYS_faccessat2
+            | SYS_readlink | SYS_readlinkat | SYS_getdents | SYS_getdents64 | SYS_rt_sigaction => true,
+            _ => false,
+        }
+}
+
 /// Whether a call can make something at a name, take it away, turn it, or give what is there other rights.
 fn changes_names(call: &Call) -> bool {
     let makes = |flags: u64| flags as i32 & O_CREAT != 0;
@@ -462,6 +476,22 @@ mod tests {
             to.write_all(b"x").unwrap();
             assert!(heard.ends(), "it is over");
         });
+    }
+
+    #[test]
+    fn a_call_that_is_not_known_to_ask_only_counts_as_a_change() {
+        let is = |nr: c_long, args| only_asks(&Call { tid: 1, nr: nr as i32, arch: ARCH_X86_64, args });
+        let opens = |flags: c_int| is(SYS_openat, [0, 0, flags as u64, 0, 0, 0]);
+        assert!(opens(O_RDONLY) && opens(O_RDONLY | O_CLOEXEC | O_DIRECTORY) && opens(O_PATH));
+        for flags in [O_WRONLY, O_RDWR, O_RDONLY | O_CREAT, O_RDONLY | O_TRUNC, O_TMPFILE | O_RDWR] {
+            assert!(!opens(flags), "{flags:o}");
+        }
+        assert!(is(SYS_newfstatat, [0; 6]) && is(SYS_readlink, [0; 6]) && is(SYS_access, [0; 6]));
+        for nr in
+            [SYS_unlink, SYS_renameat2, SYS_truncate, SYS_chmod, SYS_utimensat, SYS_setxattr, SYS_execve, SYS_mount]
+        {
+            assert!(!is(nr, [0; 6]), "{nr}");
+        }
     }
 
     /// Only earlier calls of other threads count, and for one that changes nothing only those that change something.
