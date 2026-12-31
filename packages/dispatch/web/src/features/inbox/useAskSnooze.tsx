@@ -1,5 +1,6 @@
 import {
   partialMatchKey,
+  type Query,
   type QueryClient,
   type QueryKey,
   useQueries,
@@ -38,6 +39,44 @@ export type AskSnoozeState =
 
 const UNLISTED = { state: "unlisted" } as const;
 
+function listStands(query: Query): boolean {
+  return (
+    query.state.data !== undefined && (query.getObserversCount() > 0 || !query.state.isInvalidated)
+  );
+}
+
+function filteredListStands(client: QueryClient): boolean {
+  return client
+    .getQueryCache()
+    .findAll({ queryKey: inboxKey })
+    .some((query) => query.queryKey.length > inboxKey.length && listStands(query));
+}
+
+function trustedSnooze(
+  client: QueryClient,
+  askId: string
+): string | null | typeof UNLISTED | undefined {
+  let read = false;
+  let trusted: { readonly at: number; readonly row: InboxRow | undefined } | undefined;
+  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+    const own = query.queryKey.length === inboxKey.length;
+    if (!listStands(query)) {
+      read ||= own && query.state.status === "error";
+      continue;
+    }
+    read = true;
+    const row = (query.state.data as InboxRow[]).find(({ id }) => id === askId);
+    if (
+      (own || row !== undefined) &&
+      (trusted === undefined || query.state.dataUpdatedAt > trusted.at)
+    ) {
+      trusted = { at: query.state.dataUpdatedAt, row };
+    }
+  }
+  if (trusted?.row !== undefined) return trusted.row.snoozed_until ?? null;
+  return read ? UNLISTED : undefined;
+}
+
 export function useAskSnoozeState(
   askId: string,
   enabled: boolean,
@@ -48,46 +87,19 @@ export function useAskSnoozeState(
   const subscribe = useCallback(
     (changed: () => void) => {
       if (!readsCache) return () => {};
-      return client.getQueryCache().subscribe(({ query, type }) => {
-        if (
-          (type === "added" || type === "updated" || type === "removed") &&
-          partialMatchKey(query.queryKey, inboxKey)
-        ) {
-          changed();
-        }
+      return client.getQueryCache().subscribe(({ query }) => {
+        if (partialMatchKey(query.queryKey, inboxKey)) changed();
       });
     },
     [client, readsCache]
   );
-  const carried = useSyncExternalStore(subscribe, () => {
-    if (!readsCache) return undefined;
-    let read = false;
-    let newest: { readonly at: number; readonly until: string | null } | undefined;
-    for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
-      const rows = query.state.data as InboxRow[] | undefined;
-      if (rows === undefined) {
-        read ||= query.state.status === "error";
-        continue;
-      }
-      read = true;
-      const row = rows.find(({ id }) => id === askId);
-      if (row !== undefined && (newest === undefined || query.state.dataUpdatedAt > newest.at)) {
-        newest = { at: query.state.dataUpdatedAt, until: row.snoozed_until ?? null };
-      }
-    }
-    if (newest !== undefined) return newest.until;
-    return read ? UNLISTED : undefined;
-  });
-  const readsOwnList =
-    readsCache &&
-    !client
-      .getQueryCache()
-      .findAll({ queryKey: inboxKey })
-      .some(
-        (query) =>
-          query.queryKey.length > inboxKey.length &&
-          (query.getObserversCount() > 0 || !query.state.isInvalidated)
-      );
+  const carried = useSyncExternalStore(subscribe, () =>
+    readsCache ? trustedSnooze(client, askId) : undefined
+  );
+  const readsOwnList = useSyncExternalStore(
+    subscribe,
+    () => readsCache && !filteredListStands(client)
+  );
   useQueries({
     queries: [
       {

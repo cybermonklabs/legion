@@ -1276,6 +1276,90 @@ test("a list of another filter that nothing shows stands in for the reader's own
   }
 });
 
+test("a list of another filter that goes out of date while the snooze state is mounted makes it read the reader's own list", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(
+    myInboxOf([issueAsk({ id: "ask-1", snoozed_until: UNTIL })])
+  );
+  client.setQueryData(inboxQuery("anyone").queryKey, [issueAsk({ id: "ask-1" })]);
+  const hook = renderSnoozeState(client);
+  try {
+    expect(hook.result.current).toEqual({ state: "ready", until: null });
+    await afterFrameAndTasks();
+    expect(getMyInbox, "the reads beside a list not out of date").not.toHaveBeenCalled();
+    await act(() => client.invalidateQueries({ queryKey: inboxKey }));
+    await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: UNTIL }));
+    expect(getMyInbox.mock.calls).toEqual([[{}]]);
+  } finally {
+    hook.unmount();
+    getMyInbox.mockRestore();
+  }
+});
+
+test.each(["cancelled", "failed"] as const)(
+  "a list of another filter whose read was %s stands in for no list: the snooze state reads the reader's own list",
+  async (ending) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(
+      myInboxOf([issueAsk({ id: "ask-1", snoozed_until: UNTIL })])
+    );
+    const { queryKey } = inboxQuery("anyone");
+    if (ending === "failed") {
+      await client.prefetchQuery({ queryFn: () => Promise.reject(new Error("refused")), queryKey });
+    } else {
+      void client.prefetchQuery({ queryFn: () => new Promise<InboxRow[]>(() => {}), queryKey });
+      await client.cancelQueries({ queryKey });
+    }
+    expect(client.getQueryState(queryKey)).toMatchObject({
+      data: undefined,
+      status: ending === "failed" ? "error" : "pending",
+    });
+    const hook = renderSnoozeState(client);
+    try {
+      await waitFor(() => expect(hook.result.current).toEqual({ state: "ready", until: UNTIL }));
+      expect(getMyInbox.mock.calls).toEqual([[{}]]);
+    } finally {
+      hook.unmount();
+      getMyInbox.mockRestore();
+    }
+  }
+);
+
+test("the reader's own list read after a list of another filter decides the snooze state, also where it no longer holds the ask", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(myInboxOf([]));
+  client.setQueryData(
+    inboxQuery("anyone").queryKey,
+    [issueAsk({ id: "ask-1", snoozed_until: UNTIL })],
+    { updatedAt: 1_000 }
+  );
+  client.setQueryData(inboxQuery().queryKey, [], { updatedAt: 2_000 });
+  const fresh = renderSnoozeState(client);
+  try {
+    expect(fresh.result.current, "beside an older list of another filter").toEqual({
+      state: "unlisted",
+    });
+    await afterFrameAndTasks();
+    expect(getMyInbox).not.toHaveBeenCalled();
+  } finally {
+    fresh.unmount();
+  }
+  client.removeQueries({ exact: true, queryKey: inboxQuery().queryKey });
+  await client.invalidateQueries({ queryKey: inboxKey });
+  const hook = renderSnoozeState(client);
+  try {
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(hook.result.current, "beside an out of date list of another filter").toEqual({
+        state: "unlisted",
+      })
+    );
+  } finally {
+    hook.unmount();
+    getMyInbox.mockRestore();
+  }
+});
+
 test("where two lists of the Inbox hold the ask, the snooze state takes the row of the list read last", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(myInboxOf([]));
