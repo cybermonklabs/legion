@@ -58,7 +58,7 @@ func ObserveCICopyPositionForTest(t testing.TB, pool *store.Pool, at time.Time, 
 	reading := ciStreamReading{epoch: 101, consumerCreated: consumer, metadataOnly: true,
 		ackFloor: 10, firstSeq: first, lastSeq: 15, now: at}
 	_, counted, err := watchCIPosition(t.Context(), pool, bus.DispatchCICopiesPosition,
-		func(context.Context) (ciStreamReading, error) { return reading, nil }, at)
+		func(context.Context, ciPosition) (ciStreamReading, error) { return reading, nil }, at)
 	if err != nil {
 		t.Fatal(err)
 	}

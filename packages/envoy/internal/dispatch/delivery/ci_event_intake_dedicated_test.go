@@ -204,7 +204,7 @@ func TestAPrefixThatCIPurgeRecordedWritesNoSecondGap(t *testing.T) {
 	watch := func(at time.Time) []ciGap {
 		t.Helper()
 		reading.now = at
-		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -306,7 +306,7 @@ func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
 			watch := func(at time.Time) int {
 				t.Helper()
 				reading.now = at
-				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, at)
 				if err != nil {
@@ -400,7 +400,7 @@ func TestAClosedMarkerRowHoldsNoLaterLossOfItsSequence(t *testing.T) {
 			watch := func(at time.Time) []ciGap {
 				t.Helper()
 				reading.now = at
-				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, at)
 				if err != nil {
@@ -452,7 +452,7 @@ func TestAnOpenMarkerBesideAPurgeHoldsNoLaterLossOfItsSequence(t *testing.T) {
 	watch := func(at time.Time) []ciGap {
 		t.Helper()
 		reading.now = at
-		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -508,7 +508,7 @@ func TestALostCopyCoveredByAnOpenMarkerOwesOnlyCIState(t *testing.T) {
 		t.Helper()
 		reading.now = at
 		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition,
-			func(context.Context) (ciStreamReading, error) { return reading, nil }, at)
+			func(context.Context, ciPosition) (ciStreamReading, error) { return reading, nil }, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -573,7 +573,7 @@ func TestALossThatAFailedPurgeRowHoldsMovesTheGapEnd(t *testing.T) {
 	watch := func(at time.Time) []ciGap {
 		t.Helper()
 		reading.now = at
-		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -676,7 +676,7 @@ func TestACIPurgeThatRemovesAFailedRunsCopiesMovesTheGapEnd(t *testing.T) {
 	watch := func(at time.Time) []ciGap {
 		t.Helper()
 		reading.now = at
-		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		if err != nil {
@@ -789,7 +789,7 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
 	watch := func(at time.Time) ([]ciGap, error) {
-		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at)
 		return counted, err
@@ -912,7 +912,7 @@ func TestCIPurgeAndTheIntakeMarkEveryPartOfOneRowAtOnce(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
 			watch := func(at time.Time) ([]ciGap, error) {
-				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, counted, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 					return reading, nil
 				}, at)
 				return counted, err
