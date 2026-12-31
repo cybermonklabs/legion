@@ -279,11 +279,6 @@ func (e *KnownExpiry) Stop() {
 	}
 }
 
-// Untold reports whether a loss is on the record that no report covers.
-func (e *KnownExpiry) Untold() bool {
-	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
-}
-
 func (e *KnownExpiry) owed(key ExpiryKey) ExpiryCandidate {
 	if e != nil {
 		for _, owed := range e.Owed {
@@ -323,6 +318,11 @@ func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
 		}
 	}
 	return oldest
+}
+
+// Untold reports whether a loss is on the record that no report covers.
+func (e *KnownExpiry) Untold() bool {
+	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
 }
 
 // Owes reports whether the session is owed the message under key.
