@@ -1,0 +1,26 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Ftasks%2F%7Btask%7D%2Frelease%2Fopen.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Ftasks%2F%7Btask%7D%2Frelease%2Fopen.json
+index 3d0901a24f4..052181244fa 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Ftasks%2F%7Btask%7D%2Frelease%2Fopen.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Ftasks%2F%7Btask%7D%2Frelease%2Fopen.json
+@@ -126,7 +126,6 @@
+       "INVALID_JSON": 400,
+       "INVALID_QUERY": 400,
+       "INVALID_UTF8": 400,
+-      "ISSUE_CLOSED": 409,
+       "ISSUE_NOT_FOUND": 404,
+       "JSON_CONTENT_TYPE": 415,
+       "LOGIN_CHANGED": 409,
+diff --git a/packages/daemon/internal/dispatch/api_calls_test.go b/packages/daemon/internal/dispatch/api_calls_test.go
+index 28457502711..bea559d0cb9 100644
+--- a/packages/daemon/internal/dispatch/api_calls_test.go
++++ b/packages/daemon/internal/dispatch/api_calls_test.go
+@@ -540,8 +540,7 @@ var fieldExceptions = map[exception]map[string][]string{
+ 			"WorkflowWait task_wait",
+ 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
+ 		},
+-		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+-		"one of the two answers of the route has it":                                {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
++		"one of the two answers of the route has it": {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
+ 	},
+ 	nullReadsAsZero: {
+ 		"no close is refused with an empty code": {"IssueCloseRecord code"},
