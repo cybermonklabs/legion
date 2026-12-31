@@ -202,3 +202,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

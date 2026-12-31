@@ -164,14 +164,17 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 }
 
 // ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
-// took (ListAnswerGeneration) before it read its basis.
+// took (ListAnswerGeneration) before it read its basis. The answer of a caller from whom rows are
+// hidden is kept and written plain, since the route's layers still take the origins of hidden
+// agents out of it.
 func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
+	sight := listAnswerSight(r.Context())
 	key := ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
-		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
+		Sight: sight,
+		gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 	key.generation = generation
 	return key
@@ -203,6 +206,16 @@ func listAnswerSight(ctx context.Context) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
+// that an answer from before something was hidden from them is sent again.
+func SightedTag(ctx context.Context, etag string) string {
+	if !ViewerHidesRows(ctx) {
+		return etag
+	}
+	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	return QuotedTag(sum[:])
+}
+
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%q\nbuild=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.Deps.BuildCommit)
@@ -210,6 +223,12 @@ func (s *Server) ListETag(hash hash.Hash, trees bool) string {
 }
 
 func AnswerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	return AnswerTagNotModified(w, r, SightedTag(r.Context(), etag))
+}
+
+// AnswerTagNotModified is AnswerNotModified for a tag that a write takes back in If-Match, so that
+// each reader is sent the tag itself.
+func AnswerTagNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
 	var matches bool
 	if RequestAPIVersion(r) == ApiV1 {

@@ -4,6 +4,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { api, type WriteBounds } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
+import { movedToV2 } from "../writes/earlier-conversation-write";
+import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
@@ -41,7 +43,11 @@ export type BroadcastSendRow = {
 } & (
   | { readonly status: "queued" }
   | { readonly status: "sending" }
-  | { readonly status: "late"; readonly stopping: boolean }
+  | {
+      readonly status: "late";
+      readonly stopping: boolean;
+      readonly unseen: Unseen | undefined;
+    }
   | { readonly created: BroadcastCreated; readonly status: "sent" }
   | { readonly error: Error; readonly status: "failed" }
 );
@@ -73,6 +79,7 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
   recoverInIndicator,
 }: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
   return defineWriteKind<D>({
+    adopts: movedToV2("POST", /^\/api\/v1\/broadcasts$/u),
     draft: (write) => write.detail.input.body,
     keepsMade,
     kept,
@@ -130,7 +137,12 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
         shown.push({ ...base, status: "sending" });
         break;
       case "late":
-        shown.push({ ...base, status: "late", stopping: write.stopping });
+        shown.push({
+          ...base,
+          status: "late",
+          stopping: write.stopping,
+          unseen: write.unseen,
+        });
         break;
       case "made":
         shown.push({ ...base, created: write.answer as BroadcastCreated, status: "sent" });

@@ -453,7 +453,9 @@ func TestClaudeKeeperRestoreRetainsSourceGrowthAfterItsLocalSnapshot(t *testing.
 					t.Fatal(err)
 				}
 				k.own(c.k.fence.Claim, 2, claudelaunch.NewSessionID())
-				k.readLocals()
+				if err := k.readLocals(); err != nil {
+					t.Fatal(err)
+				}
 				if err := k.acquire(context.Background(), c.conn); err != nil {
 					t.Fatal(err)
 				}

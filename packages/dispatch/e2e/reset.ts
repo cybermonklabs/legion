@@ -135,6 +135,7 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "meaning_vectors_repeat_queue",
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",
@@ -387,7 +388,7 @@ const kept: Readonly<Record<string, Kept>> = {
   server_processes: {
     class: "server",
     reason:
-      "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+      "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v2/dashboard-builds reads the builds the live ones serve from it",
   },
   server_process_excerpts_owed_by_document: {
     class: "server",
@@ -511,6 +512,21 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  },
+  meaning_vectors_residency: {
+    class: "server",
+    reason:
+      "which meaning graphs a prewarm pass read into shared buffers, one row for each graph, and the epoch of the server start it read them in (migrations 20261221080933 and 20261223070100): a reset leaves shared buffers as they are, and an emptied record would make every search leave out each large document or comment slice, marked meaning_partial, and walk each large issue, ask or message slice cold, until the next pass reads every graph again (internal/dispatch/api/core/meaning_vectors_residency.go)",
+  },
+  meaning_vectors_stale_sweep: {
+    class: "server",
+    reason:
+      "the one row of the sweep of vector copies an earlier release left unreadable (migration 20261222230009), its cursor and whether it is done, which its migration inserts: without it each maintenance pass's sweep fails on its first read (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+  },
+  meaning_vectors_residency_epochs: {
+    class: "server",
+    reason:
+      "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   text_tree_rebuild: {
