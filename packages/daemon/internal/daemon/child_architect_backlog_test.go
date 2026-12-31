@@ -120,20 +120,16 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 			parked.Phase, parked.Status, parked.StoppedBy)
 	}
 
-	root := func(status string, seq int64) intake.DispatchIssue {
-		return intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "root",
-			Rank: "U", HandedOver: true, PersonActor: "a-person", StatusChanged: true}
-	}
-	stop := next(doorRoot)
-	rig.apply("person-stops-root", root("backlog", stop))
+	park := rootMoved(rig, doorRoot, "root", "U", "backlog")
+	rig.apply("person-stops-root", park)
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child its architect parked, after a person's backlog of %s, = %s/%s stopped by %q; want it held by the stop of %s where it was parked",
 			doorRoot, got.Phase, got.Status, got.StoppedBy, doorRoot)
 	}
-	wantTheChildsHoldAtTheNotice(rig, stop)
+	wantTheChildsHoldAtTheNotice(rig, park.Seq)
 	called := len(rig.rt.Calls())
-	rig.apply("person-resumes-root", root("todo", next(doorRoot)))
+	rig.apply("person-resumes-root", rootMoved(rig, doorRoot, "root", "U", "todo"))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorRoot); got.StoppedBy != "" {
 		t.Fatalf("premise: %s after its person's todo is stopped by %q, want its own stop ended", doorRoot, got.StoppedBy)
