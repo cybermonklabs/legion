@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -132,9 +131,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	if answer.status == 0 {
 		answer.status = http.StatusOK
 	}
-	if answer.refusal != "" {
-		accesslog.NoteRefusal(w, answer.refusal)
-	}
+	answer.NoteRefusal(w)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(body)
 }
@@ -159,16 +156,12 @@ func unheldIDLike(requested string) string {
 }
 
 type heldAnswer struct {
-	outer   http.ResponseWriter
-	header  http.Header
-	status  int
-	body    bytes.Buffer
-	refusal string
+	core.HeldRefusal `dispatch:"private"`
+	outer            http.ResponseWriter
+	header           http.Header
+	status           int
+	body             bytes.Buffer
 }
-
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: answerAsUnheldID names it on the request's line once the answer goes out.
-func (a *heldAnswer) HoldRefusal(name string) { a.refusal = name }
 
 func (a *heldAnswer) Header() http.Header { return a.header }
 
