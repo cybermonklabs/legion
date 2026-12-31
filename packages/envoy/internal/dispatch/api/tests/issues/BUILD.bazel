@@ -108,6 +108,7 @@ go_test(
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
