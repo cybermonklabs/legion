@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   A role that the agent asks for with `envoy_role_set` is no longer lost when
   the process is killed before the answer. The next process of the session asks
-  for it once more, never takes it from another session, and tells the agent if
-  another session holds it.
+  for it once more, unless the launch gives it to another session. It never
+  takes the role from another session, and tells the agent if it does not get
+  it.
 time: 2026-12-31T16:00:00Z
 custom:
     Issue: INFRA-8612

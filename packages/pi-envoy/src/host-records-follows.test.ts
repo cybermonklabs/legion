@@ -16,7 +16,12 @@ import {
   type RecordedHostOptions,
   sessionMail,
 } from "../test/confirmed-host";
-import { rowProbe, settle, useListenerRetryDelay } from "../test/extension-harness";
+import {
+  holdPassDeadline,
+  rowProbe,
+  settle,
+  useListenerRetryDelay,
+} from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   HOUR,
@@ -736,6 +741,37 @@ describe("the topics of a role asked for just before a kill", () => {
       const owed = post("owed post", ASKED_TOPIC, askedAt + MINUTE);
       expect(await owed()).toBe(1);
       expect(await owed()).toBe(1);
+    })
+  );
+
+  test(
+    "stay with their session when a claim of the session left before ends after its deadline",
+    inRow(async () => {
+      const { kept } = await killedWhileAsking("late-end");
+      const passDeadline = holdPassDeadline();
+      const first = new ConfirmedJournal([], "ses_first");
+      const { host, post } = await nextStart("late-end", first, {
+        meets: async (path, { role }) =>
+          path === CLAIM && role === ASKED ? unanswered() : undefined,
+      });
+      const save = first.save.bind(first);
+      const saving = Promise.withResolvers<void>();
+      const disk = Promise.withResolvers<void>();
+      first.save = () => {
+        first.save = save;
+        saving.resolve();
+        return disk.promise;
+      };
+      const late = host.takeRole("ops-third");
+      await settled("the first session's request to wait for its save", saving.promise);
+      passDeadline();
+      expect((await settled("that request to be given up", late)).isError).toBe(true);
+
+      await host.switchTo(kept, "resume");
+      expect(roleOf(host)).toBe(HELD);
+      disk.resolve();
+      await settle();
+      expect(await post("late post", ASKED_TOPIC, Date.now() + MINUTE)()).toBe(1);
     })
   );
 

@@ -367,12 +367,14 @@ import {
 } from "../src/agent-stream-work";
 import {
   type AskedRole,
+  type EndedRoleNote,
   type LeftRole,
   lastRoleNote,
   type OpenRoleNote,
   openRoleNote,
   ROLE_ASKED_ENTRY,
   type RoleAsked,
+  roleNoteAfterEnd,
   rolesLeftBefore,
 } from "../src/asked-role";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
@@ -8996,12 +8998,21 @@ function installReconcile(
     endRoleFollows([...drainingFollows].filter((topic) => askedFollowSince(topic) !== undefined));
   };
 
-  const closeRoleNote = (host: string, left: readonly LeftRole[]): void => {
+  const closeRoleNote = (host: string, ended: EndedRoleNote, owed: readonly LeftRole[]): void => {
+    if (vars.shuttingDown || !later.sessionOpen(host)) return;
+    const saved = lastRoleNote(branchOrWholeJournal(vars.activeSessionContext));
+    const { asked, left } = roleNoteAfterEnd(saved, ended, owed);
+    if (saved !== undefined && asked !== null) {
+      appendRoleNote(
+        { asked, left },
+        { sessionID: saved.session_id, askedBy: saved.client_instance_id }
+      );
+      return;
+    }
     restoredRole = undefined;
     endAskedFollows();
-    if (vars.shuttingDown || !later.sessionOpen(host)) return;
     appendRoleNote(
-      { asked: null, left: [...left] },
+      { asked, left },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
     );
   };
@@ -9096,7 +9107,7 @@ function installReconcile(
         });
       }
       const claimed = await handle.claimRole(role, options).catch((error: unknown) => {
-        if (roleClaimMayLand(error)) {
+        if (roleClaimMayLand(error) || taskWasAbandoned(error)) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
             {
@@ -9114,7 +9125,7 @@ function installReconcile(
       owed = await giveBackLeft(handle, context, owed, role);
       return { released: leaves?.role, warnings: claimed.claimed ? claimed.warnings : [] };
     } finally {
-      closeRoleNote(host, owed);
+      closeRoleNote(host, { asked: { role, since }, left }, owed);
     }
   };
 
@@ -9154,6 +9165,27 @@ function installReconcile(
     left: readonly LeftRole[]
   ): Promise<SettledRole | undefined> => {
     const { role, since, leaves, sessionID, askedBy } = asked;
+    const endRefused = (why: string, owed: readonly LeftRole[]): void => {
+      sendNotice(
+        `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${why}.`
+      );
+      closeRoleNote(host, { asked, left }, owed);
+      if (leaves !== undefined && !recordsRole(context, host, leaves.role)) {
+        appendRoleClaimEntry({
+          role: leaves.role,
+          sessionID: host,
+          clientInstanceID: leaves.left_by ?? askedBy,
+        });
+      }
+    };
+    if (sessionRoleRefusal(host, role) !== undefined) {
+      const isOwed = left.some((each) => listenerRoleKey(each.role) === listenerRoleKey(role));
+      endRefused(
+        `the launch gives it to ${sessionRoleSession ?? "no session"}`,
+        isOwed ? left : [...left, { role, session_id: sessionID }]
+      );
+      return undefined;
+    }
     const held = registrationState.heldRole();
     let isHeld = held !== undefined && listenerRoleKey(held) === listenerRoleKey(role);
     if (!isHeld) {
@@ -9174,17 +9206,7 @@ function installReconcile(
       }
       isHeld = claimed.claimed;
       if (!claimed.claimed && claimed.holder !== host) {
-        sendNotice(
-          `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
-        );
-        closeRoleNote(host, left);
-        if (leaves !== undefined && !recordsRole(context, host, leaves.role)) {
-          appendRoleClaimEntry({
-            role: leaves.role,
-            sessionID: host,
-            clientInstanceID: leaves.left_by ?? askedBy,
-          });
-        }
+        endRefused(`${claimed.holder} holds it`, left);
         return undefined;
       }
     }
@@ -9192,6 +9214,7 @@ function installReconcile(
       await followRoleTopics(handle, host, since);
     } else {
       await handle.handBackHeldRole(false);
+      handle.check();
       if (!recordsRole(context, host, role)) {
         appendRoleClaimEntry({ role, sessionID: host, clientInstanceID: askedBy });
       }
@@ -9202,7 +9225,7 @@ function installReconcile(
     handle.check();
     if (leaves !== undefined) sendNotice(heldRoleText(role, leaves.role));
     if (isHeld) {
-      closeRoleNote(host, owed);
+      closeRoleNote(host, { asked, left }, owed);
       handle.markRoleSettled(host);
     } else if (leaves !== undefined || owed.length < left.length) {
       appendRoleNote({ asked: { role, since }, left: [...owed] }, { sessionID, askedBy });
@@ -9241,18 +9264,20 @@ function installReconcile(
       settled = first ?? (await settleRecordedRole(context, host, cause, registered, handle));
       if (!asksFirst) settled = (await claimAsked()) ?? settled;
     } finally {
-      const isOpen =
-        note !== undefined &&
-        lastRoleNote(branchOrWholeJournal(context))?.client_instance_id !==
-          registrationState.clientInstanceID;
-      restoredRole = isOpen ? registrationState.heldRole() : undefined;
+      if (later.sessionOpen(host)) {
+        const isOpen =
+          note !== undefined &&
+          lastRoleNote(branchOrWholeJournal(context))?.client_instance_id !==
+            registrationState.clientInstanceID;
+        restoredRole = isOpen ? registrationState.heldRole() : undefined;
+      }
     }
     if (asked !== undefined) return settled;
     endAskedFollows();
     if (note === undefined || !registered || !inbound || vars.shuttingDown) return settled;
     const owed = await giveBackLeft(handle, context, note.left, settled.role);
     handle.check();
-    if (owed.length < note.left.length) closeRoleNote(host, owed);
+    if (owed.length < note.left.length) closeRoleNote(host, note, owed);
     return settled;
   };
 

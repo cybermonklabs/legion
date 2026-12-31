@@ -51,11 +51,14 @@ claude-envoy is the same design for Claude Code.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
   Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
+  A claim or a pass that ends after such a move changes neither the note nor the followed topics of the session that is open then.
+  A claim that ends after a later request settles only its own note: it adds the roles that it still has to hand back to the later note, and the end of the later claim keeps them.
   After a kill, the next process of the session first claims the noted role softly, with the note's session as the previous one.
   Once the session has it, the pass hands back the role that the note leaves and tells the agent; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
   If another session holds the noted role, the pass tells the agent so and restores the role that the session was to leave.
   While the listener does not answer, the pass restores the role that the file records and hands nothing back, and each later pass asks again.
-  A noted role that the launch names (`ENVOY_SESSION_ROLE`) is claimed after that restore, since the launch claims it by its own rule.
+  A noted role that the launch names for this session (`ENVOY_SESSION_ROLE`) is claimed after that restore, since the launch claims it by its own rule.
+  One that the launch names for another session is not claimed: the pass tells the agent so and restores the older role, and a later pass hands the noted one back if the killed process got it.
   Until then it follows the noted role's topics from the noted time, from before the first message can come and beside those of the restored role: a post that the killed process was owed would otherwise be confirmed without showing.
   If Oh My Pi cannot give the branch at that moment, the last note in the whole session file counts until the branch can be read, so the relay does not wait for it.
   A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
@@ -68,6 +71,7 @@ claude-envoy is the same design for Claude Code.
   The settled note names each role that is still to be handed back, so each later pass and the next process of the session try again.
 
 - A role whose claim got no answer is handed back too, since the listener may have granted it, or may still get the claim (`roleClaimMayLand`).
+  A claim that the deadline of its move cut off counts as one without an answer.
   The settled note names it with this process and a time, `until`, and each pass hands it back until that time, whatever the listener answered before.
   It leaves the note earlier only where the session gets the role by another claim.
   A start does not take such a role from the session's registry row for the role that the session has.

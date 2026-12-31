@@ -47,6 +47,11 @@ export interface OpenRoleNote {
   readonly left: readonly LeftRole[];
 }
 
+export interface EndedRoleNote {
+  readonly asked: Pick<AskedRole, "role" | "since"> | undefined;
+  readonly left: readonly LeftRole[];
+}
+
 export function openRoleNote(
   branch: readonly unknown[],
   reader: {
@@ -91,4 +96,17 @@ export function rolesLeftBefore(
     taken.add(key);
     return true;
   });
+}
+
+export function roleNoteAfterEnd(
+  saved: RoleAsked | undefined,
+  ended: EndedRoleNote,
+  owed: readonly LeftRole[]
+): Pick<RoleAsked, "asked" | "left"> {
+  const asked = saved?.asked ?? null;
+  const isNewer =
+    asked !== null && (asked.role !== ended.asked?.role || asked.since !== ended.asked?.since);
+  const settled = new Set([...ended.left, ...owed].map(({ role }) => listenerRoleKey(role)));
+  const added = (saved?.left ?? []).filter(({ role }) => !settled.has(listenerRoleKey(role)));
+  return { asked: isNewer ? asked : null, left: [...added, ...owed] };
 }

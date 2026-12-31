@@ -3,12 +3,15 @@ import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { LATE_ROLE_CLAIM_MS } from "@legion/envoy-client/transport";
 import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { lastRoleNote, type RoleAsked } from "../src/asked-role";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  holdPassDeadline,
+  rowProbe,
   sessionContext,
+  settle,
   useExtensionHarness,
   useListenerRetryDelay,
 } from "../test/extension-harness";
@@ -27,6 +30,7 @@ useListenerRetryDelay(0);
 const SESSION = "ses_asked";
 const OTHER = "ses_other";
 const ELSEWHERE = "ses_elsewhere";
+const FIRST = "ses_first";
 const ROLE_ASKED_ENTRY = "envoy-role-asked";
 const MOVED = "Now holding role: reviewer (released role architect)";
 
@@ -162,7 +166,7 @@ async function startProcess(query: string, { session = SESSION, onSave }: Proces
   await fixture.handlers.get("session_start")?.({}, context);
   const setRole = fixture.tools.find((tool) => tool.name === "envoy_role_set");
   if (setRole === undefined) throw new Error("envoy_role_set was not registered");
-  const moveTo = async (reason: "fork" | "resume", id: string): Promise<void> => {
+  const moveTo = async (reason: "fork" | "new" | "resume", id: string): Promise<void> => {
     await fixture.handlers.get("session_switch")?.({ reason }, contextOf(id));
   };
   return {
@@ -171,8 +175,10 @@ async function startProcess(query: string, { session = SESSION, onSave }: Proces
     setRole: (role: string) => setRole.execute("", { role }),
     nextPass: () => moveTo("resume", session),
     lastNote: () => lastRoleNote(context.sessionManager.getEntries()),
-    lastRecord: () =>
-      lastCustomEntry(context.sessionManager.getEntries(), "envoy-role-claim", (data) => data),
+    lastRecord: (id = session) => {
+      const { sessionManager } = contextOf(id);
+      return lastCustomEntry(sessionManager.getEntries(), "envoy-role-claim", (data) => data);
+    },
     saveNote: (note: RoleAsked) => fixture.pi.appendEntry(ROLE_ASKED_ENTRY, note),
     told: (role: string) => fixture.messages.filter((message) => message.includes(role)),
   };
@@ -263,6 +269,39 @@ async function asksWithoutAnswer(
   listener.claims.length = 0;
   return listener.lastAsker;
 }
+
+async function claimPastDeadline(
+  asking: Awaited<ReturnType<typeof startProcess>>,
+  listener: Listener,
+  role: string,
+  passDeadline: () => void
+) {
+  const arrived = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  listener.before = async () => {
+    arrived.resolve();
+    await answer.promise;
+    return lostAnswer();
+  };
+  const claiming = asking.setRole(role);
+  await settled(`the claim of ${role} to reach the listener`, arrived.promise);
+  passDeadline();
+  expect((await settled(`the claim of ${role} to be given up`, claiming)).isError).toBe(true);
+  const process = listener.lastAsker;
+  return {
+    land: () => {
+      listener.holders.set(role, SESSION);
+      listener.processes.set(role, process);
+    },
+    end: () => answer.resolve(),
+  };
+}
+
+const askSaved = (asking: Awaited<ReturnType<typeof startProcess>>, role: string) =>
+  until(
+    `the request for ${role} to be saved`,
+    rowProbe(() => asking.lastNote()?.asked?.role === role)
+  );
 
 const softClaim = (role: string, previous?: string): Claim => ({ role, soft: true, previous });
 
@@ -650,6 +689,112 @@ test(
 );
 
 test(
+  "a role asked for just before a kill that the launch gives to another session is not claimed, and is handed back if the killed process got it",
+  inRow(async () => {
+    const listener = standInListener();
+    const killed = await killedWhileAsking("launch-other", listener, {
+      held: "architect",
+      asked: "operator",
+      hasLanded: true,
+    });
+    process.env.ENVOY_SESSION_ROLE = "operator";
+    process.env.ENVOY_SESSION_ROLE_SESSION = OTHER;
+
+    const next = await startProcess("launch-other-next");
+    expect(listener.claims).toEqual([softClaim("architect")]);
+    expect(next.told("operator")).toEqual([
+      `This session asked for the role operator just before Envoy's plugin stopped, and does not have it: the launch gives it to ${OTHER}.`,
+    ]);
+
+    listener.lapsed.add(killed.process);
+    await next.nextPass();
+    expect([...listener.holders]).toEqual([["architect", SESSION]]);
+    expect(next.told("operator")).toHaveLength(1);
+    await killed.end();
+  })
+);
+
+for (const { query, what, begin } of [
+  {
+    query: "left-claim",
+    what: "a claim that waits for its save",
+    begin: (host: Awaited<ReturnType<typeof startProcess>>): Promise<unknown> =>
+      host.setRole("librarian"),
+  },
+  {
+    query: "left-pass",
+    what: "a pass that hands a role back",
+    begin: (
+      host: Awaited<ReturnType<typeof startProcess>>,
+      listener: Listener,
+      hold: () => Promise<void>
+    ): Promise<unknown> => {
+      listener.beforeRelease = hold;
+      return host.moveTo("resume", ELSEWHERE);
+    },
+  },
+]) {
+  test(
+    `${what} in another session, and ends after its deadline and a /resume, leaves the role asked for before a kill to the next pass`,
+    inRow(async () => {
+      const listener = standInListener();
+      const passDeadline = holdPassDeadline();
+      const killed = await killedWhileAsking(query, listener, { held: "architect" });
+      listener.lapsed.add(killed.process);
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const hold = (): Promise<void> => {
+        held.resolve();
+        return release.promise;
+      };
+      const host = await startProcess(`${query}-host`, {
+        session: FIRST,
+        onSave: (saved) => (lastRoleNote(saved)?.asked?.role === "librarian" ? hold() : undefined),
+      });
+      await host.setRole("operator");
+      const begun = begin(host, listener, hold);
+      await settled(`${what} to wait`, held.promise);
+      listener.beforeRelease = () => undefined;
+      passDeadline();
+      await settled(`${what} to be given up`, begun);
+
+      listener.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
+      await host.moveTo("resume", SESSION);
+      expect(listener.processes.get("architect")).toBe(listener.lastAsker);
+      release.resolve();
+      await settle();
+
+      listener.before = () => undefined;
+      await host.moveTo("resume", SESSION);
+      expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
+      await killed.end();
+    })
+  );
+}
+
+test(
+  "a role that another process got is not recorded in the session that a /new opens while the older role is handed back",
+  inRow(async () => {
+    const listener = standInListener();
+    const killed = await killedWhileAsking("left-new", listener, { held: "architect" });
+    listener.lapsed.add(killed.process);
+    listener.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
+    const here = await startProcess("left-new-next");
+    listener.before = () => undefined;
+    listener.holders.set("reviewer", SESSION);
+    listener.processes.set("reviewer", "a third process");
+
+    const giving = await killedWhileGivingBack(listener, () => here.nextPass());
+    const opening = here.moveTo("new", ELSEWHERE);
+    await settle();
+    await giving.end();
+    await settled("the new session to open", opening);
+    expect(here.lastRecord(ELSEWHERE)).toBeUndefined();
+    await killed.end();
+  })
+);
+
+test(
   "a role that Legion gave stays, also after a fork, and the same role again is no move",
   inRow(async () => {
     const listener = standInListener();
@@ -943,5 +1088,51 @@ test(
     await asking.nextPass();
     expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
     expect(listener.releases).toEqual([{ role: "architect", process }]);
+  })
+);
+
+test(
+  "a claim that its deadline cut off and that ends after the next request leaves that request to the next process, which hands its role back",
+  inRow(async () => {
+    const listener = standInListener();
+    const passDeadline = holdPassDeadline();
+    const asking = await startProcess("cut-off");
+    await asking.setRole("architect");
+    const late = await claimPastDeadline(asking, listener, "reviewer", passDeadline);
+    const dying = killedInClaim(listener, () => asking.setRole("librarian"), {
+      asked: "librarian",
+      hasLanded: true,
+    });
+    await askSaved(asking, "librarian");
+    late.land();
+    late.end();
+    const killed = await dying;
+
+    await startProcess("cut-off-next");
+    expect(listener.claims[0]).toEqual(softClaim("librarian", SESSION));
+    expect([...listener.holders]).toEqual([["librarian", SESSION]]);
+    await killed.end();
+  })
+);
+
+test(
+  "a role whose claim its deadline cut off is handed back at each pass, also once the session has the role that it asked for next",
+  inRow(async () => {
+    const listener = standInListener();
+    const passDeadline = holdPassDeadline();
+    const asking = await startProcess("cut-off-lives");
+    await asking.setRole("architect");
+    const late = await claimPastDeadline(asking, listener, "reviewer", passDeadline);
+    listener.before = () => undefined;
+    const moving = asking.setRole("librarian");
+    await askSaved(asking, "librarian");
+    late.end();
+    expect((await moving).details).toEqual({ role: "librarian", released: "architect" });
+    expect(asking.lastNote()).toMatchObject({ asked: null, left: [{ role: "reviewer" }] });
+
+    await asking.nextPass();
+    late.land();
+    await asking.nextPass();
+    expect([...listener.holders]).toEqual([["librarian", SESSION]]);
   })
 );
