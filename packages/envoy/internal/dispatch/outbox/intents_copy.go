@@ -367,10 +367,10 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     wins (settledMention.beats). The session that claims the role next drops the copy when its
 //     host already holds that mention.
 //
-// A mention that is kept for another role has no part in it. holder may never be back, so the copy goes for
-// role's next holder. And kept mail has an order within one role alone, so the copy does not go under the
-// mention's key: it could come first, and holder's host would drop the mention. A session that holds both
-// roles is shown both.
+// A mention that is kept for another role does not hold the copy back. holder may never be back, so the copy
+// goes for role's next holder. And kept mail has an order within one role alone, so the copy does not go under
+// the key of a mention that comes to holder, not even after a lost answer: it could come first, and holder's
+// host would drop the mention. A session that holds both roles is shown both.
 func decideRoleIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets, lostIntents []string,
 ) (skip bool, settledKeys map[string]string, err error) {

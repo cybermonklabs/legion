@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
+// throughRoleService is whether a post for route goes to Envoy's role service, by the setting and not by who
+// asks: a process that serves the API alone has no RoleSender.
 func (s *Server) throughRoleService(route string, checked bool) bool {
-	return s.Deps.RoleSender != nil && routeRole(route) != "" && !checked
+	return s.Deps.RolesAtService && routeRole(route) != "" && !checked
 }
 
 // naming is m for an attempt that names session, or nobody where session is empty. The role service

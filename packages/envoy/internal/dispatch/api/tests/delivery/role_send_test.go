@@ -209,7 +209,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	listened, roles := newListenerLog(t, listener.url), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.Envoy = envoy.New(listened.url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listened.url)))
-	deps.RoleSender = roles
+	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
 		name, target, addressee, state string

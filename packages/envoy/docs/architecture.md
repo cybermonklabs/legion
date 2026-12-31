@@ -4368,8 +4368,8 @@ The listener client asks the relay whether that limit has passed after obtaining
 The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
 It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
 
-Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
-messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+At `DISPATCH_ROLE_DELIVERY=service`, comments, messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
+Each process knows it by the setting (`RolesAtService` in the API's `Deps`), and the one that relays alone has the sender (`RoleSender`).
 A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
 The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
