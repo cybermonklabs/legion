@@ -1098,6 +1098,28 @@ func claimsUpdated(body string) string {
 		"create trigger claims_rekey before update of mark on public.claims for each row execute function public.claims_rekey();\n"
 }
 
+// roomChain is a function that makes n lists with room, appends onto each list the elements of the
+// next two, appends a DELETE on claims onto the last, and runs each element of the first. A scan
+// that reads a list's room again for each path to it reads it about 2.7 times as often for each
+// list more. After "package jobs\n" + sinkImports, its DELETE is at line n*3+1, and at column 18
+// once n is 11 or more.
+func roomChain(n int) string {
+	var source strings.Builder
+	source.WriteString("func forget(ctx context.Context, tx pgx.Tx) {\n")
+	for i := range n {
+		fmt.Fprintf(&source, "\tl%d := append(make([]string, 0, 4), \"delete from audit\")\n", i)
+	}
+	for i := 0; i+1 < n; i++ {
+		fmt.Fprintf(&source, "\t_ = append(l%d, l%d...)\n", i, i+1)
+		if i+2 < n {
+			fmt.Fprintf(&source, "\t_ = append(l%d, l%d...)\n", i, i+2)
+		}
+	}
+	fmt.Fprintf(&source, "\t_ = append(l%d, \"delete from claims\")\n", n-1)
+	source.WriteString("\tfor _, sql := range l0 {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n")
+	return source.String()
+}
+
 // The claims trigger and the issues trigger function of legion-v41.30.0, from
 // 20261228174929_open_check_claims_over.up.sql, on the columns they read.
 const previousClaims = `create table public.issues (key text primary key, status text not null default '');
@@ -2585,6 +2607,22 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tbase := make([]string, 0, 4)\n\ta := append(base, \"delete from audit\")\n" +
 				"\t_ = append(base, \"delete from claims\")\n\tfor _, sql := range a {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:19"}},
+		// Lists whose appends fill each other's room: each list's room is a node, so a cycle reaches
+		// a fixed point and refuses nothing it does not reach, and the scan reads each list's room
+		// once a round, not once for each path to it.
+		{name: "two lists whose appends fill each other's room", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\ta := append(make([]string, 0, 8), \"delete from audit\")\n" +
+				"\tb := append(make([]string, 0, 8), \"delete from audit\")\n\t_ = append(a, b...)\n\t_ = append(b, a...)\n\t_ = append(a, \"delete from claims\")\n" +
+				"\tfor _, sql := range b {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:16"}},
+		{name: "two lists whose appends fill each other's room with statements that write no claim", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\ta := append(make([]string, 0, 8), \"delete from audit\")\n" +
+				"\tb := append(make([]string, 0, 8), \"delete from audit\")\n\t_ = append(a, b...)\n\t_ = append(b, a...)\n\t_ = append(a, \"delete from audit\")\n" +
+				"\tfor _, sql := range b {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a chain of lists, each of whose room the next two lists fill", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + roomChain(24)),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:73:18"}},
 
 		// A builder of a list of strings: appends onto itself, read in order; and a list a loop sets
 		// by index, read in order once the loop is done.

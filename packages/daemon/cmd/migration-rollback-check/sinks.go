@@ -417,6 +417,7 @@ const (
 	nodeWritten
 	nodeAppended
 	nodeItem
+	nodeRoom
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -525,15 +526,14 @@ type goFlow struct {
 
 	// jumps holds each function with a goto. ListAppends is each append step v = append(v, ...)
 	// of a builder of a list of strings, listBuilders those builders, and appendCalls every append;
-	// appended is what appendedInto finds, and filling the lists roomValues reads now. Makes and
-	// fillStores are what filled reads. Ordered.go records them.
+	// appended is what appendedInto finds. Makes and fillStores are what filled reads. Ordered.go
+	// records them.
 	jumps        map[ast.Node]bool
 	listAppends  map[*ast.CallExpr]*types.Var
 	listBuilders map[*types.Var]bool
 	appendCalls  []*ast.CallExpr
 	appended     map[token.Pos][]*ast.CallExpr
 	appendedSize int
-	filling      map[ast.Node]bool
 	makes        map[*ast.CallExpr]makeAt
 	fillStores   map[*types.Var][]fillAt
 }
@@ -620,7 +620,6 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		listAppends:  map[*ast.CallExpr]*types.Var{},
 		listBuilders: map[*types.Var]bool{},
 		appended:     map[token.Pos][]*ast.CallExpr{},
-		filling:      map[ast.Node]bool{},
 		makes:        map[*ast.CallExpr]makeAt{},
 		fillStores:   map[*types.Var][]fillAt{},
 	}

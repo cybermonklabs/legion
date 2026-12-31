@@ -730,27 +730,26 @@ func (flow *goFlow) appendedInto() map[token.Pos][]*ast.CallExpr {
 }
 
 // roomValues gives each value an append can write into the room past the length of a loose list
-// that has room, where a reader of another append onto the same list sees it.
-func (flow *goFlow) roomValues(o origin, pos token.Pos) originSet {
-	found := originSet{}
+// that has room, where a reader of another append onto the same list sees it. A list's room is a
+// node, so that lists whose appends fill each other's room reach a fixed point, and each list's
+// room is read once a round.
+func (flow *goFlow) roomValues(o origin) originSet {
 	if !o.loose || o.node == nil || !flow.roomy(o.node) {
-		return found
+		return originSet{}
 	}
-	if flow.filling[o.node] {
-		return unknownAt("a list appends fill through each other", pos)
-	}
-	flow.filling[o.node] = true
-	defer delete(flow.filling, o.node)
-	for _, call := range flow.appendedInto()[o.node.Pos()] {
-		if !call.Ellipsis.IsValid() {
-			for _, arg := range call.Args[1:] {
-				found.add(flow.item(arg))
+	return union(flow.node(flowNode{what: nodeRoom, key: o.node, pos: o.node.Pos()}, func() originSet {
+		room := originSet{}
+		for _, call := range flow.appendedInto()[o.node.Pos()] {
+			if !call.Ellipsis.IsValid() {
+				for _, arg := range call.Args[1:] {
+					room.add(flow.item(arg))
+				}
+			} else if len(call.Args) == 2 {
+				room.add(flow.elements(flow.eval(call.Args[1], nil), call.Pos(), false))
 			}
-		} else if len(call.Args) == 2 {
-			found.add(flow.elements(flow.eval(call.Args[1], nil), call.Pos(), false))
 		}
-	}
-	return found
+		return room
+	}))
 }
 
 // makeAt is a local variable a statement sets to a list make gives, in a block.
@@ -933,7 +932,7 @@ func (flow *goFlow) ordered(o origin, pos token.Pos) ([]originSet, originSet, bo
 // looseElements gives the elements of a loose list: a loose sequence's strings, or the arguments of
 // the append that made it, with whatever an append can write into its room.
 func (flow *goFlow) looseElements(o origin, pos token.Pos) originSet {
-	found := flow.roomValues(o, pos)
+	found := flow.roomValues(o)
 	if isSequence(o) {
 		for _, text := range sequenceTexts(o) {
 			found[textAt(text, o.pos)] = struct{}{}
