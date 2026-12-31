@@ -76,7 +76,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		}
 		deadline, _ := ctx.Deadline()
 		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(checkWaitCleanupTimeout + time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeJSONError(w, http.StatusServiceUnavailable, "check subscription could not set its write deadline")
+			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
 			return
 		}
 		authorized := func() error {
@@ -125,14 +125,14 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		case errors.Is(err, errCheckWaitCredentialRefused):
 			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
-			writeJSONError(w, http.StatusServiceUnavailable, "check subscription unavailable")
+			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
 		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 		case errors.Is(err, errCheckWaitRepository):
 			writeJSONError(w, http.StatusForbidden, err.Error())
 		case err != nil:
 			logger.Warn("check wait could not read a settlement", slog.String("error", err.Error()))
-			writeJSONError(w, http.StatusServiceUnavailable, "check subscription unavailable")
+			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription unavailable")
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")

@@ -94,8 +94,8 @@ func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
 	got := testwait.Receive(t, "the pending HTTP response after SIGTERM", answered)
 	listener.WaitExit(t, "SIGTERM")
 	output := listener.Output.String()
-	if got.err != nil || got.status != http.StatusServiceUnavailable || strings.TrimSpace(got.body) != `{"error":"check subscription unavailable"}` {
-		t.Errorf("HTTP wait after SIGTERM returned %+v, want HTTP 503 with check subscription unavailable\n%s", got, output)
+	if got.err != nil || got.status != http.StatusServiceUnavailable || strings.TrimSpace(got.body) != `{"code":"listener_stopping","error":"check subscription unavailable"}` {
+		t.Errorf("HTTP wait after SIGTERM returned %+v, want HTTP 503 listener_stopping with check subscription unavailable\n%s", got, output)
 	}
 	if strings.Contains(output, "http shutdown error") || !strings.Contains(output, "envoy-listener shutdown complete") {
 		t.Errorf("listener did not finish HTTP shutdown within its grace period:\n%s", output)
@@ -119,7 +119,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
-	if body := rr.Body.String(); body != "{\"error\":\"service starting\"}\n" {
+	if body := rr.Body.String(); body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
 		t.Fatalf("unexpected body: %q", body)
 	}
 }
@@ -347,8 +347,8 @@ func TestFullMux_StartingState(t *testing.T) {
 		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
-			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"error\":\"service starting\"}\n" {
-				t.Fatalf("status %d body %q, want 503 service starting", rr.Code, body)
+			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
+				t.Fatalf("status %d body %q, want 503 service starting with code %q", rr.Code, body, listenerwire.CodeServiceStarting)
 			}
 			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
 				t.Fatalf("Retry-After = %q, want none", retryAfter)

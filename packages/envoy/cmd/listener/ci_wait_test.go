@@ -319,7 +319,7 @@ func TestCIWaitReportsADeniedConsumerGrant(t *testing.T) {
 		body      string
 	}{
 		{"listener grant", allowedURL, http.StatusOK, payload},
-		{"Dispatch grant", deniedURL, http.StatusServiceUnavailable, `{"error":"check subscription unavailable"}`},
+		{"Dispatch grant", deniedURL, http.StatusServiceUnavailable, `{"code":"check_wait_unavailable","error":"check subscription unavailable"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, err := bus.Connect([]string{tc.url}, heldClient(t, bus.WithReplicas(1))...)
@@ -391,7 +391,7 @@ func TestCIWaitReportsShortWaitAdmissionRefusals(t *testing.T) {
 					return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), tc.violation)
 				})
 			}
-			if reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != `{"error":"check subscription unavailable"}` {
+			if reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != `{"code":"check_wait_unavailable","error":"check subscription unavailable"}` {
 				t.Errorf("HTTP %d %s, want HTTP 503 for the denied %s", reply.Code, reply.Body, tc.name)
 			}
 		})
@@ -1400,7 +1400,7 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 				testwait.Receive(t, "the listener to delete the consumer during shutdown", cleanup.Withheld())
 			}
 			reply := testwait.Receive(t, "the check wait to return after shutdown", answer)
-			if reply.err != nil || reply.code != http.StatusServiceUnavailable || strings.TrimSpace(reply.body) != `{"error":"check subscription unavailable"}` {
+			if reply.err != nil || reply.code != http.StatusServiceUnavailable || strings.TrimSpace(reply.body) != `{"code":"listener_stopping","error":"check subscription unavailable"}` {
 				t.Fatalf("the canceled wait answered %+v, want 503 without settlement bytes", reply)
 			}
 		})
