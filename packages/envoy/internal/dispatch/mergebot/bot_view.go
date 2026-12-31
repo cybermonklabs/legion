@@ -364,6 +364,8 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 	switch {
 	case r.Ready:
 		return mergewindow.BotTake{Take: true}
+	case r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactRank:
+		return mergewindow.BotTake{Unread: mergewindow.UnreadRankFact(pr)}
 	case r.Reason == LeftOutFactNotRead:
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number), ResultsUnread: r.Fact == LeftOutFactIssueResults}
 	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:

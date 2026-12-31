@@ -125,7 +125,7 @@ func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) (bo
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, reads))
 	if err != nil {
-		return false, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+		return false, core.UnreadableBody(r, err)
 	}
 	if human || len(body) == 0 || len(body) > int(core.MaxJSONRequestBytes) {
 		return len(body) > 0, nil

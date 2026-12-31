@@ -26,7 +26,7 @@ start_listener() {
   local line port code deadline=$((SECONDS + 120))
   mkdir "$work/bin"
   { go -C "$script_dir/../../../envoy" build -o "$work/bin/listener" ./cmd/listener &&
-    go -C "$script_dir/../../../envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets; } \
+    go -C "$script_dir/../../../envoy" build $("$script_dir/../../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets; } \
     >"$work/build.log" 2>&1 ||
     fail setup "build this checkout's listener and fixturebuckets" "$(tail -n 20 "$work/build.log")"
   DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" DISPATCH_E2E_NATS_URLS="$nats_urls" \
