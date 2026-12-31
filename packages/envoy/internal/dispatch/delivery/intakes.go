@@ -45,7 +45,8 @@ func DurableDuties(durable string) []string {
 }
 
 func IntakeDuties() []string {
-	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchPullRequestDurable)...)
+	duties := append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchPullRequestDurable)...)
+	return append(duties, ciRecordWatchHoldName)
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {

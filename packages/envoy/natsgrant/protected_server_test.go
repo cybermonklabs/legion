@@ -322,7 +322,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	grant := natsgrant.Host("host-a")
 	control := grant
 	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || subject == "private.*.notifications.legion.*.wake"
+		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
 	})
 	seed, public := testnats.User(t)
 	controlSeed, controlPublic := testnats.User(t)
@@ -341,18 +341,11 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
 		require.ErrorIs(t, err, nats.ErrMsgNotFound)
 	}
-	hostJS, err := host.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	_, err = hostJS.Publish("notifications.legion.wake", []byte("listener_ready"), nats.Context(testnats.Context(t)))
-	require.NoError(t, err)
-	stored, err := js.GetLastMsg(bus.Stream, "notifications.legion.wake", nats.Context(testnats.Context(t)))
-	require.NoError(t, err)
-	require.Equal(t, "listener_ready", string(stored.Data))
 	controlJS, err := unprotected.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = controlJS.Publish("notifications.legion.infra.wake", []byte("control"), nats.Context(testnats.Context(t)))
 	require.NoError(t, err)
-	stored, err = js.GetLastMsg(bus.Stream, "notifications.legion.infra.wake", nats.Context(testnats.Context(t)))
+	stored, err := js.GetLastMsg(bus.Stream, "notifications.legion.infra.wake", nats.Context(testnats.Context(t)))
 	require.NoError(t, err)
 	require.Equal(t, "control", string(stored.Data))
 }

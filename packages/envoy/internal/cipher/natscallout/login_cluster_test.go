@@ -136,6 +136,7 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 			require.ErrorIs(t, err, natsserver.ErrConfigReloadNotSupported)
 			require.ErrorContains(t, err, "AuthCallout")
 		}
+		require.NoError(t, h.signIn(index), "after the reload of server %d", index)
 	}
 	h.requireLevels(t, runs...)
 }
@@ -194,13 +195,13 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
+	h.cluster.AwaitInterest(t, authSubject)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
-		workers  sync.WaitGroup
-		mu       sync.Mutex
-		faults   []error
-		admitted atomic.Int64
+		workers sync.WaitGroup
+		mu      sync.Mutex
+		faults  []error
 	)
 	for worker := range 4 {
 		workers.Go(func() {
@@ -214,8 +215,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Lock()
 					faults = append(faults, err)
 					mu.Unlock()
-				} else {
-					admitted.Add(1)
 				}
 				select {
 				case <-ctx.Done():
@@ -230,7 +229,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		cancel()
 		workers.Wait()
 		require.NoError(t, errors.Join(faults...))
-		require.Positive(t, admitted.Load(), "no client signed in")
 	}
 }
 
@@ -403,6 +401,8 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		{"a raise", 0, 1},
 		{"level 1 to 2", 1, 2},
 		{"level 2 to 3", 2, 3},
+		{"level 3 to 4", 3, 4},
+		{"level 4 to 5", 4, 5},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -67,14 +68,17 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
-// each names the bucket in the two leader reads and in nothing else, and no entry of its publish,
-// less its denies, reaches a write of a record, a direct get or a call on a consumer of the stream.
-// The move tool's set writes the records. No other set that natsgrant builds names the bucket,
-// Host's among them, although it is built on the grant the listeners' sets are built on.
+// The records of moves are read at their stream's leader by the six listener sets, Dispatch's
+// and the read service's: each names the bucket in the two leader reads and in nothing else. The move
+// tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
+// them, although it is built on the grant the listeners' sets are built on. No entry of any set's
+// publish, less its denies, reaches a write of a record, a direct get or another call on the stream,
+// with a wildcard either, but for two: the sets that may ask for every stream's info can list the
+// bucket's keys, and the operator that holds the writers can delete the stream.
 // The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
-// the edge listener and the move tool, each with an inbox of its own, and every other set do not.
-func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
+// the edge listener, the read service and the move tool, each with an inbox of its own, and every
+// other set do not.
+func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *testing.T) {
 	const records = "$KV.envoy_transfers.>"
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
 	require.Equal(t, reads, natsgrant.TransferReads())
@@ -85,11 +89,18 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 		"WebhookListenerHost(m)": reads,
 		"Edge(m, PRIV)":          reads,
 		"Dispatch(m)":            reads,
+		"DispatchListener(m)":    reads,
+		"CatchupStore()":         reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	require.Contains(t, grants, "Host(m)")
+	listsEveryStream := []string{"JSRead()", "Measure()"}
+	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
+		require.Contains(t, grants, name)
+	}
 	for name, grant := range grants {
 		var named []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -105,9 +116,10 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 			return meets
 		})
 		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
-	}
-	for name := range want {
-		require.Contains(t, grants, name)
+		require.Equal(t, want[name] != nil || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, want[name] != nil, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
+		require.Equal(t, name == "SessionMove()", allowsSomeOf(grant, records), "%s writes the records of moves", name)
+		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
 		for _, call := range []string{
 			"$JS.API.DIRECT.GET.KV_envoy_transfers",
 			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
@@ -116,11 +128,9 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
 			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
-			"$JS.API.STREAM.DELETE.KV_envoy_transfers",
 		} {
-			require.False(t, allowsSomeOf(grants[name], call), "%s publishes a subject of %s", name, call)
+			require.False(t, allowsSomeOf(grant, call), "%s publishes a subject of %s", name, call)
 		}
-		require.Equal(t, name == "SessionMove()", allowsSomeOf(grants[name], records), "%s writes the records of moves", name)
 	}
 }
 
@@ -1069,6 +1079,12 @@ func TestNamesSystemSubject(t *testing.T) {
 	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
 	_, found := natsgrant.NamesSystemSubject(widened)
 	require.True(t, found, "the role storage grant with another system request passes")
+	_, found = natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
+	require.False(t, found, "the role storage grant with the denies of its hub is refused")
+	loosened := natsgrant.RoleStorage()
+	loosened.PublishDeny = nil
+	_, found = natsgrant.NamesSystemSubject(loosened)
+	require.True(t, found, "the role storage grant without its deny passes")
 }
 
 var tableProjects = []string{"PRIV"}
@@ -1103,7 +1119,7 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"} {
 			names = append(names, grant+"("+id+")")
 		}
 	}
@@ -1398,7 +1414,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

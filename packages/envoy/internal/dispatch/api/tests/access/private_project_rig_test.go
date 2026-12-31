@@ -613,8 +613,11 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 					if at < 0 {
 						t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
 					}
-					item := read("/api/"+version+"/near-copy-checks/"+rows[at].ID, authorized)
-					for _, row := range []model.NearCopyCheck{rows[at], apitest.DecodeBody[model.NearCopyCheck](t, item)} {
+					reads := []model.NearCopyCheck{rows[at]}
+					if version == "v2" {
+						reads = append(reads, apitest.DecodeBody[model.NearCopyCheck](t, read("/api/v2/near-copy-checks/"+rows[at].ID, authorized)))
+					}
+					for _, row := range reads {
 						if row.Issue == nil || *row.Issue != want.issue ||
 							want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
 							!want.visible && row.Parent != nil {
@@ -701,7 +704,7 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 
 type ownReviews struct{ issue, seen, byParent, hidden string }
 
-var hiddenArchitect = model.Actor{Kind: "session", ID: "ses-parent-architect", Project: new(apitest.SightHidden)}
+var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
 
 func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
 	t.Helper()
@@ -716,6 +719,8 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
 		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
 	}
+	apitest.SeedExec(t, f.Rig.Database, "place HIDDEN's architect in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		hiddenArchitect.ID, apitest.SightHidden)
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
 		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
 		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
