@@ -194,11 +194,16 @@ func (r *outbox) forgetTaskWaitDeadline(ctx context.Context, issue, id string) e
 	if read == nil {
 		return nil
 	}
+	var restored bool
 	if err := store.Transact(context.WithoutCancel(ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.MarkProcessed(ctx, tx, "task-wait-deadline", id)
+		var err error
+		restored, err = r.records.MarkProcessed(ctx, tx, "task-wait-deadline", id)
 		return err
 	}); err != nil {
 		return errors.Join(read, err)
+	}
+	if !restored {
+		return nil
 	}
 	return read
 }
