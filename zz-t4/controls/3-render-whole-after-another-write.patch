@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+index d64d28c6310..eac89e12fb1 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -109,6 +109,7 @@ func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
+ 
+ func (s *Service) readPreloaded(edit *preloadedEdit) {
+ 	last := edit.rendered
++	last = nil
+ 	edit.read, edit.rendered = markedTree{}, nil
+ 	read, err := s.readMarkedTree(edit.loaded.Doc)
+ 	if err != nil {

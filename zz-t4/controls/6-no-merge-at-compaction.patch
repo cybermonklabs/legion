@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/compaction.go b/packages/envoy/internal/dispatch/docs/compaction.go
+index a82cb50035e..18d92fe577c 100644
+--- a/packages/envoy/internal/dispatch/docs/compaction.go
++++ b/packages/envoy/internal/dispatch/docs/compaction.go
+@@ -255,7 +255,6 @@ func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, err
+ 	}
+-	crdt.RunGC(readBack)
+ 	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
+ 	readBack.Destroy()
+ 	if err := ctx.Err(); err != nil {

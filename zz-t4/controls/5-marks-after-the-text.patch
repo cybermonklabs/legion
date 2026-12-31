@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/pmdoc/update.go b/packages/envoy/internal/dispatch/pmdoc/update.go
+index d19a5c0a199..48599a5852c 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go
+@@ -638,7 +638,13 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
+ 	}
+ 	index, remove, insert := simpleDiff(TextInTransaction(ytext), desired.String())
+ 	if remove > 0 || insert != "" {
+-		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
++		_ = replacement
++		if remove > 0 {
++			ytext.Delete(txn, index, remove)
++		}
++		if insert != "" {
++			ytext.Insert(txn, index, insert, nil)
++		}
+ 		countUpdateWork(remove + len(insert))
+ 	}
+ 
