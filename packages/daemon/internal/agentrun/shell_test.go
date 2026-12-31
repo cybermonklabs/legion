@@ -179,7 +179,7 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if strings.HasSuffix(turn.Text(), "Go on.") && !failed {
 				failed = true
-				return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}
+				return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}.WithoutRow()
 			}
 			turn.Show()
 			return agentruntest.Outcome{}

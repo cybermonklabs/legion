@@ -301,7 +301,7 @@ func TestATakeBackOfAMessageThatMayNotBeInStopsNoOtherTurn(t *testing.T) {
 						time.AfterFunc(499*time.Millisecond, turn.Show)
 						return agentruntest.Outcome{}
 					default:
-						return turn.Hold()
+						return turn.Hold().WithoutRow()
 					}
 				}
 				writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
@@ -450,7 +450,7 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if strings.Contains(turn.Text(), "m-2") {
-						return turn.Hold()
+						return turn.Hold().WithoutRow()
 					}
 					return turn.Reply("OK")
 				}
@@ -491,7 +491,7 @@ func TestTheWordsOfAMessageThatWasTakenBackGoInAgainAsANewOne(t *testing.T) {
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." && !held {
 				held = true
-				return turn.Hold()
+				return turn.Hold().WithoutRow()
 			}
 			return turn.Reply("OK")
 		}
@@ -525,7 +525,7 @@ func TestAMessageThatTheProgramWritesDownAfterItsStop(t *testing.T) {
 					}
 					outcome := turn.Hold()
 					time.AfterFunc(950*time.Millisecond, turn.Show)
-					return outcome
+					return outcome.WithoutRow()
 				}
 				r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", tc.refusal }
 				writer := r.viewAs(ana, "write")
