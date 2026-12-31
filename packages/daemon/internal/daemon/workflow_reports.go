@@ -96,7 +96,7 @@ func (w *workflowRuntime) registerReportLaunch(ctx context.Context, client dispa
 	if err != nil || !prepare {
 		return err
 	}
-	if err := w.dispatch.PutStep(ctx, c.Issue, run.Kept.ID, stepWriteOf(run.Kept)); err != nil {
+	if err := w.dispatch.PutStep(ctx, c.Issue, run.Kept.ID, report.StepWrite{StepRun: stepRunOf(run.Kept)}); err != nil {
 		return err
 	}
 	if err := client.BindReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch,
