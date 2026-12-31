@@ -59,6 +59,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
+    "telemetry_containers_state_spans_test": [
+        "TestTheStateSpansAreWhatTheDaemonsFrozenMessagesMean",
+    ],
     "telemetry_containers_recovered_launch_test": [
         "TestARecoveredLaunchStartsAtItsLaunch",
     ],
@@ -344,6 +347,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
+        "TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait",
     ],
     "telemetry_containers_9_test": [
         "TestTelemetryVisibilityAndDeliveryReads",
@@ -554,6 +558,7 @@ _PART_BUDGETS = {
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
     "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
     "telemetry_containers_stage_segments_test": ("small", 60),
+    "telemetry_containers_state_spans_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_stored_visit_phase_mark_test": ("small", 60),
     "telemetry_containers_stored_visit_recovery_mark_test": ("small", 60),
@@ -704,6 +709,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_state_spans_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_stored_visit_recovery_mark_test": ("clickhouse_before_phase_session_end", 1500),
@@ -782,6 +788,7 @@ go_test(
         "snapshot_update_test.go",
         "stage_visit_lists_test.go",
         "stage_visits_next_check_test.go",
+        "state_spans_golden_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
@@ -835,7 +842,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
@@ -893,6 +899,7 @@ _PART_FIXTURES = {
     "telemetry_containers_github_use_copied_message_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_github_use_private_rows_test": ["testdata/github-use/fixture.json"],
     "telemetry_containers_one_record_test": _ONE_RECORD_AND_REFUSED_CASES,
+    "telemetry_containers_state_spans_test": ["//packages/contracts:fixtures/daemon-api/state-events.json"],
     "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
 }
 

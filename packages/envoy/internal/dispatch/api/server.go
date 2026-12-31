@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -173,8 +174,9 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
-	// CredentialCheck replaces how often the document and live sockets, and a write's late body,
-	// resolve their caller again (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
+	// CredentialCheck replaces how often document and live sockets resolve their caller again,
+	// and how old a write's resolution may be after a late body, GitHub read or archive check
+	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
@@ -423,12 +425,14 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.Horizon,
+		DeliveryChanges:           s.DeliveryChanges,
 		RunRankOrders:             s.runRankOrders,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
+		AskAtCommit:               s.askAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		RunChangePlanner: func(ctx context.Context) {
@@ -470,8 +474,12 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon  func() *events.Horizon
-	RunRankOrders func(context.Context, <-chan struct{})
+	EventHorizon func() *events.Horizon
+	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
+	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
+	// move at most waits for the log's lock in the process. Wait waits for it.
+	DeliveryChanges *delivery.ChangeMover
+	RunRankOrders   func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -508,7 +516,8 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
-	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
+	AskAtCommit func(ctx context.Context, w http.ResponseWriter, justResolved *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -543,6 +552,7 @@ func (s *server) waitBackground() {
 	}
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
+	s.DeliveryChanges.Close()
 	s.HorizonObserver.Wait()
 	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
@@ -629,7 +639,16 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	registerDeliveryAcceptState(s, deps)
 	registerAgentsState(s, deps)
 	s.registerInstruments(deps.Metrics)
+	var pool *store.Pool
+	if deps.Store != nil {
+		pool = deps.Store.Pool
+	}
+	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
+	if deps.Notices != nil && set.Has(roles.API) {
+		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
+		s.DeliveryHub.Listen(deps.Notices)
+	}
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes, brokerRoutes := s.routesWithBrokerReplays()
@@ -718,6 +737,9 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	if route.Method != http.MethodGet {
+		handler = s.trackWriteCredential(handler)
+	}
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
@@ -803,6 +825,9 @@ func routeLayerTable() []routeLayer {
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.readV2Upload(mustV2Decoder(route), next)
 		}, judge: (*server).judgeV2Upload},
+		{applies: routeWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.withWriteCredentialCheck(next)
+		}, judge: (*server).judgesNothing},
 		{applies: core.KeyedMethod, wrap: (*server).keyedWrites, judge: (*server).judgesNothing},
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
@@ -938,7 +963,9 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
+	refusal := s.socketCheckRefusal(r, ended)
+	core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
+	s.WriteAuthenticationError(w, r, refusal)
 	return true
 }
 
