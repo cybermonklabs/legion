@@ -108,10 +108,6 @@ func (b *gcBoard) reparent(key, parent string) {
 		"labels": labels, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": parent})
 }
 
-// The reads through which this daemon takes gcStopped's stop before its move and notices reach it,
-// as it takes a stop no delivered event applied (R53): the listing pass, which takes a status it
-// shows past the record (applyUnseenListedStatus), and a reload of gcStopped at the revision
-// Dispatch shows or with none.
 const (
 	sjaReadListing  = "the listing pass reads it first"
 	sjaReadRevision = "a reload at the revision reads it first"
@@ -160,25 +156,7 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 						r.joinAfterStop(sjaLate, gcStopped, recorded)
 						r.joinAfterStop(sjaLateBelow, gcMiddle, recorded)
 						r.createAfterStop(sjaCreated, gcStopped, recorded)
-						if order != gcOrder(false) && order != gcOrder(true) {
-							r.readStopFirst(order)
-							stage := "after the read, before the move and the notices reach the daemon"
-							cause.requireSourceMark(r)(stage)
-							for _, key := range []string{sjaLate, sjaLateChild, sjaLateBelow, sjaCreated} {
-								r.requireJoinedUntouched(stage, key)
-							}
-						}
-						first := slices.Concat([]intake.IssueHint{move}, notices)
-						if order == gcOrder(true) {
-							first = slices.Concat(notices, []intake.IssueHint{move})
-						}
-						for _, hint := range first {
-							r.readWithAdmission(hint)
-						}
-						for _, stage := range []string{"after the stop, which reached the daemon after work joined beneath it", "after the daemon's walk"} {
-							if stage == "after the daemon's walk" {
-								r.walk()
-							}
+						check := func(stage string) {
 							cause.requireSourceMark(r)(stage)
 							r.requireGrandchildStopped(stage)
 							r.requireRootStopped(stage, sjaEarly)
@@ -189,6 +167,20 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 							r.requireIntermediateUnchanged(stage)
 							r.requireBystandersUntouched(stage)
 						}
+						if order != gcOrder(false) && order != gcOrder(true) {
+							r.readStopFirst(order)
+							check("after the read, before the move and the notices reach the daemon")
+						}
+						first := slices.Concat([]intake.IssueHint{move}, notices)
+						if order == gcOrder(true) {
+							first = slices.Concat(notices, []intake.IssueHint{move})
+						}
+						for _, hint := range first {
+							r.readWithAdmission(hint)
+						}
+						check("after the stop, which reached the daemon after work joined beneath it")
+						r.walk()
+						check("after the daemon's walk")
 					})
 				}
 			}
@@ -279,9 +271,6 @@ func (r *gcRig) requireJoinedUntouched(stage, key string) {
 	}
 }
 
-// readStopFirst takes gcStopped's stop through read before its move and notices reach the daemon,
-// with the lifecycle handlers production composes, and goes back to the workflow engine alone
-// after the reads it woke have settled.
 func (r *gcRig) readStopFirst(read string) {
 	r.t.Helper()
 	engineAlone := r.queue.lifecycleHandlers
