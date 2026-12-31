@@ -586,6 +586,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
+        "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
