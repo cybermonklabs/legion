@@ -270,7 +270,7 @@ func TestADraftForThePersonToReadIsWrittenWithNoPlan(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	writer := &apitest.RecordedWriter{Answer: "Release note: the ferry ramp no longer sticks in frost ([" + issue + "](1))."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"beyond", question.Drafts}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		testserver.AgentWrites(writer))
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "draft a release note for " + issue, Line: "do"})
 	if run := w.Reaches(t, path, "done"); run.Plan != nil {
 		t.Fatalf("a request for a draft made a plan: %+v", run.Plan)
