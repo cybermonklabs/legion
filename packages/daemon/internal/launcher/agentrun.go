@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
@@ -266,16 +267,29 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 
 var launcherLife = randomID()
 
-func (h *agentHost) warmCodegraph(ctx context.Context, env []string, workspace string) {
+func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hold, err := h.m.holdRoleCommand(h.generation, cancel)
+	if err != nil {
+		return
+	}
+	defer h.m.clearCommandHomes()
+	defer h.m.releaseRoleCommand(hold)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, workspace},
-			Env:  env, Generation: h.generation, Directory: workspace,
+			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}
-	if err != nil && ctx.Err() == nil {
-		h.m.logf("launcher: generation %d of role %s: the CodeGraph index of %s is not built: %v", h.generation, h.m.role, workspace, err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		if err := workspace.ForgetStoppedCodegraphBuild(dir, shimwire.EnvValue(env, shimwire.AgentRunEnv)); err != nil {
+			h.m.logf("launcher: generation %d of role %s: the stop ended a build of the CodeGraph index of %s, and what it left stays: %v", h.generation, h.m.role, dir, err)
+		}
+	case err != nil:
+		h.m.logf("launcher: generation %d of role %s: the CodeGraph index of %s is not built: %v", h.generation, h.m.role, dir, err)
 	}
 }
 

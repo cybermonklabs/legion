@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 var codegraphMemoryCap uint64 = 3328 << 20
@@ -90,20 +92,25 @@ func readWarmBuild(path string) (rec warmBuild, found bool, err error) {
 	} else if !info.Mode().IsRegular() {
 		return warmBuild{}, false, fmt.Errorf("%s is no regular file", path)
 	}
-	body, err := io.ReadAll(io.LimitReader(f, warmBuildRecordLimit+1))
+	rec, err = parseWarmBuild(f, path)
+	return rec, err == nil, err
+}
+
+func parseWarmBuild(file io.Reader, path string) (rec warmBuild, err error) {
+	body, err := io.ReadAll(io.LimitReader(file, warmBuildRecordLimit+1))
 	if err != nil {
-		return warmBuild{}, false, err
+		return warmBuild{}, err
 	}
 	if len(body) > warmBuildRecordLimit {
-		return warmBuild{}, false, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
+		return warmBuild{}, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
 	}
 	if err := json.Unmarshal(body, &rec); err != nil {
-		return warmBuild{}, false, fmt.Errorf("%s does not parse: %w", path, err)
+		return warmBuild{}, fmt.Errorf("%s does not parse: %w", path, err)
 	}
 	if rec.Subcommand == "" || rec.Outcome == "" || rec.Started.IsZero() {
-		return warmBuild{}, false, fmt.Errorf("%s names no build: %q", path, body)
+		return warmBuild{}, fmt.Errorf("%s names no build: %q", path, body)
 	}
-	return rec, true, nil
+	return rec, nil
 }
 
 func writeWarmBuild(path string, rec warmBuild) error {
@@ -140,6 +147,33 @@ func removeWarmBuild(dir, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove its build record: %s\n", dir, err)
 	}
+}
+
+// ForgetStoppedCodegraphBuild takes back the build of the index of dir that a stop of run ended, once no process of run
+// is left: its record, so that it is no failed build, and the locks and the lease that it left, so that the next warm-up
+// begins at once. Any other build stays as it is. It follows no symlink, since an agent can write in dir.
+func ForgetStoppedCodegraphBuild(dir, run string) error {
+	record := filepath.Join(dir, ".codegraph", warmBuildName)
+	file, err := rolefile.OpenFile(record, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	rec, err := parseWarmBuild(file, record)
+	if err != nil || !rec.died() || rec.Run != run {
+		return err
+	}
+	if err := rolefile.Remove(record); err != nil {
+		return err
+	}
+	_, err = removeCodegraphLocks(dir, func(written time.Time, _ int) bool { return !written.Before(rec.Started) })
+	if leaseErr := rolefile.Remove(filepath.Join(dir, ".codegraph", warmLeaseName)); !errors.Is(leaseErr, os.ErrNotExist) {
+		err = errors.Join(err, leaseErr)
+	}
+	return err
 }
 
 func codegraphVersion(codegraphPath string) string {

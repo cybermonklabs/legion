@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
     A build of the CodeGraph index that died with its container or its pod now runs once more at the next start
     of an agent, and is held after the second such end. Before, it was held after the first, and the workspace
-    kept a partial index. This is so for each agent that builds an index.
+    kept a partial index. The locks that a dead build left are removed before the next one: CodeGraph at times
+    refused to build because of them. This is so for each agent that builds an index.
     An agent that the pod's launcher starts itself (a role in `acp_roles`) now gets the CodeGraph index of its
     workspace and of the working copies of its tasks. It is built beside the agent once its conversation is open.
     `acp_roles` beside `runtime.kubernetes.sandbox.virtual` with issues or repositories is refused.

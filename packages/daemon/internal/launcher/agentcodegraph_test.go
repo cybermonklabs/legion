@@ -21,6 +21,9 @@ import (
 )
 
 const aCodegraphBuild = `#!/bin/sh
+mkdir .codegraph
+echo '{"subcommand":"init","started":"2026-12-31T00:00:00Z","outcome":"running","codegraph":"1.6.4","cap_bytes":1,"run":"'"$LEGION_AGENT_RUN"'"}' > .codegraph/legion-warm.build
+for left in legion-warm.lock codegraph.lock rebuild.pid writer.pid; do echo $$ > .codegraph/$left; done
 echo "$@" "$LEGION_AGENT_RUN" > asked
 while :; do echo tick >> ticks; sleep 0.05; done
 `
@@ -85,6 +88,9 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 					t.Fatal(err)
 				}
 				return info.Size()
+			}
+			if left, err := os.ReadDir(filepath.Join(a.work, ".codegraph")); err != nil || len(left) != 0 {
+				t.Errorf("when the stop was answered, the build that it ended had left %v (%v), so the next start would wait for a dead build and count it as a failed one", left, err)
 			}
 			first := ticks()
 			time.Sleep(500 * time.Millisecond)

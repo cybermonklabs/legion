@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -328,29 +329,56 @@ func aliveAs(t *testing.T, name string) int {
 	return process.Process.Pid
 }
 
-func leaveKilledBuild(t *testing.T, rec warmBuild, lockAge time.Duration) (dir, lock string) {
+var locksOfCodeGraph = []string{"codegraph.lock", "rebuild.pid", "writer.pid"}
+
+func leaveLocks(t *testing.T, dir string, pid int, age time.Duration) {
+	t.Helper()
+	at, owner := time.Now().Add(-age), strconv.Itoa(pid)
+	for _, name := range locksOfCodeGraph {
+		path, body := filepath.Join(dir, ".codegraph", name), owner
+		if name != "codegraph.lock" {
+			body = `{"pid":` + owner + `,"mode":"rebuild","startedAt":1798743029129,"ready":false}` + "\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func locksLeft(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	left := map[string]string{}
+	for _, name := range locksOfCodeGraph {
+		body, err := os.ReadFile(filepath.Join(dir, ".codegraph", name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		left[name] = string(body)
+	}
+	return left
+}
+
+func leaveKilledBuild(t *testing.T, rec warmBuild, lockAge time.Duration) (dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	rec.Subcommand, rec.Started, rec.Outcome = "init", time.Now().Add(-time.Hour), warmOutcomeRunning
 	rec.CodeGraph, rec.Cap = "1.6.4", codegraphMemoryCap
 	writeWarmBuildRecord(t, dir, rec)
-	lock = filepath.Join(dir, ".codegraph", "codegraph.lock")
-	for path, left := range map[string]struct {
-		body string
-		age  time.Duration
-	}{
-		filepath.Join(dir, ".codegraph", warmLeaseName): {"", 3 * time.Minute},
-		lock: {strconv.Itoa(aliveAs(t, "codegraph")), lockAge},
-	} {
-		if err := os.WriteFile(path, []byte(left.body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-left.age)
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
+	leaveLocks(t, dir, aliveAs(t, "codegraph"), lockAge)
+	lease, touched := filepath.Join(dir, ".codegraph", warmLeaseName), time.Now().Add(-3*time.Minute)
+	if err := os.WriteFile(lease, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	return dir, lock
+	if err := os.Chtimes(lease, touched, touched); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 //nolint:paralleltest // fakeCodegraphBundle changes PATH.
@@ -372,9 +400,9 @@ func TestWarmCodegraphIndexRepairsABuildThatDied(t *testing.T) {
 			scratch := t.TempDir()
 			callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "seen")
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
-index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildName+` '`+seen+`' ;;
+index) [ -z "$(ls .codegraph | grep -e 'codegraph[.]lock' -e '[.]pid')" ] || exit 1; cp .codegraph/`+warmBuildName+` '`+seen+`' ;;
 `)
-			dir, _ := leaveKilledBuild(t, warmBuild{Exits: tc.before, Run: tc.by}, 4*time.Minute)
+			dir := leaveKilledBuild(t, warmBuild{Exits: tc.before, Run: tc.by}, 4*time.Minute)
 
 			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, tc.now)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
@@ -382,7 +410,7 @@ index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildNa
 			}
 			body, err := os.ReadFile(seen)
 			if err != nil {
-				t.Fatalf("the repair ran with the lock of the dead build, or found no record: %v", err)
+				t.Fatalf("the repair ran with the locks of the dead build, or found no record: %v", err)
 			}
 			var rec warmBuild
 			if err := json.Unmarshal(body, &rec); err != nil {
@@ -395,6 +423,146 @@ index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildNa
 				t.Errorf("a repair that ended well left the record %+v", rec)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // fakeCodegraphBundle changes PATH.
+func TestAWarmUpThatFindsADeadBuildRemovesItsLocksAlsoWhenItBuildsNothing(t *testing.T) {
+	callLog := filepath.Join(t.TempDir(), "calls.log")
+	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+`)
+	dir := leaveKilledBuild(t, warmBuild{Exits: 1, Run: "gone/tester/2"}, 4*time.Minute)
+
+	WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, "this/tester/3")
+	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status"}) {
+		t.Fatalf("codegraph calls = %v, want status alone after two builds in a row that died", calls)
+	}
+	if left := locksLeft(t, dir); len(left) != 0 {
+		t.Errorf("the warm-up took the lease of the dead build and left its locks: %v", left)
+	}
+}
+
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH and os.Stderr.
+func TestWarmCodegraphIndexRemovesTheLocksOfItsOwnBuildThatFailed(t *testing.T) {
+	noStopSettle(t)
+	const lock = `echo $$ > .codegraph/codegraph.lock; for l in rebuild writer; do echo "{\"pid\":$$,\"mode\":\"rebuild\"}" > .codegraph/$l.pid; done; `
+	for _, tc := range []struct {
+		name, end string
+		stopped   bool
+		foreign   bool
+		outcome   string
+		exits     int
+	}{
+		{name: "it exits", end: "exit 1", outcome: "exit 1", exits: 1},
+		{name: "a signal ends it", end: "kill -KILL $$", outcome: warmOutcomeKilled},
+		{name: "a stop ends it", end: "touch begun; exec sleep 86400", stopped: true},
+		{name: "another CodeGraph has a lock", end: "exit 1", foreign: true, outcome: "exit 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callLog := filepath.Join(t.TempDir(), "calls.log")
+			own := lock
+			if tc.foreign {
+				own = strings.Replace(lock, "echo $$ > .codegraph/codegraph.lock; ", "echo progress; echo 'Could not acquire file lock'; ", 1)
+			}
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) `+own+tc.end+` ;;
+`)
+			dir, want := t.TempDir(), map[string]string{}
+			if tc.foreign {
+				if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				body := strconv.Itoa(aliveAs(t, "another"))
+				want["codegraph.lock"] = body
+				if err := os.WriteFile(filepath.Join(dir, ".codegraph", "codegraph.lock"), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.stopped {
+				go func() {
+					for ctx.Err() == nil {
+						if _, err := os.Stat(filepath.Join(dir, "begun")); err == nil {
+							cancel()
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+			captured := captureStderr(t)
+			WarmCodegraphIndex(ctx, procgroup.NoReaper, dir, time.Now())
+			stderr := captured()
+			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
+				t.Fatalf("codegraph calls = %v, want one repair:\n%s", calls, stderr)
+			}
+			if left := locksLeft(t, dir); !maps.Equal(left, want) {
+				t.Errorf("the build left the locks %v, want %v", left, want)
+			}
+			if rec, _ := readWarmBuildRecord(t, dir); rec.Outcome != tc.outcome || rec.Exits != tc.exits {
+				t.Errorf("the record is %+v, want the outcome %q and %d failed builds", rec, tc.outcome, tc.exits)
+			}
+			if tc.foreign && !strings.Contains(stderr, "the next warm-up builds once more): Could not acquire file lock\n") {
+				t.Errorf("the log does not say why CodeGraph refused the build:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestForgetStoppedCodegraphBuildTakesBackOnlyTheBuildOfTheRun(t *testing.T) {
+	t.Parallel()
+	const run = "this/tester/3"
+	for _, tc := range []struct {
+		name    string
+		rec     warmBuild
+		lockAge time.Duration
+		symlink bool
+		record  bool
+		locks   int
+		lease   bool
+		failed  bool
+	}{
+		{name: "its build", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run, Exits: 1}},
+		{name: "a lock from before its build", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run}, lockAge: 2 * time.Hour, locks: 3},
+		{name: "the build of another run", rec: warmBuild{Outcome: warmOutcomeRunning, Run: "this/tester/2"}, record: true, locks: 3, lease: true},
+		{name: "a build that names no run", rec: warmBuild{Outcome: warmOutcomeRunning}, record: true, locks: 3, lease: true},
+		{name: "its build, which the memory guard ended", rec: warmBuild{Outcome: warmOutcomeKilled, Run: run}, record: true, locks: 3, lease: true},
+		{name: "its build, behind a symlink", rec: warmBuild{Outcome: warmOutcomeRunning, Run: run}, symlink: true, record: true, locks: 3, lease: true, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			tc.rec.Subcommand, tc.rec.Started, tc.rec.CodeGraph, tc.rec.Cap = "init", time.Now().Add(-time.Hour), "1.6.4", 1
+			writeWarmBuildRecord(t, dir, tc.rec)
+			leaveLocks(t, dir, os.Getpid(), tc.lockAge)
+			lease := filepath.Join(dir, ".codegraph", warmLeaseName)
+			if err := os.WriteFile(lease, []byte("token"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			asked := dir
+			if tc.symlink {
+				asked = t.TempDir()
+				if err := os.Symlink(filepath.Join(dir, ".codegraph"), filepath.Join(asked, ".codegraph")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := ForgetStoppedCodegraphBuild(asked, run); (err != nil) != tc.failed {
+				t.Errorf("ForgetStoppedCodegraphBuild = %v, want an error: %v", err, tc.failed)
+			}
+			if rec, left := readWarmBuildRecord(t, dir); left != tc.record {
+				t.Errorf("the record %+v is left: %v, want %v", rec, left, tc.record)
+			}
+			if left := locksLeft(t, dir); len(left) != tc.locks {
+				t.Errorf("the locks %v are left, want %d", left, tc.locks)
+			}
+			if _, err := os.Stat(lease); (err == nil) != tc.lease {
+				t.Errorf("the lease is left: %v, want %v", err == nil, tc.lease)
+			}
+		})
+	}
+	if err := ForgetStoppedCodegraphBuild(t.TempDir(), run); err != nil {
+		t.Errorf("a workspace without a build: %v", err)
 	}
 }
 
@@ -412,23 +580,20 @@ func TestWarmCodegraphIndexLeavesALockThatIsNotOfTheBuildThatDied(t *testing.T) 
 			callLog := filepath.Join(t.TempDir(), "calls.log")
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 `)
-			dir, lock := leaveKilledBuild(t, warmBuild{Run: "this/tester/2"}, tc.lockAge)
+			dir := leaveKilledBuild(t, warmBuild{Run: "this/tester/2"}, tc.lockAge)
 			if tc.noLease {
 				if err := os.Remove(filepath.Join(dir, ".codegraph", warmLeaseName)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			before, err := os.ReadFile(lock)
-			if err != nil {
-				t.Fatal(err)
-			}
+			before := locksLeft(t, dir)
 
 			WarmCodegraphIndexUnder(context.Background(), procgroup.NoReaper, dir, "this")
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status"}) {
 				t.Errorf("codegraph calls = %v, want status alone while another CodeGraph holds the lock", calls)
 			}
-			if after, err := os.ReadFile(lock); err != nil || string(after) != string(before) {
-				t.Errorf("the lock of the other writer is %q (%v), want it left as %q", after, err, before)
+			if after := locksLeft(t, dir); len(before) != len(locksOfCodeGraph) || !maps.Equal(after, before) {
+				t.Errorf("the locks of the other writer are %v, want them left as %v", after, before)
 			}
 			if rec, ok := readWarmBuildRecord(t, dir); !ok || rec.Outcome != warmOutcomeRunning {
 				t.Errorf("the record is %+v (present: %v), want it left for the next warm-up", rec, ok)

@@ -739,9 +739,15 @@ A relaunch runs the warm-up again, and `status` on the index that stop left on t
 The release of an issue's role is the one stop that gives less: the daemon gives it at most 3 s, so that what the role started stops writing soon, and the pod and the issue's other roles run on.
 When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
 A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
-What is left is the lease, the record that says `running`, and CodeGraph's own lock, `.codegraph/codegraph.lock`, with the build's process ID.
-The next warm-up waits for the lease as above, removes CodeGraph's lock, since another process can have that ID by then, and repairs the index with `codegraph index`.
-It removes only a lock that is no more than 10 s younger than the last touch of the lease: a later one is not of the killed build but of a CodeGraph that wrote after it, so it stays, and the warm-up builds nothing while the process that the lock names is alive.
+Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, CodeGraph's own locks and the lease.
+So the next warm-up begins at once and repairs the index with `codegraph index`, and the stop is no failed build, also when the pod itself is stopped in order.
+The launcher leaves all of it where the record names no build of that run of the agent.
+A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
+The next warm-up waits for the lease as above and removes the locks, also when it then builds nothing.
+CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
+Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
+The warm-up removes only a lock that is no more than 10 s younger than the last touch of the lease: a later one is not of the dead build but of a CodeGraph that wrote after it, so it stays, and the warm-up builds nothing while the process that `codegraph.lock` names is a live CodeGraph.
+It also removes the locks that name its own build when that build ends in any way, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
 A relaunch in a new pod finds no index and builds one, as the issue's first pod did, except on [a kept volume](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod), where it finds the index that the earlier pod left.
 An index that another CLI version built on a kept volume is rebuilt once, by the first warm-up that finds a version in its `index.builtWithVersion` other than the CLI's own `version`, and by no later one; an index with no version there, which a build that indexed no file leaves, counts as current.
 
@@ -764,12 +770,13 @@ Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFE
 Without it, a `sync` of 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB on CodeGraph 1.6.4 and past 1 GiB in 9 s on 1.5.0; with it, to 165 MiB, in 254 s against 137 s.
 
 Beside the lease, the warm-up keeps the record of its last build at `.codegraph/legion-warm.build`, one JSON line: the subcommand, its start, how it ended, the CodeGraph version (read from `/opt/codegraph/package.json`) and the cap it ran under, and, for a role that the launcher runs, the name of the agent's run.
-It is written, and synced, before the build starts, and removed when the build exits 0, when a stop that the warm-up saw ended the build, which no stop by the launcher is, when the build never started, and when a warm-up finds the index current.
+It is written, and synced, before the build starts, and removed when the build exits 0, when a stop ended the build (by the warm-up at a stop of its shim, and by the launcher at a stop of an agent that it runs), when the build never started, and when a warm-up finds the index current.
 A stop's SIGTERM can reach the build before the warm-up's own stop, so the warm-up waits up to 2 s for that stop before it reads a signal or a non-zero exit as the build's own end.
 A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard) or at the 30-minute timeout — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
+An exit while another CodeGraph's lock is there counts as none, since CodeGraph then refused to build.
 A build whose record still says `running` died with its container or its pod, and counts as such an exit: one more build runs, and a second death in a row holds.
-It counts as none where the record names another run under the launcher that runs now: that launcher ended the build at a stop of the agent.
+It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
 The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
 One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
 A warm-up that finds the index current removes the record, whoever built it.
