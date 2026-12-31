@@ -1920,6 +1920,7 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 }
 
 func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, items []issueListItemV2, through int64, complete bool) {
+	complete = complete || len(items) == 0
 	var link string
 	if !complete {
 		link = changedAfterNextLink(r, through)

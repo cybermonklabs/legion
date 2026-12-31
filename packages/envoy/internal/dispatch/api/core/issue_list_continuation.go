@@ -565,6 +565,9 @@ func readKeptKeys(ctx context.Context, q Queryer, id uuid.UUID, place, limit, en
 	if to > len(keys) {
 		return nil, errKeptKeysGone
 	}
+	if from < to {
+		from++
+	}
 	return keys[from:to], nil
 }
 
