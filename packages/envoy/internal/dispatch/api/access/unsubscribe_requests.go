@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 var (
@@ -41,32 +42,71 @@ type unsubscribeRequestsV2Query struct {
 
 const subscriptionSessionColumn = "payload ->> 'session_id'"
 
-func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, model.Actor, bool) {
+var unseenUnsubscribeRequestsStatement = `
+	select coalesce(array_agg(request.id), '{}') from events request
+	left join artifacts document on document.id = request.artifact_id
+	where request.id = any($1::bigint[])
+	  and ` + access.HiddenPrivateProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+
+func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
+	viewer = *model.ServerViewer
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return model.Actor{}, model.Actor{}, false
+		return model.Actor{}, viewer, false, false
 	}
-	session, err := s.BearerSessionActor(r, caller, named)
+	var err error
+	if named != nil && named.Kind == "session" && named.ID == r.PathValue("session_id") {
+		viewer, hidden, err = s.unsubscribeRequestsViewer(r.Context(), caller, named.ID)
+	}
+	if err == nil && hidden {
+		return *named, viewer, true, true
+	}
+	if err == nil {
+		session, err = s.BearerSessionActor(r, caller, named)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, model.Actor{}, false
+		return model.Actor{}, viewer, false, false
 	}
-	return caller, session, true
+	return session, viewer, false, true
 }
 
-func unsubscribeRequestCredential(caller model.Actor) ([][]byte, error) {
+func (s *Server) unsubscribeRequestsViewer(ctx context.Context, caller model.Actor, session string) (viewer model.Viewer, hidden bool, err error) {
 	if core.CredentialProvesSession(caller) {
+		return *model.ServerViewer, false, nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return model.Viewer{}, false, err
+	}
+	viewer, err = s.ViewerAt(ctx, caller)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return viewer, false, err
+	}
+	if caller.Owner != nil {
+		own, err := access.SessionOfPerson(ctx, pool, session, model.CanonicalLogin(*caller.Owner))
+		if err != nil || own {
+			return *model.ServerViewer, false, err
+		}
+	}
+	hidden, err = sessionanswers.OutOfSight(ctx, pool, viewer, session)
+	return viewer, hidden, err
+}
+
+func unseenUnsubscribeRequests(ctx context.Context, q core.Queryer, viewer model.Viewer, recorded []int64) ([]int64, error) {
+	if len(recorded) == 0 || access.SeesEveryRow(viewer) {
 		return nil, nil
 	}
-	credential, err := access.CredentialArgument(caller)
-	if err != nil {
-		return nil, err
+	defer access.Span(ctx)()
+	var unseen []int64
+	if err := q.QueryRow(ctx, unseenUnsubscribeRequestsStatement, recorded, access.VisibilityArgument(viewer)).Scan(&unseen); err != nil {
+		return nil, fmt.Errorf("read which unsubscribe requests the caller may not see: %w", err)
 	}
-	return [][]byte{credential}, nil
+	return unseen, nil
 }
 
 func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Request) {
-	caller, session, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
+	session, viewer, hidden, ok := s.unsubscribeRequestsSession(w, r, &model.Actor{
 		Kind: "session", ID: cmp.Or(core.RequestSession(r), r.PathValue("session_id")),
 	})
 	if !ok {
@@ -77,19 +117,26 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := unsubscribeRequestCredential(caller)
+	var requests []core.RecordedUnsubscribeRequest
+	if !hidden {
+		requests, err = core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	requests, err := core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID, credential...)
+	recorded := make([]int64, len(requests))
+	for index, request := range requests {
+		recorded[index] = request.ID
+	}
+	unseen, err := unseenUnsubscribeRequests(r.Context(), pool, viewer, recorded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	open := make([]unsubscribeRequest, 0, len(requests))
 	for _, request := range requests {
-		if request.Open {
+		if request.Open && !slices.Contains(unseen, request.ID) {
 			open = append(open, unsubscribeRequest{
 				EventID: events.EnvelopeEventID(request.ID), Topics: request.Topics, RequestedAt: request.RequestedAt,
 			})
@@ -99,16 +146,11 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {
-	caller, session, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
+	session, viewer, hidden, ok := s.unsubscribeRequestsSession(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	credential, err := unsubscribeRequestCredential(caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	report, err := s.reportUnsubscribeRequest(r.Context(), session, r.PathValue("event_id"), credential...)
+	report, err := s.reportUnsubscribeRequest(r.Context(), session, viewer, hidden, r.PathValue("event_id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -119,12 +161,10 @@ func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// reportUnsubscribeRequest judges a credential argument it is given in the owner's read and again
-// in the read after the owner's lock, so access that ends while the report waits hides the request.
-func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, eventID string, credential ...[]byte) (*model.Event, error) {
+func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Actor, viewer model.Viewer, hidden bool, eventID string) (*model.Event, error) {
 	missing := core.Errorf(apicode.UnsubscribeRequestNotFound, "session %s has no unsubscribe request %s", session.ID, eventID)
 	requestID, wellFormed := events.ParseEnvelopeEventID(eventID)
-	if !wellFormed {
+	if hidden || !wellFormed {
 		return nil, missing
 	}
 	tx, err := s.Begin(ctx)
@@ -133,22 +173,24 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	}
 	defer tx.Rollback(ctx)
 	var own core.Owner
-	viewer, seen, args := "", "", []any{requestID, session.ID}
-	if len(credential) > 0 {
-		cte, clause := core.UnsubscribeSight("$3")
-		viewer, seen, args = `with `+cte+` `, ` and `+clause, append(args, credential[0])
-	}
 	err = tx.QueryRow(ctx, `
-		`+viewer+`select issue_key, artifact_id::text from events
+		select issue_key, artifact_id::text from events
 		where id = $1 and (issue_key is not null or artifact_id is not null)
 		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
-		  and payload -> 'reported' is distinct from 'true'::jsonb`+seen+`
-	`, args...).Scan(&own.IssueKey, &own.ArtifactID)
+		  and payload -> 'reported' is distinct from 'true'::jsonb
+	`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, missing
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the owner of event %d: %w", requestID, err)
+	}
+	unseen, err := unseenUnsubscribeRequests(ctx, tx, viewer, []int64{requestID})
+	if err != nil {
+		return nil, err
+	}
+	if len(unseen) != 0 {
+		return nil, missing
 	}
 	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(session)); err != nil {
 		return nil, err
@@ -157,7 +199,7 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if err != nil {
 		return nil, err
 	}
-	requests, err := core.UnsubscribeRequests(ctx, tx, column, value, credential...)
+	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
 	if err != nil {
 		return nil, err
 	}

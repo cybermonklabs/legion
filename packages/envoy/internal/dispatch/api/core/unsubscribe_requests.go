@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -23,24 +22,9 @@ type RecordedUnsubscribeRequest struct {
 	Open        bool
 }
 
-// UnsubscribeSight is a CTE that resolves the credential argument (access.CredentialArgument) that
-// parameter binds in the statement's own snapshot, so access that ends before the read hides the
-// row, and the clause that passes an event of an issue or document that credential sees.
-func UnsubscribeSight(parameter string) (cte, clause string) {
-	return `unsubscribe_viewer as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg)`,
-		access.ItemOwnerClause("issue_key", "artifact_id", `(select arg from unsubscribe_viewer)`)
-}
-
-// UnsubscribeRequests reads the unsubscribe requests whose column equals value, oldest first. With
-// credential, a credential argument, it reads only those of the issues and documents it sees.
-func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any, credential ...[]byte) ([]RecordedUnsubscribeRequest, error) {
-	viewer, seen, args := "", "", []any{value}
-	if len(credential) > 0 {
-		cte, clause := UnsubscribeSight("$2")
-		viewer, seen, args = cte+`, `, ` and `+clause, append(args, credential[0])
-	}
+func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
 	rows, err := q.Query(ctx, `
-		with `+viewer+`subscription as (
+		with subscription as (
 			select id, type, payload, created_at,
 				type = 'subscription.removed'
 					and payload -> 'reported' is not distinct from 'true'::jsonb as is_report,
@@ -48,7 +32,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 					and payload -> 'pending' is not distinct from 'true'::jsonb as half_done
 			from events
 			where `+column+` = $1
-			  and type in ('subscription.removed', 'subscription.remove_requested')`+seen+`
+			  and type in ('subscription.removed', 'subscription.remove_requested')
 		)
 		select request.id, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
 			not exists (
@@ -60,7 +44,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 		from subscription request
 		where not request.is_report
 		order by request.created_at, request.id
-	`, args...)
+	`, value)
 	if err != nil {
 		return nil, fmt.Errorf("read the unsubscribe requests: %w", err)
 	}
