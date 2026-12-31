@@ -1,7 +1,8 @@
 kind: Removed
 body: |-
-  Everything for the marks of suspended sessions is gone. No program ever set such a mark, and no hub has
-  their store, so nothing changes for agents, and an update needs no step for it.
+  The marks of suspended sessions are gone, except for what the role service still holds of them, such as
+  its metric `envoy_role_service_marks_read`. A later change removes that part. No program ever set such a
+  mark, and no hub has their store, so nothing changes for agents, and an update needs no step for it.
 
   - The command `envoy-infra fanout`, with `marks end` and `marks complete`.
   - The Go packages `marks`, `marks/markstore` and `marks/markowner`. In `topology`: `SessionMarks`,
