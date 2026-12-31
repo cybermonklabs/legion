@@ -1947,7 +1947,8 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 				return err
 			}
 		} else if saved.ExecutionEndedAt != nil {
-			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, EndedAt: saved.ExecutionEndedAt}); err != nil {
+			if err := put(ended, report.LaunchExecution{TeamRun: team, BindingID: saved.BindingID, EndedAt: saved.ExecutionEndedAt,
+				ExecutionModel: saved.ExecutionModel}); err != nil {
 				return err
 			}
 		}

@@ -416,8 +416,8 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 		t.Fatalf("an uncertain process end let the issue resume: waiting %q, %v", waiting, err)
 	}
 	// The agent's session recorded its end; the outbox has not delivered it to Dispatch yet.
-	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
-		where binding_id = $1`, initial.BindingID); err != nil {
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now()),
+		execution_model = 'model-of-the-stopped-launch' where binding_id = $1`, initial.BindingID); err != nil {
 		t.Fatal(err)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -439,6 +439,9 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	}
 	if ended, put := client.ends[1]; open && (launch.ExecutionEndedAt == nil || !put || !ended.Equal(*launch.ExecutionEndedAt)) {
 		t.Fatalf("the open did not carry the launch's recorded end %v to Dispatch first: put %t at %v", launch.ExecutionEndedAt, put, ended)
+	}
+	if model := client.models[1]; open && model != "model-of-the-stopped-launch" {
+		t.Fatalf("the launch's end reached Dispatch without its recorded model: %q", model)
 	}
 	c, found, err := st.ReadClaim(ctx, initial.Claim)
 	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
@@ -790,6 +793,7 @@ type taskReleaseTestClient struct {
 	closed  *time.Time
 	opened  bool
 	ends    map[uint64]time.Time
+	models  map[uint64]string
 }
 
 func (c *taskReleaseTestClient) PutTaskLaunchExecution(_ context.Context, issue, attempt string, number uint64, execution report.LaunchExecution) error {
@@ -801,6 +805,12 @@ func (c *taskReleaseTestClient) PutTaskLaunchExecution(_ context.Context, issue,
 		c.ends = map[uint64]time.Time{}
 	}
 	c.ends[number] = *execution.EndedAt
+	if execution.ExecutionModel != nil {
+		if c.models == nil {
+			c.models = map[uint64]string{}
+		}
+		c.models[number] = *execution.ExecutionModel
+	}
 	return nil
 }
 
