@@ -168,6 +168,7 @@ go_test(
         "messaging_test.go",
         "migration_test.go",
         "source_test.go",
+        "startup_test.go",
         "topics_test.go",
     ],
     args = [
