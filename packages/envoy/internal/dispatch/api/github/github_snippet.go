@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 type gitHubSnippetQuery struct {
@@ -114,7 +115,19 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
+	withoutLines := func(message string, err error) {
+		if _, refused := connwait.Refused(err); refused {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		warn(message, err)
+		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+	}
 	reader, as, err := s.snippetReader(r, caller, human)
+	if _, refused := connwait.Refused(err); refused {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
 		reader, as = githubauthority.Reader{}, githubapp.Credential{}
@@ -131,8 +144,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	}
 	file, err := s.GithubSnippets.Read(r.Context(), s.Deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
-		warn("dispatch: the file of a GitHub snippet could not be read", err)
-		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		withoutLines("dispatch: the file of a GitHub snippet could not be read", err)
 		return
 	}
 	lines, held := gitHubSnippetLinesOf(file.Content, first, last)
@@ -144,8 +156,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
-			warn("dispatch: the linked reader of a GitHub snippet could not be read again before its lines were answered", err)
-			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			withoutLines("dispatch: the linked reader of a GitHub snippet could not be read again before its lines were answered", err)
 			return
 		}
 		authority, err = snippetAuthority(r.Context(), backing, repository, reader)
@@ -166,8 +177,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
 		endWait()
 		if err != nil {
-			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
-			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			withoutLines("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			return
 		}
 	}

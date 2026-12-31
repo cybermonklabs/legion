@@ -52,6 +52,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/connwait",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",

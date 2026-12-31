@@ -5,18 +5,21 @@ package rest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
@@ -174,13 +177,14 @@ type unreadableSpecDocs struct {
 	docs.API
 	mu     sync.Mutex
 	broken string
+	err    error
 	failed int
 }
 
-func (d *unreadableSpecDocs) failReads(artifactID string) {
+func (d *unreadableSpecDocs) failReads(artifactID string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.broken = artifactID
+	d.broken, d.err = artifactID, err
 }
 
 func (d *unreadableSpecDocs) restoreReads() int {
@@ -196,11 +200,27 @@ func (d *unreadableSpecDocs) Text(ctx context.Context, artifactID string) (strin
 	if broken {
 		d.failed++
 	}
+	err := d.err
 	d.mu.Unlock()
 	if broken {
-		return "", errors.New("the document this test stands on is unreadable")
+		return "", err
 	}
 	return d.API.Text(ctx, artifactID)
+}
+
+func TestApprovalRequestWhoseCoverageReadIsRefusedAConnectionOpensNoAsk(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	busy := &unreadableSpecDocs{API: api.ServerDepsForTest(served).Docs}
+	api.ServerDepsForTest(served).Docs = busy
+	issue := apitest.CreateInteractionIssue(t, handler, "COVB", "Coverage behind a busy pool", apitest.TwoRequirements)
+
+	busy.failReads(issue.PrimaryArtifactID, fmt.Errorf("read the document: %w", &connwait.RefusedError{Later: true}))
+	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	apitest.RequireTryAgain(t, "the approval request whose coverage read was refused", refused.Result(), apicode.DatabaseBusy)
+	if read := apitest.ReadApproval(t, handler, issue.PrimaryArtifactID); read.Approval != nil && read.Approval.State == "awaiting" {
+		t.Errorf("the refused request left the spec's approval %q, want no request", read.Approval.State)
+	}
 }
 
 func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
@@ -210,7 +230,7 @@ func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 	api.ServerDepsForTest(served).Docs = broken
 	issue := apitest.CreateInteractionIssue(t, handler, "COVF", "Unread coverage", apitest.TwoRequirements)
 
-	broken.failReads(issue.PrimaryArtifactID)
+	broken.failReads(issue.PrimaryArtifactID, errors.New("the document this test stands on is unreadable"))
 	answer := apitest.RequestSpecApproval(t, handler, issue.PrimaryArtifactID)
 	onV2 := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if failed := broken.restoreReads(); failed == 0 {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
@@ -30,6 +31,9 @@ func (s *Server) snippetReader(r *http.Request, caller model.Actor, human bool) 
 		c, err = s.Deps.GitHubConnections.Refresh(r.Context(), c, s.Deps.GitHubOAuth)
 		endWait()
 		if err != nil {
+			if _, refused := connwait.Refused(err); refused {
+				return reader, githubapp.Credential{}, err
+			}
 			slog.Warn("dispatch: a linked GitHub account's token was not refreshed",
 				append([]any{"github_user_id", c.GitHubUserID, "state", c.State}, apirefusal.LogFields(err)...)...)
 		}

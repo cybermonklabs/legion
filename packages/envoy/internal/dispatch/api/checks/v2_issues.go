@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -78,7 +79,9 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := checkkit.Of(s.Server).ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
+	ctx, endReads := connwait.EndOnRefusal(r.Context())
+	defer endReads()
+	read, reader, err := checkkit.Of(s.Server).ReadIssueChecksView(ctx, key, query.At, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -86,7 +89,11 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	trees.Resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
-		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
+		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(ctx, reader, check)}
+	}
+	if err := connwait.EndedOnRefusal(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,

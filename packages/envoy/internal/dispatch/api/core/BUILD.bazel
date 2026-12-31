@@ -463,6 +463,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/connwait",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",

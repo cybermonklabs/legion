@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
@@ -16,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 var ErrGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at its commit: no file, a file over the read's bound, or no whole UTF-8 text")
@@ -39,7 +38,7 @@ type GitHubSnippetFiles struct {
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
-	reads       singleflight.Group
+	reads       connwait.Group
 	generations map[string]int64
 	now         func() time.Time
 	hooks       snippetTestHooks
@@ -275,7 +274,7 @@ func (c *GitHubSnippetFiles) Shared(
 	if err := ctx.Err(); err != nil {
 		return GitHubSnippetFile{}, err
 	}
-	read := c.reads.DoChan(key, func() (any, error) {
+	read, joined, leave := c.reads.DoChan(ctx, key, func(ctx context.Context) (any, error) {
 		if file, held, err := look(); held {
 			return file, err
 		}
@@ -283,7 +282,7 @@ func (c *GitHubSnippetFiles) Shared(
 			return GitHubSnippetFile{}, ErrShuttingDown
 		}
 		defer c.Running.Done()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, store.GitHubSnippetReadTimeout)
 		defer cancel()
 		stopAtExit := OnContextEnd(c.Exit, cancel)
 		defer stopAtExit()
@@ -297,9 +296,10 @@ func (c *GitHubSnippetFiles) Shared(
 		keep(file, err)
 		return file, err
 	})
+	defer leave()
 	select {
-	case <-ctx.Done():
-		return GitHubSnippetFile{}, ctx.Err()
+	case <-joined.Done():
+		return GitHubSnippetFile{}, joined.Err()
 	case answer := <-read:
 		return answer.Val.(GitHubSnippetFile), answer.Err
 	}

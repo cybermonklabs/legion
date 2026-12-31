@@ -129,7 +129,12 @@ func (s *Server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 		}
 	}
 	if !ci {
-		lookup, err := (&apiissues.Server{Server: s.Server}).LookUpResultCommit(ctx, q, check.IssueKey, (&apiissues.Server{Server: s.Server}).ResultCheckRepository(ctx, q, check.IssueKey), input.Commit)
+		results := &apiissues.Server{Server: s.Server}
+		repo, err := results.ResultCheckRepository(ctx, q, check.IssueKey)
+		if err != nil {
+			return nil, err
+		}
+		lookup, err := results.LookUpResultCommit(ctx, q, check.IssueKey, repo, input.Commit)
 		if err != nil {
 			return nil, err
 		}

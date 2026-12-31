@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -210,6 +211,9 @@ func (s *Server) ReadProjectedCloseChecks(
 	}
 	if err != nil || read == nil {
 		return nil, err
+	}
+	if _, refused := connwait.Refused(read.Refusal); refused {
+		return nil, read.Refusal
 	}
 	read.Schema, read.Facts = schema, facts
 	return read, nil

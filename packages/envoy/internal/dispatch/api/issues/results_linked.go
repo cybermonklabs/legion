@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -49,6 +50,9 @@ func (s *Server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	lookup, headsErr := s.LookUpResultCommit(ctx, q, issueKey, repo, sha)
 	if !lookup.AsksGitHub {
 		return lookup.linked, nil
+	}
+	if _, refused := connwait.Refused(headsErr); refused {
+		return nil, headsErr
 	}
 	heads := lookup.heads
 	held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), *repo, sha)

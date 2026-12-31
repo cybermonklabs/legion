@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"maps"
@@ -190,6 +191,16 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
+		if apirefusal.IsWaitRefusal(answer.RefusalCode()) {
+			settled = true
+			if dropsAnswer.Load() {
+				w.Header().Del(contracts.IdempotencyKeyHeader)
+				answer.Header().Del(contracts.IdempotencyKeyHeader)
+			}
+			answer.Deliver()
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(detached, claim)
+			return
+		}
 		refusal, named := s.invocationRefusal(r, answer)
 		keepsSteps := len(refusal) <= core.KeyedAnswerKept
 		if named && keepsSteps {

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -83,8 +84,12 @@ func (s *Server) relatedAllowance() time.Duration {
 
 func (s *Server) RelatedBounds(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
 	allowance := s.relatedAllowance()
+	ctx, stop := context.WithCancelCause(ctx)
 	bounded, cancel := s.Clock().WithTimeoutCause(ctx, allowance, errRelatedAllowanceEnded)
-	return bounded, cancel, allowance
+	return bounded, func() {
+		stop(store.ErrStopped)
+		cancel()
+	}, allowance
 }
 
 func (s *Server) RelatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
@@ -260,6 +265,18 @@ func (s *Server) RelatedCheck(ctx context.Context, input RelatedInput) *displaym
 	return suggestions
 }
 
+// RelatedCheckOrRefusal is RelatedCheck for an answer that holds nothing else. A refused wait for a
+// database connection is then its error, where RelatedCheck answers a check that was not made.
+func (s *Server) RelatedCheckOrRefusal(ctx context.Context, input RelatedInput) (*displaymodel.Suggestions, error) {
+	ctx, endReads := connwait.EndOnRefusal(ctx)
+	defer endReads()
+	suggestions := s.RelatedCheck(ctx, input)
+	if refused := connwait.EndedOnRefusal(ctx); refused != nil {
+		return nil, refused
+	}
+	return suggestions, nil
+}
+
 func (s *Server) relatedCheckTimed(ctx context.Context, input RelatedInput) (*displaymodel.Suggestions, *int) {
 	started := s.Clock().Now()
 	suggestions, record := s.RunRelatedCheck(ctx, input, started)
@@ -377,7 +394,11 @@ func (s *Server) RunRelatedCheck(
 	case s.Deps.Embedder == nil:
 		reason = RelatedReasonNoEmbedder
 	default:
-		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
+		stoppable, stop := context.WithCancelCause(bounded)
+		endMeaning = func() { stop(store.ErrStopped) }
+		var endAllowance context.CancelFunc
+		meaningCtx, endAllowance = clk.WithDeadline(stoppable, started.Add(meaningAllowance))
+		defer endAllowance()
 		defer endMeaning()
 		meaningWait = meaningCtx
 		if !input.MeaningBy.IsZero() {

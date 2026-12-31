@@ -37,7 +37,12 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !s.isIssueDaemon(r, actor, r.PathValue(path)) {
+		daemon, err := s.isIssueDaemon(r, actor, r.PathValue(path))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !daemon {
 			s.RefuseCaller(w, r, rule)
 			return
 		}

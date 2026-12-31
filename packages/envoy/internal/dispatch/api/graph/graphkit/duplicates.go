@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -308,7 +310,7 @@ func (s *Server) DuplicateGate(
 	bound := s.duplicateGateBound()
 	clock := s.Clock()
 	start := clock.Now()
-	gateCtx, cancel := clock.WithTimeout(ctx, bound)
+	gateCtx, cancel := clock.WithTimeout(connwait.Apart(ctx), bound)
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := searchkit.Milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
@@ -322,7 +324,11 @@ func (s *Server) DuplicateGate(
 				"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 		}
 	default:
-		s.Log().Error("dispatch: the near-copy check failed",
+		level := slog.LevelError
+		if _, waited := connwait.Refused(err); waited {
+			level = slog.LevelWarn
+		}
+		s.Log().Log(ctx, level, "dispatch: the near-copy check failed",
 			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
 	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}

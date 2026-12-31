@@ -70,11 +70,11 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if api.ServerRenewRequestKeyForTest(served, original) {
+	if api.ServerRenewRequestKeyForTest(served, t.Context(), original) {
 		t.Fatal("the expired claim renewed the replacement key")
 	}
 	api.ServerReleaseRequestKeyForTest(served, ctx, original)
-	if !api.ServerRenewRequestKeyForTest(served, replacement) {
+	if !api.ServerRenewRequestKeyForTest(served, t.Context(), replacement) {
 		t.Fatal("the current claim could not renew after the expired claim released")
 	}
 }

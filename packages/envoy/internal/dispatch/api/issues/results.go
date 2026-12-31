@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -301,7 +302,9 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 
 	var checkRepo *string
 	if input.CarriedFrom == nil {
-		checkRepo = s.ResultCheckRepository(r.Context(), pool, check.IssueKey)
+		if checkRepo, err = s.ResultCheckRepository(r.Context(), pool, check.IssueKey); err != nil {
+			return refused(err)
+		}
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
@@ -334,11 +337,16 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 	return resolved, err
 }
 
-func (s *Server) ResultCheckRepository(ctx context.Context, q core.Queryer, checkIssue string) *string {
+// ResultCheckRepository is the repository of the issue checkIssue, or nil where it has none, no GitHub
+// is configured or the read fails. A refused wait for a connection is its only error.
+func (s *Server) ResultCheckRepository(ctx context.Context, q core.Queryer, checkIssue string) (*string, error) {
 	if s.Deps.ResultsGitHubForAPI() == nil {
-		return nil
+		return nil, nil
 	}
-	return core.CheckIssueRepository(ctx, q, checkIssue).Repo
+	ctx, endRead := connwait.EndOnRefusal(ctx)
+	defer endRead()
+	repo := core.CheckIssueRepository(ctx, q, checkIssue).Repo
+	return repo, connwait.EndedOnRefusal(ctx)
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the

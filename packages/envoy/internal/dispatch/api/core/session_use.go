@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 const (
@@ -134,7 +135,14 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
 			return err
 		}
-		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		if _, refused := connwait.Refused(err); refused {
+			return err
+		}
+		unrecorded, refused := s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use)
+		if refused != nil {
+			return refused
+		}
+		if unrecorded && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -163,11 +171,14 @@ func missedRecordReason(err error) string {
 	return "error"
 }
 
-func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
+func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) (bool, error) {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
 	required, err := access.SessionUseRequired(ctx, q, use)
-	return err == nil && !required
+	if _, refused := connwait.Refused(err); refused {
+		return false, err
+	}
+	return err == nil && !required, nil
 }
 
 func (s *Server) readsWhole(ctx context.Context, wholeUnrecorded func(context.Context) (bool, error)) bool {
@@ -207,7 +218,7 @@ func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUs
 }
 
 func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse) (bool, error) {
-	defer tx.Rollback(ctx)
+	defer store.RollbackDetached(ctx, tx)
 	settled := false
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
 		var err error

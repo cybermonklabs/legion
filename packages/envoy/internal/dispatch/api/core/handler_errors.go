@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 type editPreconditionCurrent struct {
@@ -82,24 +82,27 @@ type EditLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
-func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *docs.ErrEditLost {
+func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) (*docs.ErrEditLost, error) {
 	if r == nil || len(original.Participants) == 0 {
-		return original
+		return original, nil
 	}
 	ctx := r.Context()
 	viewer, limited := RestrictedPersonViewer(ctx)
 	if !limited {
-		return original
+		return original, nil
 	}
 	filtered := *original
 	filtered.Participants = nil
 	if original.ArtifactID == "" {
-		return &filtered
+		return &filtered, nil
 	}
 	names, err := s.participantsSeen(ctx, viewer, original)
+	if _, refused := connwait.Refused(err); refused {
+		return nil, err
+	}
 	if err != nil {
 		slog.Warn("dispatch: read whom a concurrent edit refusal may name", apirefusal.LogFields(err)...)
-		return &filtered
+		return &filtered, nil
 	}
 	for _, participant := range original.Participants {
 		if login, ok := ActorPerson(participant); ok {
@@ -108,7 +111,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 			}
 		}
 	}
-	return &filtered
+	return &filtered, nil
 }
 
 func (s *Server) participantsSeen(ctx context.Context, viewer model.Viewer, lost *docs.ErrEditLost) ([]string, error) {
@@ -141,9 +144,9 @@ func (s *Server) participantsSeen(ctx context.Context, viewer model.Viewer, lost
 func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	code, _, _, _ := apirefusal.RenderCode(RequestRefusalForm(r), apicode.EditQueueFull, 0)
 	if r != nil {
-		accesslog.NoteOverloadRefusal(r.Context(), code)
+		accesslog.NoteOverloadRefusal(r.Context(), code, accesslog.TurnWait)
 	}
-	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	apirefusal.RetrySoon(w)
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
@@ -232,6 +235,9 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if apirefusal.WriteWaitRefusal(w, r, RequestRefusalForm(r), err) {
+		return
+	}
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
 		ForgetEndedCaller(r.Context(), w.Header(), credentialRefusal.Err)
@@ -386,7 +392,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
-		lostEdit = s.visibleLostEdit(r, lostEdit)
+		lostEdit, err = s.visibleLostEdit(r, lostEdit)
+		if apirefusal.WriteWaitRefusal(w, r, RequestRefusalForm(r), err) {
+			return
+		}
 		WriteBody(w, r, apicode.EditLostToConcurrentChange, 0, func(name string) any {
 			body := EditLostError{
 				Code:         name,

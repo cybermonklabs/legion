@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
@@ -103,6 +104,9 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 	if err == nil && looksBelow {
 		below, err = BelowHiddenIssues(ctx, q, named)
 	}
+	if _, waited := connwait.Refused(err); waited {
+		return nil, err
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", RouteName(ctx), "error", err)
 	} else if len(hidden) == 0 && len(below) == 0 {
@@ -124,6 +128,9 @@ func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byt
 	}
 	viewer, _ := ViewerFrom(ctx)
 	misses, err := MissesProject(ctx, q, viewer)
+	if _, waited := connwait.Refused(err); waited {
+		return nil, err
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
 	} else if !misses {

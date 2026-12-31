@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -284,6 +285,7 @@ func (c *AzureClient) send(ctx context.Context, body []byte, n int) ([][]float32
 }
 
 func (c *AzureClient) exchange(request *http.Request, n int) ([][]float32, http.Header, error) {
+	accesslog.NoteOutsideCall(request.Context())
 	response, err := c.http.Do(request)
 	if err != nil {
 		// net/http's error quotes the request URL with only a password masked. CauseAt prints the

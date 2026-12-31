@@ -13,20 +13,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // SettleIssueBeforeClose settles the documents of an open issue before a write closes it. A
-// document that does not settle holds up no close. It returns FenceRefusal alone, with which the
-// close ends.
+// document that does not settle holds up no close. It returns FenceRefusal or a refused wait for a
+// database connection alone, with which the close ends.
 func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil
 	}
-	if _, open, err := core.IssueStatus(ctx, issueKey, core.PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
+	_, open, err := core.IssueStatus(ctx, issueKey, core.PooledOwnerRead(s.Deps.Store.Pool))
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
+	if err != nil || !open {
 		return core.FenceRefusal(ctx)
 	}
-	if err := s.Deps.Docs.SettleIssueDocuments(store.AsideFromRequest(ctx), issueKey); err != nil {
+	err = s.Deps.Docs.SettleIssueDocuments(store.AsideFromRequest(ctx), issueKey)
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
+	if err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 	return core.FenceRefusal(ctx)

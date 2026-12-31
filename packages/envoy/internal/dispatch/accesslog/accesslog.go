@@ -169,7 +169,7 @@ type recorder struct {
 	searchKey              string
 	searchShape            string
 	searchFallback         string
-	overloadRefusal        string
+	overloadRefusal        overloadRefusal
 	searchDegraded         string
 	searchDegradedCause    string
 	nearCopy, relatedCheck notedStep
@@ -281,6 +281,12 @@ func (rec *recorder) log() *slog.Logger {
 // that pgx prepares first counts once, and the prepare's time is part of that statement's time.
 // A wait for a pooled connection includes the time to open a new connection, and a wait that
 // failed still counts.
+//
+// It also holds what a wait for a pooled connection needs to know of its request (store/connwait):
+// whether the request has had one, how long it waited before the first, whether a wait of it was
+// refused, whether it has committed and whether it called anything outside. db_wait_after_commit_ms,
+// the longest wait that began after the request had committed, is on the line of a request that has
+// one.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
@@ -289,6 +295,14 @@ type Timing struct {
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
+
+	connected       atomic.Bool
+	unconnectedWait atomic.Int64
+	commits         atomic.Int64
+	commitWait      atomic.Int64
+	outside         atomic.Bool
+	unbounded       atomic.Bool
+	refusedWait     atomic.Bool
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -317,6 +331,106 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 	if t != nil {
 		t.poolWait.Add(int64(waited))
 	}
+}
+
+// NoteConnection notes that the request has had a pooled connection.
+func (t *Timing) NoteConnection() {
+	if t != nil && !t.connected.Load() {
+		t.connected.Store(true)
+	}
+}
+
+// Connected reports whether the request has had a pooled connection.
+func (t *Timing) Connected() bool { return t != nil && t.connected.Load() }
+
+// AddUnconnectedWait adds one wait of a request that has had no connection yet, which the waits
+// after it take off their bound.
+func (t *Timing) AddUnconnectedWait(waited time.Duration) {
+	if t != nil {
+		t.unconnectedWait.Add(int64(waited))
+	}
+}
+
+// UnconnectedWait is how long the request has waited in all before its first connection.
+func (t *Timing) UnconnectedWait() time.Duration {
+	if t == nil {
+		return 0
+	}
+	return time.Duration(t.unconnectedWait.Load())
+}
+
+// NoteCommit notes that the request sends a commit of its own work. TakeBackCommit undoes it where
+// the database proves that the commit stored nothing.
+func (t *Timing) NoteCommit() {
+	if t != nil {
+		t.commits.Add(1)
+	}
+}
+
+// TakeBackCommit undoes one NoteCommit.
+func (t *Timing) TakeBackCommit() {
+	if t != nil {
+		t.commits.Add(-1)
+	}
+}
+
+// Committed reports whether the request has committed work of its own, or is about to.
+func (t *Timing) Committed() bool { return t != nil && t.commits.Load() > 0 }
+
+// AddWaitAfterCommit keeps the longest wait for a pooled connection that began after the request
+// had committed.
+func (t *Timing) AddWaitAfterCommit(waited time.Duration) {
+	if t == nil {
+		return
+	}
+	for longest := t.commitWait.Load(); int64(waited) > longest; longest = t.commitWait.Load() {
+		if t.commitWait.CompareAndSwap(longest, int64(waited)) {
+			return
+		}
+	}
+}
+
+// Unbound ends every bound on the request's waits for a pooled connection.
+func (t *Timing) Unbound() {
+	if t != nil {
+		t.unbounded.Store(true)
+	}
+}
+
+// Unbounded reports whether the request's waits for a pooled connection have no bound: it has
+// committed, its answer has begun, or it is background work (AsBackground).
+func (t *Timing) Unbounded() bool { return t != nil && (t.unbounded.Load() || t.Committed()) }
+
+// NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
+func (t *Timing) NoteRefusedWait() {
+	if t != nil {
+		t.refusedWait.Store(true)
+	}
+}
+
+// RefusedWait reports whether a wait of the request for a pooled connection was refused.
+func (t *Timing) RefusedWait() bool { return t != nil && t.refusedWait.Load() }
+
+// CalledOutside reports whether the request has called another service (NoteOutsideCall), GitHub
+// among them.
+func (t *Timing) CalledOutside() bool {
+	return t != nil && (t.outside.Load() || t.githubCalls.Load() > 0)
+}
+
+// NoteOutsideCall notes that the request of ctx calls another service, so a refusal of it no longer
+// says that nothing ran. A check of the request's own credential is no such call.
+func NoteOutsideCall(ctx context.Context) {
+	if t := TimingOf(ctx); t != nil {
+		t.outside.Store(true)
+	}
+}
+
+type backgroundKey struct{}
+
+// AsBackground is ctx for work that the server does through one of its own routes and that no caller
+// waits for: a request served on it waits for a pooled connection without a bound.
+func AsBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
 // AddRosterWait adds one read of the listener's session list.
@@ -402,6 +516,7 @@ func (rec *recorder) WriteHeader(status int) {
 
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	rec.timing.Unbound()
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
@@ -528,6 +643,7 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, buffered, err := hijacker.Hijack()
 	if err == nil {
 		rec.hijacked = true
+		rec.timing.Unbound()
 		if rec.status == 0 {
 			rec.status = http.StatusSwitchingProtocols
 		}
@@ -674,6 +790,9 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
+	}
+	if r.Context().Value(backgroundKey{}) != nil {
+		rec.timing.Unbound()
 	}
 	completed := false
 	defer func() {
@@ -1276,15 +1395,15 @@ func routeCounts(counts map[string]int) string {
 }
 
 // NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
-// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
-// replaces the earlier.
-func NoteOverloadRefusal(ctx context.Context, code string) {
+// the refusal's error code and the wait that it ended, which OverloadRefusalsMetric counts once for
+// the answer. A later call replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string, wait RefusedWait) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	rec.overloadRefusal = code
+	rec.overloadRefusal = overloadRefusal{code: code, wait: wait}
 	rec.mu.Unlock()
 }
 
@@ -1824,6 +1943,7 @@ const (
 	fieldDatabaseCalls = "db_calls"
 
 	fieldDatabaseWaitMS = "db_wait_ms"
+	fieldCommitWaitMS   = "db_wait_after_commit_ms"
 
 	fieldRosterWaitMS = "roster_wait_ms"
 
@@ -1995,7 +2115,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
-	if rec.observer != nil && overloadRefusal != "" {
+	if rec.observer != nil && overloadRefusal.code != "" {
 		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
@@ -2007,7 +2127,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load())
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 28)
+	attrs := make([]slog.Attr, 0, 29)
 	attrs = append(attrs,
 		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -2029,6 +2149,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	if waited := time.Duration(rec.timing.commitWait.Load()).Milliseconds(); waited > 0 {
+		attrs = append(attrs, slog.Int64(fieldCommitWaitMS, waited))
+	}
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
 	}

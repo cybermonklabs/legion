@@ -23,6 +23,7 @@ go_library(
         "//packages/envoy/awsbody",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/text",

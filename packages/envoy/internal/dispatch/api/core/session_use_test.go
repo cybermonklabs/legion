@@ -37,8 +37,9 @@ func TestAUseGoesUnrecordedOnlyWhereTheAnswerIsThatItMay(t *testing.T) {
 		"the record is required":     {answer: requiredAnswer{required: true}},
 		"the answer is not read":     {answer: requiredAnswer{err: errors.New("the connection is gone")}},
 	} {
-		if got := (&Server{}).mayGoUnrecorded(t.Context(), row.answer, store.SessionUse{Session: "ses_unrecorded"}); got != row.want {
-			t.Errorf("where %s, a request may go on without the record: %t, want %t", name, got, row.want)
+		got, err := (&Server{}).mayGoUnrecorded(t.Context(), row.answer, store.SessionUse{Session: "ses_unrecorded"})
+		if err != nil || got != row.want {
+			t.Errorf("where %s, a request may go on without the record: %t and %v, want %t", name, got, err, row.want)
 		}
 	}
 }

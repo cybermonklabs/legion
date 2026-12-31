@@ -88,7 +88,7 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheck(r.Context(), searchkit.RelatedInput{
+	suggestions, err := searchkit.Of(s.Server).RelatedCheckOrRefusal(r.Context(), searchkit.RelatedInput{
 		Project:       project,
 		Text:          request.CheckText(),
 		Title:         request.Title,
@@ -99,6 +99,10 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		Trees:         texttrees.Wanted(r),
 		Viewer:        fixedRelatedViewer(viewer),
 	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, suggestions)
 }
 

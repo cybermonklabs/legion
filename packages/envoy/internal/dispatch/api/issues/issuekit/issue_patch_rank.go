@@ -3,6 +3,7 @@ package issuekit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,9 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 const rankMoveAttempts = 3
@@ -23,7 +26,11 @@ const closeLockRetryWindow = 2 * time.Second
 
 const closeLockRetryDelay = 100 * time.Millisecond
 
-var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
+var (
+	errCloseLocksContended   = errors.New("close locks contended after sampling an exact branch")
+	errCloseConnectionWaited = errors.New("the transaction of a close waited for its connection after sampling an exact branch")
+	errCloseWindowEnded      = errors.New("the time to repeat a close ended during its reads")
+)
 
 func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
 	ctx, ended := core.MarkDependencyWrites(ctx)
@@ -38,12 +45,19 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 			retry.Stop()
 		}
 	}()
+	waited, contended := false, false
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil && (retry.Ctx == nil || retry.Ctx.Err() == nil); {
 		written, err := s.writeIssueWithRank(ctx, call)
 		switch {
-		case errors.Is(err, errCloseLocksContended):
+		case errors.Is(err, errCloseConnectionWaited):
+			waited = true
 			_ = s.Clock().Sleep(retry.Ctx, closeLockRetryDelay)
+		case errors.Is(err, errCloseLocksContended):
+			contended = true
+			_ = s.Clock().Sleep(retry.Ctx, closeLockRetryDelay)
+		case errors.Is(err, errCloseWindowEnded):
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			contended = true
 			changed++
 		default:
 			return written, s.RefuseWriteConflict(ctx, err)
@@ -52,6 +66,9 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 	}
 	if err := ctx.Err(); err != nil {
 		return IssueWriteResult{}, err
+	}
+	if waited && !contended {
+		return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, apirefusal.ErrDatabaseSlow)
 	}
 	return IssueWriteResult{}, CloseCheckInputsChanged(call.Key)
 }
@@ -106,6 +123,9 @@ func ProbeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return nil
 	}
 	plan, err := boardrank.PlanMove(ctx, q, call.RankVisibility, call.Key, move.After, move.Before)
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
 	if err != nil || !plan.Equal {
 		return nil
 	}

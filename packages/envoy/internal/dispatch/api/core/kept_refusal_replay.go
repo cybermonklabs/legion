@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 // projectKeptRefusal leaves a kept refusal its status and its code alone for a caller who doesn't see every project.
@@ -24,6 +25,9 @@ func (s *Server) projectKeptRefusal(ctx context.Context, status int, body []byte
 		return body, nil
 	}
 	misses, err := CallerMissesProject(ctx, s.Deps.Store.Pool)
+	if _, waited := connwait.Refused(err); waited {
+		return nil, err
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
 	} else if !misses {

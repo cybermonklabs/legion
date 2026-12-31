@@ -282,7 +282,11 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		}
 		document = &loaded
 	}
-	coverage, coverageUnread := s.approvalCoverage(r.Context(), pool, actor, *document)
+	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, *document)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 
 	var held requestedDocuments
 	var waitingOnPerson string

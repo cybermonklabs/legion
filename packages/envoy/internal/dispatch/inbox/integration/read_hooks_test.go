@@ -4,14 +4,20 @@ package integration_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -105,4 +111,30 @@ func (s *statements) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.sent)
+}
+
+func TestReadWhoseImporterIsRefusedAConnectionAnswersTheWholePage(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	bounded := storetest.WithConnectionWaits(t, s.db, connwait.Bounds{First: 50 * time.Millisecond, Later: 100 * time.Millisecond}, 3).Pool
+	storetest.HoldConnections(t, bounded, 1)
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	want := read(t, s.db.Pool, r)
+	var got inbox.Page
+	var err error
+	var over bool
+	accesslog.HandlerOn("/inbox", http.HandlerFunc(func(_ http.ResponseWriter, served *http.Request) {
+		got, err = inbox.Read(inbox.WithImportFirst(served.Context()), bounded, r)
+		over = accesslog.TimingOf(served.Context()).RefusedWait()
+	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/inbox", nil))
+	if err != nil {
+		t.Fatalf("read the Inbox with one connection to have: %v", err)
+	}
+	if over {
+		t.Error("the importer's refused wait ends the later waits of the request, which has its page")
+	}
+	if !reflect.DeepEqual(entryKeys(got), entryKeys(want)) || !reflect.DeepEqual(got.Counts, want.Counts) || got.Total != want.Total {
+		t.Errorf("with one connection to have, the page is %v, counts %+v, total %d; want %v, %+v, %d",
+			entryKeys(got), got.Counts, got.Total, entryKeys(want), want.Counts, want.Total)
+	}
 }

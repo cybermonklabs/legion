@@ -79,6 +79,7 @@ func GitHubCacheKey(parts ...string) string {
 
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
 	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
+	ctx = AsideFromRequest(ctx)
 	err := AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
@@ -95,6 +96,7 @@ func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitH
 }
 
 func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
+	ctx = AsideFromRequest(ctx)
 	return AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
 		return execOn(ctx, q, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
 	})
@@ -116,6 +118,7 @@ type GitHubFile struct {
 
 func (s GitHubSnippets) File(ctx context.Context, repository, commit, path string) (GitHubFile, bool, error) {
 	f := GitHubFile{Commit: commit, Path: path}
+	ctx = AsideFromRequest(ctx)
 	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetCache, func(q Queryer) error {
 		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
 			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
@@ -159,6 +162,7 @@ type GitHubPublication struct {
 }
 
 func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result GitHubPublication) (bool, error) {
+	ctx = AsideFromRequest(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return false, err

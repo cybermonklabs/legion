@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +263,9 @@ func (s *Server) verifySupersessionBranch(ctx context.Context, repository, branc
 	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
 	contains, err := checkkit.Of(s.Server).ExactResultCommitOnBranch(ctx, repository, branch, commit)
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
 	switch {
 	case errors.Is(err, githubapp.ErrNoBranch):
 		return core.Errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")

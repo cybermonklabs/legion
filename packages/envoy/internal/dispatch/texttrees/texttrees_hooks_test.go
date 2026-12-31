@@ -7,11 +7,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
@@ -96,5 +106,69 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	}
 	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
 		t.Errorf("the row landed in %q (held %t), want text_trees_v%d", table, held, version)
+	}
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTreesThatCouldNotBeReadAreBuiltAndWarnOnlyWhileTheClientWaits(t *testing.T) {
+	database := storetest.Open(t)
+	later := func(context.Context, func(context.Context, texttrees.Table) error, ...any) {}
+	onItsOwnConnection := func(reader *texttrees.Reader, _ pgx.Tx) { reader.Resolve() }
+	inTheCallersSnapshot := func(reader *texttrees.Reader, tx pgx.Tx) { reader.ResolveInSnapshot(tx) }
+	for _, row := range []struct {
+		name      string
+		leaves    bool
+		resolve   func(*texttrees.Reader, pgx.Tx)
+		wantWarns int
+	}{
+		{"the client left during a read on its own connection", true, onItsOwnConnection, 0},
+		{"the client left during a read in the caller's snapshot", true, inTheCallersSnapshot, 0},
+		{"the read was refused its connection", false, onItsOwnConnection, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logs := &logtest.Recorder{}
+			logtest.SetDefault(t, logs)
+			client, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			var tree json.RawMessage
+			handle := func(_ http.ResponseWriter, r *http.Request) {
+				ctx := r.Context()
+				var snapshot pgx.Tx
+				if row.leaves {
+					var err error
+					if snapshot, err = database.Pool.Snapshot(poolguard.WithTransactionTracking(context.Background())); err != nil {
+						t.Errorf("open the caller's snapshot: %v", err)
+						return
+					}
+					defer func() { _ = snapshot.Rollback(context.Background()) }()
+					leave()
+				} else {
+					ctx, _ = connwait.RefuseWait(ctx, 1)
+				}
+				reader := texttrees.NewReader(ctx, pmdoc.DisplayLatest, true, database, later)
+				reader.Into(pmdoc.DisplayLatest, func(read json.RawMessage) { tree = read }, "A text of: "+row.name)
+				row.resolve(reader, snapshot)
+				if row.leaves {
+					return
+				}
+				if _, err := database.Pool.Exec(ctx, `select 1`); err != nil {
+					t.Errorf("a read after the trees' wait was refused: %v, want it answered", err)
+				}
+			}
+			request := httptest.NewRequestWithContext(client, http.MethodGet, "/r", nil)
+			accesslog.HandlerOn("/r", http.HandlerFunc(handle), nil, nil, nil).ServeHTTP(httptest.NewRecorder(), request)
+			if len(tree) == 0 {
+				t.Error("the request has no tree, want the one that it builds itself")
+			}
+			warns := 0
+			for _, record := range logs.Records() {
+				if strings.HasPrefix(record.Message, "dispatch: read display trees") {
+					warns++
+				}
+			}
+			if warns != row.wantWarns {
+				t.Errorf("the unread trees were logged %d times, want %d", warns, row.wantWarns)
+			}
+		})
 	}
 }

@@ -533,8 +533,11 @@ func (s *Server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, projec
 // refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
 // The issue's proven daemon sent plan input that cannot apply; any other writer selects no task plan.
 func (s *Server) refusePositionalPlan(r *http.Request, issue, project string, actor *model.Actor) error {
-	writer, err := s.RequestWriter(r, actor)
-	if err != nil || !writer.ProvesProjectDaemon(project) {
+	writer, _, err := s.ResolveRequestWriter(r, actor)
+	if err != nil {
+		return err
+	}
+	if !writer.ProvesProjectDaemon(project) {
 		return core.Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
 	}
 	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)

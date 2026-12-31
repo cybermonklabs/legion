@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 func noCheckGap(blockID string) string {
@@ -30,14 +31,17 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool) {
+func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool, err error) {
 	if !core.IsSpecDocument(artifact) {
-		return []string{}, false
+		return []string{}, false, nil
 	}
 	coverage, err := documentkit.Of(s.Server).IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	if _, refused := connwait.Refused(err); refused {
+		return nil, false, err
+	}
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
-		return []string{}, true
+		return []string{}, true, nil
 	}
-	return missingCheckGaps(coverage), false
+	return missingCheckGaps(coverage), false, nil
 }

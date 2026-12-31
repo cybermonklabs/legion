@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
@@ -393,6 +395,9 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, true, nil
 			}
 			var apiRefusal *apicode.Refused
+			if _, wait := connwait.Refused(err); wait {
+				return line, false, err
+			}
 			if !errors.As(err, &apiRefusal) || apiRefusal.Code != apicode.IssueChanged {
 				refused = err
 			}
@@ -402,6 +407,8 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			switch {
+			case code == apicode.DatabaseBusy || code == apicode.Overloaded:
+				return line, false, fmt.Errorf("reverse row %d: %w", l.Row, apirefusal.ErrDatabaseSlow)
 			case code == apicode.DocServiceUnavailable:
 				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -550,7 +551,7 @@ func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.Chec
 	if learned {
 		c.clearHeadComparisons()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && connwait.EndedOnRefusal(ctx) == nil {
 		c.keepFetched(ctx, reads)
 	}
 }

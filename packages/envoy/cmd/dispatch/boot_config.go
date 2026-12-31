@@ -10,6 +10,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -23,6 +24,7 @@ type bootConfig struct {
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
+	ConnectionWaits          connwait.Bounds
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
 	EnvoyURL                 string

@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -342,6 +344,9 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
 	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {
 		return refusal
 	}
@@ -351,6 +356,9 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 			"too many access tokens checked from this address; try again in %s", wait)
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
+	}
+	if errors.Is(err, context.DeadlineExceeded) && !pgconn.Timeout(err) {
+		return fmt.Errorf("%w: %w", apirefusal.ErrDatabaseSlow, err)
 	}
 	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,

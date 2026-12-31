@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/connwait"
 )
 
 const (
@@ -25,7 +26,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 	for {
 		claimant := uuid.NewString()
 		var sealed *string
-		claimed, err := scanGitHubConnection(s.pool.QueryRow(ctx, `update github_connections
+		claimed, err := scanGitHubConnection(s.pool.QueryRow(AsideFromRequest(ctx), `update github_connections
 			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
 			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
 			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
@@ -50,6 +51,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 			return s.endRefresh(ctx, claimed, claimant, err)
 		}
 		tokens, err := provider.Refresh(context.WithoutCancel(ctx), token)
+		connwait.Unbound(ctx)
 		switch {
 		case errors.Is(err, githuboauth.ErrUnsent), errors.Is(err, githuboauth.ErrClient):
 			return s.releaseRefresh(ctx, claimed, claimant, err)
