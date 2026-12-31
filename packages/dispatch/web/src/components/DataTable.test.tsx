@@ -459,7 +459,7 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
   expect(eu).toHaveTextContent(/^eu$/);
-  expect(eu.querySelector("svg")).toHaveAttribute("data-icon", "chevron-down");
+  expect(eu.querySelector("svg")).toHaveClass("rotate-90");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
@@ -467,7 +467,7 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
   expect(folded).toHaveTextContent(/^eu$/);
-  expect(folded.querySelector("svg")).toHaveAttribute("data-icon", "chevron-right");
+  expect(folded.querySelector("svg")).not.toHaveClass("rotate-90");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });
