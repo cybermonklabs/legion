@@ -190,6 +190,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		arrives func(*pmdoc.Node) *pmdoc.Node
 		refused string
 		want    string
+		last    string
 	}{
 		{
 			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks, covers: 2,
@@ -198,6 +199,15 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				return tree
 			},
 			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo grew longer.\n",
+		},
+		{
+			name: "a paragraph made again with the same text keeps its new id", guard: guardOfItsBlocks, covers: 2,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].SetID("made-again")
+				return tree
+			},
+			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo.\n",
+			last: "made-again",
 		},
 		{
 			name: "an anchor on the row refuses a batch whose guard leaves the table out", guard: guardOfItsBlocks, covers: 1,
@@ -248,6 +258,9 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			}
 			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
 				t.Fatalf("the document holds %q, want %q", stored, row.want)
+			}
+			if stored := liveTree(t, service, artifactID).Children[2].ID(); row.last != "" && stored != row.last {
+				t.Fatalf("the last paragraph is stored as block %q, want %q", stored, row.last)
 			}
 		})
 	}
