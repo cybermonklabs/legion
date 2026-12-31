@@ -13,6 +13,7 @@ type blockParts struct {
 }
 
 type blockPart struct {
+	node           *Node
 	size           int
 	ids            []string
 	idsRead        bool
@@ -36,21 +37,19 @@ func (d ValidDocument) ForEdits() ValidDocument {
 	return d
 }
 
-// Edited answers for next what ValidateDocument does. An edit made next of d, so the top-level
-// blocks that both hold are not checked again.
+// Edited answers for next, which an edit made of d, what ValidateDocument does, and answers it for
+// edits as ForEdits does. It checks no top-level block that d holds too, since d is valid. A zero d
+// holds none.
 func (d ValidDocument) Edited(next *Node, operation string) (ValidDocument, error) {
 	if d.doc == nil || next == nil || next.Type != "doc" {
-		return ValidateDocument(next, operation)
+		valid, err := ValidateDocument(next, operation)
+		return valid.ForEdits(), err
 	}
 	schema := active.Load()
 	if err := d.validateChanged(next); err != nil {
 		return ValidDocument{}, err
 	}
-	edited := ValidDocument{doc: next, schema: schema}
-	if d.parts != nil {
-		edited.parts = newBlockParts(next.Children, d.parts)
-	}
-	return edited, nil
+	return ValidDocument{doc: next, schema: schema, parts: newBlockParts(next.Children, d.parts)}, nil
 }
 
 func newBlockParts(blocks []*Node, prior *blockParts) *blockParts {
@@ -58,13 +57,15 @@ func newBlockParts(blocks []*Node, prior *blockParts) *blockParts {
 	if prior == nil {
 		prior = &blockParts{}
 	}
-	p.parts = keptParts(prior.blocks, prior.parts, blocks, func(block *Node) *blockPart {
-		return &blockPart{size: nodeSize(block)}
-	})
+	p.parts = keptParts(prior.blocks, prior.parts, blocks, newBlockPart)
 	for index, part := range p.parts {
 		p.starts[index+1] = p.starts[index] + part.size
 	}
 	return p
+}
+
+func newBlockPart(node *Node) *blockPart {
+	return &blockPart{node: node, size: nodeSize(node)}
 }
 
 func keptParts[P any](prior []*Node, parts []P, blocks []*Node, read func(*Node) P) []P {
@@ -107,12 +108,15 @@ func (d ValidDocument) blockIDs(index int) []string {
 	if d.parts == nil {
 		return heldBlockIDs(d.doc.Children[index])
 	}
-	part := d.parts.parts[index]
-	if !part.idsRead {
-		part.idsRead = true
-		part.ids = heldBlockIDs(d.doc.Children[index])
+	return d.parts.parts[index].blockIDs()
+}
+
+func (p *blockPart) blockIDs() []string {
+	if !p.idsRead {
+		p.idsRead = true
+		p.ids = heldBlockIDs(p.node)
 	}
-	return part.ids
+	return p.ids
 }
 
 func heldBlockIDs(block *Node) []string {
@@ -157,14 +161,14 @@ func (p *blockParts) text(form textForm) *joinedText {
 	}
 	joined := &joinedText{}
 	size := 0
-	for index, part := range p.parts {
-		size += len(part.textAs(form, p.blocks[index])) + 1
+	for _, part := range p.parts {
+		size += len(part.textAs(form)) + 1
 	}
 	var value strings.Builder
 	value.Grow(size)
 	units := 0
 	for index, part := range p.parts {
-		own := part.textAs(form, p.blocks[index])
+		own := part.textAs(form)
 		if !part.holdsText || form == textNormalized && own == "" {
 			continue
 		}
@@ -183,11 +187,11 @@ func (p *blockParts) text(form textForm) *joinedText {
 	return joined
 }
 
-func (p *blockPart) textAs(form textForm, block *Node) string {
+func (p *blockPart) textAs(form textForm) string {
 	if !p.textRead {
 		p.textRead = true
-		text := buildFlattenedText(block, false)
-		p.value, p.units, p.holdsText = text.value, len(text.positions), holdsTextNode(block)
+		text := buildFlattenedText(p.node, false)
+		p.value, p.units, p.holdsText = text.value, len(text.positions), holdsTextNode(p.node)
 	}
 	if form == textWritten {
 		return p.value
@@ -229,16 +233,19 @@ func (p *blockParts) places(form textForm, needle string) []textPlace {
 		if first < last {
 			place.text = buildFlattenedText(place.doc, false)
 		} else {
-			part := p.parts[first]
-			if part.text == nil {
-				text := buildFlattenedText(p.blocks[first], false)
-				part.text = &text
-			}
-			place.text = *part.text
+			place.text = p.parts[first].flattened()
 		}
 		places = append(places, place)
 	}
 	return places
+}
+
+func (p *blockPart) flattened() flattenedText {
+	if p.text == nil {
+		text := buildFlattenedText(p.node, false)
+		p.text = &text
+	}
+	return *p.text
 }
 
 type pieceRun struct{ first, last int }
@@ -283,16 +290,19 @@ func (p *blockParts) inOneTextblock(r Range) bool {
 	if index < 0 || index >= len(p.parts) {
 		return false
 	}
-	part, start := p.parts[index], p.starts[index]
-	if !part.textblocksRead {
-		part.textblocksRead = true
-		walk(p.blocks[index], func(node *Node, _ []int, pos, end int) bool {
+	return p.parts[index].inOneTextblock(Range{From: r.From - p.starts[index], To: r.To - p.starts[index]})
+}
+
+func (p *blockPart) inOneTextblock(r Range) bool {
+	if !p.textblocksRead {
+		p.textblocksRead = true
+		walk(p.node, func(node *Node, _ []int, pos, end int) bool {
 			if isTextblock(node.Type) {
-				part.textblocks = append(part.textblocks, Range{From: pos + 1, To: end - 1})
+				p.textblocks = append(p.textblocks, Range{From: pos + 1, To: end - 1})
 			}
 			return true
 		})
 	}
-	at := sort.Search(len(part.textblocks), func(index int) bool { return part.textblocks[index].From > r.From-start }) - 1
-	return at >= 0 && r.To-start <= part.textblocks[at].To
+	at := sort.Search(len(p.textblocks), func(index int) bool { return p.textblocks[index].From > r.From }) - 1
+	return at >= 0 && r.To <= p.textblocks[at].To
 }

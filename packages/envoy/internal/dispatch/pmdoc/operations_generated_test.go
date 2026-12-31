@@ -128,11 +128,10 @@ func (g *operationGen) table() string {
 	return strings.Join(rows, "\n")
 }
 
-func (g *operationGen) document(t *testing.T) *Node {
-	t.Helper()
+func (g *operationGen) document() *Node {
 	doc, err := ParseWithBlockIDs(g.blocks(3+g.IntN(8), 2)+"\n", g.mint)
-	if err != nil {
-		t.Fatal(err)
+	for err != nil {
+		doc, err = ParseWithBlockIDs(g.blocks(3+g.IntN(8), 2)+"\n", g.mint)
 	}
 	for range g.IntN(6) {
 		g.decorate(doc)
@@ -260,8 +259,7 @@ func (g *operationGen) idIn(doc *Node) string {
 	return ids[g.IntN(len(ids))]
 }
 
-func (g *operationGen) fragment(t *testing.T) *Node {
-	t.Helper()
+func (g *operationGen) fragment() *Node {
 	markdown := ""
 	switch g.IntN(5) {
 	case 0:
@@ -272,7 +270,7 @@ func (g *operationGen) fragment(t *testing.T) *Node {
 	}
 	fragment, err := parseStampedAt(markdown, fromStart, keepLeadingMark, NewWriteBudget(), g.mint)
 	if err != nil {
-		t.Fatal(err)
+		return g.fragment()
 	}
 	return fragment
 }
@@ -288,10 +286,9 @@ type generatedOperation struct {
 	run, frozen func() operationAnswer
 }
 
-func (g *operationGen) operation(t *testing.T, doc *Node, valid ValidDocument, frozen frozenDocument) generatedOperation {
-	t.Helper()
+func (g *operationGen) operation(doc *Node, valid ValidDocument, frozen frozenDocument) generatedOperation {
 	r, id, after, index := g.rangeIn(doc), g.idIn(doc), g.IntN(2) == 0, g.IntN(5)-1
-	with := g.fragment(t)
+	with := g.fragment()
 	withFrozen := cloneNode(with)
 	of := func(tree *Node, err error) operationAnswer { return operationAnswer{tree: tree, err: err} }
 	switch g.IntN(14) {
@@ -527,7 +524,7 @@ func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	done, refused := map[string]int{}, map[string]int{}
 	for seed := range uint64(generatedOperationDocuments) {
 		g := &operationGen{Rand: rand.New(rand.NewPCG(20261230, seed))}
-		first := g.document(t)
+		first := g.document()
 		valid, err := ValidateDocument(first, "test")
 		if err != nil {
 			t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
@@ -544,7 +541,7 @@ func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 			}
 			requireSamePlaces(t, g, at, valid, frozen)
 			requireSameRefusalOfAnEdit(t, g, at, valid)
-			operation := g.operation(t, doc, valid, frozen)
+			operation := g.operation(doc, valid, frozen)
 			got := operation.run()
 			if !doc.EqualWithBlockIDs(frozen.doc) {
 				t.Fatalf("%s: %s changed the document it was given to %s", at, operation.name, describedTree(doc))

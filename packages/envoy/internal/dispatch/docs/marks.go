@@ -337,8 +337,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		}
 
 		write := func(next *pmdoc.Node, refused func(error) error) error {
-			next = next.Clone()
-			stampWrittenBlockIDs(tree, next)
+			next = withWrittenBlockIDs(tree, next)
 			valid, err := pmdoc.ValidateDocument(next, "Update")
 			if err != nil {
 				return err

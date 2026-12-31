@@ -3755,7 +3755,8 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	}
 }
 
-func stampWrittenBlockIDs(before, after *pmdoc.Node) {
+func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
+	after = after.Clone()
 	first := 0
 	for first < len(before.Children) && first < len(after.Children) &&
 		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
@@ -3766,6 +3767,7 @@ func stampWrittenBlockIDs(before, after *pmdoc.Node) {
 		last, behind = last-1, behind-1
 	}
 	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
+	return after
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

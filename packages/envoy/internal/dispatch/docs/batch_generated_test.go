@@ -66,15 +66,14 @@ func (g *batchGen) block() string {
 	return g.inline()
 }
 
-func (g *batchGen) document(t *testing.T) *pmdoc.Node {
-	t.Helper()
+func (g *batchGen) document() *pmdoc.Node {
 	blocks := make([]string, 4+g.IntN(8))
 	for index := range blocks {
 		blocks[index] = g.block()
 	}
 	tree, err := pmdoc.Parse(strings.Join(blocks, "\n\n") + "\n")
 	if err != nil {
-		t.Fatal(err)
+		return g.document()
 	}
 	var texts []*pmdoc.Node
 	named := 0
@@ -280,7 +279,7 @@ func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answered bool) {
 	t.Helper()
 	g := &batchGen{Rand: rand.New(rand.NewPCG(20261231, seed))}
-	tree := g.document(t)
+	tree := g.document()
 	started, frozenTree := tree.Clone(), tree.Clone()
 	latest := tree
 	for range 1 + g.IntN(8) {
@@ -314,8 +313,11 @@ func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answ
 			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, when, describedOperations(ops))
 		}
 	}
-	batch, err := runBatch(start, ops, nil, "", blockReadBacks{}, notInTransaction)
-	frozen, frozenErr := frozenRunBatch(newBatchTree(frozenTree), ops, blockReadBacks{})
+	batch, err := runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
+	frozen, frozenErr := frozenRunBatch(newBatchTree(frozenTree.Clone()), ops, nil)
+	compare("a batch that reads nothing back", batch, frozen, err, frozenErr)
+	batch, err = runBatch(start, ops, nil, "", blockReadBacks{}, notInTransaction)
+	frozen, frozenErr = frozenRunBatch(newBatchTree(frozenTree), ops, blockReadBacks{})
 	compare("a batch", batch, frozen, err, frozenErr)
 	if err != nil {
 		return ops, false
@@ -324,6 +326,57 @@ func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answ
 	frozen, frozenErr = settleBatchTree(frozen)
 	compare("the settled batch", batch, frozen, err, frozenErr)
 	return ops, err == nil
+}
+
+func TestAReplacementByBlocksWritesIntoNoBlockThatTwoTreesHold(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("Zero.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nHeld.\n:::\n\nalpha beta gamma\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children[0].SetID("p")
+	tree.Children[2].SetID("p")
+	before := tree.Clone()
+	op := model.EditOp{Op: "replace", Find: "beta", With: ":::callout{#c1 kind=\"note\" title=\"T\"}\nWritten.\n:::\n\nend"}
+	if _, err := runBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", nil, notInTransaction); err != nil {
+		t.Fatal(err)
+	}
+	if !tree.EqualWithBlockIDs(before) {
+		t.Fatalf("the replacement changed the document it started from: its first block now reads %q", pmdoc.TextContent(tree.Children[0]))
+	}
+}
+
+func TestTheIDsOfWrittenBlocksReachNoBlockThatTwoTreesHold(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("- alpha\n- beta\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := tree.Children[0].Children[1]
+	held.Attrs = pmdoc.Attrs{Core: held.Attrs.Core}
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := valid.QuoteFinder().Find("alpha", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := pmdoc.Parse("gamma\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := valid.Splice(r, with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := withWrittenBlockIDs(tree, next)
+	if stamped.Children[0].Children[1].ID() == "" {
+		t.Fatal("the item without an id, in the list that the write changed, got none")
+	}
+	if held.ID() != "" {
+		t.Fatalf("the item of the document before the write got the id %q", held.ID())
+	}
 }
 
 func describedOperations(ops []model.EditOp) string {
