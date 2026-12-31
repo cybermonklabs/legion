@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -392,6 +393,108 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 	}
 }
 
+type eventsOverHTTP struct {
+	*outboxDispatch
+	events *dispatch.HTTPClient
+}
+
+func (d eventsOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	return d.events.EventsAfter(ctx, key, after)
+}
+
+func (d eventsOverHTTP) EachEventBetween(ctx context.Context, key string, after, upTo int64, visit func(int64, json.RawMessage) (bool, error)) error {
+	return d.events.EachEventBetween(ctx, key, after, upTo, visit)
+}
+
+// The retry of a person's handover whose todo reply was lost reads Dispatch's events after its first
+// attempt's reading only up to its own reading of the person's triage, and it asks Dispatch for that
+// range alone. An event past that reading that does not decode, or a page past it that Dispatch cannot
+// answer, fails no retry: the person's triage stands, and the retry lands the first attempt's todo.
+func TestOutboxReadsDispatchsEventsOnlyUpToItsReadingOfAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	lost := errors.New("the reply to the status write was lost")
+	comments := make([]json.RawMessage, 0, 198)
+	for seq := 5; seq <= 202; seq++ {
+		comments = append(comments, json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":"comment.created","payload":{}}`, seq)))
+	}
+	for _, tc := range []struct {
+		name            string
+		past            []json.RawMessage
+		unavailableFrom int64
+	}{
+		{name: "an event past the reading", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":"issue.updated","payload":17}`)}},
+		{name: "an event past the reading that does not decode", past: []json.RawMessage{json.RawMessage(`{"seq":5,"type":17,"payload":{}}`)}},
+		{name: "a full page past the reading and a page after it that Dispatch cannot answer", past: comments, unavailableFrom: 202},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			log := slices.Concat([]json.RawMessage{
+				handoverRootEvent(3, "todo", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, "status"),
+				handoverRootEvent(4, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "status"),
+			}, tc.past)
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/events" || query.Get("limit") != "200" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				asked = append(asked, query.Get("after")+".."+query.Get("before"))
+				mu.Unlock()
+				after, _ := strconv.ParseInt(query.Get("after"), 10, 64)
+				if tc.unavailableFrom > 0 && after >= tc.unavailableFrom {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				before, err := strconv.ParseInt(cmp.Or(query.Get("before"), "1000"), 10, 64)
+				if err != nil {
+					t.Errorf("before %q: %v", query.Get("before"), err)
+				}
+				var page []json.RawMessage
+				for i, event := range log {
+					if seq := int64(i) + 3; seq > after && seq < before {
+						page = append(page, event)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(dispatchtest.Page(query, page)); err != nil {
+					t.Errorf("write the event page: %v", err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+			board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+				statusApplied: true, statusErr: lost}
+			client := eventsOverHTTP{board, dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("fixture", server.Client().Transport))}
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(ctx, row); !errors.Is(err, lost) || board.issue.Status != "todo" || board.issue.LastSeq != 3 {
+				t.Fatalf("premise: the first attempt returned %v and left %s at %s at %d, want the lost reply and todo at 3", err, key, board.issue.Status, board.issue.LastSeq)
+			}
+			board.issue.Status, board.issue.LastSeq = "triage", 4
+			board.statusApplied, board.statusErr = false, nil
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("the retry over the person's triage at 4 returned %v, want success", err)
+			}
+			if !slices.Equal(board.statuses, []string{"todo"}) {
+				t.Fatalf("status writes = %v, want only the first attempt's todo: the person's later triage stands", board.statuses)
+			}
+			if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{2: 3}) {
+				t.Fatalf("after the retry the own writes of %s read and landed at %v, want map[2:3]", key, landed)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(asked, []string{"2..5"}) {
+				t.Fatalf("the retry asked Dispatch for the events after..before %q, want only 2..5: the range up to its reading at 4", asked)
+			}
+		})
+	}
+}
+
 func handoverRootEvent(seq int64, status string, by dispatch.Actor, changed string) json.RawMessage {
 	return issueEvent("LEGION-208", seq, "issue.updated", by, map[string]any{"key": "LEGION-208", "title": "Workflow", "status": status, "rank": "U",
 		"labels": []string{"legion"}, "resolved_repo": "acme/widgets", "changed": []string{changed}})
@@ -740,6 +843,83 @@ func TestOutboxRetakesAnUnkeyedWriteTheReleaseBeforeRecordedAtItsReading(t *test
 	}
 	if !slices.Equal(client.statuses, []string{"todo"}) {
 		t.Fatalf("status writes = %v, want one todo", client.statuses)
+	}
+}
+
+// When Dispatch committed a person's keyed handover write and lost its answer, the retry settles the
+// write at the first issue event past its reading, and it reads no event after that one: an issue
+// event after it that does not decode, or a page after it that Dispatch cannot answer, fails no
+// recovery of the write's own sequence.
+func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *testing.T) {
+	t.Parallel()
+	const issueKey = "LEGION-208"
+	const operation = "legion:outbox:1:3"
+	written := issueEvent(issueKey, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issueKey)},
+		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
+	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
+
+	for _, name := range []string{"an issue event after the write's own that does not decode", "a page after the write's own that Dispatch cannot answer"} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+issueKey:
+					var request struct {
+						Reading int64  `json:"expected_sequence"`
+						Status  string `json:"status"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Reading != 3 || request.Status != "todo" ||
+						r.Header.Get(dispatch.IdempotencyKeyHeader) != operation {
+						t.Errorf("keyed retry = %+v, key %q, error %v", request, r.Header.Get(dispatch.IdempotencyKeyHeader), err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					w.Header().Set(dispatch.IdempotencyKeyHeader, operation)
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, `{"code":"KEY_COMMITTED","error":"the keyed write landed"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issueKey+"/events":
+					mu.Lock()
+					asked = append(asked, r.URL.RawQuery)
+					mu.Unlock()
+					switch r.URL.Query().Get("after") {
+					case "3":
+						items := []json.RawMessage{written}
+						if name == "an issue event after the write's own that does not decode" {
+							items = append(items, json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","notify":true,"payload":"not an object"}`))
+						} else {
+							for seq := int64(5); seq <= 203; seq++ {
+								items = append(items, issueEvent(issueKey, seq, "comment.created", dispatch.Actor{Kind: "user", ID: "smoke"}, map[string]any{}))
+							}
+						}
+						if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), items)); err != nil {
+							t.Errorf("write the event page: %v", err)
+						}
+					case "203":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(w, `{"error":"the later page is unavailable"}`)
+					default:
+						t.Errorf("unexpected event cursor %s", r.URL.RawQuery)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, dispatchtest.Contract, nil), log: quietLogger()}
+			seq, err := runner.recoverKeyedWrite(t.Context(), record.OutboxRow{ID: 1}, asker)
+			if err != nil || seq != 4 {
+				t.Fatalf("the committed handover recovered sequence %d, error %v, want sequence 4: the daemon's own todo, the first issue event past the reading 3", seq, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"after=3&limit=200"}; !slices.Equal(asked, want) {
+				t.Fatalf("the recovery asked Dispatch for the events %q, want only %q: the page that holds the first issue event past the reading", asked, want)
+			}
+		})
 	}
 }
 

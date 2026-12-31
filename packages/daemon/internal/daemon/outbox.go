@@ -1607,9 +1607,12 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
 	}
-	events, err := r.dispatch.EventsAfter(ctx, row.Issue, from)
-	if err != nil {
-		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt: %v", row.Issue, from, err)
+	var events []json.RawMessage
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, from, read.LastSeq, func(_ int64, event json.RawMessage) (bool, error) {
+		events = append(events, event)
+		return true, nil
+	}); err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt, up to %d: %v", row.Issue, from, read.LastSeq, err)
 	}
 	reached, err := intake.StatusReachedBetween(events, from, read.LastSeq, status)
 	if err != nil || reached == 0 {
@@ -1705,39 +1708,40 @@ func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, as
 }
 
 func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
-	raw, err := r.dispatch.EventsAfter(ctx, asker.Issue, asker.ReadingSeq)
-	if err != nil {
-		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
-	}
-	for i, event := range raw {
+	settled, landed := false, int64(0)
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, asker.Issue, asker.ReadingSeq, 0, func(seq int64, event json.RawMessage) (bool, error) {
 		var head struct {
-			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(event, &head); err != nil {
-			return 0, fmt.Errorf("read event %d of %d of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v",
-				i+1, len(raw), asker.Issue, asker.ReadingSeq, err)
+			return false, fmt.Errorf("the event at sequence %d does not decode: %v", seq, err)
 		}
-		if head.Seq <= asker.ReadingSeq || !intake.IsIssueEvent(head.Type) {
-			continue
+		if !intake.IsIssueEvent(head.Type) {
+			return true, nil
 		}
 		fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, asker.Issue, event)
 		if err != nil {
-			return 0, fmt.Errorf("decode the %s event at sequence %d of %s, where Dispatch committed the keyed status write with no answer: %v",
-				head.Type, head.Seq, asker.Issue, err)
+			return false, fmt.Errorf("the %s event at sequence %d does not decode: %v", head.Type, seq, err)
 		}
 		issue, ok := fact.(intake.DispatchIssue)
 		if !ok {
-			continue
+			return true, nil
 		}
+		settled = true
 		if intake.OwnStatusEvent(issue, asker.Status) {
-			return head.Seq, nil
+			landed = seq
+			return false, nil
 		}
 		r.log.Warn("outbox status write's key is committed with no answer, and the first issue event past its reading is not the daemon's write of its status; it lands nothing",
-			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", head.Seq)
-		return 0, nil
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", seq)
+		return false, nil
+	}); err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
 	}
-	return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
+	if !settled {
+		return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
+	}
+	return landed, nil
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
