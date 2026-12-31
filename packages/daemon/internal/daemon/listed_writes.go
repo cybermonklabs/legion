@@ -57,21 +57,18 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	return change, err
 }
 
-// listingWrite is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
-// applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
-// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
-// event log up to the listing shows no such move.
-func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
-	change, todo, err := w.listingProof(ctx, recorded, listed)
-	return change, todo.move, err
-}
-
 type todoProof struct {
 	move    int64
 	refused bool
 	replay  []intake.IssueHint
+	history *intake.TaskRootHistoryRead
 }
 
+// listingProof is the listing's listedWrite. A stopped issue's own unapplied todo in its event log
+// applies first (applyStoppedTodo). It also names the sequence of the issue's move back to todo
+// that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
+// event log up to the listing shows no such move, and the history read (TaskRootHistory) that the
+// event log it read proves for a root that has begun work.
 func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
@@ -103,8 +100,14 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		read = true
 	}
 	change, events, read, err := w.listedChange(ctx, *recorded, listed, events, read)
-	if err != nil || !listingReadmits(*recorded, listed) {
+	if err != nil {
 		return change, todoProof{}, err
+	}
+	if listed.TaskRootHistory == nil {
+		listed.TaskRootHistory = taskRootHistoryIn(*recorded, listed, events)
+	}
+	if !listingReadmits(*recorded, listed) {
+		return change, todoProof{history: listed.TaskRootHistory}, nil
 	}
 	if change == nil && (!read || recorded.DispatchStatus == "todo") {
 		after := recorded.LastDispatchSeq
@@ -116,7 +119,38 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	todo.history = listed.TaskRootHistory
 	return change, todo, err
+}
+
+// taskRootHistoryIn is the history read (intake.TaskRootHistoryRead) that events, read from the
+// event log of recorded, prove for fact: from the record through the fact they hold every
+// revision, no verified close of the root and no change of its parent. It is nil where the record
+// needs no such read or the events prove less.
+func taskRootHistoryIn(recorded record.Issue, fact intake.DispatchIssue, events []json.RawMessage) *intake.TaskRootHistoryRead {
+	if !recorded.TaskRootNeedsHistory(fact.Seq) {
+		return nil
+	}
+	read := func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+		page := dispatch.EventPage{Last: after}
+		for _, raw := range events {
+			var head struct {
+				Seq int64 `json:"seq"`
+			}
+			if err := json.Unmarshal(raw, &head); err != nil {
+				return dispatch.EventPage{}, err
+			}
+			if head.Seq > after {
+				page.Events, page.Last = append(page.Events, raw), head.Seq
+			}
+		}
+		return page, nil
+	}
+	closed, err := intake.ReadUnobservedTaskClose(context.Background(), read, recorded.Key, recorded.LastDispatchSeq, fact.Seq)
+	if err != nil || closed.Event != 0 {
+		return nil
+	}
+	return &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 }
 
 func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {

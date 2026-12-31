@@ -1590,7 +1590,26 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
+	if issue, err = w.withTaskRootHistory(ctx, issue, recorded); err != nil {
+		return issue, err
+	}
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
+}
+
+// withTaskRootHistory gives issue the history read (intake.TaskRootHistoryRead) that the workflow
+// waits for before it applies the status of a root that has begun work, from a read of the root's
+// event log after its record, where that log proves no verified close and no change of its parent.
+func (w *workflowRuntime) withTaskRootHistory(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue) (intake.DispatchIssue, error) {
+	if recorded == nil || issue.TaskRootHistory != nil || !w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
+		return issue, nil
+	}
+	events, err := w.dispatch.EventsAfter(ctx, issue.Key, recorded.LastDispatchSeq)
+	if err != nil {
+		return issue, fmt.Errorf("read the event log of %s after %d from Dispatch for the history of its status at %d: %w",
+			issue.Key, recorded.LastDispatchSeq, issue.Seq, err)
+	}
+	issue.TaskRootHistory = taskRootHistoryIn(*recorded, issue, events)
+	return issue, nil
 }
 
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {

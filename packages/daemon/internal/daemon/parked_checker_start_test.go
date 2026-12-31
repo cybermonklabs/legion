@@ -102,7 +102,7 @@ func TestAListedStatusOutOfAParkIsAppliedWithTheSessionThatWroteIt(t *testing.T)
 		`"payload":{"key":%q,"status":"in_progress","changed":["status"]}}`, parked.Key, parked.Key))
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{parked.Key: {written}}}
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, log: quietLogger()}
-	change, _, err := w.listingWrite(context.Background(), &parked, intake.DispatchIssue{Key: parked.Key, Seq: 3, Status: "in_progress"})
+	change, _, err := w.listingProof(context.Background(), &parked, intake.DispatchIssue{Key: parked.Key, Seq: 3, Status: "in_progress"})
 	if err != nil {
 		t.Fatalf("the listed write of %s's in_progress: %v", parked.Key, err)
 	}

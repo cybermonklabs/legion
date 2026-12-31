@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A replay of a given-up Dispatch event (`legion intake replay`, or the controller's
+  `replay_give_up`) that moves a root that has begun work to `todo`, `backlog`, `icebox` or
+  `triage`, or removes its `legion` label, now applies that move. Before, the workflow waited for a
+  read of the root's event log that nothing on this path made, so it applied nothing, and the
+  replay answered `applied` and closed the give-up. The daemon now reads the root's event log after
+  its record and applies the move where that log holds no verified close of the root and no change
+  of its parent. Where Dispatch does not answer the read, the replay fails and its give-up stays
+  open.
