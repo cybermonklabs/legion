@@ -15,6 +15,9 @@ const LIMIT = "--picker-limit";
 
 const ROUNDING_PX = 1;
 
+const LEAST_PART = 1 / 4;
+const PART_UNDER_WHOLE_BOX = 1 / 2;
+
 export function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');
   if (list === null) return;
@@ -39,6 +42,16 @@ function typedLineTop(field: HTMLTextAreaElement): number {
   return Math.max(box.top, Math.min(last, box.top + field.clientTop + line.top - field.scrollTop));
 }
 
+function limitTo(list: HTMLElement, room: number, height: number): void {
+  if (room < height) list.style.setProperty(LIMIT, `${room}px`);
+  else list.style.removeProperty(LIMIT);
+}
+
+function footOfTheWindow(field: HTMLElement): number {
+  const scroller = whatScrolls(field);
+  return Math.min(window.innerHeight, scrollportTop(scroller) + scrollportHeight(scroller));
+}
+
 function roomUnder(
   list: HTMLElement,
   field: HTMLTextAreaElement,
@@ -50,7 +63,9 @@ function roomUnder(
     room: Math.floor(port.bottom - port.top - (top - from)) - ROUNDING_PX,
   });
   const underTheBox = under(field.getBoundingClientRect().top);
-  return underTheBox.room >= height / 2 ? underTheBox : under(typedLineTop(field));
+  return underTheBox.room >= height * PART_UNDER_WHOLE_BOX
+    ? underTheBox
+    : under(typedLineTop(field));
 }
 
 function footOfStickyOver(field: HTMLTextAreaElement): number | undefined {
@@ -67,13 +82,12 @@ function footOfStickyOver(field: HTMLTextAreaElement): number | undefined {
 
 function comeOutFromSticky(list: HTMLElement, field: HTMLTextAreaElement): boolean {
   const top = footOfStickyOver(field);
-  const scroller = whatScrolls(field);
-  const bottom = scrollportTop(scroller) + scrollportHeight(scroller);
+  const bottom = footOfTheWindow(field);
   if (top === undefined || top >= bottom) return false;
   list.style.removeProperty(LIMIT);
   const { height } = list.getBoundingClientRect();
   const { from, room } = roomUnder(list, field, { bottom, top });
-  if (room < height) list.style.setProperty(LIMIT, `${Math.max(height / 4, room)}px`);
+  limitTo(list, Math.max(height * LEAST_PART, room), height);
   moveTheScroll(field, from - top);
   return true;
 }
@@ -85,13 +99,16 @@ function showUnder(list: HTMLElement, field: HTMLTextAreaElement): boolean {
   const roomHere = Math.floor(port.bottom - top);
   if (height <= roomHere + ROUNDING_PX) return true;
   const room = Math.max(roomHere, roomUnder(list, field, port).room);
-  if (room < height) list.style.setProperty(LIMIT, `${Math.max(0, room)}px`);
+  limitTo(list, Math.max(0, room), height);
   if (room > 0) placeInView(list, { block: "nearest" });
   if (comeOutFromSticky(list, field)) return false;
-  const least = height / 4;
-  if (room >= least) return true;
-  list.style.setProperty(LIMIT, `${least}px`);
-  return false;
+  const least = height * LEAST_PART;
+  const drawn = list.getBoundingClientRect();
+  if (drawn.height >= least && drawn.bottom <= placingRoom(list).bottom + ROUNDING_PX) return true;
+  const stands = Math.floor(footOfTheWindow(field) - drawn.top);
+  const keepsHeight = drawn.top < top || stands <= 0;
+  limitTo(list, keepsHeight ? Math.max(least, stands) : stands, height);
+  return stands >= least;
 }
 
 interface Shown {
@@ -167,6 +184,8 @@ export function useListUnderField({
       scrolledAway.current = false;
     };
   }, [field, list, open, readerLeft]);
-  return (moved) =>
-    field === undefined || (shown.current?.whole === true && (moved || !readerLeft()));
+  return useCallback(
+    (moved) => shown.current?.whole === true && (moved || !readerLeft()),
+    [readerLeft]
+  );
 }

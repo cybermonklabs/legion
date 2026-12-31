@@ -28,6 +28,7 @@ import {
   type TextareaEditor,
 } from "../conversation/textarea-edit";
 import { RefKindIcon } from "../refs/kind-icons";
+import { showInList } from "../refs/list-under-field";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -61,7 +62,11 @@ const EDGE_PX = 8;
 
 function keepInSight(list: HTMLElement | null): (() => void) | undefined {
   if (list === null) return undefined;
-  const fit = () => list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+  const fit = () => {
+    list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+    const chosen = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    if (chosen !== null) showInList(chosen);
+  };
   fit();
   const sizes = new ResizeObserver(fit);
   if (list.offsetParent !== null) sizes.observe(list.offsetParent);
