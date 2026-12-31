@@ -58,13 +58,9 @@ import { createClaudeAgentStream } from "../src/agent-stream-claude"
 import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
+import { commandPrintedNothing, commandStillRunning } from "../src/recorded-user-turns"
 import { SessionIdentity } from "../src/session-identity"
-import {
-  commandPrintedNothing,
-  commandStillRunning,
-  createUserTurnRouter,
-  type UserTurnRouterOptions,
-} from "../src/user-turn-router"
+import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
@@ -142,6 +138,8 @@ interface HeldSleep {
   readonly wake: () => void
 }
 
+const ASK_AGAIN_MS = 250
+
 function createHeldHostClock() {
   let now = 0
   let released = false
@@ -152,10 +150,23 @@ function createHeldHostClock() {
       const { promise, resolve } = Promise.withResolvers<void>()
       const due = now + ms
       const later = held.findIndex((sleep) => sleep.due > due)
-      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      const sleep: HeldSleep = { due, ms, wake: resolve }
+      held.splice(later === -1 ? held.length : later, 0, sleep)
+      if (ms <= ASK_AGAIN_MS) {
+        setTimeout(() => {
+          const at = held.indexOf(sleep)
+          if (at !== -1) held.splice(at, 1)
+          resolve()
+        }, ms)
+      }
       return promise
     },
     step: async (ms: number): Promise<void> => {
+      const realNow = Date.now
+      const time = jest.spyOn(Date, "now").mockImplementation(() => realNow() + ms)
+      onTestFinished(() => {
+        time.mockRestore()
+      })
       const until = now + ms
       for (;;) {
         const next = held[0]
@@ -476,14 +487,6 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-async function until(what: string, holds: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
-    if (holds()) return
-    await Bun.sleep(5)
-  }
-  throw new Error(`timed out waiting for ${what}`)
-}
-
 function promptLike(prompt: string | undefined): string {
   const text = prompt ?? ""
   const fence = /the mark \[([0-9a-z]+)\]/.exec(text)?.[1]
@@ -512,9 +515,11 @@ function status(text: string): Promise<ModCallResults["session.message"]> {
   })
 }
 
+const lastPromptRow = () => ({ as: "row", uuid: `prompt-row-${promptRows}`, waits: true }) as const
+
 /** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
 async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {
-  expect(await message(text)).toEqual({ as: "prompt" })
+  expect(await message(text)).toEqual(lastPromptRow())
   await turn(turnId, 1)
   expect(submits.slice(sent)).toEqual([{ asUser: false, text }])
 }
@@ -651,8 +656,15 @@ test("a message handed to a running turn is a row, reported as the row this plug
 })
 
 // If this test fails because it is brittle, delete it.
-test("the same event id handed over twice is written once, at once or later", async () => {
+test("the same event id or record name handed over twice is written once, at once or later", async () => {
   const card = "an architect's answer, sent twice"
+  const notice = "older messages may be missing"
+  const recorded = () =>
+    started().server.request("session.message", {
+      content: [{ text: notice, type: "text" }],
+      message: { kind: "card", text: notice },
+      recordName: "record-of-the-notice",
+    })
   const before = appends.length
   await turn("turn-once", 1, async () => {
     const [first, second] = await Promise.all([
@@ -662,6 +674,9 @@ test("the same event id handed over twice is written once, at once or later", as
     expect(second).toEqual(first)
     expect(await message(card, "evt-once")).toEqual(first)
     expect(appends.length).toBe(before + 1)
+    const kept = await recorded()
+    expect(await recorded()).toEqual(kept)
+    expect(appends.length).toBe(before + 2)
   })
   expect(submits).toHaveLength(2)
   await turn("turn-after-once", 1)
@@ -672,7 +687,7 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   const prompting = message("the first card, which the session will refuse")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
   const behind = "the second card, stored behind the first"
   expect((await message(behind)).as).toBe("row")
 
@@ -692,13 +707,13 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   const prompting = message("the first card, which the session will refuse", "evt-strand-1")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
 
   const heldRow = Promise.withResolvers<void>()
   holdNextAppend = heldRow
   const behind = "the second card, stored while the first was being dropped"
   const storing = message(behind, "evt-strand-2")
-  await until("the store of that row to be in flight", () => holdNextAppend === undefined)
+  await waitUntil("the store of that row to be in flight", () => holdNextAppend === undefined)
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
@@ -713,12 +728,12 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   await turn("turn-after-strand", 1)
 })
 
-test("an idle session takes the message as its prompt, answered as a prompt and no row", async () => {
+test("an idle session takes the message as its prompt, which waits for a request and is no row of this plugin's", async () => {
   const sent = submits.length
   const stored = appends.length
   const card = "a teammate's message, to an idle session"
 
-  expect(await message(card)).toEqual({ as: "prompt" })
+  expect(await message(card)).toEqual(lastPromptRow())
   expect(appends.length).toBe(stored)
   const row = await rowReported(`prompt-row-${promptRows}`)
   expect(row.wrote).toBe("message")
@@ -726,7 +741,7 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   expect(submits[sent]).toEqual({ asUser: false, text: card })
   await turn("turn-after-card", 1)
 
-  expect((await message("ship it", undefined, "person")).as).toBe("prompt")
+  expect(await message("ship it", undefined, "person")).toEqual(lastPromptRow())
   expect(submits[sent + 1]).toEqual({ asUser: true, text: "ship it" })
   await turn("turn-after-person", 1)
 })
@@ -885,13 +900,14 @@ test("a prompt the session took is recorded, so the resend of its event writes n
   const sent = submits.length
   const stored = appends.length
 
-  expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt" })
+  expect(await message(words, "evt-taken", "person")).toEqual(lastPromptRow())
   expect(submits[sent]).toEqual({ asUser: true, text: words })
+  expect(await message(words, "evt-taken")).toEqual(lastPromptRow())
+  await turn("turn-after-taken", 1)
 
   expect(await message(words, "evt-taken")).toEqual({ as: "prompt" })
   expect(submits.length).toBe(sent + 1)
   expect(appends.length).toBe(stored)
-  await turn("turn-after-taken", 1)
 })
 
 test("a pointer prompt the engine holds past the row window still has its row stamped pointer", async () => {
@@ -913,7 +929,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
   expect(holdNextPrompt).toBeUndefined()
   await hostClock.step(2_500)
   held.resolve()
-  await until("the pointer submitted", () => submits.length === sent + 1)
+  await waitUntil("the pointer submitted", () => submits.length === sent + 1)
 
   expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("pointer")
   await turn("turn-after-slow-pointer", 1)
@@ -1224,7 +1240,7 @@ test.each(literalBodies)(
       },
       async (e) => ({ message: e.message, uuid: e.uuid }),
     )
-    expect(await pending).toEqual({ kind: "prompt", uuid })
+    expect(await pending).toEqual({ kind: "prompt", uuid, waits: true })
     expect(await rowReported(uuid)).toMatchObject({
       at: expect.any(Number),
       dispatchMessageId: MESSAGE,
@@ -1236,7 +1252,7 @@ test.each(literalBodies)(
         throw new Error("an old marker must not submit twice")
       }),
     ).toMatchObject({ drop: expect.any(String) })
-    expect(await message(text, undefined, "person")).toEqual({ as: "prompt" })
+    expect(await message(text, undefined, "person")).toEqual(lastPromptRow())
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
   },
@@ -1509,7 +1525,7 @@ test("/cost has the same no-output router reply before and after Stop while the 
           ),
         ).toEqual({ drop: "Dispatch is submitting your command." })
       })
-      await until("the alias command's router reply", () => delivery.posts.length === 1)
+      await waitUntil("the alias command's router reply", () => delivery.posts.length === 1)
       expect(delivery.posts[0]?.error).toBeUndefined()
       replies.push(delivery.posts[0]?.body)
       markers.push(...delivery.markers)
@@ -1559,7 +1575,7 @@ test.each(["changed marker", "replacement slash command", "changed arguments"] a
           })
         }
       })
-      await until("the changed command's delivery error", () => delivery.posts.length === 1)
+      await waitUntil("the changed command's delivery error", () => delivery.posts.length === 1)
       const reason =
         change === "replacement slash command"
           ? "the command changed before the guarded Dispatch Send"
@@ -1612,11 +1628,11 @@ test("a command admitted before the proof deadline keeps the ordinary waiting re
     }
     const deadline = Number(args.deadline)
     clock = jest.spyOn(Date, "now").mockReturnValue(deadline + 1)
-    await until("the held command's waiting reply", () => delivery.posts.length === 1)
+    await waitUntil("the held command's waiting reply", () => delivery.posts.length === 1)
     expect(delivery.posts[0]?.body).toBe(commandStillRunning("/cost"))
     expect(delivery.posts[0]?.error).toBeUndefined()
     output.resolve({})
-    await until("the held command's final reply", () => delivery.posts.length === 2)
+    await waitUntil("the held command's final reply", () => delivery.posts.length === 2)
     expect(delivery.posts[1]).toMatchObject({
       body: commandPrintedNothing("/cost"),
       followUp: true,
@@ -1927,7 +1943,9 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const sent = submits.length
   const idleRow = `prompt-row-${promptRows + 1}`
   const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
-  expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toBe(true)
+  expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toMatchObject({
+    waits: true,
+  })
   draw(await rowReported(idleRow))
   expect(submits[sent]).toEqual({
     asUser: false,
@@ -2018,7 +2036,7 @@ test("the row by which a prompt of this plugin enters a turn names its Dispatch 
   holdNextPrompt = held
   const words = "Not that file, as I said."
   const written = message(words, undefined, "person")
-  await until("the submit to be in flight", () => holdNextPrompt === undefined)
+  await waitUntil("the submit to be in flight", () => holdNextPrompt === undefined)
   const row = async (uuid: string, origin: ModAppendOrigin) => {
     await appended(
       engine,

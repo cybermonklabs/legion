@@ -59,6 +59,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
+    "telemetry_containers_state_spans_test": [
+        "TestTheStateSpansAreWhatTheDaemonsFrozenMessagesMean",
+    ],
     "telemetry_containers_recovered_launch_test": [
         "TestARecoveredLaunchStartsAtItsLaunch",
     ],
@@ -274,7 +277,11 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_2_test": [
         "TestTheMigrationsApplyBeforeTheCIStreamExists",
+    ],
+    "telemetry_containers_2_two_runners_test": [
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+    ],
+    "telemetry_containers_2_lost_key_test": [
         "TestARunnerThatLostItsKeySendsNoFurtherStatement",
     ],
     "telemetry_containers_github_use_unclosed_process_test": [
@@ -316,6 +323,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_5_test": [
         "TestTheReaderRolesReadTheStoreUnderTheirLimits",
+    ],
+    "telemetry_containers_5_runner_records_test": [
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_github_use_private_stops_test": [
@@ -344,6 +353,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
+        "TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait",
     ],
     "telemetry_containers_9_test": [
         "TestTelemetryVisibilityAndDeliveryReads",
@@ -470,8 +480,12 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_1_test": ("small", 60),
+    "telemetry_containers_2_test": ("small", 60),
+    "telemetry_containers_2_lost_key_test": ("small", 60),
+    "telemetry_containers_2_two_runners_test": ("small", 60),
     "telemetry_containers_4_test": ("small", 60),
     "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_5_runner_records_test": ("small", 60),
     "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_acceptance_edges_test": ("small", 60),
     "telemetry_containers_acceptance_public_test": ("small", 60),
@@ -554,6 +568,7 @@ _PART_BUDGETS = {
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
     "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
     "telemetry_containers_stage_segments_test": ("small", 60),
+    "telemetry_containers_state_spans_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_stored_visit_phase_mark_test": ("small", 60),
     "telemetry_containers_stored_visit_recovery_mark_test": ("small", 60),
@@ -600,10 +615,14 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_14_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_2_test": ("clickhouse_before_public_views_events_quota", 1500),
+    "telemetry_containers_2_lost_key_test": ("clickhouse_before_public_views_events_quota", 1500),
+    "telemetry_containers_2_two_runners_test": ("clickhouse_before_public_views_events_quota", 1500),
     "telemetry_containers_3_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_4_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_50_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_5_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_5_runner_records_test": ("clickhouse_before_public_views_events_quota", 1500),
     "telemetry_containers_6_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_8_test": _TIMELINE_CLICKHOUSE,
@@ -704,6 +723,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_state_spans_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_stored_visit_recovery_mark_test": ("clickhouse_before_phase_session_end", 1500),
@@ -752,6 +772,7 @@ go_test(
         "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
+        "client_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
@@ -781,6 +802,7 @@ go_test(
         "snapshot_update_test.go",
         "stage_visit_lists_test.go",
         "stage_visits_next_check_test.go",
+        "state_spans_golden_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
@@ -833,9 +855,7 @@ go_test(
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
@@ -859,7 +879,6 @@ filegroup(
 _PART_CASE_CAPS = {
     "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
     for part in [
-        "2",
         "3",
         "5",
         "7",
@@ -893,6 +912,7 @@ _PART_FIXTURES = {
     "telemetry_containers_github_use_copied_message_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_github_use_private_rows_test": ["testdata/github-use/fixture.json"],
     "telemetry_containers_one_record_test": _ONE_RECORD_AND_REFUSED_CASES,
+    "telemetry_containers_state_spans_test": ["//packages/contracts:fixtures/daemon-api/state-events.json"],
     "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
 }
 
