@@ -75,7 +75,17 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
     ],
     "telemetry_containers_timeline_refresh_test": [
-        "TestTheStoredTimelineFollowsEachChange",
+        "TestFollowsEachChangePartsTileTheSteps",
+        "TestTheStoredTimelineFollowsEachChangeBehindItsMark",
+        "TestTheStoredTimelineFollowsEachChangeOfACredit",
+        "TestTheStoredTimelineFollowsEachChangeOfADefault",
+        "TestTheStoredTimelineFollowsEachChangeOfADeletion",
+        "TestTheStoredTimelineFollowsEachChangeOfAMoveBack",
+        "TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd",
+        "TestTheStoredTimelineFollowsEachChangeOfLateDeliveries",
+        "TestTheStoredTimelineFollowsEachChangeOfRepairedCredits",
+        "TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions",
+        "TestTheStoredTimelineFollowsEachChangeOnItsSchedule",
     ],
     "telemetry_containers_timeline_refresh_batch_test": [
         "TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns",
@@ -123,7 +133,13 @@ CONTAINER_PARTS = {
         "TestAResultStoredBeforeCheckAttemptsReachesNoPublicView",
     ],
     "telemetry_containers_timeline_volume_test": [
-        "TestTheTimelineReadsOneIssueInUnderASecond",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsIssueViews",
+        "TestTheTimelineReadsOneIssueInUnderASecondReadsWindowsAndPulls",
+        "TestTheTimelineReadsOneIssueInUnderASecondRefreshes",
+        "TestTheTimelineReadsOneIssueInUnderASecondRefreshesFollowTheViews",
+        "TestTheTimelineReadsOneIssueInUnderASecondSeeds",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresEveryIssue",
+        "TestTheTimelineReadsOneIssueInUnderASecondStoresTheFirstBatches",
         "TestTimelineRefreshKeepsFullBatchMemoryBounded",
     ],
     "telemetry_containers_timeline_unknown_test": [
@@ -196,7 +212,11 @@ CONTAINER_PARTS = {
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
     "telemetry_containers_linear_views_claims_test": [
-        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes",
     ],
     "telemetry_containers_claim_visits_tl_test": [
         "TestStageVisitsMatchTheFormerViewOnTL",
@@ -567,6 +587,10 @@ _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
 
 _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 
+# The stored-timeline parts and the volume cases restore the store with its refreshable views held
+# and start each view they refresh (telemetrytest.RestoreHeldFixture).
+_TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
+
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
@@ -682,10 +706,10 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_refresh_test": _TIMELINE_CLICKHOUSE,
+    "telemetry_containers_timeline_refresh_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": _TIMELINE_CLICKHOUSE,
+    "telemetry_containers_timeline_volume_test": _TIMELINE_HELD_CLICKHOUSE,
     "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
@@ -837,8 +861,6 @@ _PART_CASE_CAPS = {
         "no_loss_controls",
         "no_loss",
         "one_record",
-        "timeline_refresh",
-        "timeline_volume",
         "two_replicas",
     ]
 }
