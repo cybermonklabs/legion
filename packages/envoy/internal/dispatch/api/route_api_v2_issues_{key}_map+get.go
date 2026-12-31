@@ -27,6 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []core.RouteAnswer{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
-		Refusals: []apicode.Refusal{core.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+		Refusals:    []apicode.Refusal{core.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

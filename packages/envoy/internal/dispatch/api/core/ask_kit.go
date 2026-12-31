@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -33,6 +35,11 @@ func (k AskKit) Answer(w http.ResponseWriter, status int, body any) { WriteJSON(
 
 func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
+}
+
+func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	k.Log().Warn("dispatch: "+what+" could not be read",
+		append([]any{"operation", RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
 }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {

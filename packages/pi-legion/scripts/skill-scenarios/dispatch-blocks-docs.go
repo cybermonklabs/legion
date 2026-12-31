@@ -79,7 +79,7 @@ func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 	if err != nil {
 		return nil, "", err
 	}
-	target, _, err := parseWrittenReplacing(live, markdown)
+	target, err := parseReplacing(live, markdown)
 	if err != nil {
 		return nil, "", err
 	}
