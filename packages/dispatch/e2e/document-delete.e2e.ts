@@ -6,12 +6,12 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
-  changeIssueStatus,
   createIssue,
   createIssueArtifact,
   createProject,
   createProjectDocument,
   listIssueArtifacts,
+  patchIssue,
 } from "./api";
 import { documentEditor } from "./editor";
 import { answerOf, REMOVED_TEXT } from "./kept-edits";
@@ -137,7 +137,7 @@ test("a document of a closed issue offers its Delete refused, saying why, and a 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Shipped" });
   const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare notes" });
-  await changeIssueStatus(issue.key, { status: "done" });
+  await patchIssue(issue.key, { status: "done" });
   const deletes = recordDeletes(page);
   await page.goto(`/issues/${issue.key}/artifacts/${spare.artifact.slug}`);
   await expect(documentEditor(page)).toBeAttached();

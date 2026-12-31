@@ -64,7 +64,7 @@ function patchOf(page: Page, key: string) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      new URL(response.url()).pathname === `/api/v1/issues/${key}`
+      new URL(response.url()).pathname === `/api/v2/issues/${key}`
   );
 }
 

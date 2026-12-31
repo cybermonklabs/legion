@@ -8734,8 +8734,8 @@ function renderAddressedBody(
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
   answerRequests(
-    http.get("/api/v1/issues/:key/steps", ({ params }) =>
-      Response.json({ issue: params.key, tasks: [] })
+    http.get("/api/v2/issues/:key/step-tasks", () =>
+      Response.json({ items: [], limit: 200, offset: 0, total: 0 })
     )
   );
   const held: { navigate?: NavigateFunction } = {};
@@ -8940,12 +8940,12 @@ function renderBodyUnderFallback(
       });
   if (details) {
     if (comments === undefined) client.removeQueries({ exact: true, queryKey: ["comments", KEY] });
-    client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+    client.setQueryData(issueStepsQuery(KEY).queryKey, { tasks: [] });
   }
   seedBodyReads(client, { comments });
   answerRequests(
-    http.get("/api/v1/issues/:key/steps", ({ params }) =>
-      Response.json({ issue: params.key, tasks: [] })
+    http.get("/api/v2/issues/:key/step-tasks", () =>
+      Response.json({ items: [], limit: 200, offset: 0, total: 0 })
     )
   );
   const held: { navigate?: NavigateFunction } = {};

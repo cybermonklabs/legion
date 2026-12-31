@@ -8,7 +8,6 @@ import { type AnsweredState, type StepTaskRows, stepTasks, stepVariant } from ".
 
 test("stepTasks keeps the server's order and names each run's step, state and times", () => {
   const tasks = stepTasks({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -70,18 +69,15 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
   expect(first?.rows[4]).toMatchObject({ agent: "", model: "", started: null, type: "" });
 });
 
-test("stepTasks reads a null list as empty, and null needs as not recorded", () => {
-  expect(stepTasks({ issue: "CORE-1", tasks: null })).toEqual([]);
-  expect(stepTasks({ issue: "CORE-1", tasks: [] })).toEqual([]);
+test("stepTasks reads null needs as not recorded", () => {
+  expect(stepTasks({ tasks: [] })).toEqual([]);
   expect(
     stepTasks({
-      issue: "CORE-1",
       tasks: [{ document: null, needs: null, steps: null, task: "default" }],
     })
   ).toEqual([{ needs: null, planned: [], rows: [], task: "default" }]);
   expect(
     stepTasks({
-      issue: "CORE-1",
       tasks: [{ document: null, needs: [], steps: null, task: "default" }],
     })[0]?.needs
   ).toEqual([]);
@@ -89,7 +85,6 @@ test("stepTasks reads a null list as empty, and null needs as not recorded", () 
 
 test("stepTasks draws each planned step at the state the server answers", () => {
   const [task] = stepTasks({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -130,7 +125,6 @@ test("stepTasks draws each planned state the contract names as itself", () => {
   } satisfies Record<AnsweredState, true>;
   for (const state of Object.keys(states) as AnsweredState[]) {
     const [task] = stepTasks({
-      issue: "CORE-1",
       tasks: [
         {
           document: null,
@@ -147,7 +141,6 @@ test("stepTasks draws each planned state the contract names as itself", () => {
 
 test("stepTasks names where a run returned its task, the retro for place 0", () => {
   const [task] = stepTasks({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -186,7 +179,6 @@ test("stepTasks names where a run returned its task, the retro for place 0", () 
 
 test("stepTasks keeps a run whose result or kind it does not know, in the server's words", () => {
   const [task] = stepTasks({
-    issue: "CORE-1",
     tasks: [
       {
         document: null,
@@ -212,7 +204,6 @@ test("stepVariant names the experiment and the variant the newest run's records 
   const named = { experiment: "planning", variant: "b" };
   expect(
     stepVariant({
-      issue: "CORE-1",
       tasks: [
         {
           document: null,
@@ -233,12 +224,11 @@ test("stepVariant names the experiment and the variant the newest run's records 
   for (const steps of [[record({ id: "none" })], [older as StepRecord]]) {
     expect(
       stepVariant({
-        issue: "CORE-1",
         tasks: [{ document: null, needs: null, steps, task: "default" }],
       })
     ).toBeNull();
   }
-  expect(stepVariant({ issue: "CORE-1", tasks: [] })).toBeNull();
+  expect(stepVariant({ tasks: [] })).toBeNull();
 });
 
 function answered(file: object): IssueSteps {

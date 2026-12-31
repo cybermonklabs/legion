@@ -1789,7 +1789,7 @@ test("IssuePage renders the server's reason inline when a parent save is refused
   patchIssue.mockImplementationOnce(() =>
     Promise.reject(
       new ApiError(409, {
-        code: "PARENT_INPUT",
+        code: "ISSUE_CYCLE",
         error: "would create a cycle: CORE-1 → CORE-9 → CORE-1",
       })
     )
@@ -1891,7 +1891,7 @@ test("a board move then a header status change land in press order after an outa
   const outstanding = Promise.withResolvers<void>();
   const moveAnswers = Promise.withResolvers<void>();
   patchIssue.mockImplementation(async (key, input, bounds) => {
-    bounds.sent?.({ body: input, method: "PATCH", path: `/api/v1/issues/${key}` });
+    bounds.sent?.({ body: input, method: "PATCH", path: `/api/v2/issues/${key}` });
     if (!up) throw new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
     if (input.rank !== undefined) {
       outstanding.resolve();

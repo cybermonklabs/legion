@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import type { StepTask } from "@legion/contracts/dispatch-api-v2";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -24,6 +25,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
+  statusChangeRequest,
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
@@ -433,7 +435,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -1133,6 +1135,11 @@ test("API client sends the documented method and JSON body for mutations", async
     keyed("write-1")
   );
   await api.patchIssue("CORE-1", { status: "done" }, keyed("write-2"));
+  await api.send(
+    statusChangeRequest("CORE-1", { include_children: true, status: "done" }),
+    keyed("write-4")
+  );
+  await api.releaseIssueClaim("CORE-1", keyed("write-5"));
   await api.answerAsk(
     "ask-1",
     {
@@ -1145,9 +1152,14 @@ test("API client sends the documented method and JSON body for mutations", async
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/projects"],
-    ["PATCH", "/api/v1/issues/CORE-1"],
+    ["PATCH", "/api/v2/issues/CORE-1"],
+    ["PATCH", "/api/v2/issues/CORE-1"],
+    ["DELETE", "/api/v2/issues/CORE-1/claim"],
     ["POST", "/api/v1/asks/ask-1/answer"],
   ]);
+  expect(
+    stub.requests.map(({ init }) => new Headers(init?.headers).get("Idempotency-Key"))
+  ).toEqual(["write-1", "write-2", "write-4", null, "write-3"]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     actor: { id: "session-1", kind: "session" },
     key: "CORE",
@@ -1155,6 +1167,11 @@ test("API client sends the documented method and JSON body for mutations", async
   });
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ status: "done" });
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
+    include_children: true,
+    status: "done",
+  });
+  expect(stub.requests[3]?.body).toBeUndefined();
+  expect(JSON.parse(stub.requests[4]?.body as string)).toEqual({
     expected_edited_at: "2026-09-12T12:00:00Z",
     selected: ["Ship"],
     text: "Approved",
@@ -1400,6 +1417,85 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });
+
+const stoodTasks = (version: number | null, needs: string[] = []): StepTask[] =>
+  Array.from({ length: 401 }, (_, index) => ({
+    document: version === null ? null : { artifact_id: "plan", version },
+    needs,
+    steps: [],
+    task: `t${index}`,
+  }));
+
+function serveSteps(answers: (request: number) => readonly StepTask[]) {
+  let request = 0;
+  const stub = stubFetch(({ path }) => {
+    const asked = new URL(path, "http://dispatch.test").searchParams;
+    const limit = Number(asked.get("limit") ?? 50);
+    const offset = Number(asked.get("offset") ?? 0);
+    request += 1;
+    const tasks = answers(request);
+    return Response.json({
+      items: tasks.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: tasks.length,
+    });
+  });
+  return { api: createApiClient(stub.fetch), requests: stub.requests };
+}
+
+const STEP_TASK_PAGES = [0, 199, 398].map(
+  (offset) => `/api/v2/issues/CORE-1/step-tasks?limit=200&offset=${offset}`
+);
+
+test("the steps read holds every task past the route's largest page, in the server's order", async () => {
+  const tasks = stoodTasks(null);
+  const { api, requests } = serveSteps(() => tasks);
+
+  expect(await api.listSteps("CORE-1")).toEqual({ tasks });
+  expect(requests.map(({ path }) => path)).toEqual(STEP_TASK_PAGES);
+});
+
+test.each([
+  ["drops a task", stoodTasks(1), stoodTasks(2).slice(1)],
+  [
+    "puts its last task first",
+    stoodTasks(1),
+    [...stoodTasks(2).slice(-1), ...stoodTasks(2).slice(0, -1)],
+  ],
+  ["keeps the order of its tasks", stoodTasks(1), stoodTasks(2)],
+  ["has no document and changes what its tasks need", stoodTasks(null), stoodTasks(null, ["t0"])],
+])(
+  "the steps read holds each task of the new plan once when a plan that %s lands between two pages",
+  async (_, before, after) => {
+    const { api } = serveSteps((request) => (request === 1 ? before : after));
+
+    expect(await api.listSteps("CORE-1")).toEqual({ tasks: after });
+  }
+);
+
+test("the steps read reads no page twice when only a task's steps moved on between two pages", async () => {
+  const before = stoodTasks(1);
+  const after = before.map((task) => ({
+    ...task,
+    planned: [{ name: "implementer", state: "running" as const, step: 1 }],
+  }));
+  const { api, requests } = serveSteps((request) => (request === 1 ? before : after));
+
+  const { tasks } = await api.listSteps("CORE-1");
+
+  expect(tasks.map(({ task }) => task)).toEqual(before.map(({ task }) => task));
+  expect(requests.map(({ path }) => path)).toEqual(STEP_TASK_PAGES);
+});
+
+test("the steps read fails when the plan changes at every read", async () => {
+  const { api } = serveSteps((request) => stoodTasks(request));
+
+  await expect(api.listSteps("CORE-1")).rejects.toThrow(
+    "The tasks kept changing while they were read. Try again."
+  );
+});
+
 test("API client searches with the documented query parameters", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
@@ -1906,7 +2002,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v1/search?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/me/asks/waiting-count"],

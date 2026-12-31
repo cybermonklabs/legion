@@ -2,7 +2,7 @@ import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
 import type { IssueSteps, StepRecord } from "../../api/types";
 
-type ReadTask = NonNullable<IssueSteps["tasks"]>[number];
+type ReadTask = IssueSteps["tasks"][number];
 type AnsweredStep = NonNullable<ReadTask["planned"]>[number];
 
 export type AnsweredState = AnsweredStep["state"];
@@ -121,11 +121,11 @@ export function stepTaskRows(task: ReadTask): StepTaskRows {
 }
 
 export function stepTasks(steps: IssueSteps): StepTaskRows[] {
-  return (steps.tasks ?? []).map(stepTaskRows);
+  return steps.tasks.map(stepTaskRows);
 }
 
 export function stepVariant(steps: IssueSteps): string | null {
-  const records = (steps.tasks ?? []).flatMap((task) => task.steps ?? []);
+  const records = steps.tasks.flatMap((task) => task.steps ?? []);
   const newest = Math.max(...records.map((record) => record.generation));
   const named = records.find(
     (record) => record.generation === newest && record.experiment != null && record.variant != null

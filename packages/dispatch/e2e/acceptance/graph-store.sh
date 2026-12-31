@@ -78,7 +78,7 @@ cleanup() {
   fi
   for issue in "$key" "$message_key"; do
     [[ -n "$issue" ]] || continue
-    send PATCH "/api/v1/issues/$issue" \
+    send PATCH "/api/v2/issues/$issue" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-store.sh: could not close %s: HTTP %s\n' "$issue" "$status" >&2
@@ -245,7 +245,7 @@ jq -e '.send_status == 404 and .live == true' "$work/answering.json" >/dev/null 
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Person and agent graph check", spec: "What the store holds of people and agents.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -324,7 +324,7 @@ expect G4 "the raw actor id '$raw_actor' resolves to $person" "\"$person\"" '.pe
 comment G5 "a comment that reaches nobody" agent "A note nobody is told about."
 readonly quiet_comment="$comment"
 
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "session:$loose_session" '{route: $r}')"
 want_status 200 G5 "route the issue to the session that claims no role"
 comment G5 "a comment on the routed issue" "person:$person" \
@@ -488,7 +488,7 @@ want_value G8 "a failed attempt earns no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$dead_session'"
 
 claim_role G9 "$holder_session" ""
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "role:$role" '{route: $r}')"
 want_status 200 G9 "route the issue to the role"
 query G9 "read the event that routed $key to the role" \
@@ -564,11 +564,11 @@ want_value G9 "the first holder's part_of stands after its claim ended" "true|$r
    where from_kind = 'session' and from_id = '$holder_session' and kind = 'part_of'
      and to_kind = 'role' and to_id = '$role'"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "A message on a role-routed issue", spec: "What a message earns in the store.", actor: {kind: "session", id: $s}}')"
 want_status 201 G10 "create the issue the message is posted on"
 message_key="$(jq -er '.key' "$work/body")" || fail G10 "create the issue the message is posted on" "no key: $(body)"
-send PATCH "/api/v1/issues/$message_key" \
+send PATCH "/api/v2/issues/$message_key" \
   "$(jq -cn --arg r "role:$message_role" --arg s "$session" '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 G10 "route $message_key to a role only the message reaches"
 query G10 "read the event that routed $message_key" \

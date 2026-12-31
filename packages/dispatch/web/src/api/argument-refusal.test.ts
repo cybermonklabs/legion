@@ -15,7 +15,7 @@ const notOwnerRepo = "repository must be formatted as owner/repo";
 const refusals: readonly Refusal[] = [
   {
     call: (api) => api.patchIssue("", { status: "done" }, bounds),
-    message: "/api/v1/issues/{key} has no value for {key}",
+    message: "/api/v2/issues/{key} has no value for {key}",
     method: "patchIssue",
   },
   {

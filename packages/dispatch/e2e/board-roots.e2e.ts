@@ -55,7 +55,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
     return harnessCall(
       sent,
       "harness",
-      { body: input, method: "POST", path: "/api/v1/issues" },
+      { body: input, method: "POST", path: "/api/v2/issues" },
       () => createIssue(input)
     );
   };
@@ -66,7 +66,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
   const r3 = await create("Root three");
   for (const { key } of [r1, r2, r3, c1, c2]) {
     const input = { status: "todo" } as const;
-    const path = `/api/v1/issues/${key}`;
+    const path = `/api/v2/issues/${key}`;
     await harnessCall(sent, "harness", { body: input, method: "PATCH", path }, () =>
       patchIssue(key, input)
     );
@@ -183,7 +183,7 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
     page.on("response", (response) => {
       const url = new URL(response.url());
       const method = response.request().method();
-      if (method === "PATCH" && url.pathname === `/api/v1/issues/${board.r3}`) {
+      if (method === "PATCH" && url.pathname === `/api/v2/issues/${board.r3}`) {
         moveAnswered = true;
       } else if (
         moveAnswered &&
@@ -195,7 +195,7 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
         readAfterMove.resolve();
       }
     });
-    const move = answerTo(page, "PATCH", `/api/v1/issues/${board.r3}`);
+    const move = answerTo(page, "PATCH", `/api/v2/issues/${board.r3}`);
     const r3Card = page
       .getByRole("region", { name: "Todo" })
       .getByRole("article", { name: `${board.r3} Root three` });
@@ -220,7 +220,7 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
         writes.map(({ method, path }) => `${method} ${path}`),
         "the move's writes"
       )
-      .toEqual([`PATCH /api/v1/issues/${board.r3}`]);
+      .toEqual([`PATCH /api/v2/issues/${board.r3}`]);
     expect
       .soft(JSON.parse(writes[0]?.body ?? "null"), "the move's neighbours")
       .toEqual({ rank: { after: board.r1, before: board.r2 } });

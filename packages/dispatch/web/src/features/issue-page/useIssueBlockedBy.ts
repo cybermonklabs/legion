@@ -29,7 +29,7 @@ export function blockedByRefusal(
   if (!(error instanceof ApiError)) return undefined;
   const named = error.message.split(/[^A-Z0-9-]+/u);
   const key = [issueKey, ...sent].find((one) => named.includes(one));
-  if (error.code === "DEPENDENCY_CYCLE") {
+  if (error.code === "ISSUE_CYCLE") {
     return key === undefined ? { words: "too_deep" } : { key, words: "cycle" };
   }
   if (error.code !== "BLOCKED_BY_INPUT") return undefined;

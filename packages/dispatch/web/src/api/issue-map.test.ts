@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { IssueMapResponse } from "@legion/contracts";
+import type { IssueMapResponse } from "@legion/contracts/dispatch-api-v2";
 import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
@@ -43,7 +43,7 @@ test("the map read asks the issue's map route once", async () => {
   const client = createApiClient(stub.fetch);
 
   expect(await client.getIssueMap("CORE-1")).toEqual(EMPTY_MAP);
-  expect(stub.paths).toEqual(["/api/v1/issues/CORE-1/map"]);
+  expect(stub.paths).toEqual(["/api/v2/issues/CORE-1/map"]);
 });
 
 test("a walk past its bound carries the bound and is not asked again", async () => {
