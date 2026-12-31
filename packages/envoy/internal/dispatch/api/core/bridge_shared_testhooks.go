@@ -1463,7 +1463,7 @@ const SightFilteredForTest = SightFilteredForAPI
 
 var SightIssueStatementForTest = sightIssueStatement
 
-var SightNotFoundForTest = SightNotFound
+var SightRefusalForTest = SightRefusal
 
 const SightOpenOnlyForTest = SightOpenOnlyForAPI
 

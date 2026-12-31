@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: EditCommentInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: core.MissingCommentV2,
 		IDs: V2CommentIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)

@@ -83,6 +83,10 @@ func MissingMessageV2(id string) error {
 	return Errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }
 
+func MissingCommentV2(id string) error {
+	return Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
 func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireHeldV2(w, r, id, "message", MessageHeldSQL, MissingMessageV2(id))
 }

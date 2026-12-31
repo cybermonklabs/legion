@@ -320,6 +320,41 @@ func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
 	}
 }
 
+func TestAMissingPostHasOneAnswerOnV2WhetherOrNotAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	token := personScopedTokenOf(rig, apitest.UnlistedPerson)
+	reply := map[string]any{"actor": apitest.NamedSession(apitest.BrokerTestSession), "attempt": 1, "body": "The machine it runs on."}
+	calls := []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v2/comments/" + apitest.MissingAsk, nil},
+		{http.MethodPost, "/api/v2/comments/" + apitest.MissingAsk + "/replies", reply},
+		{http.MethodPost, "/api/v2/messages/" + apitest.MissingAsk + "/replies", reply},
+	}
+	var open []*httptest.ResponseRecorder
+	for _, call := range calls {
+		open = append(open, rig.Send(t, token, call.method, call.path, call.body))
+	}
+	rig.MakePrivate(t)
+	for number, call := range calls {
+		before, after := open[number], rig.Send(t, token, call.method, call.path, call.body)
+		if before.Code != http.StatusNotFound || after.Code != before.Code || after.Body.String() != before.Body.String() {
+			t.Errorf("%s %s: %d %s while no project is private and %d %s once one is, want one 404",
+				call.method, call.path, before.Code, before.Body, after.Code, after.Body)
+		}
+	}
+}
+
+func personScopedTokenOf(rig *testserver.PrivateProjectRig, person string) string {
+	token := person + "'s token naming no project"
+	answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	answer.Person = person
+	rig.Broker.Says(token, answer)
+	return token
+}
+
 // A definition of a private project's ask answers a session that may not read the project as an id
 // that names nothing does, on both versions of the reply route: the session its side question went
 // to and any other one learn nothing, and no answer is kept. The same session's answer is kept

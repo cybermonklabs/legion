@@ -455,6 +455,19 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	return code, message
 }
 
+func SightRefusal(route ApiRoute, id string) error {
+	if route.Version == ApiV2 {
+		switch route.ProjectOf {
+		case ProjectPathCommentForAPI:
+			return MissingCommentV2(id)
+		case ProjectPathMessageForAPI:
+			return MissingMessageV2(id)
+		}
+	}
+	code, message := SightNotFound(route.ProjectOf, route.IDs)
+	return Errorf(code, "%s", message)
+}
+
 func ReadSightDefinition(ctx context.Context, q Queryer, id string, viewer model.Viewer) (found, sees bool, err error) {
 	defer AuthTimeOf(ctx).Span()()
 	canonical, valid := access.CanonicalID(id)

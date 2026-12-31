@@ -97,8 +97,7 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	if err != nil || found && sees {
 		return nil, err
 	}
-	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
-	refusal = core.Errorf(code, "%s", message)
+	refusal = core.SightRefusal(route, path.PathValue("id"))
 	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
 		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
 	}

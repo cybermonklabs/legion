@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"errors"
 	"net/http/httptest"
 	"strings"
 
@@ -21,9 +22,12 @@ func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRec
 		return true
 	}
 	if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
-		notFound, message := core.SightNotFoundForTest(route.ProjectOf, route.IDs)
-		name, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), notFound)
-		return response.Code == status && refusal.Code == name && refusal.Error == message
+		var missing *apicode.Refused
+		if !errors.As(core.SightRefusalForTest(route, refusal.Error[strings.LastIndex(refusal.Error, " ")+1:]), &missing) {
+			return false
+		}
+		name, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), missing.Code)
+		return response.Code == status && refusal.Code == name && refusal.Error == missing.Error()
 	}
 	return response.Code == forbidden && refusal.Code == restricted
 }

@@ -192,15 +192,11 @@ type createBroadcastV2Input struct {
 const CommentHeldSQL = `select exists (select 1 from comments where id = $1)`
 
 func (s *Server) RequireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireHeldV2(w, r, id, "comment", CommentHeldSQL, missingCommentV2(id))
-}
-
-func missingCommentV2(id string) error {
-	return core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+	return s.RequireHeldV2(w, r, id, "comment", CommentHeldSQL, core.MissingCommentV2(id))
 }
 
 func (s *Server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, missingCommentV2(id), core.ProjectPathCommentForAPI)
+	return s.RequireReadV2(w, r, id, core.MissingCommentV2(id), core.ProjectPathCommentForAPI)
 }
 
 func (s *Server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
