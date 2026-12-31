@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -65,7 +66,8 @@ func TestASessionWithoutAPlaceGetsNoConsumerWhereTheCallerAllowsNone(t *testing.
 	t.Parallel()
 	const session = "ses_move_unplaced_none"
 	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
-		publishStored(t, owner, contracts.LegacyAgentSubject(session), "before")
+		owed := publishStored(t, owner, contracts.LegacyAgentSubject(session), "before")
+		consumers.SetOwed(func(context.Context, string, string, uint64) (uint64, error) { return owed, nil })
 		for _, asked := range []uint64{0, 1} {
 			if _, err := prepareAt(t, consumers, session, asked, 0, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
 				t.Fatalf("a create asked at %d = %v, want %v", asked, err, ErrPlaceUnknown)
@@ -388,14 +390,19 @@ func TestAStartThatOnlyTheProcessHoldsBecomesTheNote(t *testing.T) {
 			for range 4 {
 				publishStored(t, owner, contracts.LegacyAgentSubject(session), "message")
 			}
-			consumers.setPendingStart(fixedName(t, session), c.pending)
+			name, shown := fixedName(t, session), uint64(0)
+			consumers.setPendingStart(name, c.pending)
+			if c.pending > 0 {
+				shown = 4
+				consumers.setHandedOut(name, handedOut{last: shown})
+			}
 			noted, err := consumers.NoteStart(ctx, session, c.kept)
 			if err != nil || noted != c.noted {
 				t.Fatalf("NoteStart = %t, %v; want %t", noted, err, c.noted)
 			}
-			floor, recorded, err := consumers.resumeFloor(ctx, session, streamIDOf(t, consumers))
-			if err != nil || recorded != c.noted || recorded && floor+1 != c.want {
-				t.Fatalf("the note = %d, recorded %t, %v; want the start %d", floor, recorded, err, c.want)
+			note, recorded, err := consumers.resumeRecordBy(ctx, session, streamIDOf(t, consumers), consumers.client.LastStoredMessage)
+			if err != nil || recorded != c.noted || recorded && note.Floor+1 != c.want || note.HandedOut != shown {
+				t.Fatalf("the note = %+v, recorded %t, %v; want the start %d, and mail handed out through %d", note, recorded, err, c.want, shown)
 			}
 			if consumers.HoldsStart(session) {
 				t.Fatal("this process still holds the start that it wrote down")
