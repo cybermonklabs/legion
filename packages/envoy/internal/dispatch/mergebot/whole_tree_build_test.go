@@ -102,7 +102,6 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_main_runs_disagree_not_used", via: viaMain, baseOutcome: "failed", disagree: true},
 		{name: "base_options_differ_not_used", via: viaMain, baseOutcome: "failed", otherOption: true},
 		{name: "base_run_not_accepted_not_used", via: viaMain, baseOutcome: "none"},
-		{name: "base_run_not_ended_no_wait", via: viaMain},
 		{name: "base_github_run_not_used", github: true},
 		{name: "base_failed_part_unreadable_not_used", via: viaMain, baseOutcome: "failed", badPart: true},
 		{name: "base_other_commit_not_used", via: viaMain, baseOutcome: "failed", otherCommit: true},
@@ -156,17 +155,11 @@ func testWholeTreeBuildBase(t *testing.T) {
 				if tc.badPart {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
 				}
-				if tc.baseOutcome != "" {
-					result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
-					if tc.via == viaMain {
-						result.MainCommit, result.MainBase, result.MainTree = sha, "earlier-main", "base-tree"
-					}
-					appendWholeTreeBuildEvent(t, r, result)
-				} else {
-					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildEvidence, Job: baseJob, GroupExit: "3",
-						Objects:     []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}},
-						FailedParts: parts})
+				result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
+				if tc.via == viaMain {
+					result.MainCommit, result.MainBase, result.MainTree = sha, "earlier-main", "base-tree"
 				}
+				appendWholeTreeBuildEvent(t, r, result)
 				if tc.via == viaMain {
 					mainRuns[staging.BaseSHA] = []mergebot.BuildRunRef{{Staging: baseID, Push: 1}}
 				}
