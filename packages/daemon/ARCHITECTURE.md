@@ -112,6 +112,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The program saves the message under that ID, so the launcher looks for the IDs of all tries and never compares words (`proof.go`): the same words from two people stay two messages.
   Claude Code can write several waiting messages into one row, and that row then has the ID of each one, in their order.
   No released adapter keeps the ID, so the build of the image changes the adapter (`docker/change-acp-adapter.sh`), and the changed adapter says so in its answer to `initialize`.
+  No program promises to keep it, so `scripts/e2e/agent-view.sh --case message-ids` must pass for each new version of a program or an adapter.
   The launcher does not start an agent whose adapter does not say so: without the ID, a new launcher could not tell whether the program has a message, and could give it a second time.
 
 - When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.

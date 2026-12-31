@@ -2,6 +2,8 @@
 # change-acp-adapter.sh <directory with node_modules of an ACP adapter>: makes Legion's changes in the adapter.
 # Each `change` below is one of them. A text that is not in the file exactly once stops the build: then the adapter
 # is not the one that this script knows.
+# After a change here, and for each new version of an adapter, of Claude Code or of Codex, run
+# scripts/e2e/agent-view.sh --case message-ids with both programs: only a real run shows that the program keeps the ID.
 set -eu
 change() { # <file> <old text> <new text>
     awk -v old="$2" -v new="$3" '
