@@ -87,8 +87,8 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
-	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
-	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
+	BatchRefusals(items []BatchItem) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
@@ -136,14 +136,17 @@ type RequestOptions struct {
 // The caller keeps only one batch of a lane in flight, including any resend of its uncovered
 // suffix, so a later batch cannot overtake it.
 //
-// The pin's check comes before the write, and a reconnect can land between the two. That breaks no
-// order: the envelope is then written on the reconnected connection, and its answer - the
-// stream's acknowledgement of the copy it stored, of a publish or of a Request alike - comes on
-// that connection and answers for it truly, as for any send made after the reconnect. An earlier
-// send lost with the old connection is answered ErrUnavailable and sent again by its caller. It is
-// of another (owner, destination), so the envelope that landed ahead of it is ahead of nothing it
-// must follow, or an earlier message of the same fast batch, past whose loss the stream stores
-// nothing.
+// The pin's check comes before the write, and a reconnect can land between the two. The envelope is
+// then written on the reconnected connection, and its answer - the stream's acknowledgement of the
+// copy it stored, of a publish or of a Request alike - comes on that connection and answers for it
+// truly, as for any send made after the reconnect. An earlier send lost with the old connection is
+// answered ErrUnavailable and sent again by its caller. It is of another (owner, destination), so
+// the envelope that landed ahead of it is ahead of nothing it must follow, or an earlier message of
+// the same fast batch, past whose loss a server of 2.14 or later stores nothing. A server before 2.14
+// would store the batch's next message as a plain one, so while a batch can still write, its
+// connection takes no such server, and none whose version the client's dialer cannot read. So the
+// order breaks in one case alone: a stream whose leader is a server before 2.14 behind the newer one
+// that the client is connected to.
 //
 // PublishAsync sends only to the stream, under the MsgId Publish would use: a topic the stream does
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
@@ -328,6 +331,17 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if err := w.pinLost(); err != nil {
 		return nil, unsentBy(err)
 	}
+	msg, err := messageOn(subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.client.lineFits(msg, asyncReply); err != nil {
+		return nil, err
+	}
+	return msg, nil
+}
+
+func messageOn(subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
 	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
@@ -338,11 +352,7 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if err != nil {
 		return nil, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.lineFits(msg, asyncReply); err != nil {
-		return nil, err
-	}
-	return msg, nil
+	return &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}, nil
 }
 
 func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {

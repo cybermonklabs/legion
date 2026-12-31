@@ -103,7 +103,7 @@ func (b *batchSend) lost() error {
 }
 
 func (b *batchSend) open() error {
-	gate, err := b.w.batchGate(b.ctx, publishAcknowledgementTimeout)
+	gate, err := b.w.batchGate(b.ctx)
 	b.outcome.Gate = gate
 	if err != nil {
 		if own := b.check(); own != nil {

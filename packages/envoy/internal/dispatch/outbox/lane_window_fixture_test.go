@@ -38,8 +38,6 @@ type lanePreflight struct {
 	refusals []error
 }
 
-// laneRecordingPublisher records each batch with its outcome, since a stored message keeps no
-// batch header, and each one-at-a-time send, around a real client's windows.
 type laneRecordingPublisher struct {
 	Publisher
 	mu               sync.Mutex
@@ -52,15 +50,12 @@ type laneRecordingPublisher struct {
 	plainActive      int
 	plainPeak        int
 	batchActive      int
-	// firstGate holds the outcome and answers of the batches at the indexes gated, the first by
-	// default, back from the outbox, so the test reads the stream before the lane sends again.
-	firstGate chan struct{}
-	gated     []int
-	release   sync.Once
-	// neverWritten picks the sends the client refuses before their write, for a cause of its own.
-	neverWritten func(contracts.Envelope) bool
-	stopped      chan struct{}
-	stopOnce     sync.Once
+	firstGate        chan struct{}
+	gated            []int
+	release          sync.Once
+	neverWritten     func(contracts.Envelope) bool
+	stopped          chan struct{}
+	stopOnce         sync.Once
 }
 
 func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -102,23 +97,24 @@ func (s laneRecordingSender) Stop() {
 	})
 }
 
-func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
+func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
-	for index, item := range items {
+	stored := storedEnvelopes(items)
+	for index, item := range stored {
 		if window == nil && s.publisher.refusesToWrite(item) {
 			refusals[index] = errNeverWritten
 		}
 	}
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
-	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: slices.Clone(items), refusals: slices.Clone(refusals)})
+	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: stored, refusals: slices.Clone(refusals)})
 	s.publisher.mu.Unlock()
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	p := s.publisher
-	copied := slices.Clone(items)
+	copied := storedEnvelopes(items)
 	p.mu.Lock()
 	overlapped := p.plainActive != 0 || p.batchActive != 0
 	for _, previous := range p.calls {
@@ -198,8 +194,9 @@ func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error 
 }
 
 func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	item.Topic = subject
-	return s.plain(item, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
+	recorded := item
+	recorded.Topic = subject
+	return s.plain(recorded, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
 }
 
 func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
@@ -224,6 +221,11 @@ type laneScene struct {
 func newLaneScene(t *testing.T, options ...bus.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
+	return newLaneSceneAt(t, url, options...)
+}
+
+func newLaneSceneAt(t *testing.T, url string, options ...bus.ConnectOption) *laneScene {
+	t.Helper()
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -280,8 +282,6 @@ type laneScan struct {
 	end  scanEnd
 }
 
-// scan runs one pass with no Run around it, so nothing but the pass itself can send the lane's
-// rest before the test reads the stream.
 func (s *laneScene) scan(t *testing.T) *laneScan {
 	t.Helper()
 	return s.scanUntil(t.Context())

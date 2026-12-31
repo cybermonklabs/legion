@@ -158,7 +158,7 @@ const (
 	// of the window's own (its stop, the hold's deadline, a connection it could not use, the reply
 	// path's fence) or the fast batch it was in ended before the bus handed it to NATS
 	// (bus.ErrUnsent), or, behind an unsent or lost send of its chain, its relay answered that it
-	// made no listener send (model.ErrRelayUnsent, relayIntentDestination).
+	// made no send, or that the role service made none (model.ErrRelayUnsent, relayIntentDestination).
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
@@ -779,11 +779,17 @@ func forwardUnanswered(forward bool, err error) bool {
 }
 
 func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
-	old := item
-	if old.Topic = subjectnames.OldForm(subject); old.Topic != subject {
-		return sender.PublishStoredAsync(subject, item, bus.StoredMsgID(old))
+	if subjectnames.OldForm(subject) == subject {
+		return sender.PublishAsync(item)
 	}
-	return sender.PublishAsync(item)
+	stored := storedCopy(subject, item)
+	return sender.PublishStoredAsync(stored.Subject, stored.Item, stored.MsgID)
+}
+
+func storedCopy(subject string, item contracts.Envelope) bus.BatchItem {
+	old := item
+	old.Topic = subjectnames.OldForm(subject)
+	return bus.BatchItem{Subject: subject, Item: item, MsgID: bus.StoredMsgID(old)}
 }
 
 func warnNoForm(eventID, subject string, err error) {

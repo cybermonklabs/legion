@@ -792,7 +792,8 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the
 // stored-message API, and the lane's message count and the identity with a stream info, both of
-// which the outbox's own grant covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
+// which the outbox's own grant covers (natsgrant.Dispatch). cmd/dispatch passes the bus.ReplyPath,
+// which answers them so on the outbox's own connection.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 	NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error)

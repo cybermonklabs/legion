@@ -28,16 +28,15 @@ import (
 
 type heldPublisher struct {
 	publishOnly
-	mu       sync.Mutex
-	windows  int
-	batch    int
-	topics   []string
-	answers  []heldAnswer
-	answered int
-	after    []int
-	again    []string
-	batches  []*heldBatch
-	// afterBatch is, for each plain send, how many batch answers the outbox had read before it.
+	mu         sync.Mutex
+	windows    int
+	batch      int
+	topics     []string
+	answers    []heldAnswer
+	answered   int
+	after      []int
+	again      []string
+	batches    []*heldBatch
 	afterBatch []int
 }
 
@@ -167,7 +166,6 @@ func (p *heldPublisher) cover(index int) {
 	p.coverThrough(index, len(p.batched()[index]))
 }
 
-// coverThrough answers the batch's first n messages as stored, those it answered before included.
 func (p *heldPublisher) coverThrough(index, n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -195,8 +193,8 @@ func (w heldWindow) Request(_ string, item contracts.Envelope, _ envoybustest.Re
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
-	return w.publisher.sendBatch(ctx, w.window, items)
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	return w.publisher.sendBatch(ctx, w.window, storedEnvelopes(items))
 }
 
 func (w heldWindow) Stop() {
@@ -641,7 +639,7 @@ func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Env
 	return s.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.PublishBatchAsync(ctx, items)
 }
@@ -701,9 +699,9 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 				for _, first := range firsts {
 					first.Release()
 				}
-				testwait.UntilPolling(t, time.Millisecond, "a lane's fast batch's first message stored", func() (struct{}, bool) {
+				testwait.Until(t, "a lane's fast batch's first message stored", func() (error, bool) {
 					_, err := js.GetLastMsg(testnatsstream.NotificationsStream, firstSubject)
-					return struct{}{}, err == nil
+					return err, err == nil
 				})
 			} else {
 				waitFor(t, "the first batch reaching the stream", func() bool {

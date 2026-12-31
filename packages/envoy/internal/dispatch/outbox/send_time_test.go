@@ -244,7 +244,7 @@ func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
 				rig.deps.LaneWindow = row.window
-				sender := &laneStateSender{batches: make(chan laneStateBatch, 3)}
+				sender := newLaneStateSender(t, 3)
 				to := func(owner, subject string, count int) *chain {
 					return laneStateChainOf(owner, slices.Repeat([]destination{{subject: subject}}, count)...)
 				}

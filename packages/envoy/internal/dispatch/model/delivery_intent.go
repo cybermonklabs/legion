@@ -292,8 +292,9 @@ type SendTurn struct {
 	sent     bool
 }
 
-// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
-// listener or on Dispatch's own queue: the relay made no send.
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers where nothing was sent: it called
+// neither the listener nor the role service and queued nothing, or the role service answered that
+// it made no send.
 var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
 
 // RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that

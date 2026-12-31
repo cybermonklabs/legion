@@ -20,7 +20,7 @@ import (
 
 var errSevered = errors.New("bus: the connection was severed")
 
-var errOlderServer = fmt.Errorf("bus: a fast batch can still write on this connection: %w", ErrServerTakesNoBatch)
+var errOlderServer = fmt.Errorf("bus: a fast batch can still write on this connection, and the server is before 2.14 or gives no version in its first line: %w", ErrServerTakesNoBatch)
 
 type severableDialer struct {
 	*natsconn.ClientDialer
@@ -101,7 +101,7 @@ func (d *severableDialer) holdForBatch() (release func()) {
 func (d *severableDialer) admits(server *serverINFO) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.batches > 0 && !takesFastBatch(server.Version) {
+	if d.batches > 0 && (server == nil || !takesFastBatch(server.Version)) {
 		return errOlderServer
 	}
 	return nil
@@ -174,17 +174,22 @@ type severableConn struct {
 }
 
 // Read gives nats.go what the socket holds. Where a fast batch can still write on the connection
-// (holdForBatch), it answers an error in place of the INFO of a server before 2.14, so nats.go counts
-// a failed connect and lets its lock go: a publish of the batch that waits for that lock then finds
-// no connection, where such a server would store its message as a plain one, past the ones the batch
-// lost. It reads no version from a server that sends TLS before its INFO.
+// (holdForBatch), it answers an error in place of the first line of a server before 2.14, and of a
+// server whose version that line does not give, since it sends TLS before its INFO or is reached by
+// WebSocket. nats.go then counts a failed connect and lets its lock go: a publish of the batch that
+// waits for that lock finds no connection, where an older server would store its message as a plain
+// one, past the ones the batch lost. The batch ends with the connection it lost, so a later attempt
+// takes either server.
 func (c *severableConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if !c.first.done && n > 0 {
-		if info := c.first.add(b[:n]); info != nil {
+		info := c.first.add(b[:n])
+		if c.first.done {
 			if refused := c.dialer.admits(info); refused != nil {
 				return 0, refused
 			}
+		}
+		if info != nil {
 			c.info.Store(info)
 		}
 	}

@@ -252,10 +252,10 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts en
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
 // before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
 	count := func(answered bus.BatchOutcome) {
-		for _, item := range items[:min(answered.Sent, len(items))] {
+		for _, item := range storedEnvelopes(items[:min(answered.Sent, len(items))]) {
 			s.counter.add(item)
 		}
 	}
@@ -965,7 +965,7 @@ func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testi
 	proxy := testnats.StartProxy(t, url)
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	seedIssue(t, database, "T-2", nil)
+	seedSecondIssue(t, database, "T-2")
 	counter := &sendCounter{}
 	fake := clocktest.New(time.Time{})
 	ack := clocktest.New(time.Time{})

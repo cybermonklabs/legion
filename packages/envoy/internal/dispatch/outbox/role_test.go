@@ -1060,18 +1060,18 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	sends := w.Sender.PublishBatchAsync(ctx, items)
 	relayed := make(chan bus.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		relayed <- answered
 		for i, item := range items {
-			if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
+			if _, legacy, _ := contracts.IssueEventKey(item.Subject); legacy {
 				continue
 			}
 			select {
-			case w.result <- topicAnswer{topic: item.Topic, err: bus.BatchItemAnswer(i, answered)}:
+			case w.result <- topicAnswer{topic: item.Subject, err: bus.BatchItemAnswer(i, answered)}:
 			default:
 			}
 		}

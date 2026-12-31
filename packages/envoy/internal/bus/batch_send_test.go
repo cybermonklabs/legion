@@ -114,7 +114,7 @@ func TestABatchsWaitForItsFirstAnswerEndsWithItsWindow(t *testing.T) {
 			publisher := holdFirstAnswer(t, w)
 			close(publisher.begin)
 			close(publisher.write)
-			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:2])
+			sends := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
 			testwait.Receive(t, "the batch's first message to be written", publisher.writing)
 			outcome := row.end(t, w, func() { loseConnection(t, w, proxy) }, windows, acknowledgements, renew, sends.Outcome)
 			if outcome.Sent != 1 || outcome.Stored != 0 || !errors.Is(outcome.Err, row.cause) {
@@ -133,14 +133,14 @@ func TestABatchsWaitForItsFirstAnswerEndsWithItsWindow(t *testing.T) {
 func TestABatchGivenUpIsClosedOnceItsFirstAnswerComes(t *testing.T) {
 	t.Parallel()
 	w, proxy := pinnedThroughProxy(t, WithPublishAcknowledgementClock(clocktest.New(time.Now())))
-	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+	if _, err := w.batchGate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	items := internalBatchItems()[:3]
 	before := w.conn.NumSubscriptions()
 	held := proxy.Withhold(items[0].Topic, "")
 	defer held.Release()
-	sends := w.PublishBatchAsync(t.Context(), items)
+	sends := w.PublishBatchAsync(t.Context(), AsPublished(items))
 	testwait.Receive(t, "the batch's first message held", held.Held())
 	testwait.Returns(t, "the window's stop", w.Stop)
 	if outcome := testwait.Receive(t, "the batch given up", sends.Outcome); outcome.Sent != 1 || !errors.Is(outcome.Err, ErrWindowStopped) {
@@ -181,7 +181,7 @@ func TestStopWaitsForABatchsFirstWrite(t *testing.T) {
 			held, letGo := row.hold(publisher)
 			release := sync.OnceFunc(letGo)
 			t.Cleanup(release)
-			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:2])
+			sends := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
 			testwait.Receive(t, "the batch's first message to be held "+row.name, held)
 			stopped := make(chan bool, 1)
 			go func() {
@@ -210,7 +210,7 @@ func TestABatchsCloseEndsWithItsWindowsStop(t *testing.T) {
 	w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 		return publisher, nil
 	}
-	w.PublishBatchAsync(t.Context(), internalBatchItems()[:2])
+	w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:2]))
 	testwait.Receive(t, "the close to wait for its answer", publisher.closing)
 	w.Stop()
 	if err := answeredAtOnce(t, "the close of the batch whose window stopped", publisher.ended); !errors.Is(err, context.Canceled) {

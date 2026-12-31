@@ -750,7 +750,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			check: leftToLaterPending,
 		},
 		{
-			name: "a relay left to a later release after its send, with no loss before it",
+			name: "a relay whose rows could not be read after its send and whose next try finds a later release's attempt, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
 				return []*chain{p.relayChain("T-1", "first")}
@@ -859,9 +859,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				p := &stoppedPass{
-					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), itemRefusals: row.itemRefusals, refusal: row.refusal},
+					sender: newLaneStateSender(t, 2),
 					relays: map[string]chan error{},
 				}
+				p.sender.itemRefusals, p.sender.refusal = row.itemRefusals, row.refusal
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
 				if row.pausesForward {
 					p.handOn = make(chan struct{})

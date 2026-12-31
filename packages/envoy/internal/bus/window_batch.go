@@ -2,10 +2,8 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -36,6 +34,14 @@ type BatchOutcome struct {
 type BatchSends struct {
 	Answers []<-chan error      // one per item, given once
 	Outcome <-chan BatchOutcome // the whole batch, once, for counting
+}
+
+// BatchItem is one message of a fast batch: the stream stores Item on Subject under MsgID, as
+// PublishStoredAsync does for a single send.
+type BatchItem struct {
+	Subject string
+	Item    contracts.Envelope
+	MsgID   string
 }
 
 type fastPublisher interface {
@@ -152,20 +158,6 @@ func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
 	return refused
 }
 
-func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
-	if err := checkSubject(item.Topic); err != nil {
-		return nil, err
-	}
-	if !StreamCaptures(item.Topic) {
-		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, item.Topic)
-	}
-	body, err := json.Marshal(item)
-	if err != nil {
-		return nil, err
-	}
-	return &nats.Msg{Subject: item.Topic, Data: body, Header: windowHeader(StoredMsgID(item))}, nil
-}
-
 func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 	if err := c.lineFits(msg, asyncReply); err != nil {
 		return err
@@ -184,12 +176,12 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 // once with no refusal of any item, wrapped in ErrUnsent: a deadline passed, a pin that fails, the
 // window's stop (ErrWindowStopped), its fence (ErrReplyPathShut) or, once an item is refused, the
 // loss of the pinned connection (window.pinLost). While the window is open, it
-// answers for each item the refusal a window send of it would meet there before anything is sent
-// (its subject, the topic the stream captures, its protocol line with a send's reply, its size
-// with its headers under its StoredMsgID); else ErrBatchSubjectTooLong where a batch message's
+// answers for each item the refusal a window send of it on its Subject would meet there before
+// anything is sent (that subject, whether the stream captures it, its protocol line with a send's
+// reply, its size with its headers under its MsgID); else ErrBatchSubjectTooLong where a batch message's
 // longer reply would take its protocol line past the server's limit, which is no refusal of the
 // item but of its place in a batch: it goes alone; else nil. It sends nothing.
-func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
+func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 	refuse := func(err error) ([]error, error) {
 		if w.answers.isStopped() {
 			err = ErrWindowStopped
@@ -211,7 +203,7 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals := make([]error, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := messageOn(item.Subject, item.Item, item.MsgID)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -232,8 +224,11 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 // the batch's Err, or ErrBatchStopped where Err is nil, wrapped in ErrUnsent for an item the batch
 // never handed off. The outcome comes once, after every item's answer. ctx's end, the window's
 // stop, or the loss of its connection stops the batch: nothing is handed off after it, and the
-// batch's wait ends, for the answer to its first message or for its commit's. Each of the two lasts
-// publishAcknowledgementTimeout at most, and the window's deadline ends the first alone. Once the
+// batch's wait ends, for the answer to its first message or for its commit's. Each of the two also
+// ends after publishAcknowledgementTimeout, and the window's deadline ends the first alone, once it
+// has passed as the wait last read it: a deadline that moves earlier meanwhile ends it no sooner. The
+// first wait's end still waits until that message is written or refused, which a reconnect can hold
+// back through a dial and a handshake. Once the
 // window has stopped, no answer the batch reads decides an item: each item without an answer then
 // answers ErrWindowStopped where the batch handed it off and ErrUnsent wrapping ErrWindowStopped
 // where it never did, and the outcome keeps what the batch came to, for counting. A batch whose
@@ -242,7 +237,7 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 // for each item as the call returns, with nothing sent, and one asked of a window whose pinned
 // connection was lost, before any item is checked or by the time one is refused, answers ErrUnsent
 // wrapping ErrUnavailable so.
-func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends {
+func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
 		give(BatchOutcome{Err: err})
@@ -272,7 +267,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	messages := make([]*nats.Msg, len(items))
 	limit := w.payloadLimit()
 	for i, item := range items {
-		msg, err := batchMessage(item)
+		msg, err := messageOn(item.Subject, item.Item, item.MsgID)
 		if err == nil {
 			err = w.client.batchRefusal(msg, limit)
 		}
@@ -302,7 +297,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	return sends
 }
 
-func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, error) {
+func (w *window) batchGate(ctx context.Context) (uint64, error) {
 	c := w.client
 	c.batchVersionMu.Lock()
 	if c.batchVersionLife != w.lifeEnded() || c.batchVersion == "" {
@@ -336,7 +331,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 	w.batchGateMu.Lock()
 	defer w.batchGateMu.Unlock()
 	if !w.batchGateSet {
-		readCtx, cancel := context.WithTimeout(ctx, wait)
+		readCtx, cancel := w.batchAckContext(ctx)
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		cancel()
 		eventline.APIError("window.batchGate", "STREAM.INFO", err)

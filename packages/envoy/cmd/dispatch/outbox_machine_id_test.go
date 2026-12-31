@@ -58,11 +58,12 @@ func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, wri
 
 func requireNoBatchUnderASharedInbox(t *testing.T, path *bus.ReplyPath) {
 	t.Helper()
-	items := make([]contracts.Envelope, 3)
+	items := make([]bus.BatchItem, 3)
 	for i := range items {
 		id := fmt.Sprintf("shared-inbox-%d", i)
-		items[i] = contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
+		item := contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id,
 			Topic: contracts.LegacyDispatchIssueSubject("T-2", "message.created"), Payload: `{}`}
+		items[i] = bus.BatchItem{Subject: item.Topic, Item: item, MsgID: bus.StoredMsgID(item)}
 	}
 	outcome := testwait.Receive(t, "a batch asked of a shared inbox", path.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	var stopped *bus.BatchStopError

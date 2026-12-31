@@ -8,9 +8,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # keep
 ALONE = [
     "TestABatchCutOffInFlightKeepsItsOrder",
-    "TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond",
-    "TestACommitOfManyEventsThatEachCopyASessionReachesTheBusWithinASecond",
-    "TestACommitOfManyEventsThatEachWakeAParentReachesTheBusWithinASecond",
+    "TestACommitOfManyEventsTakesAFewRoundTrips",
     "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
     "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
     "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
