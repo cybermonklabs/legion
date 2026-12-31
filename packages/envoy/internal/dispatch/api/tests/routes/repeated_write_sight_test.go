@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,10 +128,177 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
+type repeatFixtureRows map[string]map[string]int
+
+func captureRepeatFixtureRows(t *testing.T, database *store.Store) repeatFixtureRows {
+	t.Helper()
+	ctx := t.Context()
+	snapshot := make(repeatFixtureRows)
+	err := pgx.BeginTxFunc(ctx, database.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
+			and c.relpersistence = 'p' order by c.relname`)
+		if err != nil {
+			return err
+		}
+		tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(tables) == 0 {
+			return errors.New("no public fixture tables were enumerated")
+		}
+		var batch pgx.Batch
+		for _, table := range tables {
+			relation := pgx.Identifier{"public", table}.Sanitize()
+			batch.Queue("select to_jsonb(held)::text from " + relation + " held").Query(func(rows pgx.Rows) error {
+				counts := make(map[string]int)
+				for rows.Next() {
+					var content string
+					if err := rows.Scan(&content); err != nil {
+						return fmt.Errorf("read %s: %w", table, err)
+					}
+					counts[content]++
+				}
+				snapshot[table] = counts
+				return rows.Err()
+			})
+		}
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return err
+		}
+		if len(snapshot) != len(tables) {
+			return fmt.Errorf("captured %d of %d fixture tables", len(snapshot), len(tables))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("capture the live fixture's public table rows: %v", err)
+	}
+	return snapshot
+}
+
+func addedRepeatFixtureRows(before, after map[string]int) map[string]int {
+	added := make(map[string]int)
+	for row, count := range after {
+		if delta := count - before[row]; delta > 0 {
+			added[row] = delta
+		}
+	}
+	return added
+}
+
+func repeatFixtureColumns(t *testing.T, rows map[string]int, names *strings.Replacer) (int, map[string]map[string]int) {
+	t.Helper()
+	count := 0
+	columns := make(map[string]map[string]int)
+	for row, copies := range rows {
+		count += copies
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row), &fields); err != nil {
+			t.Fatalf("decode a captured fixture row: %v", err)
+		}
+		for field, value := range fields {
+			if columns[field] == nil {
+				columns[field] = make(map[string]int)
+			}
+			columns[field][names.Replace(string(value))] += copies
+		}
+	}
+	return count, columns
+}
+
+func observeRepeatIssueFixtures(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	type tableChanges struct {
+		added, removed int
+		columns        map[string]map[string]int
+	}
+	var baseline map[string]tableChanges
+	var call, observed int
+	tour.BeforeIssueFixture = func(leaf *testing.T) func(apitest.TourIssue) {
+		call++
+		if call != 1 && call != 55 && call != 105 {
+			return nil
+		}
+		at := call
+		before := captureRepeatFixtureRows(leaf, tour.Database)
+		return func(issue apitest.TourIssue) {
+			leaf.Helper()
+			after := captureRepeatFixtureRows(leaf, tour.Database)
+			if !slices.Equal(slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after))) {
+				leaf.Fatal("the live issue fixture changed the observed table inventory")
+			}
+			project, ok := strings.CutSuffix(issue.Key, "-1")
+			if !ok || issue.Document == "" {
+				leaf.Fatal("the standard issue fixture lacks a new project's first issue or primary document")
+			}
+			names := strings.NewReplacer(
+				strconv.Quote(issue.Key), `"$issue"`,
+				strconv.Quote(issue.Document), `"$document"`,
+				strconv.Quote(project), `"$project"`,
+				strconv.Quote(project+" project"), `"$project name"`,
+			)
+			changes := make(map[string]tableChanges)
+			for _, table := range slices.Sorted(maps.Keys(after)) {
+				added := addedRepeatFixtureRows(before[table], after[table])
+				removed := addedRepeatFixtureRows(after[table], before[table])
+				count, columns := repeatFixtureColumns(leaf, added, names)
+				removedCount := 0
+				for _, copies := range removed {
+					removedCount += copies
+				}
+				current := tableChanges{added: count, removed: removedCount, columns: columns}
+				changes[table] = current
+				var changed []string
+				changedCount := false
+				if first, ok := baseline[table]; ok {
+					changedCount = current.added != first.added || current.removed != first.removed
+					for field, values := range columns {
+						if !maps.Equal(values, first.columns[field]) {
+							changed = append(changed, field)
+						}
+					}
+					for field := range first.columns {
+						if _, ok := columns[field]; !ok {
+							changed = append(changed, field)
+						}
+					}
+					slices.Sort(changed)
+				}
+				if count != 0 || removedCount != 0 || changedCount || len(changed) != 0 {
+					leaf.Logf("REPEAT_FIXTURE_ROWS call=%d table=%s added=%d removed=%d count_differs=%t differing_columns=%v",
+						at, table, count, removedCount, changedCount, changed)
+				}
+			}
+			for _, expected := range []struct{ table, key, mappedValue string }{
+				{"projects", "key", `"$project"`},
+				{"issues", "key", `"$issue"`},
+				{"artifacts", "id", `"$document"`},
+			} {
+				if changes[expected.table].columns[expected.key][expected.mappedValue] != 1 {
+					leaf.Fatalf("the live fixture's expected key was absent or repeated in added rows of %s", expected.table)
+				}
+			}
+			if baseline == nil {
+				baseline = changes
+			}
+			observed++
+			leaf.Logf("REPEAT_FIXTURE_ROWS_COMPLETE call=%d tables=%d", at, len(changes))
+		}
+	}
+	t.Cleanup(func() {
+		if observed != 3 {
+			t.Errorf("observed %d useful snapshots across %d live issue fixtures, want 3", observed, call)
+		}
+	})
+}
+
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	tour := witnessedTour(t)
 	tour.SettleIssuesSynchronously = true
+	observeRepeatIssueFixtures(t, tour)
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {

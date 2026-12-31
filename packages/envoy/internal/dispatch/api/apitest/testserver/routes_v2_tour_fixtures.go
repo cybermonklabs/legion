@@ -58,6 +58,8 @@ type RouteTour struct {
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
 	SettleIssuesSynchronously   bool
+
+	BeforeIssueFixture func(*testing.T) func(apitest.TourIssue)
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -242,6 +244,10 @@ func (tour *RouteTour) Project(t *testing.T) string {
 
 func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	t.Helper()
+	var observe func(apitest.TourIssue)
+	if tour.BeforeIssueFixture != nil {
+		observe = tour.BeforeIssueFixture(t)
+	}
 	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": tour.Project(t), "title": "A toured issue", "spec": "# Spec\n\nA passage the tour reads.",
 	}, "alice")
@@ -259,6 +265,9 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		}
 	}
 	AwaitSettled(t, tour.Database, issue.Document)
+	if observe != nil {
+		observe(issue)
+	}
 	return issue
 }
 
