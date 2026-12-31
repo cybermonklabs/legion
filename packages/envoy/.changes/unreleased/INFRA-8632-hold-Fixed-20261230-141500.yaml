@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A Dispatch hold on a person also stops a machine that writes under a session name which that person's
+  machine holds, with the key which it enrolled there. Until now the secrets broker asked for the hold
+  only where the person held the name. Now it asks for the person that the holding machine acts for: the
+  one whom its exchange entry names or, for a name it took in a pane's trade, the one of the pane's
+  registration. While that person is held, the trade gets no token for as long as the name's binding
+  stands, which is until 90 days after the last token under the name has expired. Each token from before
+  answers `held` at introspection, so the hub and the listener refuse it. Where the broker has no answer
+  of Dispatch that it may use, the trade is refused `temporarily_unavailable`. While Dispatch cannot be
+  asked, this hold goes by Dispatch's last answer, as every hold does, and without
+  `BROKER_HOLD_REQUIRES_DEADLINE` it serves a person of whom the broker keeps no answer. A name whose
+  machine acts for nobody stays as it was. The log line of the refused write names the held person in the
+  new attribute `person`.
+time: 2026-12-30T14:15:00Z
+custom:
+  Issue: INFRA-8632

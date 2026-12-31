@@ -209,9 +209,6 @@ func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, r
 	return nil
 }
 
-// expiryFloor is 0 for a session whose position cannot be read, so that its mail counts as unread. A read that was held,
-// got no answer, or is refused for a missing right is an error instead: it says nothing of the session, and the next
-// cycle asks again. A walk that stays at one place does not renew its lease, so another listener can take it.
 func (m *sessionRelays) expiryFloor(ctx context.Context, sessionID string) (uint64, error) {
 	floor, err := m.readExpiryPlace(ctx, sessionID)
 	noAnswer := errors.Is(err, bus.ErrStoredReadsHeld) || errors.Is(err, bus.ErrStoredReadUnanswered)
@@ -238,7 +235,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 			recipients = append(recipients, expiryRecipient{record: record, owed: owed})
 		}
 	}
-	if named := sessionNamedBy(stored.Subject); named != "" {
+	if named := contracts.SubjectSession(stored.Subject); named != "" {
 		matched := map[string]session.KnownSession{}
 		known.MatchEach(stored.Subject, func(record session.KnownSession) { matched[record.SessionID] = record })
 		if record, held := known.Get(named); held {
@@ -504,7 +501,6 @@ func (m *sessionRelays) reconcileTogether(ctx context.Context, streamID string, 
 	return failed
 }
 
-// reconcileExpiry judges sessionID's record by read.
 func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, read relayRead) error {
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
@@ -519,9 +515,6 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, r
 	return m.expiryJudged(ctx, sessionID, read)
 }
 
-// expiryJudged follows the write of a judgement by read. A message that was answered or withheld while that write was on
-// its way was not owed yet, so its answer wrote nothing, and the judgement then recorded it as owed. No delivery is
-// named, so a message that a relay has marked as shown again stays owed.
 func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read relayRead) error {
 	m.expiryGone(sessionID, read)
 	record, _ := m.cfg.known.Get(sessionID)
@@ -541,7 +534,6 @@ func (m *sessionRelays) expiryJudged(ctx context.Context, sessionID string, read
 	})
 }
 
-// judgeExpiry asks where sessionID's consumer stands and judges the session's record by the answer.
 func (m *sessionRelays) judgeExpiry(ctx context.Context, sessionID string) error {
 	look, err := m.lookAtOneExpiry(ctx, sessionID)
 	if err != nil {
@@ -582,9 +574,7 @@ func (m *sessionRelays) warnUnsettled(sessionID string, key session.ExpiryKey, e
 		slog.String("session_id", sessionID), slog.Uint64("stream_seq", key.Sequence), slog.String("error", err.Error()))
 }
 
-// expiryAnswerCounts reports whether the session's answer to the message under key changes its record, or is the last
-// answer to old mail, which can close its open sets. The caller holds framesMu.
-func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryKey) bool {
+func (m *sessionRelays) expiryAnswerCountsLocked(sessionID string, key session.ExpiryKey) bool {
 	record, held := m.cfg.known.Get(sessionID)
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }

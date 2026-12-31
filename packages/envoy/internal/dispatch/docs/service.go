@@ -104,6 +104,7 @@ type Deps struct {
 	RoomQueryDeadline      clock.Deadline
 	Clock                  clock.Clock
 	BuildCommit            string
+	ProcessID              string
 	RoomIdleTimeout        time.Duration
 	CloseMargin            time.Duration
 	IssueSettleBudget      time.Duration
@@ -566,7 +567,7 @@ func New(deps Deps) *Service {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
@@ -1344,7 +1345,7 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
 	case settleOvertaken:
-		s.log().Info("dispatch: a block schema install overtook a document settlement, which stored no version; its next pass settles the document under the installed schema", "room", room)
+		s.log().Info("dispatch: a document settlement was overtaken and stored no version; its next pass settles the document as it is then", "room", room, "error", outcome.err)
 		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
 	}

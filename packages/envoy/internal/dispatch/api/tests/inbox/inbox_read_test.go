@@ -90,6 +90,13 @@ func markAllProjects(t *testing.T, database *store.Store) []string {
 	return projects
 }
 
+func heldMarksUpdated(t *testing.T, handler http.Handler, login string, body map[string]any) int {
+	t.Helper()
+	response := apitest.WantStatus(t, "update the marks", apitest.PatchMarksV2(t, handler, login, body), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PATCH /api/v2/me/marks"), response)
+	return apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated
+}
+
 func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
@@ -111,10 +118,17 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		map[string]any{"body": "One more thing.", "reply_to": later})
 
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
-	if marked := apitest.ReadThroughV2(t, handler, "alice", cutoff, nil); marked != 5 {
+	if marked := heldMarksUpdated(t, handler, "alice", apitest.SetThroughV2("read_through", cutoff, nil)); marked != 5 {
 		t.Fatalf("marked = %d, want the four Reply threads and the Agent thread", marked)
 	}
-	if left := apitest.UnreadThreadsV2(t, handler, "alice"); !slices.Equal(left, []string{later}) {
+	unreadPage := apitest.WantStatus(t, "list the unread threads", apitest.DispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/me/threads?kind=reply,agent&limit=200&state=unread", nil, "alice"), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/me/threads"), unreadPage)
+	var left []string
+	for _, row := range apitest.DecodeBody[inbox.MyThreadsV2ForTest](t, unreadPage).Items {
+		left = append(left, row.ThreadID)
+	}
+	if !slices.Equal(left, []string{later}) {
 		t.Fatalf("still unread = %#v, want the thread written in after the mark alone", left)
 	}
 	for _, thread := range []string{seed.First, seed.Second, seed.Other, seed.Document} {
@@ -148,7 +162,7 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("%d user_agent_state.updated events, want one for the session it touched", got-agentStates)
 	}
 
-	if marked := apitest.ReadThroughV2(t, handler, "alice", cutoff, nil); marked != 0 {
+	if marked := heldMarksUpdated(t, handler, "alice", apitest.SetThroughV2("read_through", cutoff, nil)); marked != 0 {
 		t.Fatalf("the second mark-all marked %d, want 0", marked)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
