@@ -13,6 +13,7 @@ import (
 
 type sessionStreamState struct {
 	id                string
+	created           time.Time
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
 }
@@ -27,6 +28,10 @@ func (s sessionStreamState) streamID() (string, error) {
 const sessionStreamReadWait = 5 * time.Second
 
 const sessionStreamReadOverlap = 250 * time.Millisecond
+
+// StreamPresenceWait is the longest that SessionConsumers.StreamPresence waits for the stream's state on a Client whose
+// request wait is the default one.
+const StreamPresenceWait = sessionStreamReadOverlap + sessionStreamReadWait
 
 type streamRead struct {
 	client *Client
@@ -121,7 +126,8 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
-		Config struct {
+		Created time.Time `json:"created"`
+		Config  struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
@@ -139,10 +145,53 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],
+		created:    response.Created,
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
 	}, nil
+}
+
+// OnItsStream reads the stream once more for a start whose consumer the restart created, or kept and
+// found made again by another process: the restart read the stream before that, and it can have been
+// replaced meanwhile. A consumer is created by the stream's name, so it stands on the stream that is
+// there, and the start takes that stream's facts. A stream that is newer than the consumer is not the
+// consumer's, and a read that fails tells nothing, so both leave the start as it is.
+//
+// A created start is an UnconfirmedCreateError where one more restart serves the session better. Where
+// the consumer starts past the end of another stream than it names, it passes over that stream's
+// messages and has given none to anyone, and the next restart makes it again at the first of them.
+// Where the start names no stream, or the stream has no identity, nothing says whose sequences the
+// start holds.
+func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) (SessionConsumerStart, error) {
+	refused := func(cause error) (SessionConsumerStart, error) {
+		return SessionConsumerStart{}, &UnconfirmedCreateError{Start: start, cause: cause}
+	}
+	switch {
+	case !start.Created && !start.MadeAgain:
+		return start, nil
+	case start.Created && start.StreamID == "":
+		return refused(fmt.Errorf("%w: it names none", ErrStreamUnconfirmed))
+	}
+	state, err := c.readStreamState(ctx)
+	switch {
+	case err != nil:
+		return start, nil
+	case start.Created && state.id == "":
+		return refused(ErrNoStreamID)
+	case state.id == "" || state.id == start.StreamID || !state.created.Before(start.CreatedAt):
+		return start, nil
+	case start.Created && start.StartSeq > state.lastSeq+1:
+		return refused(fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, state.id))
+	}
+	start.StreamID, start.FirstSeq, start.LastSeq = state.id, state.firstSeq, state.lastSeq
+	start.Gap, start.readFloor, start.LostDelivered = start.StartSeq < state.firstSeq, start.AckFloor, 0
+	if start.Created {
+		start.PriorDelivered, start.Position = start.AckFloor, SessionPosition{}
+	} else {
+		start.Position.StreamID = state.id
+	}
+	return start, nil
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {

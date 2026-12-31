@@ -93,7 +93,7 @@ func assertNothingKept(t *testing.T, client *bus.Client, role string) {
 func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, role string, entry session.SessionEntry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, _, err := harness.sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
+	if _, err := harness.sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, _, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
@@ -993,9 +993,9 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 		})
 		return toFirst(subject, item, msgID, window)
 	})
-	clk := newClaimPauseClock()
+	clk := clocktest.New(time.Now())
 	second := harness.config
-	second.clock = clk
+	second.clock = clocktest.TimeoutsAtGiveUp(t, clk)
 	second.roleKeepDrains = newRoleKeepGuards()
 	second.forwardRole = inlineForward(hand("second"))
 
@@ -1006,7 +1006,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
 	ended := startDrain(secondCtx, second, role, clk.Now)
-	end := endedOrClaimPaused(t, clk, ended)
+	_, end := endedOrAsleep(t, clk, ended)
 	err := end.err
 	if end.paused {
 		cancelSecond()
@@ -1185,7 +1185,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, 0, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)

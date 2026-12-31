@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,7 +132,7 @@ func (r *expiryStopRig) relayBeside(t *testing.T, waiting ...uint64) *relayRecor
 		t.Fatalf("read the session's consumer: %v", err)
 	}
 	progress := session.StartExpiryProgress(bus.SessionPosition{StreamID: r.stream, Created: info.Created, Start: info.Config.OptStartSeq}, time.Time{}, nil)
-	record := &relayRecord{id: "relay-beside", sessionID: r.sessionID, ending: true, expiry: relayExpiry{streamID: r.stream, progress: progress}}
+	record := &relayRecord{id: "relay-beside", sessionID: r.sessionID, owner: &relayRun{sessionID: r.sessionID}, looks: &relayLooks{id: "relay-beside"}, ending: true, expiry: relayExpiry{streamID: r.stream, progress: progress}}
 	r.take(t, record, waiting...)
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -223,7 +225,7 @@ func (r *expiryStopRig) relayStartsOf(t *testing.T, sessionID string) *relayReco
 	}
 	run := &relayRun{sessionID: sessionID}
 	r.relays.relayFor(sessionID, nil, run, relayStartRegistration)
-	r.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq})()
+	r.relays.relayStarted(run, bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq})
 	return run.relay
 }
 
@@ -460,9 +462,10 @@ func (a *stubAcker) NakWithDelay(time.Duration) error { return a.err }
 
 type handedOut struct {
 	*expiryStopRig
-	relay *relayRecord
-	msg   bus.SessionMessage
-	acker *stubAcker
+	relay  *relayRecord
+	msg    bus.SessionMessage
+	acker  *stubAcker
+	copies int
 }
 
 type settling func(t *testing.T, h *handedOut, waiting uint64)
@@ -473,6 +476,7 @@ func (r *expiryStopRig) handedOut(t *testing.T, sequence, waiting uint64, ackErr
 	if err != nil {
 		t.Fatalf("read message %d: %v", sequence, err)
 	}
+	r.relays.replyPrefix = bus.RelayReplyPrefix + "expiry.n."
 	h := &handedOut{expiryStopRig: r, relay: r.relayBeside(t, sequence, waiting), acker: &stubAcker{err: ackErr}}
 	h.msg = bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data, StreamSeq: sequence, ConsumerSeq: 3, Delivered: 2, StoredAt: stored.Time, SessionAcker: h.acker}
 	return h
@@ -521,25 +525,58 @@ func (h *handedOut) run() *relayRun {
 	return &relayRun{sessionID: h.sessionID, relay: h.relay, outstanding: map[string]*relayFrame{}}
 }
 
-func (h *handedOut) done(withheld, notice bool) {
-	const token, noticeToken = "TOKENOFTHEMESSAGEHANDEDOUT", "TOKENOFTHENOTICEOFITSSIZE2"
+func (h *handedOut) copyLocked() (token string, frame *relayFrame) {
+	h.copies++
+	token = fmt.Sprintf("TOKENOFTHEMESSAGECOPY%05d", h.copies)
 	run := h.run()
-	h.relays.framesMu.Lock()
-	frame := &relayFrame{run: run, relay: run.relay, streamID: h.stream, streamSeq: h.msg.StreamSeq, storedAt: h.msg.StoredAt, delivered: 1, acker: h.acker,
-		identity: h.relays.identityLocked(run.relay, relayIdentityKey{streamID: h.stream, seq: h.msg.StreamSeq})}
+	frame = &relayFrame{run: run, relay: run.relay, streamID: h.stream, streamSeq: h.msg.StreamSeq, storedAt: h.msg.StoredAt, delivered: 1, acker: h.acker,
+		identity: h.relays.identityLocked(run.relay, relayIdentityKey{streamID: h.stream, seq: h.msg.StreamSeq}),
+		whole:    &relayToken{name: token, state: relayTokenPublished}}
 	h.relays.frames[token], run.outstanding[token] = frame, frame
-	reply := &natsgo.Msg{Subject: h.relays.replyPrefix + h.sessionID + "." + token, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyDone)}
-	if notice {
-		frame.noticeReply = h.relays.replyPrefix + h.sessionID + "." + noticeToken
-		h.relays.noticeFrames[noticeToken] = token
-		reply.Subject = frame.noticeReply
-	}
+	return token, frame
+}
+
+func (h *handedOut) receivesEarlierCopy() (answer func(reply string)) {
+	h.relays.framesMu.Lock()
+	token, _ := h.copyLocked()
 	h.relays.framesMu.Unlock()
+	answer = func(reply string) {
+		h.relays.onReply(&natsgo.Msg{Subject: h.relays.replyPrefix + h.sessionID + "." + token, Data: []byte(reply)})
+	}
+	answer(bus.RelayReplyReceived)
+	return answer
+}
+
+func (h *handedOut) forgetsCopy() (token string) {
+	h.relays.framesMu.Lock()
+	defer h.relays.framesMu.Unlock()
+	token, frame := h.copyLocked()
+	h.relays.forgetFrameLocked(token, frame)
+	return token
+}
+
+func (h *handedOut) doneTo(token string, withheld bool) *natsgo.Msg {
+	reply := &natsgo.Msg{Subject: h.relays.replyPrefix + h.sessionID + "." + token, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyDone)}
 	if withheld {
 		reply.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
 		reply.Header.Set(relayHeaderAnswerReason, withheldProjectNotHeld)
 		reply.Header.Set(relayHeaderWithheld, "true")
 	}
+	return reply
+}
+
+func (h *handedOut) done(withheld, notice bool) {
+	const noticeToken = "TOKENOFTHENOTICEOFITSSIZE2"
+	h.relays.framesMu.Lock()
+	token, frame := h.copyLocked()
+	reply := h.doneTo(token, withheld)
+	if notice {
+		frame.noticeReply = h.relays.replyPrefix + h.sessionID + "." + noticeToken
+		frame.notice = &relayToken{name: noticeToken, notice: true, state: relayTokenPublished}
+		h.relays.noticeFrames[noticeToken] = token
+		reply.Subject = frame.noticeReply
+	}
+	h.relays.framesMu.Unlock()
 	h.relays.onReply(reply)
 }
 
@@ -582,7 +619,7 @@ func repliesAndIsRepeated(withheld bool) settling {
 		h.take(t, h.relay, h.msg.StreamSeq, waiting)
 		run := h.run()
 		takeStoredExpiry(h.relays, run, h.stream, h.msg)
-		if !h.relays.answersRepeat(run, h.stream, h.msg) {
+		if !h.relays.answersRepeat(run, h.relays.messageHeld(run, h.stream, h.msg.StreamSeq), h.msg) {
 			t.Fatal("UNKNOWN: the new relay did not answer the message from memory")
 		}
 		testwait.Eventually(t, "the acknowledgement of the message to end", func() bool { return h.acker.acks.Load() == 1 })
@@ -642,7 +679,9 @@ func TestADeliveryEndsAWithholdingAndNoAnswer(t *testing.T) {
 
 func withheldByTheListener(_ *testing.T, h *handedOut, _ uint64) {
 	h.refusingRecordWrites(func() {
-		h.relays.refuse(h.run(), h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops(withheldProjectNotHeld)))
+		run := h.run()
+		held := h.relays.messageHeld(run, h.stream, h.msg.StreamSeq)
+		h.relays.refuse(run, h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops(withheldProjectNotHeld)), held)
 	})
 }
 
@@ -739,36 +778,91 @@ func TestAWithheldMessageThatOnlyTheServerStillHoldsStaysOwed(t *testing.T) {
 
 func TestAWithholdingAcknowledgedAfterItsRelayStartedAgainStaysOwed(t *testing.T) {
 	t.Parallel()
-	r := newExpiryStopRig(t)
-	again, waiting := r.store(t, r.inbox()), r.store(t, r.inbox())
-	r.pass(t, walkedAge)
-	r.requireOwed(t, "before the relay starts again", again)
-	h := r.handedOut(t, again, waiting, nil)
-	h.sent(t)
-	h.acker.held = make(chan struct{})
-	h.refusingRecordWrites(func() {
-		h.done(true, false)
-		testwait.Eventually(t, "the acknowledgement of the message to begin", func() bool { return h.acker.acks.Load() == 1 })
-	})
-	h.deliveredAgain()
-	r.ageOut(t, again)
-	awaitAckState(t, r.consumers, r.sessionID, 1, again)
-	info, err := r.consumers.Info(testwait.Context(t), r.sessionID)
-	if err != nil {
-		t.Fatalf("read the session's consumer: %v", err)
+	for _, row := range []struct {
+		name                    string
+		received                bool
+		withheld                int
+		forgottenToo, nextLower bool
+	}{
+		{"withheld from a session that has no copy", false, 1, false, false},
+		{"withheld from a session that received an earlier copy", true, 1, false, false},
+		{"withheld twice from a session that received an earlier copy", true, 2, false, false},
+		{"withheld from a session that received an earlier copy, and again by a done to a copy that the relay forgot", true, 1, true, false},
+		{"withheld from a session that received an earlier copy, and the next consumer starts lower", true, 1, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, met := newExpiryStopRig(t), metrics.New()
+			r.deps.consumers.outcomes = newDeliveryOutcomes(met)
+			again, waiting := r.store(t, r.inbox()), r.store(t, r.inbox())
+			r.pass(t, walkedAge)
+			r.requireOwed(t, "before the relay starts again", again)
+			h := r.handedOut(t, again, waiting, nil)
+			h.sent(t)
+			answer := func(string) {}
+			if row.received {
+				answer = h.receivesEarlierCopy()
+			}
+			var acknowledge []func()
+			h.refusingRecordWrites(func() {
+				for range row.withheld {
+					h.acker = &stubAcker{held: make(chan struct{})}
+					held := h.acker.held
+					end := sync.OnceFunc(func() { close(held) })
+					acknowledge = append(acknowledge, end)
+					t.Cleanup(end)
+					h.done(true, false)
+					testwait.Eventually(t, "the acknowledgement of the message to begin", func() bool { return h.acker.acks.Load() == 1 })
+				}
+			})
+			var forgotten string
+			if row.forgottenToo {
+				forgotten = h.forgetsCopy()
+			}
+			h.deliveredAgain()
+			r.ageOut(t, again)
+			awaitAckState(t, r.consumers, r.sessionID, 1, again)
+			info, err := r.consumers.Info(testwait.Context(t), r.sessionID)
+			if err != nil {
+				t.Fatalf("read the session's consumer: %v", err)
+			}
+			r.relays.relayStarted(h.run(), bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: again})
+			if row.nextLower {
+				r.relays.relayStarted(h.run(), bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created.Add(time.Minute), StartSeq: again, AckFloor: again - 1})
+			}
+			awaitLines := func(what string, want int) {
+				t.Helper()
+				testwait.Eventually(t, what, func() bool {
+					r.relays.lines.mu.Lock()
+					defer r.relays.lines.mu.Unlock()
+					return r.relays.lines.n == want
+				})
+			}
+			if row.forgottenToo {
+				h.refusingRecordWrites(func() {
+					h.relays.onReply(h.doneTo(forgotten, true))
+					awaitLines("the late withholding's write to end", len(acknowledge))
+				})
+			}
+			for i, end := range acknowledge {
+				end()
+				awaitLines("the listener to end its answer to the consumer", len(acknowledge)-1-i)
+			}
+			if err := r.relays.judgeExpiry(testwait.Context(t), r.sessionID); err != nil {
+				t.Fatalf("judge the session's record: %v", err)
+			}
+			if lost := expirySequences(r.readExpiry(t, r.sessionID).Lost); !slices.Equal(lost, []uint64{again}) {
+				t.Fatalf("after the late acknowledgement the record holds the lost messages %v, want the withheld one at %d", lost, again)
+			}
+			if row.received {
+				answer(bus.RelayReplyDone)
+				awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeRefused): 1, outcomeSeries(outcomeDone): 1})
+				return
+			}
+			r.finishBeside(h.relay)
+			r.requireToldOf(t, again, 0)
+		})
 	}
-	r.relays.relayStarted(h.run(), bus.SessionConsumerStart{StreamID: r.stream, Name: info.Name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: again})()
-	close(h.acker.held)
-	testwait.Eventually(t, "the listener to end its answer to the consumer", func() bool {
-		r.relays.lines.mu.Lock()
-		defer r.relays.lines.mu.Unlock()
-		return r.relays.lines.n == 0
-	})
-	if err := r.relays.judgeExpiry(testwait.Context(t), r.sessionID); err != nil {
-		t.Fatalf("judge the session's record: %v", err)
-	}
-	r.finishBeside(h.relay)
-	r.requireToldOf(t, again, 0)
 }
 
 func TestAWithheldMessageThatWaitsAgainStaysOwed(t *testing.T) {
@@ -830,13 +924,15 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 		return msg
 	}
 	withhold := func(msg bus.SessionMessage) {
-		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, frameDrops(withheldProjectNotHeld)))
+		held := r.relays.messageHeld(run, start.StreamID, msg.StreamSeq)
+		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, frameDrops(withheldProjectNotHeld)), held)
 	}
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge)
 	r.requireOwed(t, "before the listener withholds the message", lost)
 	first := take(lost)
 	first.SessionAcker = &stubAcker{}
+	allowFloorRead := holdFloorReads(r.relays, run.relay)
 	r.refusingRecordWrites(func() { withhold(first) })
 	r.relays.framesMu.Lock()
 	kept := run.relay.settledOn(start.StreamID).withheld.contains(lost)
@@ -854,9 +950,9 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 		last = r.store(t, r.inbox())
 		withhold(take(last))
 	}
-	r.awaitFloorRead(t, run.relay)
 	r.ageOut(t, lost)
 	awaitAckState(t, r.consumers, r.sessionID, 0, last)
+	allowFloorRead()
 	for range bound + 1 {
 		r.storeBeside(t)
 		last = r.store(t, r.inbox())
@@ -1083,7 +1179,7 @@ func TestAStopCountsNoRemovedMessageAsAnswered(t *testing.T) {
 		r.store(t, r.inbox())
 		r.handOver(t, lost)
 		r.ageOut(t, lost)
-		r.relays.presenceSweep(r.stream, lost+1)
+		r.relays.presenceSweep(r.stream, lost+1, r.relays.presenceReadStarts())
 		reached := r.atTheQuestion(t, r.unregister)
 		r.judgeStop(t)
 		if !reached() {

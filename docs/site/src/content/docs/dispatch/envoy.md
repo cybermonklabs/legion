@@ -762,6 +762,7 @@ received the message, the letter says so, and asks you to say in a repeat that i
 earlier one. For a role it points to `envoy_role_get`, which names only the session that holds the
 role now. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+A session's message to a project's controller is kept for 3 hours, where the session proves itself with a secrets-broker token and names itself as the source.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
 `notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
@@ -776,6 +777,11 @@ stream storing the message for the holder is no receipt: a holder that loses the
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
 holder's session every message on its subject that its token allows, at least once under one event id.
+A missing receipt does not prove that no session took the message. None comes where the listener no
+longer holds the message when the session answers it, where the session answered the notice of a
+too-large message before the message itself, where the receipt is refused for good, or where it
+could not be stored and the listener had already acknowledged the message or no copy of it comes
+again.
 No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
@@ -1832,7 +1838,9 @@ session never registered, a repeat of the same message to the same topic or role
 envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
 that names no session is whole only to its own request, since no caller can prove it owns it, with
 one exception: a Legion daemon, proven by its token, that repeats the same message under a
-daemon's key. Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
+daemon's key.
+A copy that names the daemon's own session is whole to it only for the same message too, so other words under one key are never taken for a repeat.
+Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
 `Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
 dedupe key and the reply it asks for, with the topic of the request. Any other request gets the
 envelope the listener built for it, with `duplicate: true`, so a client of an earlier release

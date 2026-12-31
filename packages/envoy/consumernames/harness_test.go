@@ -123,7 +123,8 @@ func (m *memStore) Write(_ context.Context, logical string, record Record, revis
 		}
 	}
 	record.Key = logical
-	if _, err := EncodeRecord(record); err != nil {
+	if record.check(logical) != nil {
+		_, err := EncodeRecord(record)
 		return 0, err
 	}
 	m.mu.Lock()
