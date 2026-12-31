@@ -7223,7 +7223,8 @@ public_projects_at() {
   shift
   jq -n --argjson at "$at" '{read_at: ($at | todateiso8601), public_projects: $ARGS.positional}' --args "$@"
 }
-public_projects_at "$(date +%s)" ACME BETA LATER >"$public_projects"
+public_projects_at "$(date +%s)" ACME BETA LATER |
+  jq '. + {count: (.public_projects | length), created_at: (.public_projects | map({(.): "2026-12-01T03:00:00Z"}) | add)}' >"$public_projects"
 readonly clock_public_projects=$tmp/clock-public-projects.json
 public_projects_at "$clock_start" ACME BETA LATER >"$clock_public_projects"
 readonly accepted_projects=$tmp/accepted-projects
@@ -8738,6 +8739,8 @@ public_projects_refused() {
       old) public_projects_at $((now - 86410)) ACME BETA >"$file" ;;
       future) public_projects_at $((now + 600)) ACME BETA >"$file" ;;
       empty) public_projects_at "$now" >"$file" ;;
+      short) public_projects_at "$now" ACME BETA | jq '. + {count: 3}' >"$file" ;;
+      undated) public_projects_at "$now" ACME BETA | jq '. + {created_at: {ACME: .read_at}}' >"$file" ;;
       other) printf 'ZULU\n' >"$file" ;;
       gone) rm -f -- "$file" ;;
       closed)
@@ -8753,6 +8756,8 @@ missing|--public-projects FILE is required
 old|was not read within the last 24 hours
 future|was not read within the last 24 hours
 empty|names no project
+short|gives a count or created_at that its list does not fit
+undated|gives a count or created_at that its list does not fit
 other|is not what public-projects.sql prints
 gone|is not a file
 closed|that are not public in production: 1; delete this copy

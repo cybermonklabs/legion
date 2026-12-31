@@ -355,6 +355,7 @@ psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/
 ```
 
 It holds the time of the reading and the keys of the public projects, never that of a private one or of one whose switch to private stands, and is good for 24 hours; an older, future, empty or unreadable file is refused.
+A file from another writer may also give `count`, the number of its keys, and `created_at`, an object with each key's time of creation: it is refused where the count is another number, or where `created_at` lacks a key, holds another one, or gives a time after the reading.
 A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
 `--accept-private-projects FILE`, one project key a line, and `--accept-private-reason TEXT` keep the listed projects in the copy, unscrubbed, though production has closed them or closes them later; every other project is refused as before.
 Give each command on the copy the same list and text: *copy.json* records how many projects are listed, how many of them are not public, and the text, which may hold none of the keys.

@@ -407,7 +407,9 @@
 #       scaled above 0. copy creates and deletes no database but dispatch_rank.
 #       --private-projects takes none alone: the copy finds by itself the projects that the restored
 #       database marks private. --public-projects FILE is what public-projects.sql printed on
-#       production in the last 24 hours: when it was read, and the keys of the public projects. Step 2,
+#       production in the last 24 hours: when it was read, and the keys of the public projects. Where
+#       FILE also gives count, the number of keys, or created_at, a time for each key, its list must
+#       fit them. Step 2,
 #       step 3, and each command that starts a server on the finished copy or a window of it refuse a
 #       copy with a project that is not in FILE: production closed it since the recovery point, so its
 #       text stands in the copy unscrubbed. The refusal gives the number of such projects, no key, and the
@@ -8734,9 +8736,11 @@ public_projects_check() {
     ($file | if length == 1 then .[0] else error("not one value") end) as $r
     | ($now - ($r.read_at | fromdateiso8601)) as $age
     | if ($r.public_projects | length) == 0 then error("no project")
+      elif ($r.count != null and $r.count != ($r.public_projects | length))
+        or ($r.created_at != null and ($r.created_at | keys) != ($r.public_projects | sort)) then error("not whole")
       elif $age < 0 or $age > 86400 then "old"
       else $kept - $r.public_projects - ($listed | split("\n")) | length end' 2>/dev/null) ||
-    die "$cmd: --public-projects '$file' is not what public-projects.sql prints, or names no project; make it again"
+    die "$cmd: --public-projects '$file' is not what public-projects.sql prints, names no project, or gives a count or created_at that its list does not fit; make it again"
   [ "$found" != old ] || die "$cmd: --public-projects '$file' was not read within the last 24 hours; make it again with public-projects.sql"
   [ "$found" = 0 ] ||
     die "$cmd: projects of the copy of --reuse-copy '$copy' that are not public in production: $found; delete this copy and take a newer recovery point: $(copy_delete_command "$instance")"

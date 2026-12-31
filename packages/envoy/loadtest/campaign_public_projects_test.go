@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,26 @@ func (tc *testCampaign) made(role string) int {
 		}
 	}
 	return n
+}
+
+// TestCampaignKeepsAReadingWhoseProjectWasMadeInTheSameSecond gives the campaign a reading with a count
+// and times of creation, taken within a second. Each Job reads the kept file, so it must be good too.
+func TestCampaignKeepsAReadingWhoseProjectWasMadeInTheSameSecond(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 29, 6, 0, 0, 700_000_000, time.UTC)
+	dir, count := t.TempDir(), 1
+	src := filepath.Join(dir, "reading.json")
+	if err := writeIndentedJSON(src, publicProjects{ReadAt: at, Keys: []string{"ACME"}, Count: &count, CreatedAt: map[string]time.Time{"ACME": at.Add(-time.Millisecond)}}); err != nil {
+		t.Fatal(err)
+	}
+	c := &campaign{now: func() time.Time { return at }, out: io.Discard}
+	kept, err := c.keepPublicProjects(src, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := readPublicProjects(kept, at); err != nil || !slices.Equal(r.Keys, []string{"ACME"}) {
+		t.Errorf("the kept reading reads as %+v, %v, want ACME", r, err)
+	}
 }
 
 // TestCampaignMakesNoJobThatAReadingOfThePublicProjectsDoesNotCover starts with a reading that ends

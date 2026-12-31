@@ -212,6 +212,17 @@ func TestThePublicProjectsFileHoldsForOneDay(t *testing.T) {
 		"a name, not a key":  {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU Yankee"]}`, says: "alone"},
 		"no project":         {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":[]}`, says: "names no project"},
 		"no list":            {text: `{"read_at":"2026-12-29T06:00:00Z"}`, says: "names no project"},
+		"a true count":       {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":1}`},
+		"true times":         {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00.5Z"}}`},
+		"both, at once":      {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":1,"created_at":{"OPEN":"2026-12-29T06:00:00Z"}}`},
+		"cut short":          {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"count":2}`, says: "not whole"},
+		"a count too low":    {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU"],"count":1}`, says: "not whole"},
+		"a key, no time":     {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","ZULU"],"created_at":{"OPEN":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"a time, no key":     {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00Z","ZULU":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"a key twice":        {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN","OPEN"],"created_at":{"OPEN":"2026-12-01T06:00:00Z","ZULU":"2026-12-01T06:00:00Z"}}`, says: "and no other"},
+		"no times":           {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["OPEN"],"created_at":{}}`, says: "and no other"},
+		"a zero time":        {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["ZULU"],"created_at":{"ZULU":"0001-01-01T00:00:00Z"}}`, says: "and no other"},
+		"a later time":       {text: `{"read_at":"2026-12-29T06:00:00Z","public_projects":["ZULU"],"created_at":{"ZULU":"2026-12-29T06:00:01Z"}}`, says: "and no other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
