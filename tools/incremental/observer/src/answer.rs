@@ -28,8 +28,19 @@ pub const NO_DIRECTORY: &str = "no directory";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address.
-pub const HOST: &[&str] =
-    &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+pub const HOST: &[&str] = &[
+    "uname",
+    "hostname",
+    "cpus",
+    "processors",
+    "memory",
+    "identity",
+    "limits",
+    "nice",
+    "interfaces",
+    "terminal",
+    "tty",
+];
 
 /// The name of the fact whether the machine has this address: `address 10.0.0.5`, and `address fe80::1%2` at the second
 /// interface.
@@ -789,6 +800,19 @@ fn interfaces() -> Option<String> {
     Some(found.into_iter().collect::<Vec<_>>().join(", "))
 }
 
+/// The rows and the columns of the terminal of the session, which a program opens as `/dev/tty`: `Some(None)` where it has none, and
+/// nothing where that can not be told now.
+pub fn session_terminal() -> Option<Option<(u16, u16)>> {
+    let its = unsafe { libc::open(c"/dev/tty".as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC) };
+    if its < 0 {
+        return if [EMFILE, ENFILE, EINTR].contains(&errno()) { None } else { Some(None) };
+    }
+    let mut size: winsize = unsafe { std::mem::zeroed() };
+    let is_told = unsafe { ioctl(its, TIOCGWINSZ, &raw mut size) } == 0;
+    unsafe { close(its) };
+    is_told.then_some(Some((size.ws_row, size.ws_col)))
+}
+
 /// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
 pub fn host(what: &str) -> Got {
     if let Some(ip) = what.strip_prefix("address ") {
@@ -819,13 +843,8 @@ pub fn host(what: &str) -> Got {
             // Whether standard error is one, and whether the session has one, which a program opens as `/dev/tty`. The work has
             // both from the client. Mostly both are so or neither is, as at a prompt or in a Job.
             "terminal" => {
-                let its = libc::open(c"/dev/tty".as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-                if its >= 0 {
-                    close(its);
-                } else if [EMFILE, ENFILE, EINTR].contains(&errno()) {
-                    return Got::Unknown;
-                }
-                let said = match (isatty(2) == 1, its >= 0) {
+                let Some(its) = session_terminal() else { return Got::Unknown };
+                let said = match (isatty(2) == 1, its.is_some()) {
                     (true, true) => "yes",
                     (false, false) => "no",
                     (true, false) => "yes, and /dev/tty opens none",
@@ -833,6 +852,13 @@ pub fn host(what: &str) -> Got {
                 };
                 said.to_owned()
             }
+            // The second half of that, in the record of a unit that opened it. Who gives each unit a pipe can say that `terminal` does
+            // not count, and that says nothing of a unit that goes round the pipe. Whoever has it open can ask for its size.
+            "tty" => match session_terminal() {
+                Some(Some((rows, columns))) => format!("opens one, {rows} rows of {columns}"),
+                Some(None) => "opens none".to_owned(),
+                None => return Got::Unknown,
+            },
             // How many processors the work may use, not which: the kernel may move it between them at any moment.
             "cpus" => {
                 let mut may: cpu_set_t = std::mem::zeroed();

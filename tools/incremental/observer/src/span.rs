@@ -21,6 +21,7 @@
 //! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::ends::{Ends, Now};
+use crate::fast::{Map, Set};
 use crate::name::Place;
 use crate::races::{Beside, Change};
 use crate::{Got, mem};
@@ -276,13 +277,13 @@ pub struct Target {
     pub used_at: Vec<usize>,
     /// The same, each with the programs that used it. Where the own code of a unit has begun, `before` has those of the time
     /// before that, and a thing that is used again is in both.
-    noted: HashMap<Item, By>,
-    before: HashMap<Item, By>,
+    noted: Map<Item, By>,
+    before: Map<Item, By>,
     /// What the span did itself at a path is no question. So here is where another program than the one that did it used
     /// that. `None` once the record of the unit is made.
     crossed: Option<HashMap<Vec<u8>, By>>,
     /// Every path of its own doing at which it looked, whichever program that was.
-    own_looks: HashSet<Vec<u8>>,
+    own_looks: Set<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
     /// Each look at a place of its own doing, with when it looked there first.
@@ -324,10 +325,10 @@ impl Default for Target {
         Self {
             items: Vec::new(),
             used_at: Vec::new(),
-            noted: HashMap::new(),
-            before: HashMap::new(),
+            noted: Map::default(),
+            before: Map::default(),
             crossed: Some(HashMap::new()),
-            own_looks: HashSet::new(),
+            own_looks: Set::default(),
             own_listed: BTreeSet::new(),
             own_places: HashMap::new(),
             away: BTreeSet::new(),
@@ -748,7 +749,7 @@ impl Spans {
     /// The record of a unit is made, so nobody asks any more which programs used what.
     pub fn is_told(&mut self, target: usize) {
         self.targets[target].crossed = None;
-        self.targets[target].own_looks = HashSet::new();
+        self.targets[target].own_looks = Set::default();
     }
 
     /// Takes a look at a mark. Where a start ends with it, that is given back: somebody has to say what is held now

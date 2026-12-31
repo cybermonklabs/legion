@@ -10,7 +10,8 @@
 //!
 //! A directory that is at its own text has no link on its way, and that stays so until somebody takes a directory away there,
 //! moves something or makes a link. The work does none of that unseen, but what is outside the work can, as the client does
-//! between two units. So such a directory is looked at once in each tick of the clock, and at each begin and each end of a unit.
+//! between two units. So a unit that asks looks at such a directory once, unless another one did since this one began, and once more
+//! when it ends. Whoever changes something looks at it in each tick of the clock.
 //! If it is another one then, by its number, and no call of the work was to turn it, a stranger did that.
 //!
 //! One that is the same again by then can have been away, with another one in its place. Its two times say that: to move a directory
@@ -18,10 +19,10 @@
 //! at when a unit first comes there and once more when the unit ends.
 
 use crate::answer::{self, Directory};
+use crate::fast::{Map, Set};
 use crate::mem;
 use crate::own::{below, join, split, ups};
 use libc::*;
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// Where a path leads.
@@ -78,21 +79,26 @@ impl Place {
 /// The one text of each directory that was seen.
 #[derive(Default)]
 pub struct Names {
-    dirs: HashMap<Number, Vec<u8>>,
+    dirs: Map<Number, Vec<u8>>,
     now: Now,
     /// Those that are at their own text.
-    plain: HashMap<Vec<u8>, Kept>,
+    plain: Map<Vec<u8>, Kept>,
     /// Each directory at its own text as it was at the last look, and how many units had begun or ended then.
-    seen: HashMap<Vec<u8>, (Directory, usize)>,
+    seen: Map<Vec<u8>, (Directory, usize)>,
     /// Those to which the work gave other rights or another time, so that their times say nothing.
-    stamped: HashSet<Vec<u8>>,
+    stamped: Set<Vec<u8>>,
     /// How many units had begun or ended when the unit began that asks now.
-    pub since: usize,
+    since: usize,
+    /// Whether a look at a directory is good for as long as that unit runs, and not only for this tick.
+    is_for_unit: bool,
     pub swapped: Vec<Swapped>,
     /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
     /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
-    turned: HashMap<Vec<u8>, bool>,
+    turned: Map<Vec<u8>, bool>,
 }
+
+/// What a look found, or its error.
+pub type There = Result<stat64, i32>;
 
 /// What a call can do to the directory at a name.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,8 +121,23 @@ impl Names {
         self
     }
 
+    /// Whoever asks belongs to a unit that began when so many had begun or ended. It gets the place that a path had at its first question
+    /// about a directory. Where a stranger puts another one there or moves this one, the look when the unit ends says so.
+    pub fn for_unit(&mut self, since: Option<usize>) -> &mut Self {
+        self.is_for_unit = since.is_some();
+        self.since = since.unwrap_or(self.since);
+        self
+    }
+
     /// The place to which a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.place_with(path, follow, None).0
+    }
+
+    /// The same, and what is at the path itself, where that took a look. So who asks for that next needs no other one. `there` is what
+    /// somebody found at the path already.
+    pub fn place_with(&mut self, path: &[u8], follow: bool, there: Option<There>) -> (Place, Option<There>) {
+        let mut found = there;
         // Nearly every path has no link on its way. Then the closest directory that is there says so by its text.
         if !path.split(|byte| *byte == b'/').any(|name| name == b"..") {
             let (mut up, mut rest) = (split(path).0, path);
@@ -128,13 +149,21 @@ impl Names {
                 }
             };
             let goes_on = follow || rest.len() < path.len();
-            if is_plain && !(goes_on && is_link(rest)) {
+            let mut is_link = || {
+                let is_whole = rest.len() == path.len();
+                let there = found.filter(|_| is_whole).unwrap_or_else(|| answer::stat(rest, false));
+                if is_whole {
+                    found = Some(there);
+                }
+                there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
+            };
+            if is_plain && !(goes_on && is_link()) {
                 // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
                 let by = if rest.len() < path.len() { vec![rest.to_vec()] } else { Vec::new() };
-                return Place { name: path.to_vec(), by };
+                return (Place { name: path.to_vec(), by }, found);
             }
         }
-        self.walk(path, follow)
+        (self.walk(path, follow), found)
     }
 
     /// The same, name by name as the kernel does it.
@@ -155,6 +184,10 @@ impl Names {
                 at = next;
                 break;
             }
+            if self.is_known(&next) {
+                at = next;
+                continue;
+            }
             match answer::stat(&next, false).map(|there| there.st_mode & S_IFMT) {
                 Ok(S_IFLNK) if links < LINKS => {
                     links += 1;
@@ -165,7 +198,10 @@ impl Names {
                     rest.extend(names(&to));
                     by.push(next);
                 }
-                Ok(S_IFDIR) => at = next,
+                Ok(S_IFDIR) => {
+                    self.dir(&next); // the next path finds it known
+                    at = next;
+                }
                 _ if rest.is_empty() => at = next,
                 // Nothing leads on from here.
                 _ => {
@@ -210,7 +246,7 @@ impl Names {
 
     /// The one text of a directory that is there, and whether this is its path without a link on the way.
     pub fn dir(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
-        if self.plain.get(dir).is_some_and(|had| had.at == self.now) {
+        if self.is_known(dir) {
             return Some((dir.to_vec(), true));
         }
         let found = self.look_at(dir);
@@ -224,6 +260,11 @@ impl Names {
             }
         }
         found
+    }
+
+    /// Whether a directory is at its own text by a look that is still good.
+    fn is_known(&self, dir: &[u8]) -> bool {
+        self.plain.get(dir).is_some_and(|had| had.at == self.now || self.is_for_unit && had.at.0 >= self.since)
     }
 
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
@@ -279,10 +320,6 @@ impl Names {
         self.dirs.insert(number, text.clone());
         Some(text)
     }
-}
-
-fn is_link(path: &[u8]) -> bool {
-    answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
 }
 
 /// Whether what this look found of a directory was the middle of a change, in which a name came there or went. The kernel sets the two

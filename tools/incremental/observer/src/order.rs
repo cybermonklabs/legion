@@ -12,6 +12,7 @@
 //! What two units do to each other is no question of the order ([`crate::races`]).
 
 use crate::answer;
+use crate::filter::ARCH_X86_64;
 use crate::mem::{self, Way};
 use crate::name::Place;
 use crate::notify;
@@ -69,10 +70,12 @@ impl Last {
 /// A call that the recorder heard.
 pub struct Heard {
     call: Call,
-    /// Whether it can make something at a name, take it away or turn it.
-    pub changes: bool,
+    /// Whether it can make something at a name, take it away or turn it, as far as is known by now ([`makes_nothing`]).
+    changes: AtomicBool,
     /// Whose it is, once something was asked for it.
     span: OnceLock<usize>,
+    /// The path that it names, once no earlier call can turn it any more, where it goes by that one alone ([`goes_by_one_path`]).
+    path: OnceLock<Vec<u8>>,
     /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
     /// where the work itself serves the file system.
     places: OnceLock<Vec<Arc<Place>>>,
@@ -129,13 +132,30 @@ impl Order {
         self.all.lock().unwrap_or_else(|held| held.into_inner())
     }
 
+    /// Whether the call of some thread that has one of these numbers and names this path first is read, where there is one.
+    #[cfg(test)]
+    pub fn reads_one(&self, numbers: &[c_long], path: &str) -> Option<bool> {
+        let is_it = |one: &&Arc<Heard>| {
+            let [first, second, ..] = one.call.args;
+            let (dir, at) = match one.call.nr.into() {
+                SYS_open | SYS_stat | SYS_unlink | SYS_rename | SYS_mkdir => (AT_FDCWD, first),
+                _ => (first as i32, second),
+            };
+            numbers.contains(&one.call.nr.into())
+                && mem::path(one.call.tid, dir, at)
+                    .is_ok_and(|(named, ..)| named.ends_with(format!("/{path}").as_bytes()))
+        };
+        self.all().of.values().find(is_it).map(|one| one.places.get().is_some())
+    }
+
     /// This thread of the recorder begins to read a call.
     pub fn comes(&self, call: &Call) {
         let changes = changes_names(call);
         let heard = Arc::new(Heard {
             call: *call,
-            changes,
+            changes: AtomicBool::new(changes),
             span: OnceLock::new(),
+            path: OnceLock::new(),
             places: OnceLock::new(),
             done: OnceLock::new(),
             way: OnceLock::new(),
@@ -145,7 +165,7 @@ impl Order {
         if let Some(last) = all.of.insert(call.tid, heard.clone()) {
             last.is_over.store(true, SeqCst);
         }
-        all.changing.retain(|one| !one.is_over());
+        all.changing.retain(|one| !one.is_over() && one.changes());
         let is_earlier = |one: &&Arc<Heard>| one.call.tid != call.tid && !one.is_over();
         let earlier = if changes {
             all.of.values().filter(is_earlier).cloned().collect()
@@ -184,6 +204,16 @@ pub fn is_of(tid: i32, span: usize) {
     });
 }
 
+/// The call that this thread of the recorder reads goes by this path. To read it to the end can take until the clock goes on, or until
+/// others gave back the recorder's lock, and a later call can hear from this at once that the two do not meet.
+pub fn goes_by(path: &[u8]) {
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads.as_ref().filter(|reads| goes_by_one_path(&reads.heard.call)) {
+            let _ = reads.heard.path.set(path.to_vec());
+        }
+    });
+}
+
 /// The call that this thread of the recorder reads comes to this place.
 pub fn comes_to(place: &Arc<Place>) {
     READS.with_borrow_mut(|reads| {
@@ -208,18 +238,34 @@ pub fn does(done: Done) {
     });
 }
 
+/// The call that this thread of the recorder reads would make something, and that is there already: `open` with `O_CREAT` asks so for each
+/// database and each file to lock. It changes no name then, so a later call that only looks has no need to wait for it. One that takes the
+/// thing away waits as before.
+pub fn makes_nothing() {
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads {
+            reads.heard.changes.store(false, SeqCst);
+        }
+    });
+}
+
 /// The calls for which the one that this thread of the recorder reads can have to wait, and whether it changes a name itself.
 pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
     READS.with_borrow_mut(|reads| {
         let reads = reads.as_mut()?;
         reads.earlier.retain(|one| !one.is_over());
-        (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes))
+        (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes()))
     })
 }
 
 impl Heard {
     fn is_over(&self) -> bool {
         self.is_over.load(SeqCst)
+    }
+
+    /// This is certain once its places are known ([`Heard::places`]).
+    pub fn changes(&self) -> bool {
+        self.changes.load(SeqCst)
     }
 
     /// Whether it can be of one of these, as far as somebody knows whose it is.
@@ -231,6 +277,14 @@ impl Heard {
     pub fn span(&self) -> Option<Option<usize>> {
         let is_known = || self.span.get().is_some() || self.places.get().is_some();
         self.until(is_known).then(|| self.span.get().copied())
+    }
+
+    /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that
+    /// takes too long.
+    pub fn path(&self) -> Option<Option<&[u8]>> {
+        let is_read = || self.places.get().is_some();
+        self.until(|| is_read() || self.path.get().is_some())
+            .then(|| self.path.get().filter(|_| !is_read()).map(|path| &path[..]))
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
@@ -283,6 +337,45 @@ pub fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 
     };
     let by_the_one = changes[0].then(|| at(one, other)).flatten();
     by_the_one.or_else(|| changes[1].then(|| at(other, one)).flatten())
+}
+
+/// Whether a call changes nothing at any path. Whatever is not known to be such a call counts as one that does.
+pub fn only_asks(call: &Call) -> bool {
+    let reads = |flags: u64| flags as i32 & (O_ACCMODE | O_CREAT | O_TRUNC) == O_RDONLY;
+    call.arch == ARCH_X86_64
+        && match call.nr.into() {
+            SYS_open => reads(call.args[1]),
+            SYS_openat => reads(call.args[2]),
+            SYS_stat | SYS_lstat | SYS_newfstatat | SYS_statx | SYS_access | SYS_faccessat | SYS_faccessat2
+            | SYS_readlink | SYS_readlinkat | SYS_getdents | SYS_getdents64 | SYS_rt_sigaction => true,
+            _ => false,
+        }
+}
+
+/// Whether a call names one path, and comes nowhere but to what is there, to what a link there leads to and to the directory of each. One
+/// that starts a program comes to more, and so does one with two paths.
+fn goes_by_one_path(call: &Call) -> bool {
+    call.arch == ARCH_X86_64
+        && matches!(
+            call.nr.into(),
+            SYS_open
+                | SYS_openat
+                | SYS_creat
+                | SYS_stat
+                | SYS_lstat
+                | SYS_newfstatat
+                | SYS_statx
+                | SYS_access
+                | SYS_faccessat
+                | SYS_faccessat2
+                | SYS_readlink
+                | SYS_readlinkat
+                | SYS_mkdir
+                | SYS_mkdirat
+                | SYS_unlink
+                | SYS_unlinkat
+                | SYS_rmdir
+        )
 }
 
 /// Whether a call can make something at a name, take it away, turn it, or give what is there other rights.
@@ -446,6 +539,22 @@ mod tests {
             to.write_all(b"x").unwrap();
             assert!(heard.ends(), "it is over");
         });
+    }
+
+    #[test]
+    fn a_call_that_is_not_known_to_ask_only_counts_as_a_change() {
+        let is = |nr: c_long, args| only_asks(&Call { tid: 1, nr: nr as i32, arch: ARCH_X86_64, args });
+        let opens = |flags: c_int| is(SYS_openat, [0, 0, flags as u64, 0, 0, 0]);
+        assert!(opens(O_RDONLY) && opens(O_RDONLY | O_CLOEXEC | O_DIRECTORY) && opens(O_PATH));
+        for flags in [O_WRONLY, O_RDWR, O_RDONLY | O_CREAT, O_RDONLY | O_TRUNC, O_TMPFILE | O_RDWR] {
+            assert!(!opens(flags), "{flags:o}");
+        }
+        assert!(is(SYS_newfstatat, [0; 6]) && is(SYS_readlink, [0; 6]) && is(SYS_access, [0; 6]));
+        for nr in
+            [SYS_unlink, SYS_renameat2, SYS_truncate, SYS_chmod, SYS_utimensat, SYS_setxattr, SYS_execve, SYS_mount]
+        {
+            assert!(!is(nr, [0; 6]), "{nr}");
+        }
     }
 
     /// Only earlier calls of other threads count, and for one that changes nothing only those that change something.

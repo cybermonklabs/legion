@@ -92,9 +92,8 @@ directory, or has one open, that another one took away or replaced.
 
 The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
 one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
-all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
-work that can move or replace the directory, and else where a unit asks for something below it that it had not asked for, once in
-each tick of the kernel's clock (1 to 10 ms).
+all below it counts as changed by what belongs to no unit. It looks where a unit first asks for something below it, unless it did so
+since that unit began, once more when that unit ends, and before a call of the work that can move or replace the directory.
 
 A directory that was moved away and is back by then is the same one, and its two times say so. A move changes the time of its last
 change and leaves that of its last write, while a name that comes there or goes changes both to the same time. So each directory on
@@ -223,9 +222,10 @@ C files of one line and six headers each, compiled by `gcc -O1 -c` as units of o
 
 Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
 
-Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
-(`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
-notification. Where the work itself traces the thread, or the system has no more thread for the recorder, that is a named gap.
+Of a stopped call the recorder sees what it asks for, and not what it gets. In two cases it counts what the kernel gave: where
+the work asks for an address (`bind`, `listen`), and where it takes away or moves what the unit did not make (`unlink`, `rmdir`,
+`rename`). Then the thread is traced until the call has ended, also under notification. Where the work itself traces the thread, or
+the system has no more thread for the recorder, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
@@ -329,6 +329,14 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
+- **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
+  types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
+  Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
+- **A file to which others give names.** A build machine makes the tree of each action from hard links to the same files. That moves the
+  time of the last change of a file, and nobody writes to it. So a file with more than one name that the user of the work can not write
+  to is read before the work reads it, and read again where that time moved. With the same content it is the same file. What this can not
+  see: somebody with other rights writes into such a file while the unit runs, and puts back both the old content and the time of the
+  last write.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -343,8 +351,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     stranger only gave it other rights or another time (`chmod`, `touch -r`, `rsync -a`), and the unit runs again without need.
     Three cases say nothing by the times: a stranger makes or removes a name in the directory once it is back, and the recorder looks
     only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
-    directory last changed. Then it is seen only where a unit asked in between for something below it that it had not asked for, in a
-    later tick of the clock than the change.
+    directory last changed. Then it is seen only where the unit came to that directory for the first time in between, or asked in between
+    for the names in it.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
@@ -371,14 +379,13 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   - A writer on another machine that shares the mount is seen only by the time of the file.
 - **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
   there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
-- **A stranger who changes a file in the instant before the unit does.** The recorder looks before the kernel makes a call, and nobody
-  tells it what the call gave. If a stranger writes to the file, puts another one there or takes it away between that look and the
-  unit's own `unlink`, `rename` or write, the record still says what was there before. So its result can be kept wrongly once somebody
-  puts back what was there. What a stranger puts where the unit took something away is seen, at the unit's next look there and at its
-  end.
-  Say a unit runs `rm d/f || echo gone > out`, and somebody outside the work removes `d/f` right before the kernel would. Then `rm`
-  fails and the unit writes `out`, but the record says that `d/f` was there. Once `d/f` is there again, that `out` is kept, and a new
-  run would write none. A search through 121,393 orders of a look, a change and what follows found 52 such results, and none that was
-  kept wrongly for another reason.
+- **A stranger who writes to a file in the instant before the unit moves it or writes to it.** The recorder looks before the kernel makes
+  a call. Where the unit takes away or moves what it did not make, the recorder asks afterwards what the kernel gave. So it notices that
+  somebody took the file away in between, or put one where none was. The kernel does not say what was in the file by then. If a stranger
+  writes to it between that look and the unit's own `rename` or write, the record still says what was in it before. So its result can be
+  kept wrongly once somebody puts that back.
+  Say a unit runs `mv d/f d/q; cat d/q`, and somebody outside the work writes to `d/f` right before the kernel moves it. Then `cat` shows
+  the new text, but the record says what `d/f` held before. Once `d/f` holds that again, the result is kept, and a new run would show the
+  old text. Where the stranger puts another file at `d/f` instead, the unit runs again.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.
