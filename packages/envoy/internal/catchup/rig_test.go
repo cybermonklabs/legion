@@ -146,6 +146,7 @@ type waits struct {
 	waves  atomic.Pointer[chan func()]
 	turn   atomic.Pointer[time.Time]
 	turns  atomic.Int64
+	woken  atomic.Pointer[func(now time.Time) time.Time]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -156,6 +157,19 @@ type wait struct {
 	of      *waits
 	lasts   time.Duration
 	forNote bool
+}
+
+func (w *waits) Now() time.Time {
+	now := w.Fake.Now()
+	if woken := w.woken.Load(); woken != nil {
+		return (*woken)(now)
+	}
+	return now
+}
+
+func (w *waits) sleep(t *testing.T, lasts time.Duration) {
+	woken := func(now time.Time) time.Time { return clocktest.AfterSleep(t, now, lasts) }
+	w.woken.Store(&woken)
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {

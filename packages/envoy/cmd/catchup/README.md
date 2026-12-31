@@ -117,17 +117,23 @@ In that time each session that was due has asked again: it waits 10 seconds for 
 So a replica that crashes again and again, or whose connection does, does not write the record.
 
 With `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS=on` a replica needs a third thing: it has itself stored a presence in the last 55 seconds.
+The 55 seconds count from before the write, and by the longer of the monotonic and the wall clock, so a presence from before a sleep of the machine is an old one.
+With 55 seconds the alert [`envoy_catchup_away`](../../alerts/README.md#envoy_catchup_away) can stay at 90 seconds.
+With 35 it would have to move to 120.
 The end of a session and a write that failed are no stored presence, and a replica that has just started has stored none yet.
 A replica that is held back for this alone looks again every 5 seconds.
 Another replica that stores presences keeps the record going in that time.
+With one or two agents each replica writes the log line `catch-up does not write its own record` again and again while nothing is wrong, since the two replicas share the heartbeats.
 
 The setting is for heartbeats that do not reach the service at all, for example after a wrong right or route on the hub.
 With `off` the record then stays fresh, and sessions at work look gone after 300 seconds.
-With `on` it grows old. Once it is more than 90 seconds old, every absence is unknown until 300 seconds after a replica has written it again.
-It does not help where only some sessions are cut off: one heartbeat that still gets through keeps the record fresh, and the sessions that are cut off look gone.
+With `on` it grows old.
+Once it is more than 90 seconds old, every absence is unknown until 300 seconds after a replica has written it again.
+It does not help where only some sessions are cut off: one session whose heartbeats still get through keeps the record fresh, and the sessions that are cut off look gone.
 
 The setting may be `on` only where `envoy-probe` runs and at least one agent does.
-Where no session sends a heartbeat, the record stops and the alert `envoy_catchup_away` fires. With the probe alone, one late heartbeat can be enough for that.
+Where no session sends a heartbeat, the record stops and the alert `envoy_catchup_away` fires.
+With the probe alone, one late heartbeat can be enough for that.
 
 Two things are a break, and after each of them the 41 seconds begin anew:
 
