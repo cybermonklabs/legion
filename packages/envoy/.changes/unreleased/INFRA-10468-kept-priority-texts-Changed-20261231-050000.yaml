@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The web app reads and writes priorities at `/api/v2/priorities`. A priority's title, its description or a new priority that a tab had kept at the old address goes to the new one after a reload, once. Where Dispatch had already answered the first try, **Pending changes** says that the text may have been saved, shows it, and offers **Discard** but no **Retry**.
+time: 2026-12-31T05:00:00Z
+custom:
+    Issue: INFRA-10468

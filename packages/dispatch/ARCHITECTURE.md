@@ -43,6 +43,8 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of "Stop turn" and the alert of a file's upload read it through `endedWithoutVerdict` too.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The alerts of other features go by the last answer and by whether the reader stopped the write.
+  A text that a page kept at an address under `/api/v1` goes out at the same address under `/api/v2` with its own key (`earlier-address.ts`), because the old route ends and the text would end with it.
+  Dispatch answers `KEY_REUSED` there where it had answered the first send, so such a row says that the text may have been saved, shows it and has no Retry: a new key would store it twice.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
 

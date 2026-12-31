@@ -150,6 +150,14 @@ export function mayStandUnderAnotherKey(refusal: Error): boolean {
   return unseenBefore.get(refusal) === "elsewhere";
 }
 
+export function answeredAtEarlierAddress(refusal: Error): boolean {
+  return (
+    refusal instanceof ApiError &&
+    refusal.code === IDEMPOTENCY_KEY_REUSED &&
+    mayStandUnderAnotherKey(refusal)
+  );
+}
+
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
   return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
     ? "elsewhere"

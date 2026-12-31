@@ -14,6 +14,9 @@ export function secondTimeNote(made: string): string {
   return `With a Retry, it can be ${made} twice.`;
 }
 
+export const LOOK_FIRST_NOTE =
+  "Dispatch answered an earlier try, so look there before you write it again.";
+
 export const UNKEYED_RETRY_NOTE =
   "A Retry sends the same change again, which is the same however often it is made.";
 
