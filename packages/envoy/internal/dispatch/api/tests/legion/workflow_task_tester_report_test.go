@@ -206,6 +206,49 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	}
 }
 
+// R7: a tester's report that waits on a check of a pull request that closes without a merge does
+// not stay in testing for ever: the report ends and the architect is told once. The test does not
+// run again on the same closed work, and if the pull request reopens its checks decide the report.
+// Control: keep the report waiting, and nothing changes.
+func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	owner := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	pending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "closed", f.Issue.Key)
+	// The publisher reads no check set for a closed pull request, so the head's set is dropped.
+	for range 2 {
+		if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(
+			apiMoveDelivery.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := f.Workflow(t)
+	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || apitest.TaskSlotIn(t, after, "test").Ready {
+		t.Fatalf("after its pull request closed unmerged the report decided %q (pass stands %t, slot ready %t), want it ended and the task not ready on the same inputs",
+			got.Decision, got.PassStands, apitest.TaskSlotIn(t, after, "test").Ready)
+	}
+	notices := taskNoticeDeliveries(t, f)
+	if len(notices) != 1 || notices[0].Target != "session:"+owner.Token || !strings.Contains(notices[0].Body, receipt.ID) {
+		t.Fatalf("notices = %+v, want one notice to %s naming receipt %s", notices, owner.Token, receipt.ID)
+	}
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+	if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !got.PassStands {
+		t.Fatalf("after the pull request reopened with its check passed the report decided %q, want its pass to stand", got.Decision)
+	}
+	if notices := taskNoticeDeliveries(t, f); len(notices) != 1 {
+		t.Fatalf("notices after the reopen = %+v, want still the one notice", notices)
+	}
+}
+
 // R34: the report of a retired launch is history only. A failure at a merged input records no
 // defect, the same as a failure at an unmerged one.
 func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
