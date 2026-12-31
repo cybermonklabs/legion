@@ -2067,8 +2067,14 @@ genrule(
 
 genrule(
     name = "two_builds_postgres_template",
+    srcs = ["//packages/envoy:dispatch_e2e_binaries"],
     outs = ["two-builds-postgres.tar"],
-    cmd = 'bash $(location e2e/build-layout-postgres.sh) two-builds "$(location //bazel/postgres:bin_postgres)" "$@"',
+    cmd = " ".join([
+        "bash $(location e2e/build-layout-postgres.sh) two-builds",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        '"$@"',
+        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
+    ]),
     tools = [
         "e2e/build-layout-postgres.sh",
         "//bazel/postgres",
