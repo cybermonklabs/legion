@@ -63,11 +63,11 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	}
 	defer pool.Close()
 	databases := replayDatabases{store: pool}
-	if harnessDSN := os.Getenv(replayHarnessDSN); harnessDSN != "" {
-		harness, err := pg.Open(ctx, harnessDSN)
-		if err != nil {
-			return fmt.Errorf("open the harness database for rollback replay: %w", err)
-		}
+	harness, err := openReplayHarness(ctx)
+	if err != nil {
+		return err
+	}
+	if harness != nil {
 		defer harness.Close()
 		databases.harness = harness
 	}
@@ -85,6 +85,20 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	}
 	fmt.Fprintf(out, "%s%d\n", replayMarker, applied)
 	return nil
+}
+
+// openReplayHarness opens the harness database the replay names in LEGION_ROLLBACK_HARNESS_DSN,
+// nil when it names none.
+func openReplayHarness(ctx context.Context) (*pg.Pool, error) {
+	dsn := os.Getenv(replayHarnessDSN)
+	if dsn == "" {
+		return nil, nil
+	}
+	harness, err := pg.Open(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open the harness database for rollback replay: %w", err)
+	}
+	return harness, nil
 }
 
 // replayCandidate judges the candidate's catalog checks against the previous schema, applies the
@@ -647,16 +661,11 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	tree := filepath.Join(previousTree, daemon)
-	harnessDSN := ""
-	if harness := catalog.migrationsOf(harnessDatabase); len(harness) > 0 {
-		dsn, drop, err := buildHarnessDatabase(context.Background(), os.Getenv("LEGION_TEST_PG_DSN"), harness)
-		if err != nil {
-			return fmt.Errorf("build the harness database from the previous release's sessionlog migrations for rollback replay: %w", err)
-		}
-		defer drop()
-		harnessDSN = dsn
-		fmt.Fprintf(out, "The replay built the harness database from the previous release's %d sessionlog migrations\n", len(harness))
+	harnessDSN, drop, err := replayHarness(out, catalog)
+	if err != nil {
+		return err
 	}
+	defer drop()
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
@@ -664,12 +673,34 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
+// replayHarness builds the harness database on LEGION_TEST_PG_DSN's server when the previous
+// release embeds sessionlog migrations. It returns the database's DSN, empty when the release has
+// none, and a function that drops it.
+func replayHarness(out io.Writer, catalog replayCatalog) (string, func(), error) {
+	harness := catalog.migrationsOf(harnessDatabase)
+	if len(harness) == 0 {
+		return "", func() {}, nil
+	}
+	dsn, drop, err := buildHarnessDatabase(context.Background(), os.Getenv("LEGION_TEST_PG_DSN"), harness)
+	if err != nil {
+		return "", nil, fmt.Errorf("build the harness database from the previous release's sessionlog migrations for rollback replay: %w", err)
+	}
+	fmt.Fprintf(out, "The replay built the harness database from the previous release's %d sessionlog migrations\n", len(harness))
+	return dsn, drop, nil
+}
+
+// replayTestEnv is what the previous release's tests add to their environment for the applier:
+// this binary, the candidate migrations, how many it must apply, and the harness database.
+func replayTestEnv(binary, migrationsDir, harnessDSN string, pending int) []string {
+	return []string{"LEGION_ROLLBACK_APPLIER=" + binary, "LEGION_ROLLBACK_MIGRATIONS=" + migrationsDir,
+		"LEGION_ROLLBACK_EXPECTED=" + strconv.Itoa(pending), replayHarnessDSN + "=" + harnessDSN}
+}
+
 func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir, harnessDSN string, pending int) (replaySuite, error) {
 	// These two tests compare the original release's exact catalog, even when later migrations exist.
 	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", replayTestSkip, "-overlay", overlay, "./internal/store", "./internal/record")
 	cmd.Dir = tree
-	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayHarnessDSN+"="+harnessDSN)
+	cmd.Env = append(os.Environ(), replayTestEnv(binary, migrationsDir, harnessDSN, pending)...)
 	cmd.Stderr = out
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

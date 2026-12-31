@@ -334,3 +334,15 @@ func staticString(expr ast.Expr, info *types.Info) string {
 	}
 	return ""
 }
+
+// The names below are seams for the tests of the round-4b change; the fix gives them their behaviour.
+
+const pgxModule = "github.com/jackc/pgx/v5"
+
+var modeledPgx = map[string]bool{}
+
+func goStatements(text string) []*pgquery.Node { return sqlStatements(text) }
+
+func sanitizeIdentifier(parts []string) string { return "" }
+
+func goRequires(gomod string) map[string]string { return map[string]string{} }
