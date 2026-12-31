@@ -41,6 +41,8 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
+var BrokerUnconfiguredRefusalForTest = BrokerUnconfiguredRefusal
+
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
 const CredentialBrokerTokenForTest = CredentialBrokerToken
@@ -138,6 +140,8 @@ type RefusedBatchFieldsForTest struct {
 }
 
 const RelationParentForTest = relationParent
+
+var ReplayedBodyForTest = ReplayedBody
 
 type RouteAnswerForTest = RouteAnswer
 

@@ -96,8 +96,8 @@ An invocation and all its steps expire together, 24 hours after its first step, 
 The key rows behind the steps outlive that moment, so that a handler that was admitted late, and the delivery it owes, can still finish.
 An id used again after that starts a new invocation, which cannot reach the steps of the old one.
 
-A refusal of one step names the invocation's earlier steps in `steps`.
-Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it has no `steps`.
+A refusal of one step names the invocation's earlier steps: in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
