@@ -37,10 +37,12 @@ const SetStaleAfter = 15 * time.Minute
 // (Directory.Listen).
 const Channel = "broker_group_members"
 
-// ReplaceMessage is the line each accepted write logs, and RefusedMessage each refused one.
+// ReplaceMessage is the line each accepted write logs, RefusedMessage each refused one, and
+// ListeningMessage each listen connection Listen makes, once its catch-up has read the store.
 const (
-	ReplaceMessage = "group members set"
-	RefusedMessage = "group members refused"
+	ReplaceMessage   = "group members set"
+	RefusedMessage   = "group members refused"
+	ListeningMessage = "group members: listening for every process's writes"
 )
 
 // ErrOutdated is Replace's refusal of a set whose as_of is not newer than the stored one: a
@@ -64,9 +66,11 @@ type View struct {
 	groups   map[string]map[string]struct{}
 }
 
-// Directory is the set every check of this process reads: Membership, GroupsOf and GroupsListing
-// answer from one View, which Load, CatchUp and Replace move forward and never back. Now is the
-// clock its freshness reads (time.Now when nil); Log where its lines go (slog.Default when nil).
+// Directory is this process's copy of the set: Membership, GroupsOf and GroupsListing answer from
+// one View, which Load, CatchUp and Replace move forward and never back. No admission check calls
+// them yet; the broker loads the set at start, follows every process's write (Listen) and exports
+// the set's age (NewAgeGauge). Now is the clock its freshness reads (time.Now when nil); Log where
+// its lines go (slog.Default when nil).
 type Directory struct {
 	Pool *pgxpool.Pool
 	Now  func() time.Time
@@ -343,18 +347,28 @@ func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[stri
 
 // Listen keeps the snapshot following every process's writes until ctx ends: it catches up on
 // each notification on Channel and each time its listen connection is made, so a notification
-// missed while it was away is read at the reconnect. dial opens the listen connection
-// (store.Store.Listener).
+// missed while it was away is read at the reconnect. It logs ListeningMessage once a new
+// connection's catch-up has read the store, so a write after that line reaches this process by
+// its notification; a catch-up that fails is logged at WARN instead, and the next notification
+// or connection catches up again. dial opens the listen connection (store.Store.Listener). A
+// connection that fails is dialled again with a backoff (pglisten.Listener) for as long as ctx
+// lasts; Listen returns only when ctx ends.
 func (d *Directory) Listen(ctx context.Context, dial func(context.Context) (*pgx.Conn, error)) {
-	catchUp := func() {
-		if err := d.CatchUp(ctx); err != nil && ctx.Err() == nil {
-			d.log().Warn("group members: a catch-up after a notification failed", "error", err)
+	catchUp := func() bool {
+		err := d.CatchUp(ctx)
+		if err != nil && ctx.Err() == nil {
+			d.log().Warn("group members: a catch-up with the store failed", "error", err)
 		}
+		return err == nil
 	}
 	(&pglisten.Listener{
 		Owner: "broker", Dial: dial, Channels: []string{Channel},
-		OnConnected: catchUp,
-		OnNotify:    func(string, string) { catchUp() },
+		OnConnected: func() {
+			if catchUp() {
+				d.log().Info(ListeningMessage, "channel", Channel, "revision", d.Revision())
+			}
+		},
+		OnNotify: func(string, string) { catchUp() },
 	}).Run(ctx)
 }
 

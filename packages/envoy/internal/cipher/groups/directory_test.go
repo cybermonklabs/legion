@@ -229,7 +229,7 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	c := &setClock{now: read.Add(time.Second)}
 	a, _ := storedDirectory(t, st, c)
-	b, _ := storedDirectory(t, st, c)
+	b, bLog := storedDirectory(t, st, c)
 	if _, err := a.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace on A: %v", err)
 	}
@@ -244,8 +244,18 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 	}
 
 	listening, stop := context.WithCancel(t.Context())
-	defer stop()
-	go b.Listen(listening, st.Listener)
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		b.Listen(listening, st.Listener)
+	}()
+	defer func() { stop(); <-listened }()
+	// B logs its listening line once its catch-up has read the store, so A's write after it can
+	// reach B only by its notification.
+	testwait.Until(t, "B's listening line", func() (string, bool) {
+		logged := bLog.String()
+		return logged, strings.Contains(logged, groups.ListeningMessage)
+	})
 	if _, err := a.Replace(t.Context(), read.Add(time.Second), map[string][]string{team: {bob}}, "group-sync"); err != nil {
 		t.Fatalf("the second Replace on A: %v", err)
 	}
@@ -254,6 +264,7 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 		return listed, listed
 	})
 	stop()
+	<-listened
 
 	late, _ := storedDirectory(t, st, c)
 	if _, err := a.Replace(t.Context(), read.Add(2*time.Second), map[string][]string{team: {ada, bob}}, "group-sync"); err != nil {
@@ -263,8 +274,12 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 		t.Fatal("a process loaded before the third write lists ada already: the control cannot fail")
 	}
 	again, stopAgain := context.WithCancel(t.Context())
-	defer stopAgain()
-	go late.Listen(again, st.Listener)
+	listenedAgain := make(chan struct{})
+	go func() {
+		defer close(listenedAgain)
+		late.Listen(again, st.Listener)
+	}()
+	defer func() { stopAgain(); <-listenedAgain }()
 	testwait.Until(t, "a process that missed the write reading it at its listen connection", func() (bool, bool) {
 		listed, _ := late.Membership(team, ada)
 		return listed, listed
