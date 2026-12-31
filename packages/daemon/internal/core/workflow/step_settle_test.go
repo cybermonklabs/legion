@@ -41,6 +41,12 @@ func stoppedEnd(id core.EffectID, r OpenRun) Effect {
 		Generation: r.Generation})
 }
 
+func stoppedAfterItsReport(id core.EffectID, r OpenRun, record string) Effect {
+	end := stoppedEnd(id, r)
+	end.Step.Record = record
+	return end
+}
+
 func unchanged(at core.Time, s State) step {
 	return step{NewSettle(at), s, nil}
 }
@@ -169,7 +175,7 @@ func settleSequences() []sequence {
 				{NewSettle(300), with(leftAndStanding, func(s *State) {
 					s.OpenRuns = []OpenRun{reviewerStands}
 					s.LastEffect = 1
-				}), []Effect{stoppedEnd(1, testerLeft)}},
+				}), []Effect{stoppedAfterItsReport(1, testerLeft, "rec-test")}},
 				unchanged(400, with(leftAndStanding, func(s *State) {
 					s.OpenRuns = []OpenRun{reviewerStands}
 					s.LastEffect = 1
@@ -207,7 +213,7 @@ func settleSequences() []sequence {
 				{NewSettle(300), with(priorAndUncounted, func(s *State) {
 					s.OpenRuns = []OpenRun{uncountedStands}
 					s.LastEffect = 2
-				}), []Effect{stoppedEnd(1, earlier), stoppedEnd(2, uncountedLeft)}},
+				}), []Effect{stoppedEnd(1, earlier), stoppedAfterItsReport(2, uncountedLeft, "rec-test")}},
 			},
 		},
 		{
@@ -288,7 +294,7 @@ func settleSequences() []sequence {
 				{NewSettle(300), with(boundLingering, func(s *State) {
 					s.OpenRuns = nil
 					s.LastEffect = 2
-				}), []Effect{stoppedEnd(1, testerLeft), stoppedEnd(2, reviewerStands)}},
+				}), []Effect{stoppedAfterItsReport(1, testerLeft, "rec-test"), stoppedEnd(2, reviewerStands)}},
 			},
 		},
 		{
