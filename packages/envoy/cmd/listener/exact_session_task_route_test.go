@@ -253,6 +253,62 @@ func requireNoStoredTaskMessage(t *testing.T, rig taskRouteRig, what, recipient 
 	}
 }
 
+// taskSendWatch counts the listener's publishes of a task's text to a recipient: each send attempt,
+// also a repeat that the stream drops as a duplicate, which a read of the stream cannot see.
+type taskSendWatch struct {
+	conn *nats.Conn
+	sub  *nats.Subscription
+	text []byte
+	seen int
+}
+
+func watchTaskSends(t *testing.T, rig taskRouteRig, recipient, text string) *taskSendWatch {
+	t.Helper()
+	conn := rig.deps.client.Connection()
+	subject := contracts.LegacyAgentSubject(recipient)
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("watch the listener's publishes on %s: %v", subject, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the watch on %s: %v", subject, err)
+	}
+	return &taskSendWatch{conn: conn, sub: sub, text: []byte(text)}
+}
+
+// sends is how many times the listener has published the task's text so far. The publishes it counts
+// were acknowledged before the flush, so the server has handed each of them to this subscription.
+func (w *taskSendWatch) sends(t *testing.T) int {
+	t.Helper()
+	if err := w.conn.Flush(); err != nil {
+		t.Fatalf("flush the watch of the listener's publishes: %v", err)
+	}
+	for {
+		pending, _, err := w.sub.Pending()
+		if err != nil {
+			t.Fatalf("read the watch of the listener's publishes: %v", err)
+		}
+		if pending == 0 {
+			return w.seen
+		}
+		msg, err := w.sub.NextMsg(time.Second)
+		if err != nil {
+			t.Fatalf("take a publish the watch holds: %v", err)
+		}
+		if bytes.Contains(msg.Data, w.text) {
+			w.seen++
+		}
+	}
+}
+
+func requireTaskSends(t *testing.T, what string, watch *taskSendWatch, want int) {
+	t.Helper()
+	if got := watch.sends(t); got != want {
+		t.Fatalf("%s: the listener published the task's text %d times, want %d", what, got, want)
+	}
+}
+
 // A sending agent in several projects reaches a recipient that shares any one of them, not only the
 // sender's first.
 func TestExactSessionTaskReachesARecipientInAnySharedProject(t *testing.T) {
@@ -364,6 +420,8 @@ func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *tes
 	tookBody := taskBody(sender, took.caller.Session, "taken-then-plain", "Review the release notes.")
 	const lapsedMessage = "Review the deploy plan."
 	lapsedBody := taskBody(sender, lapsed.caller.Session, "lapsed-then-plain", lapsedMessage)
+	tookSends := watchTaskSends(t, rig, took.caller.Session, "Review the release notes.")
+	lapsedSends := watchTaskSends(t, rig, lapsed.caller.Session, lapsedMessage)
 	tookSent := rig.start(t, sender, listenerwire.TaskSendPath, tookBody)
 	tookTask := took.woken(t, tookSent)
 	took.claim(t, rig, tookTask)
@@ -391,6 +449,8 @@ func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *tes
 		t.Fatalf("the check names task %s, want %s", got, lapsedTask)
 	}
 	requireNoStoredTaskMessage(t, rig, "after the repeats and checks of the task the recipient took", took.caller.Session)
+	requireTaskSends(t, "after the repeats and checks of the task the recipient took", tookSends, 0)
+	requireTaskSends(t, "after the check that sent the expired offer", lapsedSends, 1)
 	stored, found := storedTaskMessage(t, rig, lapsed.caller.Session)
 	if !found || !bytes.Contains(stored.Data, []byte(lapsedMessage)) {
 		t.Fatalf("after the check the stream holds %v for %s, want the task's text", stored, lapsed.caller.Session)
@@ -406,6 +466,7 @@ func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *tes
 		if again, found := storedTaskMessage(t, rig, lapsed.caller.Session); !found || again.Sequence != stored.Sequence {
 			t.Fatalf("after %s the stream holds %v for %s, want only the message at sequence %d", call.what, again, lapsed.caller.Session, stored.Sequence)
 		}
+		requireTaskSends(t, "after "+call.what+" of the task sent as a message", lapsedSends, 1)
 	}
 }
 
@@ -419,6 +480,7 @@ func TestExactSessionTaskCheckSendsAnOfferThatExpiredUnclaimedAsAMessage(t *test
 	recipient := rig.registerTaskRecipient(t, true, "BETA")
 	const message = "Rotate the staging keys."
 	body := taskBody(sender, recipient.caller.Session, "expired-then-quiet", message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
 	sent := rig.start(t, sender, listenerwire.TaskSendPath, body)
 	task := recipient.woken(t, sent)
 	requireTaskOutcomeUnknown(t, "the first call's answer for the offer nobody claimed", testwait.Receive(t, "the first call's answer", sent))
@@ -449,6 +511,95 @@ func TestExactSessionTaskCheckSendsAnOfferThatExpiredUnclaimedAsAMessage(t *test
 	if again, found := storedTaskMessage(t, rig, recipient.caller.Session); !found || again.Sequence != stored.Sequence {
 		t.Fatalf("after the second check the stream holds %v for %s, want only the message at sequence %d", again, recipient.caller.Session, stored.Sequence)
 	}
+	requireTaskSends(t, "after both checks", sends, 1)
+}
+
+// A task the recipient took is never sent again as a message, also after its offer expired: a repeat
+// and a check answer that the recipient took it. Nor is a task whose read-only offer expired unclaimed:
+// a repeat of a taken task whose offer expired makes a read-only offer, which says the task was taken.
+func TestExactSessionTaskTakenTaskIsNeverSentAsAMessageAfterItsOfferExpires(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, true, "BETA")
+	const message = "Archive the old dashboards."
+	body := taskBody(sender, recipient.caller.Session, "taken-then-expired", message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	sent := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	task := recipient.woken(t, sent)
+	recipient.claim(t, rig, task)
+	took := tookTaskMessage(recipient.caller.Session, task)
+	requireTaskOutcome(t, "the first call's answer once the offer expired", testwait.Receive(t, "the first call's answer", sent), took)
+	calls := []struct{ what, path string }{
+		{"a repeat", listenerwire.TaskSendPath},
+		{"a check", listenerwire.TaskSendPath + "?check=1"},
+	}
+	// The recipient registers again without native tasks, as a rollback or legacy credentials do.
+	recipient.register(t, rig, false)
+	for _, call := range calls {
+		requireTaskOutcome(t, call.what+" after the taken offer expired", rig.call(t, sender, call.path, body), took)
+	}
+	requireTaskSends(t, "after the calls once the taken offer expired", sends, 0)
+	requireNoStoredTaskMessage(t, rig, "after the calls once the taken offer expired", recipient.caller.Session)
+
+	// With native tasks again, a repeat makes a read-only offer; the recipient leaves it until it expires.
+	recipient.register(t, rig, true)
+	reoffered := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	if got := recipient.woken(t, reoffered); got != task {
+		t.Fatalf("the read-only offer names task %s, want %s", got, task)
+	}
+	requireTaskOutcome(t, "the repeat's answer once the read-only offer expired", testwait.Receive(t, "the repeat's answer", reoffered), took)
+	recipient.register(t, rig, false)
+	for _, call := range calls {
+		requireTaskOutcome(t, call.what+" after the read-only offer expired unclaimed", rig.call(t, sender, call.path, body), took)
+	}
+	requireTaskSends(t, "after the calls once the read-only offer expired", sends, 0)
+	requireNoStoredTaskMessage(t, rig, "after the calls once the read-only offer expired", recipient.caller.Session)
+}
+
+// Checks and repeats of one call that arrive together after its offer expired unclaimed send the task
+// once. The first call to hold the call sends it; each other call answers from that send or says that
+// the outcome is not known yet, and a later check answers from the send.
+func TestExactSessionTaskChecksAndRepeatsTogetherSendAnExpiredOfferOnce(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, true, "BETA")
+	const message = "Renew the signing certificate."
+	body := taskBody(sender, recipient.caller.Session, "expired-then-raced", message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	sent := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	task := recipient.woken(t, sent)
+	requireTaskOutcomeUnknown(t, "the first call's answer for the offer nobody claimed", testwait.Receive(t, "the first call's answer", sent))
+	rig.harness.sessionClock.Advance(session.LiveWindow + time.Second)
+	if _, state := rig.deps.sessions.Lookup(recipient.caller.Session); state != session.Unresponsive {
+		t.Fatalf("%s reads %s past its live window, want unresponsive: the case below would prove nothing", recipient.caller.Session, state)
+	}
+	var raced []<-chan *httptest.ResponseRecorder
+	for range 6 {
+		raced = append(raced,
+			rig.start(t, sender, listenerwire.TaskSendPath+"?check=1", body),
+			rig.start(t, sender, listenerwire.TaskSendPath, body))
+	}
+	receipts := 0
+	for _, call := range raced {
+		answer := testwait.Receive(t, "a raced call's answer", call)
+		if answer.Code != http.StatusOK {
+			requireTaskOutcomeUnknown(t, "a raced call that did not send", answer)
+			continue
+		}
+		if got := requireMessageReceipt(t, "a raced call's receipt", answer, recipient.caller.Session); got != task {
+			t.Fatalf("a raced call names task %s, want %s", got, task)
+		}
+		receipts++
+	}
+	if receipts == 0 {
+		t.Fatalf("none of the %d raced calls answered with the receipt", len(raced))
+	}
+	requireTaskSends(t, "after the raced checks and repeats", sends, 1)
+	if got := requireMessageReceipt(t, "a check after the raced calls",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", body), recipient.caller.Session); got != task {
+		t.Fatalf("the check names task %s, want %s", got, task)
+	}
+	requireTaskSends(t, "after the check that followed the raced calls", sends, 1)
 }
 
 // A recipient that is not live but whose registration stands gets the task as a stored message, as the
