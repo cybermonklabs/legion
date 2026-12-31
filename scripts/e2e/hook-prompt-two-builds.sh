@@ -86,25 +86,17 @@ trap cleanup EXIT
 
 provision_in_archived_rig() {
   local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
-  if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
-    return
-  fi
-  GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply - <<'PATCH' ||
-diff --git a/packages/daemon/internal/daemon/idle_rig_listener_test.go b/packages/daemon/internal/daemon/idle_rig_listener_test.go
---- a/packages/daemon/internal/daemon/idle_rig_listener_test.go
-+++ b/packages/daemon/internal/daemon/idle_rig_listener_test.go
-@@ -47,5 +47,9 @@
- 	t.Helper()
- 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-+	provision := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-+	if output, err := exec.Command(provision, "-url", natsURL, "-private-projects-synced").CombinedOutput(); err != nil {
-+		t.Fatalf("fixturebuckets could not provision %s: %v\n%s", natsURL, err, output)
-+	}
- 	// The listener's HOME is also where it runs, and the only path the test writes under it is
- 	// the log below.
- 	home := testtmp.Dir(t, "listener.log")
-PATCH
-    fail "could not add NATS provisioning to the archived idle listener rig"
+  local line=$'\tbinary := testbuild.EnvoyBinary(t, "./cmd/listener")'
+  [ "$(grep -Fxc -- "$line" "$work/base/$rig")" = 1 ] ||
+    fail "the archived idle listener rig has no single line '${line#$'\t'}' to provision the synced private-projects bucket after"
+  awk -v line="$line" '{ print } $0 == line {
+    print "\tif output, err := exec.Command(testbuild.EnvoyBinary(t, \"./internal/testnats/cmd/fixturebuckets\"), \"-url\", natsURL, \"-private-projects-synced\").CombinedOutput(); err != nil {"
+    print "\t\tt.Fatalf(\"fixturebuckets could not provision %s: %v\\n%s\", natsURL, err, output)"
+    print "\t}"
+  }' "$work/base/$rig" >"$work/idle_rig_listener_test.go" ||
+    fail "could not give the archived idle listener rig the synced private-projects bucket"
+  mv -- "$work/idle_rig_listener_test.go" "$work/base/$rig" ||
+    fail "could not give the archived idle listener rig the synced private-projects bucket"
 }
 
 run_subtest() {
