@@ -39,6 +39,7 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -1142,13 +1143,16 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
   });
 });
 
-async function seedQuestions(count: number): Promise<string> {
+async function seedQuestions(
+  count: number
+): Promise<{ readonly key: string; readonly oldest: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "More questions than one page" });
-  for (let index = 1; index <= count; index += 1) {
+  const { id: oldest } = await createAsk(key, { question: "Question 1?" }, asSession());
+  for (let index = 2; index <= count; index += 1) {
     await createAsk(key, { question: `Question ${index}?` }, asSession());
   }
-  return key;
+  return { key, oldest };
 }
 
 async function expectLastRowsHandTheFocusOn(
@@ -1185,7 +1189,7 @@ test("Show the next five pressed by key keeps the focus while items are left, an
   await phase(
     browser,
     () => seedQuestions(11),
-    async (page, key) => {
+    async (page, { key }) => {
       await gotoIssue(page, presetPath(key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
       const more = nextFive(waiting);
@@ -1199,6 +1203,43 @@ test("Show the next five pressed by key keeps the focus while items are left, an
         itemsOf(waiting).last(),
         "the item itself has the focus, not a control in it"
       ).toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who scrolled away from Show the next five stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(6),
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemOf(waiting, { id: oldest, kind: "question" })).toHaveCount(0);
+      await more.focus();
+      await expect(more).toBeInViewport();
+      const top = () => page.evaluate(() => window.scrollY);
+      expect(await top(), "the button stands below the first window").toBeGreaterThan(0);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, -5000);
+      await expect.poll(top).toBe(0);
+      await expect(more, "the reader scrolled away from the button").not.toBeInViewport();
+      await afterPress(page);
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      expect(await top(), "the page moved under the reader").toBe(0);
     }
   );
 });
