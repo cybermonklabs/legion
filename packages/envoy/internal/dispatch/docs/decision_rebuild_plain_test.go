@@ -57,6 +57,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("read the spec before growing its history: %v", err)
 	}
 	fragment := writer.GetXmlFragment(fragmentName)
+	startingHistory := historyCountOf(t, service, issue.spec)
+	var history []BrowserUpdate
 	writeTree := func(next *pmdoc.Node) {
 		t.Helper()
 		var update []byte
@@ -66,7 +68,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if err != nil {
 			t.Fatalf("write a version over the spec's preceding tree: %v", err)
 		}
-		appendUpdates(t, versioned, issue.spec, update)
+		history = append(history, BrowserUpdate{Update: update, ContentChanged: true})
 		tree = next
 	}
 	write := func(markdown string) {
@@ -142,6 +144,15 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
 	}
 	writer, tree, fragment = nil, nil, nil
+	firstVersion, err := versioned.AppendUpdatesWithCredit(ctx, issue.spec, history)
+	if err != nil || int64(firstVersion) != startingHistory.head+1 {
+		t.Fatalf("store decision history from row %d: first version %d (%v)", startingHistory.head+1, firstVersion, err)
+	}
+	wantHistory := historyCount{rows: startingHistory.rows + len(history), head: startingHistory.head + int64(len(history))}
+	if got := historyCountOf(t, service, issue.spec); got != wantHistory {
+		t.Fatalf("the decision fixture stored %+v, want every submitted row and head %+v", got, wantHistory)
+	}
+	history = nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	anchor, err := json.Marshal(model.Anchor{ArtifactID: issue.spec, MarkID: commentID, Version: 2, Quote: kept})
