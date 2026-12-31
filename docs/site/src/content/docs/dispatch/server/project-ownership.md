@@ -27,7 +27,6 @@ Migration `20261227200614_session_owners_from_graph` tied each session the graph
 Dispatch records each project that an agent worked in (`session_projects`).
 While a project is private, a member who may not see it finds no agent that worked there, also where the agent worked in other projects too.
 That member still finds the agents that worked only in projects that the member sees.
-Migration `20261231020937_session_projects_writers` recorded the earlier work on issues, but not on documents that belong to no issue.
 
 ### The records of a project's issues, for a reader outside Dispatch
 

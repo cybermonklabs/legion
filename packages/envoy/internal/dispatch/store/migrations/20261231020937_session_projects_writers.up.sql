@@ -1,17 +1,14 @@
--- 20261231020937_session_projects_writers.up.sql: records which projects each session worked in.
+-- 20261231020937_session_projects_writers.up.sql: records from now on which projects each session
+-- works in.
 --
--- packages/envoy/ARCHITECTURE.md gives the rules of session_projects. This migration writes it, and
--- then the row of session_projects_filled that lets the readers use it.
+-- packages/envoy/ARCHITECTURE.md gives the rules of session_projects. The next migration,
+-- 20261231034559_session_projects_fill, writes the pairs of the acts before these triggers.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on events and on issue_sessions. An append locks
 -- both too, so the first statement takes them at once, and the runner tries again after a refusal.
--- Appends wait from there to the commit. The fill reads session_projects once, by except: a
--- subquery for each row would read the rows that the fill itself adds, again for every row.
+-- Appends wait from there to the commit, so nothing else belongs in this file.
 --
--- The row's time is this file's own, not that of the run: the baseline's proof wants two databases
--- migrated from empty to hold the same row. schema_migrations has the time of the run.
---
--- The way back is an image rollback alone: the release before writes neither table.
+-- The way back is an image rollback alone: the release before never writes session_projects.
 set local lock_timeout = '500ms';
 lock table public.events, public.issue_sessions in share row exclusive mode nowait;
 
@@ -54,14 +51,3 @@ create trigger issue_sessions_session_projects_inserted
   after insert on public.issue_sessions
   for each row when (new.session_id <> '')
   execute function public.issue_sessions_session_projects_inserted();
-
-insert into public.session_projects (session_id, project_key)
-select worked.session_id, project.key
-  from public.issue_sessions worked
-  join public.projects project on project.key = split_part(worked.issue_key, '-', 1)
- where worked.session_id <> ''
-except
-select session_id, project_key from public.session_projects;
-
-insert into public.session_projects_filled (filled_at)
-select '2026-12-31 02:09:37+00' where not exists (select from public.session_projects_filled);

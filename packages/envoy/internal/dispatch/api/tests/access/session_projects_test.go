@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -15,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const sessionProjectsVersion = 20261231020937
+var sessionProjectsMigrations = []int{20261231020937, 20261231034559}
 
 type workedAgent struct {
 	name, session   string
 	issues          []string
 	projectDocument string
+	projectSetting  string
 	ended           bool
 	seen            bool
 }
@@ -38,6 +38,7 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 		{name: "worked in both", session: "ses_both_0001", issues: []string{public, private}},
 		{name: "worked in the public project alone and ended", session: "ses_ended_0001", issues: []string{public}, ended: true, seen: true},
 		{name: "wrote a document of the private project outside its issues", session: "ses_document_0001", issues: []string{public}, projectDocument: private},
+		{name: "changed a setting of the private project", session: "ses_setting_0001", issues: []string{public}, projectSetting: private},
 	}
 	for _, records := range []struct {
 		name   string
@@ -47,19 +48,19 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 	}{
 		{name: "each act records its project", agents: worked},
 		{
-			name:   "the migration records the acts before it",
-			agents: slices.DeleteFunc(slices.Clone(worked), func(agent workedAgent) bool { return agent.projectDocument != "" }),
+			name:   "the migrations record the acts before them",
+			agents: worked,
 			before: func(t *testing.T, database *store.Store) {
-				apitest.SeedExec(t, database, "the database before the migration", `
+				apitest.SeedExec(t, database, "the database before the migrations", fmt.Sprintf(`
 					drop function issue_sessions_session_projects_inserted() cascade;
 					drop function events_session_projects_inserted() cascade;
 					delete from session_projects;
 					delete from session_projects_filled;
-					delete from schema_migrations where version = `+strconv.Itoa(sessionProjectsVersion))
+					delete from schema_migrations where version in (%d, %d)`, sessionProjectsMigrations[0], sessionProjectsMigrations[1]))
 			},
 			after: func(t *testing.T, database *store.Store) {
-				if applied, err := database.MigrateVersions(t.Context(), nil, []int{sessionProjectsVersion}); err != nil || len(applied) != 1 {
-					t.Fatalf("the migration applied %v: %v", applied, err)
+				if applied, err := database.MigrateVersions(t.Context(), nil, sessionProjectsMigrations); err != nil || !slices.Equal(applied, sessionProjectsMigrations) {
+					t.Fatalf("the migrations applied %v: %v", applied, err)
 				}
 			},
 		},
@@ -96,6 +97,10 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 				if agent.projectDocument != "" {
 					apitest.RequireTaken(t, agent.session+"'s document in "+agent.projectDocument,
 						rig.Send(t, token, http.MethodPost, "/api/v1/projects/"+agent.projectDocument+"/artifacts", map[string]any{"name": "plan.md", "content": "# Plan\n"}), http.StatusCreated)
+				}
+				if agent.projectSetting != "" {
+					apitest.RequireTaken(t, agent.session+"'s setting of "+agent.projectSetting,
+						rig.Send(t, token, http.MethodPut, "/api/v1/projects/"+agent.projectSetting+"/default-repository", map[string]any{"repo": "acme/widgets"}), http.StatusOK)
 				}
 			}
 			if records.after != nil {
