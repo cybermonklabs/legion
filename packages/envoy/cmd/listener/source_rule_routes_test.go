@@ -259,7 +259,6 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 					refusals["agent"]++
 				} else {
 					handed[agent]++
-					forwards++
 					var got listenerwire.LegionHandoff
 					if _, data := handoffs(t, client, agent); json.Unmarshal(data, &got) != nil || got.Envelope.EventID != item.EventID || got.Envelope.SourceSession != raw.read {
 						t.Errorf("the daemon got %s, want event %s from the session %q", data, item.EventID, raw.read)
@@ -270,6 +269,8 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				lane(&natsgo.Msg{Subject: item.Topic, Data: sourceRuleSenderBody(t, item, raw.sender, raw.add)})
 				if on && raw.read == "slack" {
 					refusals["agent"]++
+				} else if raw.add == "" {
+					forwards++
 				}
 				rig.deps.delivery.roleForwards.settled(t)
 			}

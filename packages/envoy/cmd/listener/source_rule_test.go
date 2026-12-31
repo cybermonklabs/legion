@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,6 +47,16 @@ func sourceRuleContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func judgeRelayedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.SessionMessage) (frameVerdict, roleFrameResult) {
+	t.Helper()
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	checked, rules := relays.sourceVerdict(msg, checked, refusal)
+	if refusal != "" {
+		return rules, roleFrameResult{}
+	}
+	return relays.judgeCheckedFrame(sourceRuleContext(t), session, bus.Stream, msg, checked, rules, nil)
 }
 
 func sourceRuleStore(t *testing.T, client *bus.Client, subject string, item contracts.Envelope, origin string) uint64 {
@@ -129,7 +140,7 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 					item.Topic = row.topic
 				}
 				sourceRuleStore(t, rig.harness.client, row.subject, item, row.origin)
-				if !on {
+				if !on && row.topic == "" {
 					requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
 				}
 				if on && row.subject == contracts.LegacyAgentSubject(sid) && row.origin == "" {
@@ -138,6 +149,10 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 				}
 			}
 			sourceRuleMarker(t, rig, standIn, sid)
+			withheld := linesIn(rig.harness.logs.String(), "listener withheld a frame from a session", map[string]any{"session_id": sid, "reason": copyrules.ForgedTopic})
+			if want := map[bool]int{false: 1}[on]; len(withheld) != want {
+				t.Errorf("the relay withheld %d messages for their topic alone, want %d", len(withheld), want)
+			}
 			if on {
 				requireSourceRuleCount(t, rig.harness, "forged_source", "dispatch", 4)
 				requireSourceRuleCount(t, rig.harness, "forged_source", "github", 1)

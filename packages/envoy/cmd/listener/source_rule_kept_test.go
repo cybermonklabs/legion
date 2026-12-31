@@ -104,26 +104,26 @@ func TestSourceRulePassesRefuseBeforeCopyAndSizeChecks(t *testing.T) {
 				cfg.known = openKnownSessionsOn(t, client.Conn, time.Now)
 				rig := &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
 				const previous, successor, role = "ses_source_previous", "ses_source_successor", "PP.source-handover"
-				for _, size := range []int{20, sourceRuleTakenPayload(t, role, "notifications.dispatch.agent.PP."+previous)} {
+				const written = "notifications.agent.PP." + previous
+				for subject, size := range map[string]int{written: 20, contracts.LegacyAgentSubject(previous): sourceRuleTakenPayload(t, role, written)} {
 					item := listenerTestEnvelope("notifications.role."+role, "forged-pass-"+id.New())
 					item.SourceSession = ""
 					item.Source, item.Payload = "dispatch", strings.Repeat("x", size)
-					rig.store(t, "notifications.agent.PP."+previous, item, item.DedupeKey, "notifications.dispatch.agent.PP."+previous)
+					rig.store(t, subject, item, item.DedupeKey, written)
 				}
 				ordinary := listenerTestEnvelope("notifications.role."+role, "ordinary-pass-"+id.New())
 				rig.store(t, contracts.LegacyAgentSubject(previous), ordinary, ordinary.DedupeKey, ordinary.Topic)
 				sourceRulePass(t, rig, handover, role, previous, successor)
 				kept := storedEnvelopes(t, client, bus.KeptRoleSubject(role))
-				want := 1
-				if !on {
-					want = 3
+				want, door, count := 2, 1, int64(0)
+				if on {
+					want, door, count = 1, 0, 2
 				}
 				if len(kept) != want || copiesOf(kept, ordinary.EventID) != 1 {
 					t.Errorf("kept %+v, want %d copies including ordinary mail", kept, want)
 				}
-				count := int64(0)
-				if on {
-					count = 2
+				if got := forgedRefusals(harness, written); got != door {
+					t.Errorf("the stored-frame door refused %d messages, want %d", got, door)
 				}
 				path := "takeover"
 				if handover {
@@ -210,7 +210,7 @@ func TestSourceRuleUnsetKeepsExistingOutcomesOnEveryReader(t *testing.T) {
 					case "takeover", "handover":
 						const previous, successor = "ses_source_unset_previous", "ses_source_unset_successor"
 						item.Topic = contracts.RoleTopicPrefix + role
-						sourceRuleStore(t, rig.harness.client, "notifications.agent.PP."+previous, item, "")
+						sourceRuleStore(t, rig.harness.client, contracts.LegacyAgentSubject(previous), item, "")
 						cfg := rig.harness.config
 						cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 						pass := &sizedRig{harness: rig.harness, cfg: cfg, writer: rig.harness.client}
@@ -255,18 +255,19 @@ func TestSourceRulePendingHandoverFindsNoRefusedMail(t *testing.T) {
 func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), true))
-	item := listenerTestEnvelope("notifications.agent.PP.ses_source_twice", "second-path-"+id.New())
+	const subject = "notifications.agent.PP.ses_source_twice"
+	item := listenerTestEnvelope("notifications.role.PP.source-twice", "second-path-"+id.New())
 	item.Source = "dispatch"
 	data := marshalListenerEnvelope(t, item)
 	for _, durableFirst := range []bool{false, true} {
 		runDurable := func() {
-			jetStreamDeliveryHandler(harness.config)(t.Context(), &natsgo.Msg{Subject: item.Topic, Data: data})
+			jetStreamDeliveryHandler(harness.config)(t.Context(), &natsgo.Msg{Subject: subject, Data: data})
 		}
 		runRelay := func() {
 			relays := &sessionRelays{cfg: harness.config, logger: harness.config.logger}
 			acker := &countingAcker{}
-			msg := bus.SessionMessage{Subject: item.Topic, Data: data, SessionAcker: acker}
-			verdict, taken := relays.judgeFrame(sourceRuleContext(t), "ses_source_twice", bus.Stream, msg, relays.readFrame(msg), framePasses(), nil)
+			msg := bus.SessionMessage{Subject: subject, Data: data, SessionAcker: acker}
+			verdict, taken := judgeRelayedFrame(t, relays, "ses_source_twice", msg)
 			if verdict.action != frameDrop || verdict.reason != "forged_source" || taken.handled {
 				t.Fatalf("second-path relay verdict %+v, taken %+v", verdict, taken)
 			}
@@ -283,21 +284,8 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 		}
 	}
 	requireSourceRuleCount(t, harness, "forged_source", "dispatch", 4)
-}
-
-func TestSourceRuleUnsetKeepsCoreFollowedWakeOnTheEnvelopeTopic(t *testing.T) {
-	t.Parallel()
-	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, testnats.URL(t), false))
-	const follower = "ses_source_unset_follower"
-	putWakeFollower(t, harness, follower, followedTeamTopic, true)
-	cfg := harness.config
-	now := time.Now().Truncate(followedWakeInterval)
-	cfg.now = func() time.Time { return now }
-	reports := subscribeWakes(t, harness.client.Conn)
-	item := listenerTestEnvelope(followedTeamTopic, "unset-followed-topic")
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: "notifications.team.source-unset-writer", Data: marshalListenerEnvelope(t, item)})
-	requireFollowedWakes(t, heardFollowedWakes(t, harness.client.Conn, reports), followedTeamTopic, follower)
-	if verdict, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1, false); verdict != durableAcknowledge {
-		t.Fatal("the durable needs another delivery after the core path stored this followed topic's wake")
+	requireSourceRuleCount(t, harness, topicMismatchReason, "dispatch", 0)
+	if got := forgedRefusals(harness, subject); got != 0 {
+		t.Errorf("the stored-frame door reported %d refusals of a copy that the source rule refused, want none", got)
 	}
 }

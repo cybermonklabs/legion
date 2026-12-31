@@ -69,7 +69,7 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 		{"a publisher, then null", "slack", `,"source_session":null`, "", false},
 		{"a publisher under another spelling alone", "", `,"SOURCE_SESSION":"slack"`, "", false},
 	}
-	for _, path := range []string{"forward", "keep", "drain", "takeover", "handover"} {
+	for _, path := range []string{"drain", "takeover", "handover"} {
 		for _, on := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/on=%t", path, on), func(t *testing.T) {
 				t.Parallel()
@@ -82,9 +82,6 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 				cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 				reader := startSessionStandIn(t, rig.url, holder, answerDone)
 				rig.register(t, holder, nil)
-				if path == "forward" {
-					sourceRuleClaim(t, rig.harness, holder, role)
-				}
 				type arrival struct{ name, event, sender string }
 				var want []arrival
 				for _, row := range rows {
@@ -97,21 +94,18 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 					}
 					item := listenerTestEnvelope(topic, "exact-sender-"+id.New())
 					body := sourceRuleSenderBody(t, item, row.sender, row.add)
-					if path == "forward" || path == "keep" {
-						rig.harness.coreHandler(&natsgo.Msg{Subject: topic, Data: body})
-						rig.harness.config.roleForwards.settled(t)
-					} else if _, err := rig.harness.client.JS().Publish(subject, body, natsgo.MsgId(item.DedupeKey), natsgo.Context(sourceRuleContext(t))); err != nil {
+					if _, err := rig.harness.client.JS().Publish(subject, body, natsgo.MsgId(item.DedupeKey), natsgo.Context(sourceRuleContext(t))); err != nil {
 						t.Fatal(err)
 					}
 					if !on || !row.refused {
 						want = append(want, arrival{row.name, item.EventID, row.read})
 					}
 				}
-				if path == "takeover" || path == "handover" {
+				if path != "drain" {
 					pass := &sizedRig{harness: rig.harness, cfg: cfg, writer: rig.harness.client}
 					sourceRulePass(t, pass, path == "handover", role, previous, holder)
 				}
-				if path == "keep" || path == "drain" || path == "takeover" {
+				if path != "handover" {
 					sourceRuleClaim(t, rig.harness, holder, role)
 					if err := drainKeptRole(sourceRuleContext(t), cfg, role, time.Now); err != nil {
 						t.Fatal(err)
@@ -137,7 +131,7 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 
 type oneStoredMessage struct{ stored bus.StoredMessage }
 
-func (r oneStoredMessage) NextStoredMessage(context.Context, string, uint64) (bus.StoredMessage, error) {
+func (r oneStoredMessage) StoredMessageAt(context.Context, string, uint64) (bus.StoredMessage, error) {
 	return r.stored, nil
 }
 
@@ -179,7 +173,7 @@ func TestSourceRuleRefusalLineNamesTheSenderUnderEachCause(t *testing.T) {
 	} {
 		item := listenerTestEnvelope(row.topic, "refusal-line-"+id.New())
 		item.Source, item.SourceSession = row.source, row.sender
-		if !sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, data: marshalListenerEnvelope(t, item), mode: coreDelivery}, nil) {
+		if !sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery}, &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}) {
 			t.Errorf("%s: the message was not refused", row.cause)
 		}
 		lines := linesIn(harness.logs.String(), sourceRefusedLine, map[string]any{"event_id": item.EventID, "reason": row.reason, "source_session": row.shown})

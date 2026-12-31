@@ -531,11 +531,11 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		for _, row := range []struct {
 			name, subject, topic, source string
-			allowed                      bool
+			owedOff, owedOn              bool
 		}{
-			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", false},
-			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", false},
-			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", true},
+			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", true, false},
+			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", false, false},
+			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", true, true},
 		} {
 			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
 				t.Parallel()
@@ -548,11 +548,11 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 				if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
 					t.Fatalf("walk the publisher-source copy: %v", err)
 				}
-				if on && !row.allowed {
-					rig.requireOwed(t, "with the source rule on")
-				} else {
-					rig.requireOwed(t, "with the source rule unset or an allowed copy", sequence)
+				var owed []uint64
+				if on && row.owedOn || !on && row.owedOff {
+					owed = append(owed, sequence)
 				}
+				rig.requireOwed(t, "after the walk past the copy", owed...)
 			})
 		}
 	}

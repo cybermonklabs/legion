@@ -4,7 +4,6 @@ package roleframe
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,10 +20,12 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 // ErrUnreadable identifies a frame whose role cannot be read.
 var ErrUnreadable = errors.New("the message's role cannot be read")
 
-// Frame holds raw fields borrowed from its input and the canonical role key.
+// Frame holds raw fields borrowed from its input, the topic and role mark they decode to (empty
+// where a field is absent or is no string), and the canonical role key.
 type Frame struct {
 	Data                 []byte
 	Topic, Mark, EventID json.RawMessage
+	TopicText, MarkText  string
 	Role                 string
 }
 
@@ -47,6 +48,7 @@ func Read(data []byte) (Frame, error) {
 	}
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
+	frame.TopicText, frame.MarkText = topic, mark
 	if role, ok := RoleOfTopic(topic); ok {
 		frame.Role = role
 		return frame, nil
@@ -362,24 +364,6 @@ func (f Frame) Envelope() contracts.Envelope {
 		}
 	}
 	return item
-}
-
-// DecodeEnvelope decodes data into item as encoding/json does, but reads source_session under its exact
-// key alone: the last of a repeated key, and empty where that is null or absent.
-// OtherSpelling catches every other spelling of that key and must stand first, so encoding/json's
-// case-insensitive match cannot put one in Sender.
-func DecodeEnvelope(data []byte, item *contracts.Envelope) error {
-	exact := exactSender{Envelope: item}
-	err := json.Unmarshal(data, &exact)
-	sender, senderErr := FieldText("source_session", exact.Sender)
-	item.SourceSession = sender
-	return cmp.Or(err, senderErr)
-}
-
-type exactSender struct {
-	OtherSpelling json.RawMessage `json:"SOURCE_SESSION"`
-	Sender        json.RawMessage `json:"source_session"`
-	*contracts.Envelope
 }
 
 func wholeNumber(raw json.RawMessage) (int64, bool) {

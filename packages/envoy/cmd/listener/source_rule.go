@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -197,11 +198,19 @@ func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(path, session, role
 	}
 }
 
-func sourceRole(subject string, frame roleframe.Frame) roleframe.Frame {
-	if sourceTopicChecked(subject) {
-		frame.Role, _ = roleframe.RoleOfTopic(subject)
+func (m *sessionRelays) sourceVerdict(msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string) (copyrules.StoredFrame, frameVerdict) {
+	if m.cfg.client.SourceCheckEnabled() {
+		if sourceTopicChecked(msg.Subject) {
+			checked = checked.WithoutRole()
+		}
+		if judged := judgeSource(m.cfg, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data); judged.reason != "" {
+			return checked, frameFailsSourceRule(judged)
+		}
 	}
-	return frame
+	if refusal != "" {
+		return checked, frameDrops(refusal)
+	}
+	return checked, framePasses()
 }
 
 func handedToNoSession(subject string) bool {
@@ -227,8 +236,8 @@ func routeSourceRefusal(client *bus.Client, source, sourceSession, subject strin
 	}
 }
 
-func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, header nats.Header) bool {
-	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)
+func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, msg *nats.Msg) bool {
+	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, msg.Header).Origin, msg.Data)
 	if judged.reason == "" {
 		return false
 	}
@@ -241,7 +250,7 @@ func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	if message.mode == coreDelivery {
 		path = originCopyLane
 	}
-	cfg.reportSourceRefusal(path, session, role, message.subject, header.Get(nats.MsgIdHdr), "", message.storedSeq(), judged)
+	cfg.reportSourceRefusal(path, session, role, message.subject, msg.Header.Get(nats.MsgIdHdr), "", message.storedSeq(), judged)
 	message.finalize(false)
 	return true
 }

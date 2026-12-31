@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -21,8 +23,8 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if subject == "" {
 		return msg, framePasses(), nil
 	}
-	var envelope contracts.Envelope
-	if roleframe.DecodeEnvelope(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
+	envelope, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil || envelope.Source != "envoy" {
 		return msg, framePasses(), nil
 	}
 	if envelope.Topic != msg.Subject {
@@ -48,9 +50,10 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, absent, err
 	}
+	envelope, err = roleframe.DecodeEnvelope(raw.Data)
 	// A sequence can be reused after the copy stream is recreated.
-	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
-		roleframe.DecodeEnvelope(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
+	if err != nil || raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
+		envelope.Source != "github" || envelope.Topic != subject ||
 		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
 		return msg, absent, nil
 	}
@@ -66,7 +69,11 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, absent, err
 	}
-	switch m.edgeWithholds(sessionID, msg).action {
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return msg, absent, fmt.Errorf("resolved CI frame: %s", refusal)
+	}
+	switch m.edgeCheckedWithholds(sessionID, msg, checked).action {
 	case framePass:
 		return msg, framePasses(), nil
 	case frameDrop:

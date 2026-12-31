@@ -35,6 +35,7 @@ var madeLines = []string{
 	"made stream KV_envoy_merge_state",
 	"made stream KV_envoy_webhook_redelivery",
 	"made stream KV_envoy_presence",
+	"made stream KV_envoy_waiting_items",
 	"made stream ENVOY_CI_COPIES",
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
@@ -235,6 +236,18 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowRollup, "rollup headers")
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_waiting_items", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_waiting_items.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+			require.Equal(t, int64(4<<30), got.MaxBytes, "byte limit")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.True(t, got.DiscardNewPerSubject, "refusal of a second message under a key")
+			require.False(t, got.DenyDelete, "refusal of a delete")
+			require.True(t, got.DenyPurge, "refusal of a purge")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.False(t, got.AllowDirect, "direct gets")
 		}},
 		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)

@@ -2337,7 +2337,10 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
+  `--binary` and `--server` can name any build, `ask` reads the log in each form, through
+  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, slog's JSON object or the JSON object of
+  `logging.NewCloudHandler`.
 
 Before `load` or `ask` starts a `--binary`, it runs that binary's `settings` command, with no
 database address in its environment. The settings must list `DISPATCH_TEST_EMBEDDER_OFF` and, for

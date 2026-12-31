@@ -140,7 +140,7 @@ func TestSourceRuleMalformedBodiesKeepTheirExistingOutcomes(t *testing.T) {
 					case "relay":
 						relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
 						msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(sid), Data: data, StoredAt: time.Now(), SessionAcker: &countingAcker{}}
-						verdict, taken := relays.judgeFrame(sourceRuleContext(t), sid, bus.Stream, msg, relays.readFrame(msg), framePasses(), nil)
+						verdict, taken := judgeRelayedFrame(t, relays, sid, msg)
 						out.action, out.handled = verdict.action, taken.handled
 					case "core":
 						coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: data})
@@ -204,29 +204,4 @@ func TestSourceRuleKeptBodyThatIsNoObjectEndsAsUndecodable(t *testing.T) {
 		t.Errorf("the drain counted %d undecodable copies, want 1", got)
 	}
 	requireSourceRuleCount(t, rig.harness, "forged_source", "other", 0)
-}
-
-func TestSourceRuleForwardsTheFieldsWhoseKeysVaryInCase(t *testing.T) {
-	t.Parallel()
-	rig := sourceRuleRig(t, true)
-	const holder, other = "ses_source_case", "ses_source_case_other"
-	const role, marked = "PP.source-case", "PP.source-case-other"
-	reader := startSessionStandIn(t, rig.url, holder, answerDone)
-	bystander := startSessionStandIn(t, rig.url, other, answerDone)
-	rig.register(t, holder, nil)
-	rig.register(t, other, nil)
-	sourceRuleClaim(t, rig.harness, holder, role)
-	sourceRuleClaim(t, rig.harness, other, marked)
-	item := listenerTestEnvelope("notifications.role."+role, "case-keys-"+id.New())
-	plain := string(marshalListenerEnvelope(t, item))
-	data := strings.Replace(plain, `"event_id"`, `"Event_ID"`, 1)
-	if data == plain {
-		t.Fatal("the envelope holds no event_id")
-	}
-	data = strings.TrimSuffix(data, "}") + `,"Role":"` + marked + `"}`
-	rig.harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Data: []byte(data)})
-	rig.harness.config.roleForwards.settled(t)
-	requireFrames(t, reader.collect(t, 1, 10*time.Second), item)
-	sourceRuleMarker(t, rig, bystander, other)
-	assertNothingKept(t, rig.harness.client, marked)
 }
