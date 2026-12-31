@@ -137,11 +137,13 @@ func (n *cutShortNegativeRig) resumeAndRetry(t *testing.T) (store.Pause, int) {
 
 // TestAStartAPauseStopCutShortStartsNoMoreWhenAPersonOrTheControllerStopsItsClaimBeforeTheResume: the wake pacing
 // starts a worker, and a pause's stop cuts that start short. Before the resume, a person (legion claims stop) or the
-// controller stops the claim. The stop's mark holds, so the resume, the stop row tried again and the claim's own retry
-// of the end start nothing: the worker launches no more. Either the stop's end of the cut-short start failed once and
-// left the claim's own retry armed, the order in which the end that owes the launch lands after the resume, or the end
-// landed while the pause stood and recorded the launch the pause owes, which the resume then leaves to the stop. Each
-// control runs the same order with no stop and sees exactly one launch more.
+// controller stops the claim, and after the resume, the stop row tried again and the claim's own retry of the end
+// start nothing: the worker launches no more, and no pause or wake timer is left armed. When the stop's end of the
+// cut-short start failed once, the order in which the end that owes the launch lands after the resume, the asked
+// stop's own end drops the claim's held end, so its retry ends nothing again and records no launch owed: those cases
+// catch an asked stop that leaves the held end armed. When the end landed while the pause stood and recorded the
+// launch the pause owes, the stop's mark makes the resume leave that launch. Each control runs the same order with no
+// stop and sees exactly one launch more.
 func TestAStartAPauseStopCutShortStartsNoMoreWhenAPersonOrTheControllerStopsItsClaimBeforeTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -213,33 +215,42 @@ func cutShortStoppedBeforeTheResume(t *testing.T, by supervise.Asker, endFails, 
 			t.Fatalf("lines %q = %d after the stop asked by %s, want none\nlog:\n%s", line, got, by, r.logs.String())
 		}
 	}
+	for _, kind := range []supervise.TimerKind{supervise.TimerPause, supervise.TimerWake} {
+		if live := r.clock.liveOfKind(kind); live != 0 {
+			t.Fatalf("after the stop asked by %s the implementer holds %d live %s timer(s), want none\nlog:\n%s", by, live, kind, r.logs.String())
+		}
+	}
 }
 
 // TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRosterPass: a Dispatch task worker's
 // confirmed start, made by a task roster pass, is cut short by a pause's stop whose end fails once while the pause
 // stands. Before the resume, a person or the controller stops the claim. The resume, the stop row tried again and the
 // claim's own retry of the end leave the claim queued with the stop's mark, and the roster passes that follow start no
-// process (the task start gate, launchSelectedTask). The control runs the same order with no stop, and the roster
-// passes start the worker exactly once.
+// process. The lift case lifts the stop's mark before those passes, as a new task does, and they start the worker
+// exactly once: the zero comes from the mark, which the task start gate of launchSelectedTask reads, and not from the
+// end the stop made. The control runs the same order with no stop, and the roster passes start the worker exactly
+// once.
 func TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRosterPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		by   supervise.Asker
 		stop bool
+		lift bool
 	}{
 		{name: "a person's stop", by: supervise.AskedByOperator, stop: true},
 		{name: "the controller's stop", by: supervise.AskedByController, stop: true},
+		{name: "lift: a person's stop lifted before the roster passes", by: supervise.AskedByOperator, stop: true, lift: true},
 		{name: "control: no stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rosterPassAfterAStopBeforeTheResume(t, tc.by, tc.stop)
+			rosterPassAfterAStopBeforeTheResume(t, tc.by, tc.stop, tc.lift)
 		})
 	}
 }
 
-func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop bool) {
+func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop, lift bool) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
@@ -377,6 +388,16 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop 
 			"; without one no roster pass runs, and nothing starts the queued task worker", tasks.roster)
 	}
 
+	if lift {
+		if err := m.LiftStop(ctx); err != nil {
+			t.Fatalf("lift the stop asked by %s of the task worker: %v", by, err)
+		}
+		stored, found, err := st.ReadClaim(ctx, launch.Claim)
+		if c := m.Claim(); c.StopHolds() || err != nil || !found || stored.StopHolds() {
+			t.Fatalf("after the lift the task worker's stop holds %t, stored holding %t (found %t, %v); want it lifted in memory and in the store",
+				c.StopHolds(), stored.StopHolds(), found, err)
+		}
+	}
 	before := starts()
 	for pass := range 2 {
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -385,10 +406,10 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop 
 		testwait.Returns(t, "the task worker's decisions in flight to end", m.Wait)
 	}
 	got, c := starts()-before, m.Claim()
-	if !stop {
+	if !stop || lift {
 		if got != 1 || c.Locator == nil {
-			t.Fatalf("control: after the retry's end two roster passes made %d runtime starts and left the task worker %s with process %+v; want exactly one start of a live process",
-				got, c.State, c.Locator)
+			t.Fatalf("after the retry's end (stop %t, lifted %t) two roster passes made %d runtime starts and left the task worker %s with process %+v; want exactly one start of a live process\nlog:\n%s",
+				stop, lift, got, c.State, c.Locator, logs.String())
 		}
 		return
 	}
@@ -444,8 +465,13 @@ func TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfT
 	}
 	_, err = r.pool.Exec(r.ctx, `delete from project_pauses where id = $1`, n.held.ID)
 	var refusedDelete *pgconn.PgError
-	if !errors.As(err, &refusedDelete) || refusedDelete.Code != "23503" {
-		t.Fatalf("a delete of pause %d's row while it holds the implementer's stop answered %v, want the foreign key's refusal (SQLSTATE 23503)", n.held.ID, err)
+	if !errors.As(err, &refusedDelete) || refusedDelete.Code != "23503" || refusedDelete.ConstraintName != "project_pause_stops_pause_id_project_fkey" {
+		var table, constraint string
+		if refusedDelete != nil {
+			table, constraint = refusedDelete.TableName, refusedDelete.ConstraintName
+		}
+		t.Fatalf("a delete of pause %d's row while it holds the implementer's stop answered %v (table %q, constraint %q), want the refusal of the stops' foreign key project_pause_stops_pause_id_project_fkey (SQLSTATE 23503)",
+			n.held.ID, err, table, constraint)
 	}
 	if open := r.count(`select count(*) from project_pauses where id = $1 and ended_at is null`, n.held.ID); open != 1 {
 		t.Fatalf("pause %d stands in %d rows after the refused delete, want one", n.held.ID, open)
