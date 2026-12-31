@@ -1,7 +1,6 @@
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { A, B, C } from "../../test/native/session-mail/bench";
-import type { ServiceOrderEvent } from "../../test/native/session-mail/service-order-events";
-import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
+import { type CleanOrder, findsNothing } from "../../test/native/session-mail/service-order-judged";
 import {
   add,
   beat,
@@ -16,7 +15,7 @@ import {
   time,
 } from "../../test/native/session-mail/service-order-words";
 
-const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
+const ORDERS: CleanOrder[] = [
   {
     name: "a renewed list still copies once its older entry comes back into a log that had come back empty",
     events: [
@@ -221,6 +220,43 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
     ],
   },
   {
+    name: "a base that the log's new identity has kept is lost where that log has something else at its number",
+    events: [
+      list(),
+      list(),
+      restore(0, ["log", "records", "mailboxes", "fanout"], ["records", "mailboxes"], 22),
+      message(24),
+      checkpoint(25),
+      restore(25, ["log", "records"], ["log"], 26),
+      add(A),
+    ],
+  },
+  {
+    name: "a new store of fan-out has a row for a list that a log of a new identity still has",
+    events: [
+      list(),
+      list(),
+      checkpoint(1),
+      { kind: "fanout-held" },
+      restore(1, ["log", "records", "mailboxes", "fanout"], ["log", "mailboxes", "fanout"], 41),
+      restore(0, ["log", "records", "mailboxes"], ["mailboxes"], 42),
+      beat(),
+    ],
+  },
+  {
+    name: "fan-out goes on by that row once this log has come back without the list",
+    events: [
+      list(),
+      list(),
+      checkpoint(15),
+      { kind: "fanout-held" },
+      restore(15, ["log", "records", "fanout"], ["log", "records", "fanout"], 41),
+      restore(0, ["log", "mailboxes"], ["mailboxes"], 42),
+      { kind: "fanout-reads" },
+      message(49),
+    ],
+  },
+  {
     name: "a whole list goes in at the number of a base whose list has ended by its age, and that nobody names any more",
     events: [
       list(),
@@ -253,9 +289,4 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
   },
 ];
 
-test.each(ORDERS)("$name", async ({ events }) => {
-  expect(await replayServiceOrder(events, "fanout-events")).toMatchObject({
-    findings: [],
-    invalid: false,
-  });
-});
+test.each(ORDERS)("$name", findsNothing);

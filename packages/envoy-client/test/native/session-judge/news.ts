@@ -22,6 +22,7 @@ export function newsFaults(
     wasOn = new Set(),
     later = [],
     isAddBack = true,
+    promised = new Set(),
   }: {
     readonly asked?: Host["changes"];
     readonly toldOff?: ReadonlySet<string>;
@@ -30,10 +31,13 @@ export function newsFaults(
     readonly wasOn?: ReadonlySet<string>;
     readonly later?: readonly string[];
     readonly isAddBack?: boolean;
+    readonly promised?: ReadonlySet<string>;
   } = {}
 ): readonly string[] {
   const faults: string[] = [];
   const list = new Set(after.topics);
+  const isSameStay = news.list === undefined || before.at?.cameBy === news.list.at.cameBy;
+  const known = isSameStay ? before.topics : [];
   const settled = [...(news.changes ?? []), ...before.changes].filter(({ id }) =>
     news.answered.includes(id)
   );
@@ -66,16 +70,13 @@ export function newsFaults(
     if (reason !== ELSEWHERE) continue;
     if (list.has(topic) || isExplained(topic, "unfollow"))
       faults.push("follows: a topic is told as taken off, and the list or the host explains it");
-    if (!before.topics.includes(topic) && !wasOn.has(topic))
+    if (!known.includes(topic) && !wasOn.has(topic) && !promised.has(topic))
       faults.push("follows: a topic is taken off that the saved list did not have");
   }
   if (
     news.takenOn.some(
       ({ topic, reason }) =>
-        reason === ELSEWHERE &&
-        before.topics.includes(topic) &&
-        list.has(topic) &&
-        !wasOff.has(topic)
+        reason === ELSEWHERE && known.includes(topic) && list.has(topic) && !wasOff.has(topic)
     )
   )
     faults.push("follows: a topic is taken on that the saved list had already");
@@ -105,7 +106,7 @@ export function newsFaults(
     faults.push("follows: one save takes a topic on and off");
   }
   if (
-    before.at === undefined &&
+    (before.at === undefined || !isSameStay) &&
     !before.isGone &&
     news.takenOn.some(
       ({ topic, reason }) =>
@@ -118,12 +119,15 @@ export function newsFaults(
   const words = [before.changes, after.changes, ...adopted].flat();
   const isOwnWord = (topic: string, kind?: TopicChange["kind"]) =>
     words.some((word) => word.topic === topic && (kind === undefined || word.kind === kind));
-  if ([...wasOff].some((topic) => list.has(topic) && !on.has(topic) && !isOwnWord(topic)))
+  if (
+    isSameStay &&
+    [...wasOff].some((topic) => list.has(topic) && !on.has(topic) && !isOwnWord(topic))
+  )
     faults.push("follows: a topic was off the list for a time, and the host does not hear of it");
   const isTold = (topic: string) =>
     later.includes(topic) || [answered, refused, off, on].some((told) => told.has(topic));
   if (
-    [...before.topics, ...wasOn].some(
+    [...known, ...wasOn, ...promised].some(
       (topic) => !list.has(topic) && !isTold(topic) && !isOwnWord(topic, "unfollow")
     )
   ) {
@@ -131,7 +135,7 @@ export function newsFaults(
   }
   const isNew = (topic: string) =>
     !before.topics.includes(topic) && !isTold(topic) && !isOwnWord(topic, "follow");
-  if (before.at !== undefined && after.topics.some(isNew)) {
+  if (before.at !== undefined && isSameStay && after.topics.some(isNew)) {
     faults.push("follows: a topic comes into the list, and the host does not hear of it");
   }
   return faults;

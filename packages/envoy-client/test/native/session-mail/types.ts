@@ -61,9 +61,14 @@ export interface Settings {
   unavailable?: number;
   canWritePresence: boolean;
   canNoteGaps: boolean;
+  canReadMoves: boolean;
   isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
+  /** @internal Numbers at which the log gives no answer. */
+  unreadableLog?: readonly bigint[];
+  /** @internal Numbers at which the log says that it has nothing, though it has lower and higher ones. */
+  holesInLog?: readonly bigint[];
 }
 export type TopicRule =
   | { readonly refused: string; readonly instead?: string }
@@ -80,6 +85,8 @@ export interface StoredList {
   readonly since: number;
   /** @internal The write id of the entry on which this one was written, absent if there was none. */
   readonly write_before?: string;
+  /** @internal The write id of its first writing, only in a list that the service has written again. */
+  readonly first_write?: string;
   readonly writtenLog: string;
   /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
   readonly writtenRecords: string;
@@ -89,6 +96,11 @@ export interface StoredList {
   context: string;
   scope: CanonicalScope;
   waiting: Map<string, number>;
+  came_back?: {
+    readonly after: bigint;
+    readonly projects: readonly string[];
+    readonly others: boolean;
+  };
 }
 export interface Message {
   readonly id: string;
@@ -110,6 +122,8 @@ export interface CopyEntry extends SessionPlace {
   readonly message: Message;
   readonly context: string;
   readonly storedAt: number;
+  /** @internal The move that began the stay of the list by which it was made. */
+  readonly came_by?: bigint;
   lost: boolean;
   /** @internal Whether no page shows the copy now. It is neither lost nor read. */
   hidden?: boolean;
@@ -118,6 +132,10 @@ export interface GapEntry extends SessionPlace {
   readonly type: "gap";
   readonly before: bigint;
   readonly list_seq: bigint;
+  /** @internal Why fan-out wrote it, and since when it says that mail can be missing. */
+  readonly reason: string;
+  readonly since: number;
+  readonly came_by?: bigint;
   readonly context: string;
   readonly first_at: number;
 }
@@ -134,6 +152,7 @@ export interface LogStore {
   id: string;
   last: bigint;
   lastAt?: number;
+  writes: { readonly through: bigint; readonly at: number }[];
   /** @internal Each identity that the log has left, and up to which number and time it still held the same under the next one. */
   returns: readonly { readonly before: string; readonly at: number; readonly through: bigint }[];
   lists: Map<string, StoredList>;
@@ -156,6 +175,9 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
+  /** @internal The move for which the place was last set, and whether the first list after it still has to come. */
+  place_set_for?: bigint;
+  first_list_open?: true;
   /** @internal The list that has to go into the log again, and the number of that log above which it has to stand. Its loss has
    * its gap. While that log is below the number nothing takes this off the record. */
   write_back?: { readonly write_id: string; readonly log_id: string; readonly above: bigint };
@@ -180,12 +202,24 @@ export interface MailboxStore {
 export interface FanoutRow extends StoredList {
   /** @internal The log had lost the list on which this one was written. The gap goes in before the first copy. */
   isGapDue: boolean;
+  /** @internal The identity that the records had when fan-out took this entry. */
+  readonly takenUnder: string;
+}
+
+/** @internal How far fan-out has read, when the log stored that entry, and when it stored the newest message that has a copy. */
+export interface FanoutPlace {
+  readonly log_id: string;
+  readonly log_seq: bigint;
+  readonly log_at?: number;
+  readonly named_at?: number;
 }
 
 /** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
 export interface FanoutStore {
   id: string;
-  place: { readonly log_id: string; readonly log_seq: bigint };
+  place: FanoutPlace;
+  /** @internal The first place that was written under this bucket's identity. */
+  readonly began?: { readonly log_id: string; readonly log_seq: bigint };
   rows: Map<string, FanoutRow>;
 }
 export interface Moment {
@@ -244,10 +278,16 @@ export interface ServiceState extends Moment {
     readonly notice: string;
   }[];
   topicRules: Map<string, TopicRule>;
+  cameBy: Map<string, bigint>;
+  /** @internal What each session followed on the old path, from the record of its move. */
+  oldTopics: Map<string, readonly string[]>;
+  /** @internal For a number in the log, when a look for a `base` first found nothing there. */
+  emptyLooks: Map<string, number>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
   writeSerial: number;
+  gapSerial: number;
 }

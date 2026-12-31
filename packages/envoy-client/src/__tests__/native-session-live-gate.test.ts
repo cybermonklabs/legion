@@ -136,7 +136,7 @@ test("HB8: status names why each read went, what the host has had longest, and w
   rig.answer("mail", page([copy(5)]));
   beat(rig, { ...known(5n), gaps: true }).answer("mail", page([], 5n));
   rig.event({ kind: "changes", changes: [{ id: "T", topic: "T", kind: "follow" }] }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: true } });
   rig.answer("list", { ...STORED, list: { ...list, list_seq: 9n } });

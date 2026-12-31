@@ -18,6 +18,7 @@ import {
   bench,
   HOUR,
   lost,
+  noList,
   numbers,
   Program,
   rightsTo,
@@ -35,6 +36,7 @@ describe("the situations of the calls", () => {
         mailbox_id: "mailbox-1",
         log_id: "log-1",
         list_seq: null,
+        list_write: null,
         list_read: false,
         newest: new Map([[SESSION, 0n]]),
         taken_off: new Map(),
@@ -44,12 +46,13 @@ describe("the situations of the calls", () => {
       },
     });
     await pass(40);
-    expect(await program.list({ new_session: true })).toEqual({ status: "no_list" });
+    expect(await program.list({ new_session: true })).toEqual(noList(null));
     expect(await program.list({ whole: true, new_session: true, add: [A] })).toEqual({
       status: "stored",
       list: {
         log_id: "log-1",
         list_seq: 1n,
+        write: expect.stringMatching(/^[0-9a-f]{32}$/),
         list_id: "list-1",
         topics: [A],
         leaves_out: [],
@@ -94,13 +97,13 @@ describe("the situations of the calls", () => {
 
   test("a crash with three copies open: the next program reads them all from the place", async () => {
     const { service, clock, program, store } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     for (const n of [1, 2, 3, 4]) store(n);
     await program.page();
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
     service.disconnect(program.connection);
     const next = new Program(service, clock, "program-2");
-    await next.stored({ base: { log_id, list_seq } });
+    await next.stored({ base });
     expect(numbers(await next.page())).toEqual([2, 3, 4]);
     expect(service.left(SESSION)).toEqual([2n, 3n, 4n]);
   });
@@ -133,10 +136,10 @@ describe("the situations of the calls", () => {
 
   test("two programs read the same page, and the second one's receipt is a success", async () => {
     const { service, clock, program, store } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     store(1);
     const other = new Program(service, clock, "program-2");
-    await other.stored({ base: { log_id, list_seq } });
+    await other.stored({ base });
     expect(numbers(await program.page())).toEqual([1]);
     expect(numbers(await other.page())).toEqual([1]);
     expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
@@ -158,11 +161,11 @@ describe("what holds for every call", () => {
 
   test("rights that are missing, twice there or another context's: a minute, and nothing changes", async () => {
     const { service, program } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     const own = encodeRoleRequestAuthority({ scope: program.rights });
     const others = encodeRoleRequestAuthority({ scope: rightsTo("OTHER") });
     for (const values of [[], [own, own], [others], ["{"]]) {
-      const body = program.listBody({ start: false, base: { log_id, list_seq }, add: [B] });
+      const body = program.listBody({ start: false, base, add: [B] });
       const headers = values.map((value) => [ROLE_AUTHORITY_HEADER, value] as const);
       expect(decodeSessionListAnswer(await program.ask("list", body, { headers }))).toMatchObject({
         refusal: { code: "unavailable", retry_after_ms: 60_000 },
@@ -259,7 +262,7 @@ describe("the heartbeat with mail", () => {
     expect(await program.known()).toEqual(
       expect.objectContaining({ list_seq: 2n, taken_off: taken })
     );
-    const base = { log_id: "log-1", list_seq: 2n };
+    const base = service.list(SESSION);
     const { list } = await program.stored({ start: false, base, saved: [A] });
     expect(list).toEqual(expect.objectContaining({ topics: [B], taken_off: new Map() }));
   });

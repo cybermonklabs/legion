@@ -13,7 +13,7 @@ import { envelopeText } from "../envelope-text";
 
 export const ROLE = { role: "reviewer", project: "ACME" };
 export const ME = { session: "s1", process: "p1" };
-const FIRST_EPOCH = 1_800_000_000_000_000n;
+export const FIRST_EPOCH = 1_800_000_000_000_000n;
 
 const MESSAGE: RoleMailCopy = {
   copy: "m1",

@@ -16,7 +16,6 @@ export function scatteredBits(seed: number): () => number {
   };
 }
 
-/** For a search that plays one seed after the other: with `randomFrom` two seeds in a row begin almost alike. */
 export function scatteredFrom(seed: number): () => number {
   const bits = scatteredBits(seed);
   return () => bits() / 2 ** 32;

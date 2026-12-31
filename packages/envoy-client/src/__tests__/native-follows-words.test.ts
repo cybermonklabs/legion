@@ -19,6 +19,7 @@ import {
   stored,
   takeAnswer,
   unfollow,
+  writeOf,
 } from "../../test/native/follows-bench";
 import { change, endSent, heartbeat, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
@@ -59,7 +60,7 @@ test("rule 6: a same-rights sign-in keeps the first list and a rights-only list 
 
 test("rule 6: another same-rights sign-in never raises the first-list threshold", () => {
   const state = saved(answer(signIn(signed(), "start"), stored(list(20))));
-  expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
+  expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n, write: writeOf(10) });
 });
 
 test("FO11: the refusal of a repeated request reaches the host only once", () => {
@@ -126,7 +127,7 @@ test("rule 14: no late list answer counts after the end has gone out", () => {
   const answers: readonly ListAnswer[] = [
     stored(list(20, ["a"])),
     changed(list(21, ["other"])),
-    { status: "no_list" },
+    { status: "no_list", last_write: null },
     "list_too_large",
   ];
   for (const answer of answers) {
@@ -191,7 +192,7 @@ test("rule 10: our own added and removed topics are not changes made elsewhere",
   );
 });
 
-test("FO8: only move additions are named as saved after the host saves their news", () => {
+test("FO8: no addition is named as saved after the host saves its news, and a move is told once", () => {
   let state = answer(remembered(hostList([], 9n)), {
     status: "stored",
     list: list(10, ["moved", "remote"]),
@@ -204,8 +205,9 @@ test("FO8: only move additions are named as saved after the host saves their new
   ]);
   expect(state.saved.size).toBe(0);
   state = saved(state);
-  expect(nextList(state, 0)?.saved).toEqual(["moved"]);
-  state = saved(answer(state, stored(list(11, ["moved", "remote"]))));
+  expect(nextList(state, 0)).toBeUndefined();
+  state = change(state, [follow("x", "X")]);
+  state = saved(answer(state, stored(list(11, ["moved", "remote", "X"]))));
   expect(state.news.flatMap((entry) => entry.news.takenOn)).toEqual([]);
   expect(state.saved.size).toBe(0);
 });

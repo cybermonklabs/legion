@@ -1,15 +1,11 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, mock, spyOn, test } from "bun:test";
 import { B, C } from "../../test/native/session-mail/bench";
 import { Calls } from "../../test/native/session-mail/calls";
 import { Fanout } from "../../test/native/session-mail/fanout";
 import { Ledger } from "../../test/native/session-mail/ledger";
 import { Lists } from "../../test/native/session-mail/lists";
-import {
-  opening,
-  type ServiceOrderEvent,
-  type ServiceOrderFinding,
-} from "../../test/native/session-mail/service-order-events";
-import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
+import { opening } from "../../test/native/session-mail/service-order-events";
+import { findsFault, type PlantedFault } from "../../test/native/session-mail/service-order-judged";
 import {
   add,
   beat,
@@ -33,9 +29,10 @@ function losesOpenStart(when: (before: number, after: number) => boolean): void 
   spyOn(Ledger.prototype, "noteLostList").mockImplementation(function (this: Ledger, ...args) {
     const record = this.record(args[0]);
     const before = record.gaps.length;
-    noteLostList.apply(this, args);
+    const noted = noteLostList.apply(this, args);
     if (when(before, record.gaps.length))
       record.gaps = record.gaps.map(({ open_start: _, ...gap }) => gap);
+    return noted;
   });
 }
 
@@ -57,12 +54,7 @@ const forgetsNumber = () =>
 const later = [...signIn, second, list(1), checkpoint(1), add(B)];
 const belowLost = [...later, restore(1, ["log", "records", "fanout"]), list(), add(C, 1)];
 
-const FAULTS: {
-  name: string;
-  check: ServiceOrderFinding["check"];
-  events: ServiceOrderEvent[];
-  plant: () => void;
-}[] = [
+const FAULTS: PlantedFault[] = [
   {
     name: "a message that is copied by a list stored after it",
     check: "later-list",
@@ -72,7 +64,8 @@ const FAULTS: {
         const { fanout, log } = this.ledger.state;
         const [row, newest] = [fanout.rows.get(session), log.lists.get(session)];
         if (row === undefined || newest === undefined) return copy.call(this, session, mail);
-        fanout.rows.set(session, { ...newest, since: 0, isGapDue: row.isGapDue });
+        const { isGapDue, takenUnder } = row;
+        fanout.rows.set(session, { ...newest, since: 0, isGapDue, takenUnder });
         const entry = copy.call(this, session, mail);
         fanout.rows.set(session, row);
         return entry;
@@ -82,12 +75,17 @@ const FAULTS: {
     name: "a list request that is decided while the log is below the number of its wait",
     check: "pending-floor",
     events: [
-      ...signIn,
-      checkpoint(1),
-      restore(0, ["log", "fanout"]),
-      grow(3),
-      restore(1, ["log"]),
-      list(),
+      ...opening,
+      grow(8),
+      checkpoint(10),
+      add(C),
+      restore(1, ["log", "records", "fanout"]),
+      second,
+      list(1),
+      list(1),
+      checkpoint(11),
+      restore(10, ["fanout"]),
+      list(1),
     ],
     plant: () =>
       spyOn(Lists.prototype, "change").mockImplementation(function (this: Lists, ...args) {
@@ -165,7 +163,7 @@ const FAULTS: {
     plant: () =>
       spyOn(Ledger.prototype, "noteFound").mockImplementation(function (this: Ledger, ...args) {
         noteFound.apply(this, args);
-        noteFound.apply(this, args);
+        return noteFound.apply(this, args);
       }),
   },
   {
@@ -199,11 +197,11 @@ const FAULTS: {
       spyOn(Ledger.prototype, "noteFound").mockImplementation(function (
         this: Ledger,
         session,
-        losses,
-        ended
+        losses
       ) {
-        if (this.record(session).gaps.length > 0) this.noteLostList(session, losses, ended);
-        else noteFound.call(this, session, losses, ended);
+        return this.record(session).gaps.length > 0
+          ? this.noteLostList(session, losses)
+          : noteFound.call(this, session, losses);
       }),
   },
   {
@@ -214,15 +212,13 @@ const FAULTS: {
       spyOn(Ledger.prototype, "noteFound").mockImplementation(function (
         this: Ledger,
         session,
-        losses,
-        ended
+        losses
       ) {
         const since = this.clock.now();
-        noteFound.call(
+        return noteFound.call(
           this,
           session,
-          losses.map((loss) => ({ ...loss, since })),
-          ended
+          losses.map((loss) => ({ ...loss, since }))
         );
       }),
   },
@@ -267,12 +263,4 @@ const FAULTS: {
 
 afterEach(() => mock.restore());
 
-test.each(FAULTS)("the judge reports $name", async ({ check, events, plant }) => {
-  expect(await replayServiceOrder(events, "fanout-events")).toMatchObject({
-    findings: [],
-    invalid: false,
-  });
-  plant();
-  const { findings } = await replayServiceOrder(events, "fanout-events");
-  expect(findings.map((finding) => finding.check)).toEqual([check]);
-});
+test.each(FAULTS)("the judge reports $name", findsFault);

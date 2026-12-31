@@ -1,10 +1,7 @@
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { A, B, C } from "../../test/native/session-mail/bench";
-import {
-  opening,
-  type ServiceOrderEvent,
-} from "../../test/native/session-mail/service-order-events";
-import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
+import { opening } from "../../test/native/session-mail/service-order-events";
+import { type CleanOrder, findsNothing } from "../../test/native/session-mail/service-order-judged";
 import {
   add,
   beat,
@@ -19,7 +16,7 @@ import {
   time,
 } from "../../test/native/session-mail/service-order-words";
 
-const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
+const ORDERS: CleanOrder[] = [
   {
     name: "a pending write-back retains its floor through a return of fan-out alone",
     events: [
@@ -287,9 +284,4 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
   },
 ];
 
-test.each(ORDERS)("$name", async ({ events }) => {
-  expect(await replayServiceOrder(events, "fanout-events")).toMatchObject({
-    findings: [],
-    invalid: false,
-  });
-});
+test.each(ORDERS)("$name", findsNothing);

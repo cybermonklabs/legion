@@ -5,12 +5,13 @@ import {
   B,
   bench,
   C,
+  noList,
   openLost,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 
-const BASE = { log_id: "log-1", list_seq: 3n };
+const BASE = { log_id: "log-1", list_seq: 3n, write: "3".padStart(32, "0") };
 const WHOLE = { whole: true, base: BASE, add: [A, B, C] };
 
 async function lostThird() {
@@ -24,8 +25,6 @@ async function lostThird() {
   return all;
 }
 
-/** @internal The table of `native-session-service-orders.test.ts`, for a list that both stores have lost while the log
- * lacks the finished copy too. */
 const ORDERS = [
   {
     name: "a repair above a lost base does not turn that loss into a changed list",
@@ -40,11 +39,11 @@ const ORDERS = [
     play: async () => {
       const { service, program } = await lostThird();
       service.growLog(3n);
-      expect(await program.list({ base: BASE })).toEqual({ status: "no_list" });
+      expect(await program.list({ base: BASE })).toEqual(noList(2));
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(service.moment().log.last).toBe(3n);
       expect(await program.list(WHOLE)).toEqual(TRY_AGAIN);
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(await program.list(WHOLE)).toMatchObject({
         status: "changed",
         list: { log_id: "log-1", list_seq: 4n, topics: [A, B] },
@@ -65,7 +64,7 @@ const ORDERS = [
     play: async () => {
       const { service, program, pass } = await lostThird();
       service.growLog(2n);
-      expect(await program.list({ start: false, base: BASE })).toEqual({ status: "no_list" });
+      expect(await program.list({ start: false, base: BASE })).toEqual(noList(2));
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       for (const ms of [60_000, 1_000]) {
         await pass(ms);
@@ -75,7 +74,7 @@ const ORDERS = [
       expect(service.snapshot().log.last).toBe(2n);
       service.growLog(3n);
       expect(await program.known()).toMatchObject({ list_seq: 4n, list_read: true });
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     },
   },
   {
@@ -91,7 +90,7 @@ const ORDERS = [
     play: async () => {
       const { service, program, pass } = await lostThird();
       service.growLog(2n);
-      expect(await program.list({ base: BASE })).toEqual({ status: "no_list" });
+      expect(await program.list({ base: BASE })).toEqual(noList(2));
       await pass(1_000);
       expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: false, gaps: true });
       expect((await program.page()).gaps).toEqual([openLost(0)]);
@@ -100,14 +99,14 @@ const ORDERS = [
       expect(service.snapshot().log.last).toBe(2n);
       service.growLog(3n);
       expect((await program.known()).list_seq).toBe(2n);
-      expect(await program.list({ base: BASE })).toEqual({ status: "no_list" });
+      expect(await program.list({ base: BASE })).toEqual(noList(2));
       expect(await program.list(WHOLE)).toEqual(TRY_AGAIN);
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(await program.list(WHOLE)).toMatchObject({
         status: "changed",
         list: { list_seq: 4n, topics: [A, B] },
       });
-      expect((await program.page()).gaps).toEqual([openLost(-1)]);
+      expect((await program.page()).gaps).toEqual([openLost(0)]);
     },
   },
   {
@@ -124,7 +123,7 @@ const ORDERS = [
       const { service, program, pass } = await lostThird();
       const { log } = service.moment();
       service.growLog(3n);
-      expect(await program.list({ base: BASE })).toEqual({ status: "no_list" });
+      expect(await program.list({ base: BASE })).toEqual(noList(2));
       await pass(59_999);
       expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: false });
       expect((await program.page()).gaps).toEqual([openLost(0)]);
@@ -134,8 +133,8 @@ const ORDERS = [
       expect(await program.list({ base: BASE })).toMatchObject({ status: "changed" });
       service.restore({ log });
       service.growLog(6n);
-      const base = { log_id: "log-1", list_seq: 6n };
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
+      const base = { log_id: "log-1", list_seq: 6n, write: "f".repeat(32) };
+      expect(await program.list({ base })).toEqual(noList(2));
       expect(service.moment().log.last).toBe(6n);
     },
   },
@@ -146,7 +145,7 @@ const ORDERS = [
     events:
       "Restore both stores to list 1 with the same ids, deny ACME-1 with no_right and heartbeat. Send saved ACME-1 on base log-1/2. Grow the log to 2 and heartbeat again.",
     wants:
-      "The first heartbeat names list 1 with list_read false, gaps true and nothing in taken_off, and the log stays at 1. The answer is no_list, and one open_start gap tells the loss of ACME-2. Only the last heartbeat takes ACME-1 off, in list 3.",
+      "The first heartbeat says unknown, since ACME-1 is closed and no list may go in yet, and the log stays at 1. The answer is no_list, and one open_start gap tells the loss of ACME-2. Only the last heartbeat takes ACME-1 off, in list 3.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
     play: async () => {
@@ -157,15 +156,8 @@ const ORDERS = [
       expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true });
       service.restore({ log, records });
       service.topic(A, { refused: "no_right" });
-      expect(await program.known()).toEqual(
-        expect.objectContaining({
-          list_seq: 1n,
-          list_read: false,
-          gaps: true,
-          taken_off: new Map(),
-        })
-      );
-      expect(await program.list({ start: false, base, saved: [A] })).toEqual({ status: "no_list" });
+      expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+      expect(await program.list({ start: false, base, saved: [A] })).toEqual(noList(1));
       expect(service.gaps(SESSION)).toEqual([openLost(0)]);
       expect(service.moment().log.last).toBe(1n);
       service.growLog(2n);
@@ -180,7 +172,7 @@ const ORDERS = [
     events:
       "Restore the log with its id and the records as records-2, deny ACME-1 with no_right and heartbeat twice. Grow the log to 2 and heartbeat again.",
     wants:
-      "The first two heartbeats name list 1 and a gap and take nothing off, and the log stays at 1. The third takes ACME-1 off in list 3, never in list 2.",
+      "The first two heartbeats say unknown, and one gap stands. The log stays at 1. The third takes ACME-1 off in list 3, never in list 2.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
     play: async () => {
@@ -192,8 +184,9 @@ const ORDERS = [
       const { records } = service.moment();
       service.restore({ log, records }, { records: "records-2" });
       service.topic(A, { refused: "no_right" });
-      expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
-      expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: true });
+      expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+      expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+      expect(service.gaps(SESSION)).toHaveLength(1);
       expect(service.moment().log.last).toBe(1n);
       service.growLog(2n);
       expect((await program.known()).list_seq).toBe(3n);
@@ -249,7 +242,7 @@ const ORDERS = [
       const { log } = service.moment();
       store(1);
       service.restore({ log, records });
-      const second = { log_id: base.log_id, list_seq: 2n };
+      const second = { ...base, list_seq: 2n };
       expect(await program.list({ start: false, base: second })).toEqual(TRY_AGAIN);
       const gaps = service.gaps(SESSION);
       expect(gaps).toEqual([openLost(0)]);

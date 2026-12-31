@@ -99,7 +99,10 @@ test("rule 7: a part that waits for its time in later holds up no other part", (
 });
 
 test("a list without a change, or a whole one, that is said to be too long changes nothing", () => {
-  const none = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  const none = answer(newFollows({ changes: [], isNew: false }), {
+    status: "no_list",
+    last_write: null,
+  });
   for (const state of [
     signIn(signed(), "start"),
     change(forgotten(remembered()), [follow("a")]),

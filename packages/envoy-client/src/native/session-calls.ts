@@ -1,8 +1,10 @@
+import type { SessionGapId } from "@legion/contracts/envoy-native";
 import {
   endSent,
   isListHeldBack,
   isListWanted,
   isMailHeld,
+  noticeAlone,
   passiveListAt,
   retryList,
   signInFirst,
@@ -25,7 +27,8 @@ import {
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { elsewhereUntil } from "./session-elsewhere";
-import { paced } from "./session-refusals";
+import { isGapBeingSaved } from "./session-news";
+import { numbered, paced } from "./session-refusals";
 import {
   type Attempt,
   isHeldElsewhere,
@@ -56,7 +59,10 @@ export function callList(turn: Turn): void {
   if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
-  if (next === undefined) {
+  const { newest, pace = {} } = turn.state.confirming;
+  const notice = next === undefined ? undefined : noticeAlone(follows, next.call);
+  const isEarly = notice !== undefined && notice > newest && !can(turn, pace);
+  if (next === undefined || isEarly) {
     for (const word of follows.changes.values()) later(turn, word.until);
     later(turn, passiveListAt(follows, turn.now));
     return;
@@ -108,14 +114,17 @@ export function callRead(turn: Turn): void {
   update(turn, { counters: { ...counters, reads } });
 }
 
+const confirmable = ({ follows, mailbox }: Session): readonly SessionGapId[] =>
+  mailbox.savedGaps.filter((gap) => !isGapBeingSaved(follows, gap));
+
 function receiptOf(state: Session) {
   const spot = place(state.mailbox);
   const host = handled(state.mailbox, state.follows.base?.log_id);
   const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
-  if (spot === undefined && fresh === null && state.mailbox.savedGaps.length === 0)
-    return undefined;
-  return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
+  const gaps = confirmable(state);
+  if (spot === undefined && fresh === null && gaps.length === 0) return undefined;
+  return { spot: standingPlace(state.mailbox), handled: fresh, gaps };
 }
 
 function hasNews(state: Session): boolean {
@@ -127,9 +136,9 @@ function hasNews(state: Session): boolean {
 }
 
 function hasReceipt(state: Session): boolean {
-  const { answered, identities, reading, savedGaps, store } = state.mailbox;
+  const { answered, identities, reading, store } = state.mailbox;
   if (reading !== "none") return receiptOf(state) !== undefined;
-  if (savedGaps.length > 0) return true;
+  if (confirmable(state).length > 0) return true;
   return [...identities.values()].some(
     ({ completed, numbers }) =>
       completed !== undefined &&
@@ -159,10 +168,11 @@ function owed(state: Session): boolean {
       open.kind === "receipt" &&
       (open.request.places.get(name)?.seq ?? -1n) > (mailbox.answered?.seq ?? -1n)
   );
+  const shown = numbered(refusals, mailbox);
   return (
     [...refusals.pending].some(
       ([id, pace]) =>
-        (goes(pace) && !isHeld("refuse", pace.store)) ||
+        (shown.has(id) && goes(pace) && !isHeld("refuse", pace.store)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
     isPlaceOut ||
@@ -219,7 +229,8 @@ export function callReceipt(turn: Turn): void {
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ store: item.store, spot: item.mail }] : []
   );
-  if (!isSafe(turn.state.mailbox, row, turn.state.refusals.pending, receipt.spot)) {
+  const refusals = numbered(turn.state.refusals, turn.state.mailbox);
+  if (!isSafe(turn.state.mailbox, row, refusals, receipt.spot)) {
     const pace = sent(turn.state.lanes.receipt, 0, turn.now, turn.random);
     lane(turn, "receipt", pace);
     turn.acts.push({ kind: "line", what: "unsafe-receipt", since: turn.now });
@@ -247,9 +258,11 @@ export function callReceipt(turn: Turn): void {
 
 export function callRefusals(turn: Turn): void {
   if (turn.state.mailbox.reading === "none") return;
+  const shown = numbered(turn.state.refusals, turn.state.mailbox);
   const refusals = paced(turn.state.refusals, (value, messageId) => {
+    const spot = shown.get(messageId)?.spot;
     const isHeld = isHeldElsewhere(turn, { kind: "refuse", store: value.store });
-    if (isHeld || !can(turn, value)) return value;
+    if (spot === undefined || isHeld || !can(turn, value)) return value;
     const call = send(
       turn,
       {
@@ -257,7 +270,7 @@ export function callRefusals(turn: Turn): void {
         request: {
           mailbox_id: value.store,
           session: turn.state.name,
-          seq: value.spot.seq,
+          seq: spot.seq,
           reason: value.reason,
         },
       },

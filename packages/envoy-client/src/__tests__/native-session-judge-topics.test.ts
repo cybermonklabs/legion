@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Bench, list, NOW } from "../../test/native/session-judge/cases";
-import type { SessionRequest } from "../../test/native/session-judge/types";
+import { atOf, type SessionRequest } from "../../test/native/session-judge/types";
 
 const early = "follows: a follow of a topic that has to wait goes out before its time";
 const held = "follows: the end of a topic that has to wait does not go at once";
@@ -20,7 +20,7 @@ function change(
       start: false,
       whole: false,
       new_session: false,
-      base: { log_id: "log-1", list_seq: 1n },
+      base: { log_id: "log-1", list_seq: 1n, write: list.write },
       add: [],
       remove: [],
       saved: [],
@@ -37,7 +37,7 @@ function says(b: Bench, ...words: readonly (readonly [Kind, string])[]): void {
   }));
   b.host = {
     ...b.host,
-    at: { logId: "log-1", listSeq: 1n },
+    at: atOf(list),
     changes: [...b.host.changes, ...changes],
   };
 }

@@ -40,7 +40,7 @@ describe("the receipt", () => {
 
   test("a late receipt under earlier rights moves no place, and the rest of it counts", async () => {
     const { service, clock, program, store, pass } = bench();
-    const { log_id, list_seq } = await program.signIn();
+    const base = await program.signIn();
     store(1);
     store(2, { project: "OTHER" });
     const gap = service.noteGap(SESSION);
@@ -52,7 +52,7 @@ describe("the receipt", () => {
       program.receiptBody({ place: through.get(SESSION), handled, gaps: [gap] })
     );
     const wider = new Program(service, clock, "program-1", rightsTo("ACME", "OTHER"));
-    await wider.stored({ start: false, base: { log_id, list_seq } });
+    await wider.stored({ start: false, base });
     await pass(50);
     expect(service.place(SESSION)).toEqual(at(0, 0));
     expect(service.handled(SESSION)).toEqual(handled);
@@ -81,7 +81,8 @@ describe("the receipt", () => {
     await program.signIn();
     const first = service.noteGap(SESSION);
     const second = service.noteGap(SESSION);
-    expect([first, second]).toEqual([lost(0), lost(1)]);
+    expect([first, second]).toEqual([lost(0), lost(0)]);
+    expect(first.gap_id).not.toBe(second.gap_id);
     await program.page();
     await program.receipt({ gaps: [first] });
     expect((await program.page()).gaps).toEqual([second]);
@@ -91,15 +92,17 @@ describe("the receipt", () => {
     const { service, program } = bench();
     await program.signIn();
     for (let n = 1; n <= 32; n += 1) service.noteGap(SESSION, { last_lost: BigInt(n) });
-    const old = lost(0, 32);
+    const old = service.gaps(SESSION).at(-1);
+    if (old === undefined) throw new Error("no gap");
     await program.page();
     service.noteGap(SESSION, { last_lost: 33n });
     await program.receipt({ gaps: [old] });
     const { gaps } = await program.page();
     expect(gaps).toHaveLength(32);
-    expect(gaps.slice(-2)).toEqual([lost(0, 31), lost(-1, 33)]);
+    expect(gaps.slice(-2)).toEqual([lost(0, 31), lost(0, 33)]);
+    expect(gaps.at(-1)?.gap_id).not.toBe(old.gap_id);
     service.noteGap(SESSION);
-    expect(service.gaps(SESSION).at(-1)).toEqual(lost(-2, 33));
+    expect(service.gaps(SESSION).at(-1)).toEqual(lost(0, 33));
   });
 });
 describe("the refusal", () => {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Bench, list, start } from "../../test/native/session-judge/cases";
 import { saves } from "../../test/native/session-judge/host";
-import type { SessionNews } from "../../test/native/session-judge/types";
+import { atOf, type SessionNews } from "../../test/native/session-judge/types";
 
 const marked = { id: "t", topic: "T", kind: "follow", wasFollowed: true } as const;
 const changed = { status: "changed", list: { ...list, topics: ["U"] } } as const;
@@ -10,7 +10,7 @@ const notice: SessionNews = {
   refused: [],
   takenOff: [],
   takenOn: [{ topic: "T", reason: "changed_elsewhere" }],
-  list: { at: { logId: "log-1", listSeq: 1n }, topics: ["U"], leavesOut: [] },
+  list: { at: atOf(list), topics: ["U"], leavesOut: [] },
 };
 const missing = "follows: a restored topic is saved without its notice";
 const early = "follows: a restored topic's notice is not saved before the sign-in";
@@ -21,7 +21,7 @@ const nextStart = {
     start: true,
     whole: false,
     new_session: false,
-    base: { log_id: "log-1", list_seq: 1n },
+    base: { log_id: "log-1", list_seq: 1n, write: list.write },
     add: [],
     remove: [],
     saved: [],

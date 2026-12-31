@@ -5,13 +5,12 @@ import {
   bench,
   C,
   HOUR,
+  noList,
   openLost,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
 
-/** @internal List 2 with ACME-3 has to wait until the log has reached 7, which fan-out had read of a branch that is lost. `standing` is
- * the moment before that, at which fan-out had read list 2. */
 async function waitingForSeven() {
   const all = bench();
   const { service, program } = all;
@@ -102,5 +101,5 @@ test("a list that ends by its age while it waits is absent only once the log has
   expect(await program.list()).toEqual(TRY_AGAIN);
   service.growLog(2n);
   expect(await program.known()).toMatchObject({ list_seq: null, list_read: false });
-  expect(await program.list()).toEqual({ status: "no_list" });
+  expect(await program.list()).toEqual(noList(null));
 });
