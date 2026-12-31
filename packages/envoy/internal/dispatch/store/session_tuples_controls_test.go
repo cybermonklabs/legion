@@ -49,10 +49,7 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 		}
 		changeRow(t, database, sql)
 	case "tuple-before-node":
-		var definition string
-		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.agent_sessions_row_security_propagate()'::regprocedure)`).Scan(&definition); err != nil {
-			t.Fatal(err)
-		}
+		definition := installedPassOn(t, database, "agent_sessions")
 		finish := sessionTuplesFinishSQL()
 		if strings.Count(definition, finish) != 2 {
 			t.Fatalf("expected two synchronous tuple statements, got %d", strings.Count(definition, finish))
@@ -73,10 +70,7 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 			changeRow(t, database, sql)
 		}
 	case "made-at-follows-reset":
-		var definition string
-		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.agent_sessions_row_security_propagate()'::regprocedure)`).Scan(&definition); err != nil {
-			t.Fatal(err)
-		}
+		definition := installedPassOn(t, database, "agent_sessions")
 		const reset = "made_at = least(session_tuple_marks.made_at, excluded.made_at);"
 		if strings.Count(definition, reset) == 0 {
 			t.Fatal("the session propagation resets no mark")

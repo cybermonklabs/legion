@@ -231,10 +231,7 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			replies.store(t, database, childrenFirst)
-			var installed string
-			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
-				t.Fatal(err)
-			}
+			installed := installedPassOn(t, database, "messages")
 			for _, condition := range []struct{ held, without string }{
 				{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
 				{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},

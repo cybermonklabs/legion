@@ -13,7 +13,7 @@ import (
 var (
 	statedFunction = regexp.MustCompile(`(?im)^create (?:or replace )?function (?:public\.)?(\w+)\(`)
 	bodyQuote      = regexp.MustCompile(`\$\w*\$`)
-	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate)$`)
+	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate|passed)$`)
 )
 
 func statedFunctions(t *testing.T, sql string) []string {
@@ -63,6 +63,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launches") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityNodeChangedSQL,
+		RowSecurityPreparedPassOnsSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -167,7 +168,7 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
+	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_passed"} {
 		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
 			var definition string
 			if err := tx.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signatures[name]).Scan(&definition); err != nil {

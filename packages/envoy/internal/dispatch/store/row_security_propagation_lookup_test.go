@@ -50,10 +50,12 @@ declare held record;
 begin
   for held in
     select g.tgname, g.tgrelid::regclass as relation, p.oid::regprocedure as function
-    from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_proc p on p.oid = g.tgfoid
-    where not g.tgisinternal and c.relnamespace = 'public'::regnamespace and p.proname like '%\_row\_security\_propagate'
+    from pg_proc p left join pg_trigger g on g.tgfoid = p.oid and not g.tgisinternal
+    where `+passOnFunctionsHeld+`
   loop
-    execute format('drop trigger %I on %s', held.tgname, held.relation);
+    if held.tgname is not null then
+      execute format('drop trigger %I on %s', held.tgname, held.relation);
+    end if;
     execute format('drop function %s', held.function);
   end loop;
 end $$`)
@@ -149,8 +151,7 @@ func repeatedPropagationUpdates(lookups []propagationLookup) []string {
 
 func installedPropagationLookups(t *testing.T, database *Store) []propagationLookup {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select replace(proname::text, '_row_security_propagate', ''), prosrc from pg_proc
-		where pronamespace = 'public'::regnamespace and proname like '%\_row\_security\_propagate' order by proname`)
+	rows, err := database.Pool.Query(t.Context(), `select substring(p.proname from '^(.*)_row_security_'), p.prosrc from pg_proc p where `+passOnFunctionsHeld+` order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +268,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), contentFinalRegistry()
+	markPreparedPassOns(classes, true)
 	installPropagation(t, database, classes)
 	changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),

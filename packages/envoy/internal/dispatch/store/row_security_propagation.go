@@ -93,6 +93,7 @@ func (l RowSecurityList) lockUpper(changed, child, row, on, upper, changesOn str
 var (
 	conditionWord  = regexp.MustCompile(`[()]|\b(?:case|end|and|or|between)\b`)
 	columnsEqual   = regexp.MustCompile(`^([pt])\.(\w+) = ([pt])\.(\w+)$`)
+	namedColumn    = regexp.MustCompile(`^p\.id = t\.(\w+)$`)
 	columnIsOneOf  = regexp.MustCompile(`^t\.(\w+) (?:=|in) \(?('[^']*'(?:, '[^']*')*)\)?$`)
 	parentColumnIs = regexp.MustCompile(`^p\.(\w+) = ('[^']*')$`)
 )
@@ -351,11 +352,14 @@ func propagationGuard(step propagationStep, row, statements string, passed int) 
 	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n"
 }
 
-func insertGuard(on, statements string) string {
+func (l RowSecurityList) insertGuard(parent string, step propagationStep, statements string) string {
 	var guards []string
-	for _, term := range conjuncts(on) {
+	for _, term := range conjuncts(step.inserted) {
 		if fixed := parentColumnIs.FindStringSubmatch(term); fixed != nil {
 			guards = append(guards, "new."+fixed[1]+" = "+fixed[2])
+		}
+		if named := namedColumn.FindStringSubmatch(term); named != nil && step.above && l[parent].preparedPassOn {
+			guards = append(guards, "new."+named[1]+" is not null")
 		}
 	}
 	if len(guards) == 0 {
@@ -392,6 +396,18 @@ func (l RowSecurityList) holdChanged(parent, readStarted string, passed, written
 		"    if not (started && array['" + strings.Join(written, "', '") + "']) then return null; end if;\n  end if;\n" +
 		"  perform 1 from public." + parent + " held where held.ctid = new.ctid for update;\n"
 }
+
+type passOnFunction struct{ name, takes, types, answers, called string }
+
+const calledPassOn = `create or replace function public.%[1]s_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+perform public.%[1]s_row_security_passed(new, old, tg_op);
+return null;
+end
+$$;
+revoke all on function public.%[1]s_row_security_propagate() from public;
+`
 
 func (l RowSecurityList) propagateSQL(parent string, installed []string) (string, error) {
 	steps := l.propagationSteps(parent, installed)
@@ -485,7 +501,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			if err != nil {
 				return "", err
 			}
-			inserted.WriteString(insertGuard(step.inserted, write))
+			inserted.WriteString(l.insertGuard(parent, step, write))
 		}
 		if !passesUpdates(step) {
 			continue
@@ -532,11 +548,16 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		declarations += " strayed bigint;"
 	}
 	planCache := ""
-	if l[parent].GenericPlanPropagation {
+	if l[parent].GenericPlanPropagation || l[parent].preparedPassOn {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
+	function := passOnFunction{name: parent + "_row_security_propagate", answers: "trigger"}
+	if l[parent].preparedPassOn {
+		function = passOnFunction{name: parent + "_row_security_passed", takes: fmt.Sprintf("new public.%[1]s, old public.%[1]s, tg_op text", parent),
+			types: fmt.Sprintf("public.%[1]s, public.%[1]s, text", parent), answers: "public." + parent, called: fmt.Sprintf(calledPassOn, parent)}
+	}
 	if !slices.ContainsFunc(steps, passesUpdates) {
-		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
+		return fmt.Sprintf(`create or replace function public.%s(%s) returns %s
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 declare passed bigint;%s
 begin
@@ -545,11 +566,11 @@ if tg_op = 'INSERT' then
 return null;
 end
 $$;
-revoke all on function public.%s_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), parent, parent, parent), nil
+revoke all on function public.%s(%s) from public;
+%screate or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
+`, function.name, function.takes, function.answers, planCache, declarations, inserted.String(), function.name, function.types, function.called, parent, parent), nil
 	}
-	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
+	return fmt.Sprintf(`create or replace function public.%s(%s) returns %s
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 declare started text[]; passed bigint;%s
 begin
@@ -560,9 +581,10 @@ if tg_op = 'INSERT' then
 return null;
 end
 $$;
-revoke all on function public.%s_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(), parent, parent, parent), nil
+revoke all on function public.%s(%s) from public;
+%screate or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
+`, function.name, function.takes, function.answers, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(),
+		function.name, function.types, function.called, parent, parent), nil
 }
 
 func sessionTuplesPrepareSQL() string {

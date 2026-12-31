@@ -109,7 +109,7 @@ func propagatedColumns(t *testing.T, database *Store) map[string]string {
 	columns := map[string]string{}
 	for _, update := range readNames(t, database.Pool, `select distinct assigned[1] || ' ' || assigned[2]
 		from pg_proc p, regexp_matches(p.prosrc, 'update public\.(\w+) \w\s+set "(\w+)" = ', 'g') assigned
-		where p.pronamespace = 'public'::regnamespace and p.proname like '%\_row\_security\_propagate'`) {
+		where `+passOnFunctionsHeld) {
 		table, column, _ := strings.Cut(update, " ")
 		if columns[table] != "" {
 			t.Fatalf("propagations assign both %s and %s of %s", columns[table], column, table)

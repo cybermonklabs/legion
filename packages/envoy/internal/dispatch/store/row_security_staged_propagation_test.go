@@ -16,10 +16,10 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 
 	readDefinitions := func(t *testing.T, query func(sql string) (pgx.Rows, error)) map[string]string {
 		t.Helper()
-		rows, err := query(`select replace(p.proname::text, '_row_security_propagate', ''), pg_get_functiondef(p.oid)
+		rows, err := query(`select substring(p.proname from '^(.*)_row_security_') as parent, string_agg(pg_get_functiondef(p.oid), '' order by p.proname)
 			from pg_proc p
-			where p.pronamespace = 'public'::regnamespace and p.proname like '%\_row\_security\_propagate'
-			order by p.proname`)
+			where ` + passOnFunctionsHeld + `
+			group by parent order by parent`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,11 +78,13 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		return defs
 	}
 
+	newest := contentFinalRegistry()
+	markPreparedPassOns(newest, true)
 	for _, stage := range []struct {
 		name    string
 		classes RowSecurityList
 	}{
-		{"final_content", contentFinalRegistry()},
+		{"final_content", newest},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			want := renderInRolledBackTx(t, stage.classes)
@@ -104,7 +106,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 	}
 
 	t.Run("control_a_table_that_is_gone_changes_its_parents_function", func(t *testing.T) {
-		classes := contentFinalRegistry()
+		classes := maps.Clone(newest)
 		delete(classes, "comment_mentions")
 		var changed []string
 		for name, definition := range renderInRolledBackTx(t, classes) {

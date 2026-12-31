@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The triggers that pass the project of a message, a comment, a document and a session on to the rows below them call an ordinary function now. A connection can load and plan that function before its first save. A plain message no longer looks for a broadcast.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-10022

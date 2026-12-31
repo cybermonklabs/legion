@@ -31,7 +31,7 @@ func TestOnlyMeasuredProtectionFunctionsUseGenericPlans(t *testing.T) {
 	rows, err := database.Pool.Query(t.Context(), `select p.proname::text
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = 'public'
-		  and (p.proname like '%\_row\_security\_stamp' or p.proname like '%\_row\_security\_propagate')
+		  and p.proname ~ '_row_security_(stamp|propagate|passed)$'
 		  and 'plan_cache_mode=force_generic_plan' = any(p.proconfig)
 		order by p.proname`)
 	if err != nil {
@@ -48,7 +48,10 @@ func TestOnlyMeasuredProtectionFunctionsUseGenericPlans(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"comments_row_security_propagate", "comments_row_security_stamp", "embeddings_row_security_stamp", "events_row_security_stamp"}
+	want := []string{"comments_row_security_stamp", "embeddings_row_security_stamp", "events_row_security_stamp"}
+	for _, name := range preparedPassOns {
+		want = append(want, name+"_row_security_passed")
+	}
 	if _, graph := RowSecurityClasses["graph_nodes"]; graph && RowSecurityClasses["graph_nodes"].Activated {
 		want = append(want,
 			"ask_block_refs_row_security_stamp", "block_refs_row_security_stamp", "comment_block_refs_row_security_stamp",
@@ -73,7 +76,7 @@ func TestOnlyMeasuredProtectionFunctionsUseGenericPlans(t *testing.T) {
 	var missing []string
 	if err := connection.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from unnest($1::text[]) name
 		where not coalesce((select 'plan_cache_mode=force_generic_plan' = any(proconfig) from pg_proc
-			where oid = ('public.' || name || '()')::regprocedure), false)`, want).Scan(&missing); err != nil {
+			where pronamespace = 'public'::regnamespace and proname = name), false)`, want).Scan(&missing); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(missing, []string{"comments_row_security_stamp"}) {

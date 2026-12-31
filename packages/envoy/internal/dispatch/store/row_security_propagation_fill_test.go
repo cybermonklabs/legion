@@ -436,10 +436,7 @@ func TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn(t *testing.T) {
 						create trigger zzz_writes_more before update of project_key on `+table+` for each row execute function writes_more()`)
 				}
 				if fill.unlock {
-					var installed string
-					if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.artifacts_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
-						t.Fatal(err)
-					}
+					installed := installedPassOn(t, database, "artifacts")
 					lock := regexp.MustCompile(`if current_setting\('` + regexp.QuoteMeta(keyFillTable) + `', true\) <> '' then\n  perform 1 from public\.` + table + ` t, [^\n]* for no key update of t;\nend if;\n`)
 					if locks := len(lock.FindAllString(installed, -1)); locks != 2 {
 						t.Fatalf("the propagation of artifacts locks the rows of %s %d times for the fill, want once for each of the new and the old row", table, locks)

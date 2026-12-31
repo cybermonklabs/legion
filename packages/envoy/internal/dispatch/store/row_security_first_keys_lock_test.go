@@ -26,10 +26,7 @@ var firstKeysPassedOnlyToStartedFills = regexp.MustCompile(`(?m)^  if [^\n]* the
 
 func passFirstKeysOnAtOnce(t *testing.T, database *Store, table string) {
 	t.Helper()
-	var installed string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef(('public.' || $1 || '_row_security_propagate()')::regprocedure)`, table).Scan(&installed); err != nil {
-		t.Fatal(err)
-	}
+	installed := installedPassOn(t, database, table)
 	atOnce := firstKeysPassedOnlyToStartedFills.ReplaceAllString(installed, "")
 	if atOnce == installed || strings.Contains(atOnce, "started :=") {
 		t.Fatalf("the installed propagation of %s holds no single condition on the fills that have begun", table)

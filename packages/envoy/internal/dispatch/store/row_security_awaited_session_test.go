@@ -101,7 +101,7 @@ var sessionEntries = []sessionEntry{
 
 var sessionReadsWithoutAnEntry = map[string]string{
 	"agent_sessions_first_use":                 "it takes a lock",
-	"agent_sessions_row_security_propagate":    "the row is there",
+	"agent_sessions_row_security_passed":       "the row is there",
 	"agent_sessions_row_security_stamp":        "the row is there",
 	"artifact_reviews_row_security_stamp":      "a review is about a document, which has a project",
 	"decision_keeps_row_security_stamp":        "a person writes it",

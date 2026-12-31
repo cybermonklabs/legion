@@ -3,6 +3,7 @@
 package store
 
 var writingSQLFunctions = map[string]struct{}{
+	"agent_sessions_row_security_passed":                   {},
 	"agent_sessions_row_security_propagate":                {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
@@ -14,6 +15,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"artifact_versions_search_items_queue":                 {},
 	"artifact_versions_version_count":                      {},
 	"artifacts_question_revisions":                         {},
+	"artifacts_row_security_passed":                        {},
 	"artifacts_row_security_propagate":                     {},
 	"artifacts_scope_marks":                                {},
 	"asks_question_revisions":                              {},
@@ -74,6 +76,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"comment_side_table_watermark":                         {},
 	"comment_watermark_bump":                               {},
 	"comments_question_revisions":                          {},
+	"comments_row_security_passed":                         {},
 	"comments_row_security_propagate":                      {},
 	"comments_scope_marks":                                 {},
 	"comments_search_term_queue":                           {},
@@ -174,6 +177,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"merge_window_journal_claimed_dispatch_changes":        {},
 	"merge_window_journal_dispatch_changes":                {},
 	"merge_window_workflow_rows":                           {},
+	"messages_row_security_passed":                         {},
 	"messages_row_security_propagate":                      {},
 	"messages_scope_marks":                                 {},
 	"messages_search_items_queue":                          {},

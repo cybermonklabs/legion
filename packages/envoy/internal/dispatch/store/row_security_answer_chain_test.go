@@ -193,10 +193,7 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 			want := 1
 			if !guarded {
 				want = length
-				var installed string
-				if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
-					t.Fatal(err)
-				}
+				installed := installedPassOn(t, database, "messages")
 				unguarded := strings.ReplaceAll(installed, " and not ("+RowSecurityClasses.unfilledRow("messages", "p")+")", "")
 				if unguarded == installed {
 					t.Fatal("the installed propagation of messages holds no condition to remove")

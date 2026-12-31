@@ -294,6 +294,7 @@ type RowSecurityTable struct {
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
+	preparedPassOn                  bool
 	KeyOrder                        []string
 	KeyOrderReason                  string
 	OrdersRestamp                   bool
