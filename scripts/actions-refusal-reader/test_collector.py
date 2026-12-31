@@ -146,20 +146,47 @@ if name == 'tq':
                 completed_at='2026-12-30 01:20:00.000')))
     elif 'FROM events.ci_jobs_public' in sql:
         assert sql.count("conclusion = 'failure'") == 2
-        warm = ('warm', 'terminated-after-scan', 'missing-two')
-        jobs = [11, 12] if case in warm else [] if case in ('unaffected', 'check-only', 'none-failed') else [11]
+        # In 'behind' the projection's first two reads end before the hour does and lack the hour's late job 12.
+        # In 'silent' its first two reads hold no completed event at all, in the hour or after it.
+        # In 'stuck' and 'stuck-refusal' it stays behind; in 'stuck-late' it stays behind and holds the late job 12
+        # from its second read on.
+        # In 'late-receipt' its one receipt after the hour end is that of a job of the hour, 61 minutes after the hour
+        # end, so the hour after the hour end holds no receipt.
+        # In 'named-quiet' its first read also holds example/quiet, with no failed job, and each later read fails.
+        with (root / 'projection-reads').open('a') as reads:
+            reads.write('read\\n')
+        count = len((root / 'projection-reads').read_text().splitlines())
+        if case == 'named-quiet' and count > 1:
+            sys.exit(1)
+        behind = case.startswith('stuck') or case in ('late-receipt', 'named-quiet') or (
+            case in ('behind', 'silent') and count <= 2)
+        if case == 'silent' and behind:
+            sys.exit(0)
+        late = (case in ('warm', 'terminated-after-scan', 'missing-two') or (case in ('behind', 'silent') and not behind)
+                or (case == 'stuck-late' and count > 1))
+        jobs = [11, 12] if late else [] if case in ('unaffected', 'check-only', 'none-failed') else [11]
+        latest = event if behind else end
+        # A projection that reached the hour end holds a receipt at the start of the hour after the asked hour's end.
+        hour_end = sql.split("received_at >= parseDateTimeBestEffort('")[1].split("'")[0]
+        if case == 'late-receipt':
+            import datetime
+            latest = (datetime.datetime.fromisoformat(end) + datetime.timedelta(minutes=61)).isoformat()
         print(json.dumps(dict(repository='example/widgets', settled=len(jobs) + 2,
             failed_jobs=[[91, job] for job in jobs], failure_times=[[job, 1000 + job] for job in jobs],
-            latest_receipt=end, projection_lag_seconds=1)))
+            latest_receipt=latest, receipt_after_hour_end=None if behind else hour_end, projection_lag_seconds=1)))
+        if case == 'named-quiet':
+            print(json.dumps(dict(repository='example/quiet', settled=2, failed_jobs=[], failure_times=[],
+                latest_receipt=event, receipt_after_hour_end=None, projection_lag_seconds=1)))
     else:
         assert 'FROM events.github_deliveries_public AS deliveries' in sql
         if case == 'check-only':
             print(json.dumps(dict(repository='example/widgets', number=7, received_at=event,
                 failed_checks=['CI'], check_apps=[['CI', 15368]], projection_lag_seconds=1,
                 failing_checks=[dict(name='CI', url='https://github.com/example/widgets/actions/runs/91/job/13')])))
-        elif case in ('quiet', 'none-failed'):
+        elif case in ('quiet', 'none-failed', 'stuck', 'stuck-refusal', 'pr-behind'):
             # A passing pull request in the hour and a receipt at its end leave no source unknown.
-            for number, received_at in ((8, event), (9, end)):
+            # In 'pr-behind' the pull-request projection has no receipt at the hour's end.
+            for number, received_at in ((8, event), (9, end))[:1 if case == 'pr-behind' else 2]:
                 print(json.dumps(dict(repository='example/widgets', number=number, received_at=received_at,
                     failed_checks=[], check_apps=[], projection_lag_seconds=1, failing_checks=[])))
 elif name == 'agent-secrets':
@@ -209,8 +236,11 @@ elif name == 'curl':
                     '2026-12-30T00:59:52Z gh: API rate limit exceeded (HTTP 403)\\n'
                     '2026-12-30T00:59:52Z run 4242 could not be read: GitHub API rate limit exceeded, reset 2030-01-01T00:00:00Z\\n'
                     '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)')
-        elif case == 'quiet':
+        elif case in ('quiet', 'stuck'):
             body = '2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.'
+        elif case == 'named-quiet':
+            # A refusal line that names only example/quiet, a repository with no failed job in the hour.
+            body = '2026-12-30T00:59:51Z gh: API rate limit exceeded for repo=example/quiet (HTTP 403)'
         elif case == 'section':
             body = ('2026-12-30T00:59:50Z ==================== Test output for //x:y_test (shard 1 of 2):\\n'
                     '2026-12-30T00:59:51Z gh: API rate limit exceeded (HTTP 403)\\n'

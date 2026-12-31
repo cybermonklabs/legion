@@ -1157,7 +1157,9 @@ Until the file exists, the collector logs that consolidation is pending.
 `--state-dir` is the running collector's directory: the Dispatch report writer writes `hourly/<hour>/report.json` there, and the lock `actions-collector.lock` and the ledger `actions-log-requests.sqlite3` are there.
 The collector stops when that directory lacks the lock file or the ledger.
 Stop the old collector before replacing it, and keep that directory on the same filesystem through replacement and rollback.
-Start `watch` at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
+Start `watch` at the earliest hour whose `actions-report.json` has `phase: initial`, or carries an `actions_job_tokens.projection_wait_until_utc` later than the current time; otherwise start it at the hour after the last hour whose `actions-report.json` has `phase: final`.
+An hour with only an initial pass, caught up or not, has no final pass yet: `watch` started at it writes the final pass at once, and an hour still in its wait resumes from its saved final pass.
+An earlier hour sends no request for a log that the ledger already holds.
 The lock excludes a concurrent collector on that state, and an interrupted request keeps its reservation and remains unread.
 To roll back, stop this collector and start the previous script's command on the same directory.
 
@@ -1191,6 +1193,21 @@ Until the store has the column, the check's read fails, and every API `404` stay
 A signed-storage `404`, a job with steps, rows that disagree, or a failed or malformed store read stays UNKNOWN, and `no_log_check_error`, the console line and the exception notice name a failed read.
 A row field not of its column's type (a job ID that is no positive integer, a step count or `steps_read` that is no integer or is negative, a `steps_present` that is not 0, 1 or null, a repository or runner that is no text, a start or end that is neither non-empty text nor null) makes the whole store answer malformed, so every API `404` of the pass stays UNKNOWN.
 The check reads the jobs of all API `404`s of a pass in one `tq` call; `tq` then reads the store's `loads` table for its freshness warning, so a pass with API `404`s makes two more ClickHouse reads.
+In `watch` mode, a final pass whose workflow-job projection has no receipt in the hour after the hour end (it holds no event of that hour, lags, or could not be read) is read again 10 minutes after that pass, and so on, for at most 6 hours after the hour; no read again starts after that end.
+A receipt later than that hour, such as a late receipt of a job of the hour, does not end the wait; the pass records the latest receipt in that hour as `sources.workflow_job_completions.receipt_after_hour_end_utc`.
+A restart resumes the hour from its saved final pass: it delivers that pass first, reads again 10 minutes after it, and reads nothing after `projection_wait_until_utc`.
+A pull-request projection behind the hour end does not start the wait by itself.
+A read again requests only the logs the ledger does not hold, so each job's log is requested at most once; the late jobs it finds are requests the first pass could not make.
+The paced installation's hourly cap counts the requests of all passes in one UTC hour together, and while it is full a pass asks the broker for no paced credential, so the broker mints no installation token for a job the cap holds.
+Each pass's report and exception notice go out before the next read.
+While the Dispatch report is missing, or an upload or send fails, the pass stays as written and its delivery is tried again every 10 minutes, with no read in between; once the wait ends, the watch tries it again at the next hour's start, as for any hour.
+A later pass sends a notice only when a count rises.
+Each pass records the repositories it saw in the event projections in the ledger table `observed_repositories`, so a later pass that cannot read the projections still takes a line that names one of them for a refusal.
+A pass written while the workflow-job projection is behind carries `actions_job_tokens.projection_wait_until_utc`, the end of the wait.
+The wait holds the next hour until it ends, so while the projection stays behind, later hours' reports and notices can be up to 6 hours late.
+Each read again makes the pass's ClickHouse reads again: 4, and 2 more when it has API `404`s.
+A `once` run does not wait, and refuses to start within 15 minutes after the hour.
+It writes an initial pass when it starts 15 to 45 minutes after the hour, and the final pass 45 minutes after the hour, or at once when it starts later.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts
