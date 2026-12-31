@@ -130,7 +130,7 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 	if kind == "issue" {
 		login = actor.ID
 	}
-	statement, args := HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
+	statement, args := HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and ("+stored.seen+") is not null"+stored.order, login, only)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)

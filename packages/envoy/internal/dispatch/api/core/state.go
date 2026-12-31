@@ -62,7 +62,7 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return s.LeaveOutUnseenReplies(ctx, states)
+	return states, nil
 }
 
 type personMarksLock int

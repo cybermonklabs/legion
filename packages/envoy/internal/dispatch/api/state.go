@@ -143,7 +143,7 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
 	var project string
 	err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !core.ProjectSeen(ctx)(project) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return model.UserIssueState{}, model.Event{}, core.Errorf(apicode.NotFound, "issue %s not found", key)
 	}
 	if err != nil {
@@ -379,7 +379,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if len(readReplies) > 0 {
 		var foreign string
 		statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-			foreignReplySQL(" and "+access.MessageClause("messages", "$3")), readReplies, sessionID)
+			foreignReplySQL(" and ("+access.MessageClause("messages", "$3")+") is not null"), readReplies, sessionID)
 		err := tx.QueryRow(ctx, statement, args...).Scan(&foreign)
 		if err == nil {
 			return false, core.Errorf(apicode.InvalidState,

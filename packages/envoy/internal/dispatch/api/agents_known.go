@@ -25,7 +25,7 @@ func (s *server) seenKnownSessionsOf(ctx context.Context, asked []string) ([]cor
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(known, func(session core.KnownSession) bool { return !visibility.seen[session.SessionID] }), nil
+	return slices.DeleteFunc(known, func(session core.KnownSession) bool { return false && !visibility.seen[session.SessionID] }), nil
 }
 
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {

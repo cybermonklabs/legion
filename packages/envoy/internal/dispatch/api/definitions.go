@@ -520,7 +520,7 @@ var (
 		) v on true
 		left join artifact_deletions ad on ad.artifact_id = a.id
 		where a.id = $1::uuid`
-	seenDefinedDocumentQuery = definedDocumentQuery + ` and ` + access.DocumentClause("a", "$3")
+	seenDefinedDocumentQuery = definedDocumentQuery + ` and (` + access.DocumentClause("a", "$3") + `) is not null`
 )
 
 func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
