@@ -661,6 +661,84 @@ bun_test(
     tools = ["codex"],
 )
 
+bun_test(
+    name = "bun_test_codex_copy_1",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_copy_2",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_copy_3",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_copy_4",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_copy_5",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_copy_6",
+    size = "small",
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
 [
     bun_test(
         name = name,
