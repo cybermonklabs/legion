@@ -1161,7 +1161,7 @@ test("API client sends the documented method and JSON body for mutations", async
   });
 });
 
-test("API client saves a comment's body held to its ETag, and sends the reopen with no body at all", async () => {
+test("API client saves a comment's body held to its ETag, and its state under a key", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
 
@@ -1177,7 +1177,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["PUT", "/api/v2/comments/comment-1/body"],
-    ["POST", "/api/v1/comments/comment-1/reopen"],
+    ["PUT", "/api/v2/comments/comment-1/state"],
   ]);
   const saved = new Headers(stub.requests[0]?.init?.headers);
   expect({
@@ -1189,8 +1189,10 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
     ifMatch: '"7"',
     key: null,
   });
-  expect(stub.requests[1]?.body).toBeUndefined();
-  expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
+  expect({
+    body: JSON.parse(stub.requests[1]?.body as string),
+    key: new Headers(stub.requests[1]?.init?.headers).get("Idempotency-Key"),
+  }).toEqual({ body: { state: "open" }, key: "write-2" });
 });
 
 test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
@@ -1963,10 +1965,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
     ["PUT", "/api/v1/me/threads/comment-1/read"],
     ["POST", "/api/v1/issues/CORE-1/comments"],
-    ["POST", "/api/v1/comments/comment-1/resolve"],
-    ["POST", "/api/v1/comments/comment-1/accept"],
-    ["POST", "/api/v1/comments/comment-1/reject"],
-    ["POST", "/api/v1/comments/comment-1/deliveries"],
+    ["PUT", "/api/v2/comments/comment-1/state"],
+    ["PUT", "/api/v2/comments/comment-1/state"],
+    ["PUT", "/api/v2/comments/comment-1/state"],
+    ["POST", "/api/v2/comments/comment-1/deliveries"],
     ["POST", "/api/v1/issues/CORE-1/messages"],
     ["POST", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/agents/planner-session/messages"],

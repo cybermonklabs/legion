@@ -77,7 +77,7 @@ async function copy(
       switch (`${request.method} ${url.pathname}`) {
         case "POST /api/v1/projects":
         case `PATCH /api/v1/issues/${KEY}`:
-        case "POST /api/v1/comments/comment-copy/resolve":
+        case "PUT /api/v2/comments/comment-copy/state":
         case "POST /api/v1/asks/ask-copy/answer":
           return json({});
         case "GET /api/v1/issues":
@@ -183,7 +183,7 @@ test("a resolved comment counts its resolution as copied", async () => {
     resolved_by: PERSON,
   };
   const { calls, tally } = await copy({ comments: [comment] });
-  expect(calls.some((c) => c.path === "/api/v1/comments/comment-copy/resolve")).toBe(true);
+  expect(calls.some((c) => c.path === "/api/v2/comments/comment-copy/state")).toBe(true);
   expect(tally.copied).toMatchObject({ comment: 1, "comment resolution": 1 });
   expect(tally.refused).toEqual([]);
 });

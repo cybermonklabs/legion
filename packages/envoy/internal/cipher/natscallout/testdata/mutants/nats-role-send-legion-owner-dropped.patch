@@ -1,0 +1,15 @@
+# nats-role-send-legion-owner-dropped: the grant reads a Legion role's rights without their owner, so the role builds another send subject from its sign-in's answer than the hub grants.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionsRoleSubjectsNameItsVerifiedAuthority/legion-role-whose-owner-the-authority-alone-names
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -415,6 +415,9 @@
+ 	if err := json.Unmarshal(authority, &stated); err != nil {
+ 		return grant, err
+ 	}
++	if strings.HasPrefix(stated.Owner, "legion-") {
++		stated.Owner = ""
++	}
+ 	contextID, err := stated.ContextID(session)
+ 	if err != nil {
+ 		return grant, err

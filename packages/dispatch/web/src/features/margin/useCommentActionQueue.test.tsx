@@ -70,7 +70,7 @@ test.each([
     const client = new DispatchQueryClient();
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const press = spyOn(api, write).mockRejectedValue(
-      new NetworkError(`/api/v1/comments/thread/${kind}`, new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/comments/thread/state", new TypeError("Failed to fetch"))
     );
     const before = { id: "thread", resolved: !made, suggestion: null };
     const hook = renderHook(({ comments }) => useCommentActionQueue({ comments }), {

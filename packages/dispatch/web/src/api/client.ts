@@ -654,6 +654,13 @@ export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
+function commentStateRequest(id: string, state: "open" | "resolved" | "accepted" | "rejected") {
+  return {
+    ...writeRequest("put", "/api/v2/comments/{id}/state", { id }, { state }),
+    underKey: true,
+  } as const;
+}
+
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
   return {
     method: "DELETE",
@@ -1878,11 +1885,11 @@ export class DispatchApiClient {
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/resolve", { id }, {}, bounds);
+    return this.send(commentStateRequest(id, "resolved"), bounds);
   }
 
   reopenComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/reopen", { id }, undefined, bounds);
+    return this.send(commentStateRequest(id, "open"), bounds);
   }
 
   async getCommentBody(
@@ -1904,11 +1911,11 @@ export class DispatchApiClient {
   }
 
   acceptComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/accept", { id }, {}, bounds);
+    return this.send(commentStateRequest(id, "accepted"), bounds);
   }
 
   rejectComment(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/comments/{id}/reject", { id }, {}, bounds);
+    return this.send(commentStateRequest(id, "rejected"), bounds);
   }
 
   createCommentDelivery(
@@ -1918,7 +1925,7 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.post(
-      "/api/v1/comments/{id}/deliveries",
+      "/api/v2/comments/{id}/deliveries",
       { id },
       { delivery, ...(target === undefined ? {} : { target }) },
       bounds
@@ -2177,10 +2184,14 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options,
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";

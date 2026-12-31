@@ -295,7 +295,7 @@ export function createRequest(
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
   const id = encodeURIComponent(stored.id);
   if (stored.kind === "comment") {
-    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v2/comments/${id}` };
   }
   if (stored.kind === "ask") {
     return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
