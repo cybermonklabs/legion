@@ -7477,6 +7477,21 @@ test("a person takes a message back after the page has said what goes with it", 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
+test("a message that was taken back without its mark says so until a person closes it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "taken_back"; reason: string }>();
+  const { view } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  view.frame({ kind: "conversation-cleared", seq: 90, v: 1 });
+  answer.resolve({ outcome: "taken_back", reason: "Dispatch could not mark the messages." });
+  const said = await screen.findByRole("dialog", { name: "The message was taken back" });
+  expect(said).toHaveTextContent("Dispatch could not mark the messages.");
+  await user.click(within(said).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 test("Cancel leaves a message where it is", async () => {
   const user = userEvent.setup();
   const { asked } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));

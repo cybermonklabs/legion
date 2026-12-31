@@ -85,6 +85,20 @@ func TestDispatchKeepsWhichMessagesWereTakenBack(t *testing.T) {
 	}
 }
 
+func TestAMarkThatDispatchCannotStoreIsSaid(t *testing.T) {
+	t.Parallel()
+	var gone []string
+	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
+	gone = []string{testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)}
+	apitest.SeedExec(t, database, "refuse every mark", `alter table message_deliveries add check (withdrawn_at is null)`)
+	response := takeBack(t, handler, map[string]any{"cursor": "before:1", "seq": 1})
+	got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response)
+	if response.Code != http.StatusOK || got.Outcome != "taken_back" || !strings.Contains(got.Reason, "could not mark") {
+		t.Errorf("the request answered %d %s, want that the message was taken back and has no mark", response.Code, response.Body)
+	}
+}
+
 func TestAMessageThatNoAgentTakesBackInTime(t *testing.T) {
 	t.Parallel()
 	asked := make(chan struct{})
