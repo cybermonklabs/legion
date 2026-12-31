@@ -558,34 +558,61 @@ func TestAnAgentWhoseTurnTheControllerCancelledIsAskedForItsReport(t *testing.T)
 	r.wantHeard(t, "an hour after a person stopped its third turn", 1, 1)
 }
 
-func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
-	t.Parallel()
-	r := newStartAgainRig(t)
+func (r *startAgainRig) compacts() {
+	r.t.Helper()
 	r.running.host.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Compaction("completed")
 		return agentruntest.Outcome{}
 	}
-	turn := r.isStopped(r.personStops)
+	r.mu.Lock()
+	orders, conversation, before := r.orders, r.said.Conversation, r.ended
+	r.mu.Unlock()
+	if done, err := orders.Compact(r.t.Context(), conversation, "Keep the task."); err != nil || !done.Done {
+		r.t.Fatalf("the compaction gave %+v, %v, want that it is done", done, err)
+	}
+	testwait.Eventually(r.t, "the daemon has the end of the compaction", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said.Turn == "" && r.ended != before
+	})
+}
+
+func (r *startAgainRig) namesNoEndedTurn() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.said.Ended = ""
+	r.tellState()
+}
+
+func TestTheArchitectHearsOfAModelErrorAfterWhichTheAgentCompacts(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.running.host.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+	testwait.Eventually(t, "the daemon has the end of the failed turn, and the agent rests", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said.Turn == "" && r.said.Ended != "" && len(r.ends.ends()) == 1
+	})
+	r.compacts()
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the compaction that followed the failed turn", 0, 1)
+	r.wantArchitectReads(t, startTaskAttempt, "ended in a model error", "529 Overloaded")
+	r.namesNoEndedTurn()
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after a launcher on a new disk, which knows no ended turn", 0, 1)
+}
+
+func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.isStopped(r.personStops)
 	r.passes(time.Hour)
 	r.wantHeard(t, "an hour after a person stopped the agent", 0, 0)
 
-	r.mu.Lock()
-	orders, conversation := r.orders, r.said.Conversation
-	r.mu.Unlock()
-	if done, err := orders.Compact(t.Context(), conversation, "Keep the task."); err != nil || !done.Done {
-		t.Fatalf("the compaction gave %+v, %v, want that it is done", done, err)
-	}
-	testwait.Eventually(t, "the daemon has the end of the compaction", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.said.Turn == "" && r.ended != turn
-	})
+	r.compacts()
 	r.passes(time.Hour)
 	r.wantHeard(t, "an hour after the compaction of the stopped agent", 0, 0)
-	r.mu.Lock()
-	r.said.Ended = ""
-	r.tellState()
-	r.mu.Unlock()
+	r.namesNoEndedTurn()
 	r.passes(time.Hour)
 	r.wantHeard(t, "an hour after a launcher on a new disk, which knows no ended turn", 0, 0)
 
