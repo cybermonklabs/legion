@@ -17,6 +17,7 @@ const (
 	reviewIssue  = "POST /api/v2/issues/{key}/reviews"
 	listIssues   = "GET /api/v2/issues"
 	listComments = "GET /api/v2/issues/{key}/comments"
+	listAsks     = "GET /api/v2/asks"
 	commentSaid  = "It shipped on Monday."
 	commentRow   = `POST DEMO-1/comments {"body":"` + commentSaid + `"}`
 )
@@ -30,6 +31,17 @@ func chosenCatalogue(t *testing.T) goingapi.Catalogue {
 		{Name: readIssue, Method: "GET", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Read an issue."},
 		{Name: listComments, Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "List an issue's comments.",
 			Answer: json.RawMessage(`{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Comment"}}}}`)},
+		{Name: listAsks, Method: "GET", Pattern: "/api/v2/asks", Group: "asks", Description: "List asks, filtered.", Records: map[string]string{"issue": listIssues},
+			Query: []goingapi.Parameter{
+				{Name: "state", Schema: json.RawMessage(`{"type":"string","enum":["open","answered"]}`)},
+				{Name: "kind", Schema: json.RawMessage(`{"type":"array","items":{"type":"string","enum":["question","decision"]}}`)},
+				{Name: "mine", Schema: json.RawMessage(`{"type":"boolean"}`)},
+				{Name: "limit", Schema: json.RawMessage(`{"type":"integer","minimum":1,"maximum":250}`)},
+				{Name: "author", Schema: json.RawMessage(`{"type":"string","format":"email"}`)},
+				{Name: "issue", Schema: json.RawMessage(`{"type":"string"}`)},
+				{Name: "q", Description: "Words the ask holds.", Schema: json.RawMessage(`{"type":"string"}`)},
+				{Name: "since", Schema: json.RawMessage(`{"type":"string","format":"date-time"}`)},
+			}},
 		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Records: map[string]string{"reply_to": listComments},
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", People: []string{"second"},
@@ -294,5 +306,43 @@ func TestAMembersKindComesFromItsRouteAndSchemaAndNotItsName(t *testing.T) {
 	}
 	if members := slices.Sorted(maps.Keys(input.Members)); !slices.Equal(members, []string{"note"}) {
 		t.Errorf("the writer was asked for %v; want the free string alone, not the people or the patterned code", members)
+	}
+}
+
+func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
+	t.Parallel()
+	source := hearing(scripted{
+		yes: map[string]bool{"touch:query:state": true, "touch:query:mine": true, "value:query:mine": true, "touch:query:limit": true,
+			"touch:query:author": true, "touch:query:issue": true, "touch:query:q": true},
+		choices: map[string]string{"value:query:state": "open", "value:query:limit": "5", "value:query:author": "ana@example.com", "value:query:issue": "DEMO-2"},
+		reads:   map[string]string{"/api/v2/issues": `{"items":[{"key":"DEMO-1","title":"Login"},{"key":"DEMO-2","title":"Logo"}]}`},
+		people:  []Person{{Name: "Ana", Email: "ana@example.com"}},
+		notes:   &[]string{},
+	}, `{"query:q":"login","q":"wrong"}`)
+	catalogue := chosenCatalogue(t)
+	operation, _ := catalogue.Named(listAsks)
+	change, _, err := fillOperation(t.Context(), source, catalogue, operation, Request{Words: "my 5 open asks Ana answered on the logo issue that mention login", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := goingapi.ParseCall(change.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"state": "open", "mine": "true", "limit": "5", "author": "ana@example.com", "issue": "DEMO-2", "q": "login"}
+	if call.Method != "GET" || call.Path != "/api/v2/asks" || !maps.Equal(call.Query, want) || call.Body != nil {
+		t.Fatalf("call = %s %s %v %v, want GET /api/v2/asks %v and no body: each key the words give, and none of the rest", call.Method, call.Path, call.Query, call.Body, want)
+	}
+	if got := offered(t, (*source.asked)[1]["value:query:issue"]); !same(got, "DEMO-1", "DEMO-2", none) {
+		t.Errorf("the issue choice offers %v; want the issues of the read its route names, and none", got)
+	}
+	var input struct {
+		Members map[string]string `json:"members"`
+	}
+	if err := json.Unmarshal([]byte((*source.wrote)[0]), &input); err != nil {
+		t.Fatal(err)
+	}
+	if members := slices.Sorted(maps.Keys(input.Members)); !slices.Equal(members, []string{"query:q"}) || !strings.Contains(input.Members["query:q"], "Words the ask holds.") {
+		t.Errorf("the writer was asked for %v; want the free query key q alone, with its description", input.Members)
 	}
 }
