@@ -39,6 +39,20 @@ func TestAPictureIsNotReadAsTextAndALargeFileIsReadInItsFirstPart(t *testing.T) 
 	if at < 0 || at+1 == len(lines) || lines[at+1] != "lag,1" {
 		t.Errorf("the large file is not given in its first part under a line with its name and its size:\n%s", facts)
 	}
+	if !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, "600 bytes") && strings.Contains(line, `"lag,1" (100 times)`)
+	}) {
+		t.Errorf("the item of the large file does not say that its 100 lines read are one line:\n%s", facts)
+	}
+	varied := filesRun("[FERRY-7](1) holds a spec and three files.")
+	varied.yes = run.yes
+	varied.reads["/api/v2/artifacts/a3/versions/1"] = "lag,1\nlag,2\nlag,3\nlag,4\nlag,5\n"
+	ask(t, varied, "what do the documents of FERRY-7 hold")
+	if !slices.ContainsFunc(strings.Split(factsOf(varied), "\n"), func(line string) bool {
+		return strings.Contains(line, "30 bytes") && strings.Contains(line, `"lag,1"`) && strings.Contains(line, `"lag,5"`) && !strings.Contains(line, "times)")
+	}) {
+		t.Errorf("the item of a large file of five different lines does not give the bytes read with its first and last line alone:\n%s", factsOf(varied))
+	}
 	for _, frame := range run.frames {
 		if frame.name == FrameStep && strings.Contains(frame.data, "deck.png") {
 			t.Errorf("the picture was read: %s", frame.data)

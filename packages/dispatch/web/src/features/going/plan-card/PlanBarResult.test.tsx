@@ -204,6 +204,52 @@ test("Undo's sentence counts only the changes that Undo can reverse", async () =
   }
 });
 
+const oneAlreadySo: PlanRow[] = [
+  { ...planRow(0), state: "done" },
+  {
+    ...planRow(1, { issue: "DEMO-16", item: "DEMO-16" }),
+    reason: "It already was so.",
+    state: "done",
+    unchanged: true,
+  },
+];
+
+test("a change that found its item already so counts as no change, and Undo does not offer to reverse it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(oneAlreadySo, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planFoot().textContent).toBe(
+      "Made 1 change. 1 already was soUndo reverses the 1 change that was made, newest first.Undo"
+    );
+    expect(planRowElement(1).textContent).toContain("It already was so.");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo of every change that was made says Undone, though a row found its item already so", async () => {
+  const bar = openBar();
+  try {
+    await undoWith(
+      bar,
+      { lines: [{ fields: [reversed], plan: 1, row: 0 }], run: "run-1" },
+      oneAlreadySo
+    );
+    expect(planFoot().textContent).toBe("Undone");
+    expect(header()).toContain("Plan · undone");
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("done");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an Undo that restored one value of a change and kept another says which was undone and which stays", async () => {
   const bar = openBar();
   const both = planRow(0, {
