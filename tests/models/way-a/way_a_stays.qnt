@@ -15,7 +15,8 @@
 // once; the next owner starts at the start place, knowing no entry and no floor. Not modelled: the row (the subagent
 // gap gives it no number), ageing, topics. Faults: SF1 "floor-from-earlier-stay" takes the floor from an earlier stay's
 // entry too; SF2 "subagent-gap-number" gives the subagent gap the number of the present stay's next owed message, which
-// then sets a floor.
+// then sets a floor; SF3 "gap-loses-copy-floor" takes the floor from the mailbox's newest entry alone, so a gap with no
+// number leaves none.
 module wayAStays {
   import waFault.* from "./way_a_fault"
 
@@ -38,9 +39,12 @@ module wayAStays {
   pure def gives(e: MEnt): bool =
     e.kind == "copy" or (e.kind == "gap" and e.src > 0) or (e.kind == "sub" and FAULT == "subagent-gap-number")
   pure def floorOf(mb: List[MEnt]): int =
-    mb.foldl(0, (f, e) => if (gives(e) and (e.stay == 2 or FAULT == "floor-from-earlier-stay")) e.src else f)
-  pure def stayCopies(mb: List[MEnt]): Set[int] =
-    mb.indices().filter(i => mb[i].kind == "copy" and mb[i].stay == 2).map(i => mb[i].src)
+    mb.foldl(0, (f, e) =>
+      if (gives(e) and (e.stay == 2 or FAULT == "floor-from-earlier-stay")) e.src
+      else if (FAULT == "gap-loses-copy-floor") 0
+      else f)
+  pure def stayCopyPlaces(mb: List[MEnt]): Set[int] = mb.indices().filter(i => mb[i].kind == "copy" and mb[i].stay == 2)
+  pure def stayCopies(mb: List[MEnt]): Set[int] = stayCopyPlaces(mb).map(i => mb[i].src)
   // A former owner of the present stay copies in order from the start place.
   def nextOwn: int = stayCopies(mbox).fold(SP, (a, x) => max2(a, x)) + 1
   // The present stay's first owed message with no copy yet.
@@ -84,4 +88,6 @@ module wayAStays {
   // the writer's memory.
   val BehindNoLossInStay: bool =
     (SP + 1).to(N).forall(p => p > wr.pos or wr.buf.indices().exists(i => wr.buf[i] == p) or stayCopies(mbox).contains(p))
+  // No message has two copies in the present stay.
+  val NoRepeatInStay: bool = stayCopies(mbox).size() == stayCopyPlaces(mbox).size()
 }

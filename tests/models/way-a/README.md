@@ -189,7 +189,7 @@ For the same reason a model of the core has a target `types` for the typecheck b
 | `way-a-names` | `OnePath`, `DeliveredR1`, `InheritedMailRead` | the start state | 3 |
 | `way-a-row` | `RowNoSilentLoss`, `RowNoFalseGap`, `RowNoFalseSign` | the start state | 2 |
 | `way-a-behind` | `BehindNoLoss`, `BehindNoRepeat`, `BehindOrder`, `BehindNoEarlyGap`, `BehindNoGapForLoss` | 5000 runs of 40 steps | 6 |
-| `way-a-stays` | `BehindNoLossInStay` | whole | 2 |
+| `way-a-stays` | `BehindNoLossInStay`, `NoRepeatInStay` | whole | 3 |
 | `way-a-recovery` | `RecOwedCopied`, `RecNoUnaskedCopy`, `RecListApplies`, `RecWithheld` | whole | 6 |
 
 A search takes random orders of steps: it says "no violation in so many samples", and proves nothing.
@@ -232,6 +232,8 @@ Not covered:
   With it, B's sign-in would put A back into B's record.
   The `way-a-list` models have no restore of the records, so they do not show this.
 - **The second look after 60 seconds**, with which a name leaves `unfinished` (the field `leaving`): neither form has it.
+
+- **Three orders of losses:** a loss whose numbers are given again and then a recovery, the bucket falling back while copies carry a newer loss value, and a recovery while a sign stands.
 
 ## Planted faults
 
@@ -302,6 +304,7 @@ The faults of `way-a-loss` need a server that loses confirmed writes and keeps t
 | `gap-hides-copy` | C30H | `way-a-row-loss-6` | `NoRepeat` |
 | `gap-known-only` | R2N | `way-a-lost-gaps` | `GapEntryFirst` |
 | `gap-loses-copy-floor` | C30L | `way-a-row-loss-7` | `NoRepeat` |
+| `gap-loses-copy-floor` | C30L | `way-a-stays` | `NoRepeatInStay` |
 | `gap-names-message` | GA1 | `way-a-gap-2` | `SignOnlyAfterLoss` |
 | `gap-names-none` | - | `way-a-gap-1` | `ChainIntact` |
 | `gap-not-in-row` | GA4 | `way-a-gap-3` | `GapOnce` |

@@ -10,7 +10,7 @@ module way_a_stays_test {
   // lands.
   action staysRun: bool = init.then(read).then(read).then(writeCopy).then(writeCopy)
     .then(subGap).then(writeCopy).then(writeCopy).then(lateGap).then(read).then(writeCopy).then(writeCopy)
-  run staysCaseStaysTest = staysRun.expect(BehindNoLossInStay and stayCopies(mbox) == Set(3, 4, 5) and wr.top == 4)
+  run staysCaseStaysTest = staysRun.expect(BehindNoLossInStay and NoRepeatInStay and stayCopies(mbox) == Set(3, 4, 5) and wr.top == 4)
   // wayABehind's `refusedEarlyCaseBehindTest` in a single stay, with no earlier stay's entry: copies 3 and 4 land; the
   // writer stops; the next owner reads 3 alone, is refused on the mailbox's two copies, and reads 4 after, which is not
   // above the floor. Nothing is written twice, and nothing waits.
@@ -24,4 +24,8 @@ module way_a_stays_test {
   // and 4 is never copied.
   run subagentGapNumberFaultStaysTest =
     init.then(read).then(read).then(writeCopy).then(writeCopy).then(subGap).then(writeCopy).expect(BehindNoLossInStay)
+  // Fault SF3: a former owner's copy of 3 lands, then its gap with no number. The refusal on the gap takes no floor, and
+  // 3 is copied again; the form takes the floor 3 and copies 4.
+  run gapLosesCopyFloorFaultStaysTest =
+    init.then(read).then(lateCopy).then(lateGap).then(read).then(writeCopy).then(writeCopy).expect(NoRepeatInStay)
 }

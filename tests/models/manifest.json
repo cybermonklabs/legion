@@ -5677,13 +5677,22 @@
         "module": "wayAStays",
         "tests": ["way_a_stays_test.qnt"]
       },
-      "properties": [{ "name": "BehindNoLossInStay", "kind": "hold" }],
+      "properties": [
+        { "name": "BehindNoLossInStay", "kind": "hold" },
+        { "name": "NoRepeatInStay", "kind": "hold" }
+      ],
       "faults": [
         {
           "name": "floor-from-earlier-stay",
           "patch": "tests/models/way-a/faults/floor-from-earlier-stay.patch",
           "violates": "BehindNoLossInStay",
           "tests": ["floorFromEarlierStayFaultStaysTest"]
+        },
+        {
+          "name": "gap-loses-copy-floor",
+          "patch": "tests/models/way-a/faults/gap-loses-copy-floor.patch",
+          "violates": "NoRepeatInStay",
+          "tests": ["gapLosesCopyFloorFaultStaysTest"]
         },
         {
           "name": "subagent-gap-number",
