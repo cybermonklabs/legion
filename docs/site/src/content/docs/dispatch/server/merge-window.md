@@ -233,6 +233,8 @@ A fact of the bot's that the pass cannot read, an issue's results or design gate
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
 Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.
 No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
+GitHub drops its `mergeable` answer for many pull requests at each push to the default branch.
+Until it answers again, the bot's answer is unread only for a pull request that nothing else keeps out: one that its checks, its own CI, its design gate or its issue's results keep out holds nothing meanwhile.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 

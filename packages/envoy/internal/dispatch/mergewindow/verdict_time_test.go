@@ -441,7 +441,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 
 	since := journalLastID(t, r)
 	pushed := fmt.Sprintf("%040x", 1_000_000+350)
-	worker.push(pushed, 350, pushDelay, 2*(open-1))
+	worker.push(pushed, 350, pushDelay, open-1)
 	t.Logf("push worker delay: %v per conflict question", pushDelay)
 	statements.startEvent()
 	pushedAt := windowClock.Now().UTC()

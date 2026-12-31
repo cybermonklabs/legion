@@ -593,6 +593,67 @@ func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
 	}
 }
 
+// GitHub drops its mergeable answer at each push to the base. A head that its checks or its issue
+// keep out is left out then too, so it does not become a possible holder of every pull request
+// ranked below it until GitHub answers again; only a head with nothing else against it waits. A head
+// whose required checks run holds only while GitHub answers MERGEABLE, so it is left out as well.
+func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) {
+	t.Parallel()
+	pr := readyPull(1, 1)
+	pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{mergebot.CIOKCheck}, Bot: &mergewindow.BotFacts{},
+		Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {actionsApp}}}}
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed}
+	for _, row := range []struct {
+		name    string
+		results mergebot.IssueResults
+		ownCI   mergebot.OwnCI
+		running bool
+		holds   bool
+		pending bool
+	}{
+		{name: "nothing else against it", results: mergebot.IssueResults{Read: true}, ownCI: passed, holds: true, pending: true},
+		{name: "a required check still running", results: mergebot.IssueResults{Read: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, running: true, holds: true},
+		{name: "a result of its issue still running", results: mergebot.IssueResults{Read: true, Failing: []string{"c1"}, NotCompleted: []string{"c1"}}, ownCI: passed, holds: true, pending: true},
+		{name: "its issue's results unread", ownCI: passed, holds: true, pending: true},
+		{name: "its own CI unread", results: mergebot.IssueResults{Read: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, holds: true, pending: true},
+		{name: "a result of its issue failed", results: mergebot.IssueResults{Read: true, Failing: []string{"c1"}}, ownCI: passed},
+		{name: "its design gate not open", results: mergebot.IssueResults{Read: true, DesignGateNotOpen: true}, ownCI: passed},
+		{name: "its own CI failed", results: mergebot.IssueResults{Read: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return row.results, nil
+				},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
+			}
+			view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+			candidate := pr
+			if row.running {
+				candidate.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, App: actionsApp, Running: true}}
+				candidate.SuccessfulChecks = nil
+			}
+			want := ""
+			if row.pending {
+				want = mergewindow.PendingMergeability(1)
+			}
+			// The second round answers from the kept takes: neither answer stands for the other.
+			for round := range 2 {
+				candidate.Mergeable = mergewindow.MergeableUnknown
+				if got := view.WouldTake(t.Context(), s, candidate); got.Take || got.Running || got.Unread != want || got.ResultsUnread {
+					t.Fatalf("round %d: WouldTake with GitHub's mergeable answer unread = %+v, want unread %q alone", round, got, want)
+				}
+				candidate.Mergeable = mergewindow.MergeableYes
+				if got := view.WouldTake(t.Context(), s, candidate); (got.Take || got.Running || got.Unread != "") != row.holds {
+					t.Fatalf("round %d: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", round, got, row.holds)
+				}
+			}
+		})
+	}
+}
+
 func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
