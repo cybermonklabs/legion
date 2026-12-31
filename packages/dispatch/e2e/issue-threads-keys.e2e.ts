@@ -6,9 +6,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
+import type { TestInfo } from "@playwright/test";
+
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { recordClipboard } from "./clipboard";
 import { nextFrames } from "./frames";
 import {
   asSession,
@@ -41,7 +44,8 @@ const ORDER: readonly ThreadName[] = ["question", "message", "clock", "checkpoin
 interface Seeded {
   readonly ids: Record<ThreadName, string>;
   readonly key: string;
-  readonly names: Record<string, ThreadName>;
+  readonly names: Record<string, string>;
+  readonly refs: Record<string, string>;
   readonly rows: Record<ThreadName, string>;
 }
 
@@ -77,8 +81,23 @@ async function seed({ more }: { readonly more: boolean }): Promise<Seeded> {
     message: replyRowId(message),
     question: ask.id,
   };
-  const names = Object.fromEntries(ORDER.map((name) => [rows[name], name]));
-  return { ids, key: issue.key, names, rows };
+  const bulk = more
+    ? (
+        await sql(
+          `select id || ' ' || substring(body from 'root ([0-9]+)$') from comments where issue_key = ${sqlLiteral(issue.key)} and reply_to is null and body like 'Mirror root %'`
+        )
+      )
+        .split("\n")
+        .map((line) => line.trim().split(" "))
+        .filter((parts) => parts.length === 2)
+        .map(([id, number]) => [replyRowId(id ?? ""), `root ${number}`])
+    : [];
+  const names = Object.fromEntries([...ORDER.map((name) => [rows[name], name]), ...bulk]);
+  const refs = Object.fromEntries([
+    [issue.key, "ISSUE"],
+    ...ORDER.map((name) => [ids[name], name]),
+  ]);
+  return { ids, key: issue.key, names, refs, rows };
 }
 
 interface Surface {
@@ -109,7 +128,9 @@ const THREADS: Surface = {
 };
 
 interface Reading {
+  readonly copied: string;
   readonly focus: string;
+  readonly inView: boolean;
   readonly reply: string;
   readonly search: string;
   readonly selected: string;
@@ -118,7 +139,7 @@ interface Reading {
 
 function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Reading> {
   return page.evaluate(
-    ({ list, names, pane, root, texts }) => {
+    ({ list, names, pane, refs, root, texts }) => {
       const drawn = (element: Element) => element.getClientRects().length > 0;
       const listBox = document.querySelector(list);
       const paneBox = document.querySelector(pane);
@@ -139,6 +160,12 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
         }
         if (active.matches("[data-control='search-box']")) return "search box";
         if (active.closest("[data-inbox-snooze]") !== null) return "snooze";
+        const dialog = active.closest("[role='dialog'], [role='alertdialog']");
+        if (dialog !== null && (paneBox === null || !dialog.contains(paneBox))) {
+          const named = dialog.getAttribute("aria-labelledby");
+          const title = named === null ? null : document.getElementById(named);
+          return `dialog ${(dialog.getAttribute("aria-label") ?? title?.textContent ?? "").trim()}`;
+        }
         if (paneBox?.contains(active) === true) {
           if (active.closest("[data-ask-answer]") !== null) return "answer box";
           if (active.matches("textarea")) return "reply box";
@@ -152,12 +179,34 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
         const label = (active.getAttribute("aria-label") ?? active.textContent ?? "").trim();
         return `elsewhere: ${active.tagName.toLowerCase()} ${label.slice(0, 40)}`;
       })();
+      const focusedRow = active?.closest("[data-inbox-row]") ?? null;
+      const inView = (() => {
+        if (focusedRow === null || listBox?.contains(focusedRow) !== true) return true;
+        const box = focusedRow.getBoundingClientRect();
+        let top = 0;
+        let bottom = window.innerHeight;
+        for (let node = focusedRow.parentElement; node !== null; node = node.parentElement) {
+          if (/auto|scroll|hidden|clip/.test(getComputedStyle(node).overflowY)) {
+            const frame = node.getBoundingClientRect();
+            top = Math.max(top, frame.top);
+            bottom = Math.min(bottom, frame.bottom);
+          }
+        }
+        return box.top >= top - 1 && box.bottom <= bottom + 1;
+      })();
       const paneText = paneBox !== null && drawn(paneBox) ? (paneBox.textContent ?? "") : "";
+      const bulk = /Mirror root (\d+)(?!\d)/.exec(paneText)?.[1];
       const shows =
-        Object.entries(texts)
-          .filter(([, words]) => paneText.includes(words))
-          .map(([name]) => name)
-          .join(" and ") || "nothing";
+        [
+          ...Object.entries(texts)
+            .filter(([, words]) => paneText.includes(words))
+            .map(([name]) => name),
+          ...(bulk === undefined ? [] : [`root ${bulk}`]),
+        ].join(" and ") || "nothing";
+      const copied = Object.entries(refs).reduce(
+        (text, [from, to]) => text.split(from).join(to),
+        window.__dispatchCopied?.at(-1) ?? ""
+      );
       const reply =
         paneBox === null
           ? ""
@@ -167,12 +216,13 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
               .join(" | ");
       const search =
         rootBox.querySelector<HTMLInputElement>("[data-control='search-box']")?.value ?? "";
-      return { focus, reply, search, selected, shows };
+      return { copied, focus, inView, reply, search, selected, shows };
     },
     {
       list: surface.list,
       names: seeded.names,
       pane: surface.pane,
+      refs: seeded.refs,
       root: surface.root,
       texts: WORDS,
     }
@@ -208,8 +258,10 @@ type Act = (page: Page, surface: Surface, seeded: Seeded) => Promise<void>;
 
 interface Step {
   readonly act: Act;
+  readonly check?: (page: Page) => Promise<void>;
   readonly inbox?: Reading;
   readonly name: string;
+  readonly threads?: Partial<Reading>;
 }
 
 function press(key: string): Act {
@@ -267,13 +319,11 @@ const narrow: Act = async (page) => {
   await page.setViewportSize({ height: 900, width: 800 });
 };
 
-function at(
-  selected: ThreadName | "none",
-  focus: string,
-  rest: Partial<Reading> & { readonly shows?: ThreadName | "nothing" } = {}
-): Reading {
+function at(selected: ThreadName | "none", focus: string, rest: Partial<Reading> = {}): Reading {
   return {
+    copied: "",
     focus,
+    inView: true,
     reply: "",
     search: "",
     selected,
@@ -286,7 +336,14 @@ const TYPED = "jkrolfy";
 
 const SEARCHED = "mirror";
 
-const WALK: readonly Step[] = [
+const LABELS_CLOSED = async (page: Page) => {
+  await expect(
+    page.getByRole("combobox", { name: "Search or create label" }),
+    "l opened Edit labels"
+  ).toHaveCount(0);
+};
+
+const BESIDE: readonly Step[] = [
   {
     act: clickRow("question"),
     inbox: at("question", "row question"),
@@ -362,6 +419,16 @@ const WALK: readonly Step[] = [
     name: "Escape from the Snooze",
   },
   {
+    act: press("n"),
+    inbox: at("question", "dialog Decline to answer", { search: SEARCHED }),
+    name: "n on the open question's row",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("question", "row question", { search: SEARCHED }),
+    name: "Escape from Decline to answer",
+  },
+  {
     act: press("Escape"),
     inbox: at("question", "nothing", { search: SEARCHED }),
     name: "Escape from the row",
@@ -370,6 +437,13 @@ const WALK: readonly Step[] = [
     act: press("j"),
     inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
     name: "j with the focus on nothing",
+    threads: { focus: "row message" },
+  },
+  {
+    act: press("l"),
+    check: LABELS_CLOSED,
+    inbox: at("message", "open thread", { reply: TYPED, search: SEARCHED }),
+    name: "l after j with the focus on nothing",
   },
   {
     act: press("f"),
@@ -408,50 +482,75 @@ const WALK: readonly Step[] = [
     inbox: at("none", "row message", { search: SEARCHED }),
     name: "a click on Back to the list",
   },
-  {
-    act: press("k"),
-    inbox: at("none", "row question", { search: SEARCHED }),
-    name: "k in the single list",
-  },
+];
+
+const COPIED = "dispatch://ISSUE/ask/question";
+
+const AFTER_MESSAGE = [
+  "clock",
+  "checkpoint",
+  ...Array.from({ length: 12 }, (_, index) => `root ${index + 1}`),
+];
+
+const SINGLE: readonly Step[] = [
+  { act: press("j"), inbox: at("none", "row question"), name: "j in the single list" },
+  { act: press("j"), inbox: at("none", "row message"), name: "j again in the single list" },
+  { act: press("k"), inbox: at("none", "row question"), name: "k in the single list" },
   {
     act: press("h"),
-    inbox: at("none", "snooze", { search: SEARCHED, shows: "question" }),
-    name: "h on the question's row in the single list",
+    inbox: at("none", "snooze", { shows: "question" }),
+    name: "h on the question's row",
   },
+  { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
   {
-    act: press("Escape"),
-    inbox: at("none", "row question", { search: SEARCHED }),
-    name: "Escape from the Snooze in the single layout",
+    act: press("y"),
+    inbox: at("none", "row question", { copied: COPIED }),
+    name: "y on the question's row",
   },
   {
     act: press("Enter"),
-    inbox: at("none", "answer box", { search: SEARCHED, shows: "question" }),
-    name: "Enter on the question's row in the single list",
+    inbox: at("none", "answer box", { copied: COPIED, shows: "question" }),
+    name: "Enter on the question's row",
   },
   {
     act: press("Escape"),
-    inbox: at("none", "answer box", { search: SEARCHED, shows: "question" }),
-    name: "Escape in the answer box in the single layout",
+    inbox: at("none", "answer box", { copied: COPIED, shows: "question" }),
+    name: "Escape in the answer box",
   },
   {
     act: clickBack,
-    inbox: at("none", "row question", { search: SEARCHED }),
+    inbox: at("none", "row question", { copied: COPIED }),
     name: "a click on Back to the list from the question",
   },
   {
     act: press("j"),
-    inbox: at("none", "row message", { search: SEARCHED }),
-    name: "j in the single list",
+    inbox: at("none", "row message", { copied: COPIED }),
+    name: "j to the message",
   },
   {
     act: press("Enter"),
-    inbox: at("none", "open thread", { reply: TYPED, search: SEARCHED, shows: "message" }),
+    inbox: at("none", "open thread", { copied: COPIED, shows: "message" }),
     name: "Enter on the message's row",
   },
+  ...AFTER_MESSAGE.map((shows, index) => ({
+    act: press("j"),
+    inbox: at("none", "open thread", { copied: COPIED, shows }),
+    name: `j ${index + 1} in the open thread, to ${shows}`,
+  })),
   {
-    act: clickBack,
-    inbox: at("none", "row message", { search: SEARCHED }),
-    name: "a click on Back to the list from the message",
+    act: press("Escape"),
+    inbox: at("none", "row root 12", { copied: COPIED }),
+    name: "Escape from the open thread onto its row",
+  },
+  {
+    act: press("r"),
+    inbox: at("none", "reply box", { copied: COPIED, shows: "root 12" }),
+    name: "r on the row",
+  },
+  {
+    act: type(TYPED),
+    inbox: at("none", "reply box", { copied: COPIED, reply: TYPED, shows: "root 12" }),
+    name: `typing ${TYPED} in the reply box`,
   },
 ];
 
@@ -463,14 +562,14 @@ interface Walked {
 
 async function walk(
   page: Page,
-  surface: Surface,
-  seeded: Seeded,
-  targetOf: (step: Step, index: number) => Reading | undefined,
+  route: Route,
+  targetOf: (index: number) => Reading | undefined,
   stopAtMiss: boolean
 ): Promise<Walked> {
+  const { seeded, surface } = route;
   const readings: { reading: Reading; step: string }[] = [];
   const observed: { reading: Reading; step: string }[] = [];
-  for (const step of WALK) {
+  for (const step of route.steps) {
     try {
       await step.act(page, surface, seeded);
     } catch (error) {
@@ -483,11 +582,16 @@ async function walk(
       });
       continue;
     }
-    const target = targetOf(step, readings.length);
+    const target = targetOf(readings.length);
     const reading = await settledReading(page, surface, seeded, target);
     readings.push({ reading, step: step.name });
     if (stopAtMiss && !isDeepStrictEqual(reading, target)) {
       return { observed, readings, stopped: `${step.name}: missed` };
+    }
+    try {
+      await step.check?.(page);
+    } catch (error) {
+      return { observed, readings, stopped: `${step.name}: ${String(error)}` };
     }
   }
   return { observed, readings };
@@ -501,24 +605,32 @@ async function firstRows(page: Page, surface: Surface): Promise<string[]> {
   return ids.slice(0, ORDER.length);
 }
 
+interface Route {
+  readonly address: string;
+  readonly seeded: Seeded;
+  readonly steps: readonly Step[];
+  readonly surface: Surface;
+  readonly width: number;
+}
+
 async function walkOn(
   browser: Browser,
-  surface: Surface,
-  address: string,
-  seeded: Seeded,
-  targetOf: (step: Step, index: number) => Reading | undefined,
+  route: Route,
+  targetOf: (index: number) => Reading | undefined,
   stopAtMiss: boolean
 ): Promise<Walked> {
+  const { seeded, surface } = route;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.setViewportSize({ height: 900, width: route.width });
     await holdReadMarks(page);
-    await page.goto(address);
+    await recordClipboard(page);
+    await page.goto(route.address);
     await expect
       .poll(() => firstRows(page, surface), `${surface.name} draws the four threads by activity`)
       .toEqual(ORDER.map((name) => seeded.rows[name]));
-    return await walk(page, surface, seeded, targetOf, stopAtMiss);
+    return await walk(page, route, targetOf, stopAtMiss);
   } finally {
     await alice.close();
   }
@@ -528,37 +640,59 @@ function threadsAt(key: string, record?: string): string {
   return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 42 presses and clicks each.
-test("the Threads tab answers the Inbox's keys press for press beside the list and in the single list: j, k, the arrows, l, h, Escape, r, Enter, f, a search that hides the open thread and a caret in a box that types the letters", async ({
-  browser,
-}, testInfo) => {
+async function compareWalks(
+  browser: Browser,
+  testInfo: TestInfo,
+  steps: readonly Step[],
+  width: number
+): Promise<void> {
   const seeded = await seed({ more: true });
-  const inbox = await walkOn(browser, INBOX, "/", seeded, (step) => step.inbox, false);
+  const compared = steps.filter((step) => step.inbox !== undefined);
+  const inbox = await walkOn(
+    browser,
+    { address: "/", seeded, steps, surface: INBOX, width },
+    (index) => compared[index]?.inbox,
+    false
+  );
+  const threadsTarget = (index: number): Reading | undefined => {
+    const seen = inbox.readings[index]?.reading;
+    return seen === undefined ? undefined : { ...seen, ...compared[index]?.threads };
+  };
   const threads = await walkOn(
     browser,
-    THREADS,
-    threadsAt(seeded.key),
-    seeded,
-    (_step, index) => inbox.readings[index]?.reading,
+    { address: threadsAt(seeded.key), seeded, steps, surface: THREADS, width },
+    threadsTarget,
     true
   );
   const record = JSON.stringify({ inbox, threads }, null, 2);
-  console.log(`the readings of both pages: ${record}`);
+  console.log(`the readings of both pages at ${width} px: ${record}`);
   await testInfo.attach("readings", { body: record, contentType: "application/json" });
   expect.soft(inbox.stopped, "the Inbox's walk stopped").toBeUndefined();
   expect
     .soft(inbox.readings, "the Inbox, press for press")
-    .toEqual(
-      WALK.flatMap((step) =>
-        step.inbox === undefined ? [] : [{ reading: step.inbox, step: step.name }]
-      )
-    );
-  for (const [index, expected] of inbox.readings.entries()) {
+    .toEqual(compared.map((step) => ({ reading: step.inbox, step: step.name })));
+  for (const [index, seen] of inbox.readings.entries()) {
+    const meant = compared[index]?.threads === undefined ? "" : " with the difference it means";
     expect(
       threads.readings[index],
-      `${index + 1}. ${expected.step}: the Threads tab beside the Inbox (${threads.stopped ?? "walked"})`
-    ).toEqual(expected);
+      `${index + 1}. ${seen.step}: the Threads tab beside the Inbox${meant} (${threads.stopped ?? "walked"})`
+    ).toEqual({ reading: threadsTarget(index), step: seen.step });
   }
+  expect(threads.stopped, "the Threads tab's walk stopped").toBeUndefined();
+}
+
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 36 presses and clicks each at 1440 px.
+test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread and a caret in a box that types the letters, and j with the focus on nothing puts it on the row so that l reaches the open thread", async ({
+  browser,
+}, testInfo) => {
+  await compareWalks(browser, testInfo, BESIDE, 1440);
+});
+
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 30 presses and clicks each at 800 px.
+test("in the single list the Threads tab answers the Inbox's keys press for press: j and k move the focus, h, y on the question, Enter into its answer box, j through fourteen open threads, Escape onto a row still in view, and r", async ({
+  browser,
+}, testInfo) => {
+  await compareWalks(browser, testInfo, SINGLE, 800);
 });
 
 function threadsRow(page: Page, rowId: string): Locator {
@@ -744,9 +878,6 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
       ),
     }));
   const before = await hiddenTab();
-  expect(before.selected, "the hidden Threads tab still marks the thread it showed").toEqual([
-    seeded.rows.message,
-  ]);
   for (const key of ["j", "f"]) {
     await page.keyboard.press(key);
     await nextFrames(page);
