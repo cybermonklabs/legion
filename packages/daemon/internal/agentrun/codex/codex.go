@@ -1,6 +1,32 @@
 // Package codex is the file of the agent program Codex: how it starts behind its ACP adapter
 // (@agentclientprotocol/codex-acp), and what the messages of the two mean. Codex starts no turn itself
 // over ACP version 1, so each turn is a prompt and its answer.
+//
+// The code relies on what Codex 0.171.0 did behind codex-acp 2.18.0:
+//
+// The row token_usage_record says that the model answered a request, which had each message before that row. At the end
+// of a turn, Codex writes the messages that wait and asks the model nothing more. The request for the summary of a
+// compaction writes the same row, and the row of the compaction comes some milliseconds later. The command /compact takes
+// no instructions: Codex does not read them.
+//
+// When a command ends in the background, Codex tells the model with its next request only that it can collect the
+// output. Codex 0.180.0 also names the commands that run on and those that ended, 16 at the most. Codex writes the end
+// of a command into the conversation before it says that the command ended. It gives the code -1 to a command that it
+// ended itself.
+//
+// codex-acp shows a command that searches, reads or lists files without a terminal, and its end has the output in the
+// place of the exit code. When a turn starts, codex-acp forgets the terminal of each command, and then says only a
+// status at its end.
+//
+// The result of a subagent is a row whose author is the path of the subagent, which the first row of its own file
+// gives. Codex writes it before a request of the turn that runs, or of a later one. An idle agent gets it after the
+// first tool call of its next turn, and some models make one up before that. The tool wait_agent gives no result
+// itself, and some models let it wait for an hour. A person's stop also ends each subagent, and Codex does not tell the
+// model.
+//
+// When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each subagent
+// and failed of each command that the turn started and that still ran, and ends that turn with an error of its own. It
+// says nothing of the commands that earlier turns left.
 package codex
 
 import (
@@ -9,7 +35,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +47,8 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
@@ -54,7 +82,12 @@ type Codex struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Codex, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}

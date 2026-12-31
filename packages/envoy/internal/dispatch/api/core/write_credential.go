@@ -63,9 +63,6 @@ func ForgetEndedCaller(ctx context.Context, header http.Header, refusal error) {
 	}
 	header.Del(TokenExpiresHeader)
 	ForgetCaller(ctx)
-	if noted, ok := ctx.Value(RefusalScopeKey{}).(*RefusalScope); ok {
-		noted.Known = false
-	}
 }
 
 func credentialEnded(refusal error) bool {
