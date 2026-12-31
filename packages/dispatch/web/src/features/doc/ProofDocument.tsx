@@ -1567,7 +1567,7 @@ export function ProofDocument({
       ) : null}
       <article
         aria-label="Document"
-        className={`dispatch-doc relative${hasBlockReferences ? " pr-8" : ""}`}
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
@@ -1621,7 +1621,7 @@ export function ProofDocument({
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
-            className="pointer-events-none absolute top-0 right-0 w-8"
+            className="pointer-events-none absolute top-0 right-0 w-12"
           >
             {}
             <PaletteScope name={palette}>
@@ -1632,7 +1632,7 @@ export function ProofDocument({
                     const count = block.references.comments + block.references.asks;
                     return (
                       <li
-                        className="pointer-events-auto absolute right-0 flex"
+                        className="pointer-events-auto absolute right-0 flex any-pointer-coarse:-mt-2"
                         key={block.id}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
                       >
@@ -1649,8 +1649,10 @@ export function ProofDocument({
                           tone="inherit"
                           wrap
                         >
-                          <span className={`${countPill}${tooltips ? "" : " border"}`}>
-                            {count}
+                          <span className="flex items-center justify-center any-pointer-coarse:size-11">
+                            <span className={`${countPill}${tooltips ? "" : " border"}`}>
+                              {count}
+                            </span>
                           </span>
                         </TextButton>
                       </li>
