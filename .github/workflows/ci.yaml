@@ -84,7 +84,9 @@ jobs:
     needs: [prepare-packages, package-part]
     if: >-
       (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      (github.event_name == 'push' || github.event_name == 'pull_request' &&
+      (!github.event.pull_request.draft || (inputs.selection == 'larger' &&
+      github.base_ref == 'infra-10373-ci-control-base' && github.head_ref == 'infra-10373-ci-control-break')))
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
@@ -607,6 +609,8 @@ jobs:
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
+        env:
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -625,10 +629,14 @@ jobs:
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
+                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
+              fi
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
               python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
+              cp -- "$selected" "$BEP_DIR/selected-targets.txt"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
@@ -902,7 +910,7 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)

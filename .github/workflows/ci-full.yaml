@@ -2,7 +2,7 @@ name: Full CI
 
 on:
   pull_request:
-    types: [opened, ready_for_review, labeled]
+    types: [opened, ready_for_review, labeled, synchronize]
 
 permissions:
   contents: read
@@ -37,7 +37,11 @@ jobs:
   larger:
     name: Larger package tests
     needs: earlier-run
-    if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
+    if: >-
+      !cancelled() &&
+      ((needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false') ||
+      (github.event.action == 'synchronize' && github.event.pull_request.draft &&
+      github.base_ref == 'infra-10373-ci-control-base' && github.head_ref == 'infra-10373-ci-control-break'))
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
