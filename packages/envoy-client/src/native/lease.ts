@@ -810,7 +810,7 @@ function heldBy(
   if (known.kind === "ours") return concluded({ ...next, toldLostBy: undefined }, now, random);
   if (known.kind === "other") {
     const isBeyond = word.seen === undefined || epoch > word.seen;
-    const decides = isBlind(lease) || (isWaiting && isBeyond && !isClaimOut(lease, now));
+    const decides = isBlind(lease) || (isWaiting && isBeyond && !isClaimOut(lease));
     const isOfWord = isLook && by > Math.max(word.after, refusedBy) && !word.isAnswered;
     const isLeftToKnown = word.isLeftToKnown || (isOfWord && decides);
     const taken: Lease = { ...next, word: { ...word, isLeftToKnown } };
@@ -825,9 +825,9 @@ function heldBy(
   return concluded(free, now, random, isTaken ? "lose" : undefined);
 }
 
-function isClaimOut({ word, claims, cutAfter }: Lease, now: number): boolean {
+function isClaimOut({ word, claims, cutAfter, lookedAt }: Lease): boolean {
   const after = Math.max(word.after, cutAfter);
-  return claims.some(({ call, at, isOpen }) => call > after && isOpen && now < at + PLACE_MS);
+  return claims.some(({ call, at, isOpen }) => call > after && isOpen && lookedAt < at + PLACE_MS);
 }
 
 function isAwaited({ said, me, word }: Lease, known: Known): boolean {
@@ -909,7 +909,8 @@ export function readAnswered(
   };
   if (answer.result === "not_allowed") return refused(without, read, now, random);
   const said = saidBy(without, answer);
-  const isUnproved = without.isUnproved && said.known.kind === "ours";
+  const isOwn = said.known.kind === "ours" || isOfSession(said.known, before.me.session);
+  const isUnproved = without.isUnproved && isOwn;
   const lease = { ...withoutOldRelease(without, call, said), isUnproved };
   const judgement = judged(lease, read, said);
   const found = foundBy(lease, read, judgement, now);
@@ -1053,8 +1054,16 @@ export function released(
   }
   const own = epochOf(lease);
   const isDone = answer.result === "done";
-  const ended = ends(answered(lease, call, "release"), release.epoch, true);
-  const free = hears({ ...ended, overtaken: undefined }, call);
+  const heard = answered(lease, call, "release");
+  const left: Lease = { ...heard, releases: heard.releases.filter((one) => one !== release) };
+  const { leftOver } = lease;
+  if (leftOver?.epoch === release.epoch && call <= leftOver.after) {
+    return concluded(left, now, random);
+  }
+  const isOther = ({ epoch }: SentRelease) => epoch !== release.epoch;
+  const overtaken = isDone ? left.releases.filter(isOther).at(-1) : undefined;
+  const ended = ends(left, isDone ? lease.newest : release.epoch, true);
+  const free = hears({ ...ended, overtaken }, call);
   if (own !== release.epoch && !isDone) return concluded(free, now, random);
   if (answer.result === "superseded") return superseded(free, call, now, random);
   const known: Known = { kind: isDone ? "nobody" : "unknown" };
@@ -1237,6 +1246,10 @@ export function concluded(
     if (isOfSession(known, lease.me.session)) {
       const isDecided = word.isAnswered || (before.word.isLeftToKnown && !word.isLeftToKnown);
       if (!isTold && !isDecided) return change(lease, now, mail);
+      if (lease.isUnproved) {
+        const claim = lease.claim ?? { at: now, after: lease.lastCall, isAfterLoss: false };
+        return change({ ...lease, toldLostBy: undefined, claim }, now, mail);
+      }
       if (isDecided) return pending(claimPending(lease, now, random), now, mail, true);
       return pending(lease, now, mail, false);
     }
