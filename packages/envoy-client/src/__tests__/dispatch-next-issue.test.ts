@@ -229,9 +229,15 @@ describe("dispatch next-issue through the real CLI", () => {
     ).toEqual([
       { path: "/api/v1/issues", query: { project: "CORE", status: "todo" } },
       { path: "/api/v1/asks/open", query: { project: "CORE" } },
-      { path: "/api/v1/issues/OTHER-1", query: { referenced_by_count: "none" } },
-      { path: "/api/v1/issues/OTHER-2", query: { referenced_by_count: "none" } },
-      { path: "/api/v1/issues/CORE-9", query: { referenced_by_count: "none" } },
+      {
+        path: "/api/v1/issues/OTHER-1",
+        query: { referenced_by_count: "none", versions: "latest" },
+      },
+      {
+        path: "/api/v1/issues/OTHER-2",
+        query: { referenced_by_count: "none", versions: "latest" },
+      },
+      { path: "/api/v1/issues/CORE-9", query: { referenced_by_count: "none", versions: "latest" } },
     ]);
   });
 
