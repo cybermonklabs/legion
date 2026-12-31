@@ -12,10 +12,10 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: core.ExclusionRosterPattern, Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightPathForAPI,
 		Read:        core.ReadNoHistory,
-		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster, whether or not the project's access list names it. Every other authenticated caller gets the same 404 as for an unknown project if it cannot see the project, and 403 SERVICE_CALLER_REQUIRED if it can.",
+		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster, whether or not the project's access list names it. Every other authenticated caller gets the same 404 as for an unknown project if it cannot see the project, and 403 SERVICE_CALLER_REQUIRED if it can. A token whose own scope does not reach this route gets its 403 first, for a hidden project as for an unknown one.",
 		Handler:     (&Server{Server: s}).getProjectExclusionRoster,
 		Resource:    "exclusion-roster", Kind: core.KindReportForAPI,
 		CacheControl: "no-store",

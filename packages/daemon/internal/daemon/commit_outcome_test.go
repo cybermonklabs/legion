@@ -212,7 +212,7 @@ func newNoticeRig(t *testing.T) *noticeRig {
 	architectClaimOn(t, sup, "LEGION-2", supervise.StateWorking, "ses_sub")
 	architectClaimOn(t, sup, "LEGION-9", supervise.StateReady, "ses_other")
 	now := time.Now()
-	later := now.Add(noticeReholdDelays[1])
+	later := now.Add(time.Minute)
 	for _, c := range []struct {
 		issue   string
 		resends int
