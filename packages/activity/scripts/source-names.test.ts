@@ -54,3 +54,42 @@ test("tsgo checks every file that the tsconfig.json include list matches", () =>
     .map((file) => relative(root, file));
   expect(unchecked).toEqual([]);
 });
+
+// An SQLite file on the shared disk waits for each fsync in the test's own thread, and a busy
+// disk then sets the row's time. So each temporary directory of a test names its root: in
+// memory (`memoryRoot`), or the module root (`bunModuleRoot`) for a file that Bun must import.
+test("every temporary directory of a test names its root", () => {
+  const calls: string[] = [];
+  const unrooted: string[] = [];
+  for (const file of typeScriptMatches) {
+    const text = ts.sys.readFile(file) ?? "";
+    if (!text.includes("temporaryDirector")) continue;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        ["temporaryDirectories", "temporaryDirectory"].includes(node.expression.text)
+      ) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+        const at = `${relative(root, file)}:${line + 1}`;
+        calls.push(at);
+        const options = node.arguments[1];
+        const rooted =
+          options !== undefined &&
+          ts.isObjectLiteralExpression(options) &&
+          options.properties.some(
+            (property) =>
+              property.name !== undefined &&
+              ts.isIdentifier(property.name) &&
+              property.name.text === "root"
+          );
+        if (!rooted) unrooted.push(at);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  expect(calls.length).toBeGreaterThan(0);
+  expect(unrooted).toEqual([]);
+});

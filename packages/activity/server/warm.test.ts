@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
@@ -10,7 +11,10 @@ import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import * as warm from "./warm";
 
-const temp = temporaryDirectories("activity-warm");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-warm", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const _entries = temporaryDirectories("activity-warm-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const chunk = 8 * 1024 * 1024;

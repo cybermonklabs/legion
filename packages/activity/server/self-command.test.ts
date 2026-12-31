@@ -1,12 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import * as self from "./self-command";
 import { startService } from "./service.fixture";
 
-const temp = temporaryDirectories("activity-self-command");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-self-command", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 
 test("a compiled entry runs itself with the arguments only; a script entry passes its path", () => {
   expect(self.selfCommand("/$bunfs/root/activity-server", "--read", "model")).toEqual([
