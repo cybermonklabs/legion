@@ -1,0 +1,15 @@
+# nats-visible-own-result-hidden: a result that the event's own project recorded is hidden from a session that gets the event.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-its-own-project-that-the-rights-do-not-name
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/undelivered-event-of-the-notices-own-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -434,7 +434,7 @@
+ func (r Reader) seesResult(project, owner string, private PrivateList) sight {
+ 	public := private.State == ListWhole && !slices.Contains(private.Projects, project)
+ 	switch {
+-	case project != "" && (project == owner || r.names(project)):
++	case project != "" && r.names(project):
+ 		return seen
+ 	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
+ 		return seen

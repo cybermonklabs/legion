@@ -1,6 +1,7 @@
 package going
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -70,9 +72,9 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at, card_person)
-		values ($1::uuid, null, null, $2::text, $3, $4, $5)
-	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author)); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
+		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
+	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -83,10 +85,22 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
 
-func (s *Server) ReadGoingRequest(ctx context.Context, id string) (GoingRequest, error) {
+// ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
+// private, it leaves out a question of a project that the caller does not see, and one that another personal token of
+// the same author asked, or that no row says which one did.
+func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return GoingRequest{}, err
+	}
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
-		select `+goingRequestColumns+` from going_request_facts where `+goingRequestHeld+`
-	`, id))
+		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
+		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
+			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null
+				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
+				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`))
+	`, id, credential, access.TokenMark(caller)))
 }
 
 // readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its
@@ -384,10 +398,7 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
 	if apiMoveCore.SweepStopped(ctx) {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%s: %w", read, err)
-		}
-		return nil
+		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))
 	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -399,11 +410,8 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	}
 	var failed []error
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failed, err)...)
-		}
 		if apiMoveCore.SweepStopped(ctx) {
-			break
+			return errors.Join(append(failed, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))...)
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)

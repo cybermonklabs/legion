@@ -54,6 +54,7 @@ func statedColumns() map[string]columnsOfTable {
 			columnOnlyHere: "id cancelled_at",
 			columnDerived:  "author project",
 			columnGoes:     "words created_at ends_at card_person",
+			columnLater:    "asked_by",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +
 				"writer_project writer_person writer_recorded writer_decides writer_project_known writer_origin recipient_project",
 		}},
@@ -65,6 +66,7 @@ func statedColumns() map[string]columnsOfTable {
 			columnOnlyHere: "id words context issues finished_at continues level mode state stop_reason shape lease_token lease_owner lease_ends_at budget_used kills kind line client " +
 				"caller_kind caller_id first_step_at first_text_at",
 			columnDerived: "author_login created_at conversation_id",
+			columnLater:   "asked_by",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +
 				"writer_project writer_person writer_recorded writer_decides writer_project_known writer_origin recipient_project",
 		}},

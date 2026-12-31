@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -328,7 +330,7 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
 
 	changed := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
-	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
+	if changed.Code != http.StatusConflict || apitest.DecodeBody[core.ErrorBodyForTest](t, changed).Code != "DECISION_CHANGED" || keeps() != 0 {
 		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
 			changed.Code, changed.Body.String(), keeps())
 	}
@@ -356,18 +358,18 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		{"a block that opens no section", paragraph},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(refusal.block), map[string]any{"text_sha256": sum}, "alice")
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
+		if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "TARGET_NOT_FOUND" {
 			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 TARGET_NOT_FOUND", refusal.what, response.Code, response.Body.String())
 		}
 	}
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	apitest.RetireTestDocument(t, database, decisions)
 	retired := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum}, "alice")
-	if retired.Code != http.StatusNotFound || !strings.Contains(retired.Body.String(), "TARGET_NOT_FOUND") {
+	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 TARGET_NOT_FOUND",
 			retired.Code, retired.Body.String())
 	}
@@ -495,7 +497,7 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	if fmt.Sprint(questions) != "[Which store? Which name?]" {
 		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
 	}
-	apitest.RequireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+	apitest.RequireDisplayTree(t, handler, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions",
 		"open_questions.0.question", "open_questions.0.question_tree")
 
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set block_id = 'decide_gone' where issue_key = $1 and block_id = 'decide_second'`, issue.Key); err != nil || tag.RowsAffected() != 1 {
@@ -555,9 +557,7 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 2)
 	fine, broken := apitest.BlockAskID(t, handler, issue.Key, "fine"), apitest.BlockAskID(t, handler, issue.Key, "broken")
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set author = '"alice"'::jsonb where id = $1::uuid`, broken); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write an author that is no actor on the row of ask %s: %v", broken, err)
-	}
+	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
 
 	view := testserver.ReadIssueDecisions(t, handler, issue.Key)
 	ids := []string{}

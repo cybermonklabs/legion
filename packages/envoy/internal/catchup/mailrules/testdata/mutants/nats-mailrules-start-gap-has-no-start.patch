@@ -1,0 +1,10 @@
+# nats-mailrules-start-gap-has-no-start: an implausible start base owes a gap without its 72-hour open start.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleStartGapHasAnOpenSeventyTwoHourStart
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -82,3 +82,3 @@
+ 	if tooHigh && f.Start && !f.Whole && !f.OpenLostGap {
+-		gap = gap.join(unknownListGap(f.Now))
++		gap = gap.join(owedListGap{present: true})
+ 	}

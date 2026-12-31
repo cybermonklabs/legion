@@ -1,8 +1,18 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# keep
+exports_files(
+    ["hand_written_rows.sql"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 go_library(
     name = "facts",
-    srcs = ["facts.go"],
+    srcs = [
+        "facts.go",
+        "item_facts.go",
+    ],
+    embedsrcs = ["hand_written_rows.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

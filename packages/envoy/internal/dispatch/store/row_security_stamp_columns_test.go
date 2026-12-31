@@ -510,6 +510,7 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	beginKeyFills(t, database)
 	seedStampSources(t, database)
 
@@ -564,6 +565,7 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},
@@ -604,6 +606,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	var tables []string
 	for _, name := range stampedTables() {
 		if RowSecurityClasses[name].Writer {
