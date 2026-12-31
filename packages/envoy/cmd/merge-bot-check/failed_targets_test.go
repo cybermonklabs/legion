@@ -122,21 +122,27 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 // writer names each such file the checkout holds, whether the option gives it after = or after a
 // space, alone or after a key and =, with %workspace% or as a label, and the reader reads that exit
 // as an unknown cause for a member that changes the file, while a member that changes another file
-// has no result to give. A label of a target that is no file, an option with no file as its value
-// and a flag name name nothing.
+// has no result to give. An option value that labels a target of the checkout, as --run_under does,
+// runs that target's files with every test, and no test's inputs name them: the writer names the
+// target's package as a global directory. A label of a package the checkout does not hold, an
+// option with no file as its value and a flag name name nothing. The file also names the files the
+// job runs outside Bazel, so that a member that changes one of them is a possible cause of the exit.
 func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
 	for name, text := range map[string]string{
 		".bazelrc": "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n" +
 			"build --run_under //bazel:runner\nbuild:ci --keep_going --jobs=HOST_CPUS\n" +
+			"test --run_under=//bazel/sh:test_path\nbuild:other --run_under=//absent:runner\n" +
 			"build --@rules_go//go/config:race\ntry-import %workspace%/user.bazelrc\ntry-import %workspace%/absent.bazelrc\n",
 		".github/actions/setup-bazel/downloader.cfg": "rewrite (.*) mirror/$1\n",
 		"user.bazelrc": "build --credential_helper %workspace%/tools/helper.sh\nbuild --workspace_status_command=//tools:status.sh\n" +
 			"build --credential_helper=*.example.com=%workspace%/tools/cred.sh\n",
-		"tools/helper.sh": "exit 0\n",
-		"tools/status.sh": "echo\n",
-		"tools/cred.sh":   "exit 0\n",
+		"tools/helper.sh":       "exit 0\n",
+		"tools/status.sh":       "echo\n",
+		"tools/cred.sh":         "exit 0\n",
+		"bazel/sh/BUILD.bazel":  "",
+		"bazel/sh/test-path.sh": "exec \"$@\"\n",
 	} {
 		p := filepath.Join(w.in.workspace, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -159,14 +165,26 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 			t.Errorf("global names %q omit %s", file.GlobalNames, name)
 		}
 	}
-	for _, name := range []string{"runner", "absent.bazelrc", "HOST_CPUS", "race"} {
+	for _, name := range []string{"runner", "absent.bazelrc", "HOST_CPUS", "race", "test_path", "test-path.sh"} {
 		if slices.Contains(file.GlobalNames, name) {
 			t.Errorf("global names %q hold %s, which names no file of the checkout", file.GlobalNames, name)
 		}
 	}
+	if want := []string{"bazel", "bazel/sh"}; !slices.Equal(file.GlobalDirs, want) {
+		t.Errorf("global directories %q, want %q: the packages of the targets the options label, and not the absent one", file.GlobalDirs, want)
+	}
 	b, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var fields struct {
+		ExecutedFiles *[]string `json:"executed_files"`
+	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".github/workflows/ci.yaml", "tools/BUILD.bazel", "tools/x.go"}; fields.ExecutedFiles == nil || !slices.Equal(*fields.ExecutedFiles, want) {
+		t.Fatalf("executed files %v, want %q", fields.ExecutedFiles, want)
 	}
 	for _, tc := range []struct {
 		changed string
@@ -177,11 +195,35 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 		{"tools/status.sh", mergebot.CauseSplits},
 		{"tools/cred.sh", mergebot.CauseSplits},
 		{"README.md", mergebot.CauseRunsAgain},
+		{"bazel/sh/test-path.sh", mergebot.CauseSplits},
+		{"bazel/runner.sh", mergebot.CauseSplits},
+		{".github/workflows/ci.yaml", mergebot.CauseSplits},
+		{"tools/x.go", mergebot.CauseSplits},
 	} {
 		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}},
 			[]mergebot.MemberChange{{Number: 6, Files: []string{"b/b.go"}}, {Number: 7, Files: []string{tc.changed}}})
 		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
 			t.Errorf("a change to %s beside exit 32: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
+		}
+	}
+
+	// A failed test reads the target that --run_under labels, so a member that changes that
+	// target's file is its cause, though the test's inputs do not name the file.
+	rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 32"],"infrastructure_exit":32,`,
+		`{"outcome":"FAIL","complete":true,"reasons":[],`)
+	rewrite(t, w.in.verdict, `{"label":"//a:a_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`,
+		`{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`)
+	b, err = json.Marshal(failedTargetsFile(w.in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		changed string
+		verdict mergebot.CauseVerdict
+	}{{"bazel/sh/test-path.sh", mergebot.CauseLeaves}, {"README.md", mergebot.CauseLands}} {
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{tc.changed}}})
+		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
+			t.Errorf("a failed test and a change to %s: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
 		}
 	}
 }

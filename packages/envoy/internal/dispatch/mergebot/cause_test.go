@@ -382,6 +382,29 @@ func marked(t *testing.T, data []byte, mark string, exit int32) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if exit != 0 {
+		data = withExecutedFiles(t, data, []string{})
+	}
+	return data
+}
+
+// withExecutedFiles sets the files that the file's job runs outside Bazel, or leaves them out, as
+// a writer that does not list them does, where files is nil.
+func withExecutedFiles(t *testing.T, data []byte, files []string) []byte {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if files == nil {
+		delete(fields, "executed_files")
+	} else {
+		fields["executed_files"] = files
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return data
 }
 

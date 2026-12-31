@@ -89,6 +89,7 @@ go_test(
         "cancelled_reentry_test.go",
         "cause_cancelled_test.go",
         "cause_projection_test.go",
+        "cause_reach_test.go",
         "cause_retry_staging_test.go",
         "cause_retry_test.go",
         "cause_test.go",
