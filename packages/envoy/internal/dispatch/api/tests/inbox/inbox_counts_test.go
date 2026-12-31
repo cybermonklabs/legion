@@ -469,7 +469,9 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v2/me/asks/waiting-count")).Count; got != waiting {
+	count := read("/api/v2/me/asks/waiting-count")
+	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/waiting-count"), count)
+	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
 	var counted []apiMoveInbox.SessionAskCountForTest
