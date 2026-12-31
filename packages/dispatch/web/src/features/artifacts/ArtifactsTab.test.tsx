@@ -4,6 +4,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -315,6 +316,65 @@ test("Show more references is held while it reads, and hands the focus on once t
     getIssueReferences.mockRestore();
   }
 });
+
+test.each(["with", "without"] as const)(
+  "Show more references hands the focus on once the last page is in, %s a connection",
+  async (connection) => {
+    const last = Promise.withResolvers<void>();
+    const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 2, referenced_by_count: 0, truncated: false };
+      }
+      const offset = shape.offset ?? 0;
+      if (offset > 0) await last.promise;
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: `link-${offset}`, kind: "issue" }),
+              name: `Linked issue ${offset}`,
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 1,
+        offset,
+        total: 2,
+      };
+    });
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText("References (2)"));
+      const more = await screen.findByRole("button", { name: "Show more references" });
+      act(() => {
+        more.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(more);
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => last.resolve());
+      await screen.findByText("Linked issue 1");
+      expect(more).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(view.container).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      view.unmount();
+      stopFocusFixup();
+      listArtifacts.mockRestore();
+      getIssueReferences.mockRestore();
+    }
+  }
+);
 
 test("Retry of a failed references next page reads that page again and clears its error", async () => {
   const user = userEvent.setup();
