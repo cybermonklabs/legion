@@ -8,7 +8,7 @@ import (
 func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 	cmd := &cobra.Command{Use: "broadcast", Short: "Send a direct message to each session in a filtered snapshot.", RunE: runSessionBroadcast}
 	clikit.AddOutputFlags(cmd)
-	sessionFilterFlags(cmd, true)
+	broadcastFilterFlags(cmd)
 	messageFlags(cmd)
 	cmd.Flags().String("invocation-id", "", "UUID from which recipient keys are derived; defaults to a generated UUID")
 	cmd.Flags().Bool("dry-run", false, "Read and show the listener snapshot without sending")
@@ -16,7 +16,7 @@ func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Composite, Source: "local",
-		Description: "Read the whole matching session list in one request, then send to each recipient other than the caller. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
+		Description: "Read the whole matching session list in one answer with no limit, on this machine unless --machine or --all-machines selects others, then send to each recipient other than the caller. Subagent sessions are always left out. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. A preview can run without a body.",
 		Output:      "The preview returns query, the listener filters that the send uses, with items and total from its read of the listener. A preview that makes no connection returns query only, and socket_session_excluded true when the send also leaves out the session that the agent socket names. A send reports every recipient it reached. Each recipient has a key derived from the invocation ID and that session ID.",
 		Fields:      []string{"query", "items", "total", "socket_session_excluded", "invocation_id", "sent", "failed"},
@@ -27,5 +27,7 @@ func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "A write may have landed. Rerun with the original --invocation-id and inputs."}},
 		Flags:       messageFlagDetails(),
 		Steps:       []clikit.WriteStep{{Name: "send to each recipient", Condition: "--dry-run is false", BuiltFromRead: true}},
+		// Subagent sessions are always left out of a broadcast, as in the bash script.
+		RefusedFlags: map[string]string{"subagents": "session list"},
 	})
 }

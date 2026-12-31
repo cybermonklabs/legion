@@ -13,6 +13,9 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	filter := sessionFilter(cmd)
+	filter.Local, _ = cmd.Flags().GetBool("local")
+	// session list lists untitled sessions with --untitled and without it (spec v58 line 2025).
+	filter.Untitled = true
 	if all, _ := cmd.Flags().GetBool("all"); all {
 		list, err := ops.ListAllSessions(cmd.Context(), filter)
 		if err != nil {

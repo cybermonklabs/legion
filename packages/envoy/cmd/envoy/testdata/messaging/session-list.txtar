@@ -1,5 +1,7 @@
-# session list: one page in text, as the page's bytes, with --fields, with the selectors, and its refusals;
-# an empty --machine is refused before any request, since it would widen the list to every machine.
+# session list: one bounded answer in text, as the answer's bytes, with --fields, with the selectors, and its
+# refusals; an empty --machine is refused before any request, since it would widen the list to every machine.
+# --untitled sends no key (untitled sessions are listed with it and without it), and --all-machines is a flag of
+# session broadcast alone.
 env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 fake-route listener GET /v1/sessions page.route
@@ -24,7 +26,11 @@ stderr 'limit must be between 1 and 1000'
 
 envoy-exit 2 session list --machine m --all-machines
 ! stdout .
-stderr 'Choose --machine or --all-machines'
+stderr 'all-machines is a flag of envoy session broadcast'
+
+envoy-exit 2 session list --machine m --local
+! stdout .
+stderr 'Choose --local or --machine'
 
 envoy-exit 2 session list --machine ''
 ! stdout .
@@ -55,6 +61,6 @@ fake-expect listener expect.json
   {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
   {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
   {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"subagents":["false"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"dir":["work"],"title":["Al"],"machine":["machine-1"],"untitled":["false"]}},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["50"],"subagents":["false"]}}
+  {"method":"GET","path":"/v1/sessions","query":{"limit":["2"],"dir":["work"],"title":["Al"],"machine":["machine-1"]}},
+  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]}}
 ]

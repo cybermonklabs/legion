@@ -19,7 +19,8 @@ Settings file and listener:
 Session:
   ENVOY_AGENT_SOCKET                Socket of the calling session; its answer names the session.
   ENVOY_AGENT_SOCKET_KIND           go-harness: writes are bound to the harness's turn.
-  ENVOY_MACHINE_ID                  Machine whose sessions session broadcast selects; unset, the host name.
+  ENVOY_MACHINE_ID                  This machine for session list --local and session broadcast.
+  HOSTNAME                          This machine when ENVOY_MACHINE_ID is unset; unset, the output of hostname.
   ENVOY_SESSION_ID                  Session under any harness, checked before its own variables.
   OMP_SESSION_ID                    Session under Oh My Pi.
   CLAUDE_CODE_SESSION_ID            Session under Claude Code.
@@ -59,6 +60,6 @@ A failure prints one JSON problem object to stderr and leaves stdout empty.
 On a list, field selection applies to each item. Text shows one field's value
 alone, or name and value for several fields. Missing values are null in JSON.
 
-session list --json prints one page as a bare array. With --all, it follows every
-page of one snapshot and returns an object with items and total. An incomplete
-snapshot exits 1.`
+session list --json prints one bounded answer as a bare array. --all sends no
+limit and reads one complete answer, with no pages, and returns an object with
+items and total.`
