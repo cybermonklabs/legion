@@ -29,6 +29,8 @@ func TestAStreamsReadersReturnWhatItStores(t *testing.T) {
 	} {
 		got, err := NextValue(ctx, api, stream, keys+"mail.>", from)
 		require.NoError(t, err)
+		require.NotZero(t, got.StoredAt)
+		want.StoredAt = got.StoredAt
 		require.Equal(t, want, got)
 	}
 	_, err := NextValue(ctx, api, stream, keys+"mail.>", second+1)
