@@ -164,7 +164,7 @@ func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "so that the floor is above 0")
 			holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
 			var written error
-			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0) }
+			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}) }
 			if row.duringTheRestart {
 				consumers.SetDeleteAnswerFault(func(string) error { write(); return nil })
 			} else {
@@ -236,7 +236,7 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 	var once sync.Once
 	var written error
 	consumers.recordFault = func(string) error {
-		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
+		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1, time.Time{}) })
 		return nil
 	}
 	requireMadeAgain(t, consumers, session, filters)
@@ -258,7 +258,7 @@ func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
 	const session = "ses_restart_over_an_older_record"
 	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record the older floor: %v", err)
 	}
 	subject := SessionResumeSubject(session)
@@ -319,7 +319,7 @@ func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
 	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record another listener's deregistration: %v", err)
 	}
 	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))

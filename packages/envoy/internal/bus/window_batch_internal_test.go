@@ -41,7 +41,7 @@ func messageOf(client *Client, item contracts.Envelope) (*nats.Msg, error) {
 
 func TestAFastBatchToAServerBefore214SendsNothing(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"2.10.29", "2.13.9", "2.14.0", "2.15.4", ""} {
+	for _, version := range []string{"2.10.29", "2.13.9", "2.14.0-RC.1", "2.14.0", "2.15.4", ""} {
 		t.Run(version, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			var reads atomic.Int32

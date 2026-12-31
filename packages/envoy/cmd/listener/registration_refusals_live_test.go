@@ -538,6 +538,19 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
 		return oneRefusal(refusedSessionNotBound)
 	})
+	rows.row(t, refusedRegistrationNotProven, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_unproven"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
+		requireAnswer(t, "the session's registration", status, body, http.StatusOK, "")
+		stranger := ciphertokentest.NewCaller(t)
+		const token = "access-token-of-another-person"
+		answer := sessionAnswer(sessionID, "another-person@example.test", stranger.JKT())
+		answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		broker.Says(token, answer)
+		status, body = registerOn(t, sessionID, dpop(t, stranger, listenerBrokerOrigin, token))
+		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "changing the registration principal requires its current key, its current proof")
+		return oneRefusal(refusedRegistrationNotProven)
+	})
 	rows.row(t, refusedBrokerUnreachable, func(t *testing.T) map[registrationRefusal]int {
 		const token = "access-token-the-broker-cannot-answer"
 		broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
