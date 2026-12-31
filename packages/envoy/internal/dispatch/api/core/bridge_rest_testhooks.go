@@ -166,8 +166,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 
 var RelatedRecordRetryableForTest = relatedRecordRetryable
 
-func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
-
 const ReplyChainQueryForTest = ReplyChainQuery
 
 var RequestSessionForTest = RequestSession

@@ -81,8 +81,6 @@ const IssueListFiltersForTest = issueListFilters
 
 const IssueListFiltersParametersForTest = issueListFiltersParameters
 
-const IssueListOpenFilterAtCutForTest = issueListOpenFilterAtCut
-
 const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
@@ -136,8 +134,6 @@ func IssuePageLimitForTest(v *issuePage) int { return v.limit }
 
 func IssuePageOffsetForTest(v *issuePage) int { return v.offset }
 
-var IssuePriorityFilterTermsAtCutForTest = issuePriorityFilterTermsAtCut
-
 type IssuePullRequestV2ForTest = issuePullRequestV2
 
 var IssueRowsQueryForTest = issueRowsQuery
@@ -167,8 +163,6 @@ func IssueStreamReaderForTest(v *issueStream) *issueBlock { return v.reader }
 
 var IssueSummaryJoinsForTest = issueSummaryJoins
 
-var IssueSummaryReadForTest = issueSummaryRead
-
 type IssueTreeTextSourceFieldsForTest struct{ Trees bool }
 
 func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *issueTreeTextSource {
@@ -185,13 +179,17 @@ type LensReadKindForTest = lensReadKind
 
 type ListUsersResponseForTest = listUsersResponse
 
+const ListingChainAtCutForTest = listingChainAtCut
+
+func ListingReadsAdvancesTermsForTest(v *listingReads) string { return v.advancesTerms }
+
 var ListingReadsAtCutForTest = listingReadsAtCut
 
 func ListingReadsFilterTermsForTest(v *listingReads) string { return v.filterTerms }
 
-func ListingReadsValuesForTest(v *listingReads) core.ListingValues { return v.values }
+func ListingReadsValueTermsForTest(v *listingReads) string { return v.valueTerms }
 
-func ListingReadsWalkForTest(v *listingReads) *string { return &v.walk }
+func ListingReadsValuesForTest(v *listingReads) core.ListingValues { return v.values }
 
 func ListingTextCountForTest(v *listingText) string { return v.count }
 
