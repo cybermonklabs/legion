@@ -159,3 +159,64 @@ func TestBuildRecordsTheNodeHeapLimitTheEngineRanWith(t *testing.T) {
 		}
 	}
 }
+
+// Ruling 145: engine stderr can hold repository paths and source text. When the engine fails, the
+// stderr it wrote reaches neither the pod's stderr, nor the error that main prints there, nor the
+// run result's reason, which the builder writes to the CodeGraph buckets and the scheduler copies
+// into Dispatch. The error carries the stderr's size and SHA-256 in its place.
+func TestEngineFailureKeepsItsStderrOutOfPodOutputAndReceipts(t *testing.T) {
+	p := newPipelineFixture(t)
+	planted := []byte("planted-private-path/src/secret-file.ts: unexpected token\n")
+	if err := os.WriteFile(filepath.Join(p.scratch, "engine-stderr"), planted, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.job.receiptBuckets = [2]string{publicationWest, publicationCentral}
+	var pod bytes.Buffer
+	err := p.job.run(t.Context(), p.backend(&pod, nil).operations(jobspec.Full, p.generation, p.job.result.Job, p.job.result.PodUID))
+	if err == nil {
+		t.Fatalf("the Job succeeded although the engine build exited 1\npod stderr:\n%s", &pod)
+	}
+	builds := 0
+	for _, invocation := range p.invocations(t) {
+		if invocation.verb == "build" {
+			builds++
+		}
+	}
+	if builds != 1 {
+		t.Fatalf("the engine ran build %d times, want 1: the Job failed before the engine (%v)", builds, err)
+	}
+	if saveErr := p.job.saveReceipts(t.Context(), p.generation, p.store, nil, &pod); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+	name, nameErr := codegraphbases.RunResultObjectName(fixtureRepo, fixtureRepoID, fixtureEngineHash, p.job.result.Job, p.job.result.PodUID)
+	if nameErr != nil {
+		t.Fatal(nameErr)
+	}
+	receipt, ok := p.fake.object(publicationWest, name)
+	if !ok {
+		t.Fatalf("no run result at %s", name)
+	}
+
+	size := strconv.Itoa(len(planted)) + " bytes"
+	digest := fmt.Sprintf("%x", sha256.Sum256(planted))
+	for _, output := range []struct{ name, text string }{
+		{"the Job's error", err.Error()},
+		{"the pod's stderr", pod.String()},
+		{"the run result's reason", p.job.result.Reason},
+		{"the stored run result", string(receipt.body)},
+	} {
+		for _, private := range []string{"planted-private-path", "secret-file.ts", "unexpected token"} {
+			if strings.Contains(output.text, private) {
+				t.Errorf("%s holds the engine's stderr text %q:\n%s", output.name, private, output.text)
+			}
+		}
+	}
+	for _, output := range []struct{ name, text string }{
+		{"the Job's error", err.Error()},
+		{"the run result's reason", p.job.result.Reason},
+	} {
+		if !strings.Contains(output.text, size) || !strings.Contains(output.text, "sha256 "+digest) {
+			t.Errorf("%s = %q, want the engine stderr's size %q and sha256 %s", output.name, output.text, size, digest)
+		}
+	}
+}
