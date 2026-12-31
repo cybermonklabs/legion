@@ -899,10 +899,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if noDelivery {
 			return nil
 		}
-		if err := m.Handle(ctx, delivery); err != nil || issue != snapshot.Issue {
-			return err
-		}
-		return w.giveEntryOfTaskLaunch(ctx, m)
+		return m.Handle(ctx, delivery)
 	}
 	if awaitingProcessSession {
 		return nil
