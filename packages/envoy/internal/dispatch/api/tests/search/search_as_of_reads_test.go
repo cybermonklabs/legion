@@ -317,10 +317,89 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 				return fmt.Errorf("apply the other deferred checks and writes: %w", err)
 			}
+			const snapshot = `select jsonb_build_object(
+				'issue_sessions', (select jsonb_agg(to_jsonb(s) order by s.issue_key, s.session_id) from public.issue_sessions s),
+				'session_projects', (select jsonb_agg(to_jsonb(p) order by p.session_id, p.project_key) from public.session_projects p)
+			)::text`
+			var startProjection string
+			if err := tx.QueryRow(ctx, snapshot).Scan(&startProjection); err != nil {
+				return err
+			}
+			wantedCount := added
+			if what == "messages" {
+				wantedCount *= 4
+			}
+			const newEvents = ` from public.events where issue_key = $1 and xmin = pg_current_xact_id()::xid`
+			countEvents := func(q pgx.Tx, want int) error {
+				var got int
+				if err := q.QueryRow(ctx, "select count(*)"+newEvents, other).Scan(&got); err != nil {
+					return err
+				}
+				if got != want {
+					return fmt.Errorf("%s seed contains %d events, want %d", what, got, want)
+				}
+				return nil
+			}
+			if err := countEvents(tx, wantedCount); err != nil {
+				return err
+			}
+			ref, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer ref.Rollback(ctx)
+			if _, err := ref.Exec(ctx, `
+				create temporary table historical_seed_reference (issue_key text, actor jsonb, created_at timestamptz);
+				create constraint trigger historical_seed_stock_projection after insert on historical_seed_reference
+				deferrable initially deferred for each row when (new.issue_key is not null and new.actor->>'kind' = 'session' and new.actor->>'id' is not null)
+				execute function public.events_issue_sessions_inserted()`); err != nil {
+				return fmt.Errorf("bind the production projection to an exact event replay: %w", err)
+			}
+			if _, err := ref.Exec(ctx, `insert into historical_seed_reference select issue_key, actor, created_at`+newEvents+` order by seq`, other); err != nil {
+				return err
+			}
+			if _, err := ref.Exec(ctx, `set constraints all immediate`); err != nil {
+				return err
+			}
+			var want string
+			if err := ref.QueryRow(ctx, snapshot).Scan(&want); err != nil {
+				return err
+			}
+			if err := ref.Rollback(ctx); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, projectSessions, other); err != nil {
 				return fmt.Errorf("project the seed's first event per issue and session: %w", err)
 			}
-			_, err := tx.Exec(ctx, `alter table public.events enable trigger events_issue_sessions_inserted`)
+			var got string
+			if err := tx.QueryRow(ctx, snapshot).Scan(&got); err != nil {
+				return err
+			}
+			if got != want {
+				return fmt.Errorf("%s batched projection differs from stock: got %s, want %s", what, got, want)
+			}
+			t.Logf("HISTORY EQUIVALENCE %s events=%d stock_equals_batch=true omitted_projection_differs=%t", what, wantedCount, startProjection != want)
+			if err := countEvents(tx, wantedCount); err != nil {
+				return err
+			}
+			if startProjection != want {
+				negative, err := tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer negative.Rollback(ctx)
+				if _, err := negative.Exec(ctx, `delete from public.events where id in (select id`+newEvents+` order by seq limit 1)`, other); err != nil {
+					return err
+				}
+				if err := countEvents(negative, wantedCount); err == nil || err.Error() != fmt.Sprintf("%s seed contains %d events, want %d", what, wantedCount-1, wantedCount) {
+					return fmt.Errorf("missing-event control gave %v", err)
+				}
+				if err := negative.Rollback(ctx); err != nil {
+					return err
+				}
+				t.Logf("HISTORY EQUIVALENCE %s caught_missing_event=true", what)
+			}
+			_, err = tx.Exec(ctx, `alter table public.events enable trigger events_issue_sessions_inserted`)
 			return err
 		}); err != nil {
 			t.Fatalf("seed %s: %v", what, err)
