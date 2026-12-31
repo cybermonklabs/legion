@@ -29,7 +29,7 @@ export function EarlyDialog({
   type,
   words,
 }: {
-  bar?: "plain" | "scoped";
+  bar?: "issue" | "plain" | "project";
   field: string;
   maxLength?: number;
   name: string;
@@ -76,13 +76,21 @@ export function EarlyDialog({
       <form
         aria-label={name}
         aria-modal="true"
-        className={`fixed inset-x-0 z-(--layer-modal) mx-auto space-y-3 overflow-y-auto border shadow-2xl xl:top-20 xl:rounded-lg ${bar === undefined ? DIALOG_FRAME : BAR_FRAME} ${bar === "scoped" ? "pt-11" : ""} ${card} ${borderDefault}`}
+        className={`fixed inset-x-0 z-(--layer-modal) mx-auto space-y-3 overflow-y-auto border shadow-2xl xl:top-20 xl:rounded-lg ${bar === undefined ? DIALOG_FRAME : BAR_FRAME} ${card} ${borderDefault}`}
         onSubmit={submit}
         ref={containerRef}
         role="dialog"
       >
         {bar === undefined ? (
           <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
+        ) : null}
+        {bar === "issue" || bar === "project" ? (
+          <div
+            aria-hidden="true"
+            className={`-mx-3 -mt-3 border-b px-3 py-2 ${bar === "issue" ? "text-sm" : "text-xs"} ${borderDefault}`}
+          >
+            &nbsp;
+          </div>
         ) : null}
         <Field label={field} labelHidden>
           <Input

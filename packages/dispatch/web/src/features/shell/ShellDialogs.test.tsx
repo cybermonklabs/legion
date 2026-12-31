@@ -607,12 +607,16 @@ test("Search: Enter before its code has come makes no issue and sends nothing to
     });
     await user.keyboard("/no such words{Enter}");
     await arrives();
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    await screen.findAllByRole("option");
     await settled();
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "Send this to the agent on CORE-1",
-      "Make a new issue from “no such words”",
-    ]);
+    expect(send).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "Send this to the agent on CORE-1",
+        "Make a new issue from “no such words”",
+      ])
+    );
+    await settled();
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(address()).toBe("/issues/CORE-1");

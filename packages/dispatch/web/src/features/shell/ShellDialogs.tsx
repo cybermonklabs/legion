@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useProjectHere } from "../conversation-tree/tree-here";
+import { parseIssuePath } from "../refs/page-routes";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { caretPlace, NOTHING_SAID, useEarlyWords } from "./early-words";
@@ -58,7 +59,7 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
   }
   return open ? (
     <EarlyDialog
-      bar={project === undefined ? "plain" : "scoped"}
+      bar={project === undefined ? "plain" : parseIssuePath(pathname, search) ? "issue" : "project"}
       field="Search"
       name="Search"
       onClose={onClose}
