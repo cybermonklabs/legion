@@ -116,7 +116,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
+	}, state.release.DashboardAssets, state.gate, 0)
 }
 
 const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
