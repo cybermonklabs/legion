@@ -315,11 +315,7 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 	var window []windowEvent
 	var ids []string
 	for _, event := range events {
-		var header struct {
-			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var header dispatch.Event
 		if err := json.Unmarshal(event, &header); err != nil {
 			return 0, 0, fmt.Errorf("read the events of %s: %w", root.issue.Key, err)
 		}
