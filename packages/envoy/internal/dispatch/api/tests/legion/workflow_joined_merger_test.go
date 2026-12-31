@@ -113,14 +113,18 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		landHeld             string
 		// approveAtMovedBase reads the gate at the moved base before the carry is retracted, so the
 		// join holds a joined approval at both bases. reviewAddedBeforeMerge names a review of the
-		// join that a plan version adds once the gate kept the carry after the retraction, before a
-		// person merges.
+		// join that a plan version adds once the gate kept the carry, before a person merges.
 		approveAtMovedBase     bool
 		reviewAddedBeforeMerge string
+		recordedLate           bool
 	}{
+		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
+		{name: "land_waiting_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", reviewAddedBeforeMerge: "review-while-waiting", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_waiting_after_an_input_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mergeKeepsHead: true, landHeld: "the merge of main edited the runner after its review, and the merge commit holds that edit", wantCarries: 5},
 		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "plain", reuse: true, land: "after switch on", mergeKeepsHead: true, wantCarries: 5},
@@ -1525,6 +1529,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
+					var mergedAt time.Time
 					land := func(gate *apiMoveDelivery.GateReader) {
 						t.Helper()
 						current, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull)
@@ -1553,6 +1558,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						var at time.Time
 						if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 							t.Fatal(err)
+						}
+						if !mergedAt.IsZero() {
+							at = mergedAt
 						}
 						h.PushMain(currentBase, merge)
 						repositoryID, pullID := apitest.TestPullIDs(repo, joinPull)
@@ -1611,6 +1619,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Errorf("%s: the merge at %s never delivers the joined work", tc.land, next)
 					}
 					if tc.land == "after reuse" || tc.land == "waiting" {
+						if tc.reviewAddedBeforeMerge != "" {
+							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(tc.reviewAddedBeforeMerge))...)
+						}
 						land(gate)
 						return
 					}
@@ -1782,6 +1793,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
+							if tc.recordedLate {
+								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&mergedAt); err != nil {
+									t.Fatal(err)
+								}
+							}
 							retract(carried)
 						}
 						if tc.reviewAddedBeforeMerge != "" {
