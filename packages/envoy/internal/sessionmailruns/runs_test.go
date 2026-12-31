@@ -86,6 +86,8 @@ func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 	}
 }
 
+// TestTheOtherRightWaysHold plays each other right client on its scripts and on a share of their runs. Where a run of a script is named,
+// that one is always played.
 func TestTheOtherRightWaysHold(t *testing.T) {
 	logs := []string{"a list is open when another log is named", "the log is lost behind an open list", "the log comes back older", "a call hears first of another log"}
 	crossing := []string{"two pages of one read cross", "a full row over a new connection"}
@@ -97,7 +99,10 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 		takesEachPageOfARead:           crossing,
 		hearsLateAnswers:               {"two pages of one read cross", "one after the other", "the service is slow for a minute"},
 		waitsForThePage:                {"the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox"},
-		returnsByAPage:                 {"the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox"},
+		hearsOlderTriesOnTheMailbox:    {"the service is slow for a minute", "two servers differ, and a refusal names the mailbox", "a late copy leads back to the old mailbox"},
+		waitsForTheRegularBeat:         {"a hidden copy comes to light", "one after the other"},
+		pausesAnewAfterMalformed:       {"the place stays lower while the mail has to wait", "the place stays lower"},
+		returnsByAPage:                 {"the mailbox of before comes back during a page's wait/heartbeat 1, request_lost", "the mailbox of before comes back during a page's wait/receipt 1, answer_malformed", "a late copy leads back to the old mailbox/live 1, live_late", "the mailbox comes back older", "the mailbox comes back while a refusal has no answer", "the mailbox comes back while a page is on its way", "an open message comes back under two numbers", "a late copy leads back to the old mailbox", "two servers differ, and a refusal names the mailbox/mail 13, page_says_more"},
 		keepsItsListWhenRightsComeBack: {"the rights come back within a second", "the rights come back by way of a third set"},
 		dropsAPassedRefusal:            {"a refusal finds the copy gone", "the mailbox comes back while a refusal has no answer", "a refused message has the number of another one", "a refused message comes back under a number of its own"},
 		forgetsDroppedNumbers:          {"a full row over a new connection", "a full row is put off behind a first page"},
@@ -108,11 +113,30 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 		countsRegularOverConnections:   {"put off", "a list with other rights"},
 		waitsForTheLongerOfTwo:         {"a remembered topic has to wait for a minute, and then for five seconds"},
 		settlesARefusalOnce:            {"a second copy comes while its refusal is out", "the mailbox comes back while a refusal has no answer"},
+		namesNoReachedNumberAgain:      {"a heartbeat comes while a dropped copy waits for its page/live 2, live_late"},
+		goesByAnEndFromBeforeItsStart:  {"an old wish does not explain a later change/list 5, crash_before_answer"},
+		beatsOnOverConnections:         {"a copy that no server can read/heartbeat 2, answer_malformed"},
+		endsAgainAfterAnUnheardBeat:    {"a heartbeat comes while the session waits for its last page/heartbeat 1, answer_unreadable"},
+		givesAGapAtOnce:                {"a recovery meets a full row/give 1, host_not_given", "a late copy leads back to the old mailbox/give 5, host_never"},
+		keepsTheWaitOfAnOlderTry:       {"the mail has to wait again and again/mail 3, answer_late"},
+		waitsForTheNewerTry:            {"the service is slow for a minute/list 1, request_lost"},
+		pausesAfterAnUnreadablePage:    {"each change finds no list/mail 2, page_says_more"},
+		readsAnewAtATakenNumber:        {"a second word for another mailbox comes while a read is out/mail 6, answer_lost"},
+		growsWithEachLowerPlace:        {"a refused message comes back after a restore/receipt 3, crash_before_answer"},
+		namesANewerOneInTheRepair:      {"the repair of a place has to wait/give 2, host_waits"},
+		waitsForAPageWithItsPlace:      {"a page names no mailbox while the reading begins anew/mail 2, answer_lost"},
+		takesOlderOnesForNamed:         {"the program starts again with mail at its host/give 7, host_not_now"},
+		hurriesWithItsLastReceipt:      {"the program stops with a full row/receipt 1, answer_unreadable", "the session ends while a receipt has no answer/receipt 1, answer_unreadable"},
+		countsChangedAlone:             {"two programs with other rights/list 5, answer_lost"},
 	} {
 		all := *shared(t)
-		all.Scripts = slices.DeleteFunc(all.Scripts, func(s runs.Script) bool { return !slices.Contains(names, s.Name) })
-		if len(all.Scripts) != len(names) {
-			t.Fatalf("%d scripts of %q", len(all.Scripts), names)
+		all.Scripts = slices.DeleteFunc(all.Scripts, func(s runs.Script) bool {
+			return !slices.ContainsFunc(names, func(name string) bool { return name == s.Name || strings.HasPrefix(name, s.Name+"/") })
+		})
+		for _, name := range names {
+			if !slices.ContainsFunc(all.Scripts, func(s runs.Script) bool { return name == s.Name || strings.HasPrefix(name, s.Name+"/") }) {
+				t.Errorf("%s: no script for %q", way, name)
+			}
 		}
 		plays := func(run runs.Run) runs.Outcome {
 			return playAs(t, &all, run, way)
@@ -122,8 +146,14 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 				t.Errorf("%s, without a fault: %q\n%s", way, out.Broken, strings.Join(out.Log, "\n"))
 			}
 		}
-		for i, run := range all.Single(func(s runs.Script) runs.Outcome { return plays(runs.Run{Script: s}) }) {
-			if i%wayShare != 0 && !*every {
+		single := all.Single(func(s runs.Script) runs.Outcome { return plays(runs.Run{Script: s}) })
+		for _, name := range names {
+			if strings.Contains(name, "/") && !slices.ContainsFunc(single, func(run runs.Run) bool { return run.String() == name }) {
+				t.Errorf("%s: no run is called %q", way, name)
+			}
+		}
+		for i, run := range single {
+			if i%wayShare != 0 && !*every && !slices.Contains(names, run.String()) {
 				continue
 			}
 			t.Run(way+"/"+run.String(), func(t *testing.T) {

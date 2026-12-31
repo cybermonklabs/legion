@@ -120,6 +120,7 @@ type world struct {
 	savesTake                                                                                             time.Duration
 	slowFor, lateFor                                                                                      time.Duration
 	lateUntil                                                                                             time.Time
+	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
 	longWait                                                                                              bool
 
