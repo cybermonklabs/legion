@@ -1,0 +1,235 @@
+{
+  "source": "frozen spec.md R17 rows P6 (c) and P8, R18, and c-mcp parts (3) and (4)",
+  "cases": [
+    {
+      "name": "a tool that no outcome serves",
+      "source": "c-mcp part (4)",
+      "under": "omp",
+      "tool": "no_such_tool",
+      "arguments": {},
+      "outcomes": [
+        {
+          "declined": [],
+          "source": "frozen spec.md R17 bullet line 569: the change gives code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+          "rpc_error": {
+            "code": -32602,
+            "message": "unknown tool \"no_such_tool\""
+          },
+          "requests": {
+            "listener": 0
+          }
+        },
+        {
+          "declined": [
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 bullet line 569: the alternative gives code -32603 and the message Unsupported Envoy tool: <name>; today.jsonl line 24 holds that text from today's server",
+          "rpc_error": {
+            "code": -32603,
+            "message": "Unsupported Envoy tool: no_such_tool"
+          },
+          "requests": {
+            "listener": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "envoy_session_get",
+      "source": "c-mcp part (3) row P8 and R18: a call to each new tool; callable on a yes, the unknown-tool answer of the P6 outcome on a no",
+      "under": "omp",
+      "tool": "envoy_session_get",
+      "arguments": {
+        "session_id": "${B}"
+      },
+      "outcomes": [
+        {
+          "declined": [],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P8a"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the change gives code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+          "rpc_error": {
+            "code": -32602,
+            "message": "unknown tool \"envoy_session_get\""
+          },
+          "requests": {
+            "listener": 0
+          }
+        },
+        {
+          "declined": [
+            "P8a",
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the alternative gives code -32603 and the message Unsupported Envoy tool: <name>; today.jsonl line 24 holds that text from today's server",
+          "rpc_error": {
+            "code": -32603,
+            "message": "Unsupported Envoy tool: envoy_session_get"
+          },
+          "requests": {
+            "listener": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "envoy_config_get",
+      "source": "c-mcp part (3) row P8 and R18: a call to each new tool; callable on a yes, the unknown-tool answer of the P6 outcome on a no",
+      "under": "omp",
+      "tool": "envoy_config_get",
+      "arguments": {},
+      "outcomes": [
+        {
+          "declined": [],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P8b"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the change gives code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+          "rpc_error": {
+            "code": -32602,
+            "message": "unknown tool \"envoy_config_get\""
+          },
+          "requests": {
+            "listener": 0
+          }
+        },
+        {
+          "declined": [
+            "P8b",
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the alternative gives code -32603 and the message Unsupported Envoy tool: <name>; today.jsonl line 24 holds that text from today's server",
+          "rpc_error": {
+            "code": -32603,
+            "message": "Unsupported Envoy tool: envoy_config_get"
+          },
+          "requests": {
+            "listener": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "envoy_config_check",
+      "source": "c-mcp part (3) row P8 and R18: a call to each new tool; callable on a yes, the unknown-tool answer of the P6 outcome on a no",
+      "under": "omp",
+      "tool": "envoy_config_check",
+      "arguments": {},
+      "outcomes": [
+        {
+          "declined": [],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P8c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the change gives code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+          "rpc_error": {
+            "code": -32602,
+            "message": "unknown tool \"envoy_config_check\""
+          },
+          "requests": {
+            "listener": 0
+          }
+        },
+        {
+          "declined": [
+            "P8c",
+            "P6c"
+          ],
+          "source": "frozen spec.md R17 row P8, line 581 declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the alternative gives code -32603 and the message Unsupported Envoy tool: <name>; today.jsonl line 24 holds that text from today's server",
+          "rpc_error": {
+            "code": -32603,
+            "message": "Unsupported Envoy tool: envoy_config_check"
+          },
+          "requests": {
+            "listener": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "envoy_broadcast",
+      "source": "c-mcp part (3) row P8 and R18: a call to each new tool; callable on a yes, the unknown-tool answer of the P6 outcome on a no",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "dry_run": true,
+        "all_machines": true
+      },
+      "outcomes": [
+        {
+          "declined": [],
+          "source": "frozen spec.md R18 line 841 and its declined outcome, line 844, as the architect ruled it for this branch: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "P6c"
+          ],
+          "source": "frozen spec.md R18 line 841 and its declined outcome, line 844, as the architect ruled it for this branch: the tool is served",
+          "tool_result": true
+        },
+        {
+          "declined": [
+            "R18"
+          ],
+          "source": "frozen spec.md R18 line 841 and its declined outcome, line 844, as the architect ruled it for this branch declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the change gives code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+          "rpc_error": {
+            "code": -32602,
+            "message": "unknown tool \"envoy_broadcast\""
+          },
+          "requests": {
+            "listener": 0
+          }
+        },
+        {
+          "declined": [
+            "R18",
+            "P6c"
+          ],
+          "source": "frozen spec.md R18 line 841 and its declined outcome, line 844, as the architect ruled it for this branch declined: a call is a call to an unknown tool; frozen spec.md R17 bullet line 569: the alternative gives code -32603 and the message Unsupported Envoy tool: <name>; today.jsonl line 24 holds that text from today's server",
+          "rpc_error": {
+            "code": -32603,
+            "message": "Unsupported Envoy tool: envoy_broadcast"
+          },
+          "requests": {
+            "listener": 0
+          }
+        }
+      ]
+    }
+  ]
+}
