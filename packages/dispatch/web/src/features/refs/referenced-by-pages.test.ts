@@ -192,9 +192,17 @@ test("a count read that a page's read joined, removed with the reader's reads at
   void client.refetchQueries(referencedByCountQuery(REFERENCE, "header")).catch(() => undefined);
   await client.refetchQueries({ queryKey: referencedByPagesQuery(REFERENCE, "header").queryKey });
   expect(reads.offsets()).toEqual([0, 0]);
-  const counts = reads.count.mock.calls.length;
+  const countsOf = (reference: string) =>
+    reads.count.mock.calls.filter(([query]) => query.to === reference).length;
+  const counts = countsOf(REFERENCE);
 
   removeReaderReads(client);
-  await Bun.sleep(0);
-  expect(reads.count.mock.calls.length).toBe(counts);
+
+  const next = "dispatch://NEXT-1";
+  const count = reads.holdCount();
+  void client.fetchQuery(referencedByCountQuery(next, "header"));
+  await client.fetchInfiniteQuery(referencedByPagesQuery(next, "header"));
+  count.resolve({ count: 0 });
+  await waitFor(() => expect(countsOf(next)).toBe(2));
+  expect(countsOf(REFERENCE)).toBe(counts);
 });

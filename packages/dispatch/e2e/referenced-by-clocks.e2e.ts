@@ -5,10 +5,11 @@
  *  bring the rows, so a wait that the page starts at the click counts against the rows as well.
  *
  *  The clock stands still from before the click, and this file alone moves it. A wait for the
- *  browser or the server moves no clock, and only the time limit of the whole test ends it, so a
- *  slow machine makes a row slower long before it makes it red. The rows therefore see a delay that
- *  the page's code sets, and not a drawing that costs more of the processor. What the click reads
- *  and draws is e2e/referenced-by-pages.e2e.ts's.
+ *  browser or the server moves no clock. Once a limit is spent, the page has 15 s of real time to
+ *  draw what it owes, and only the time limit of the whole test ends the other waits, so a slow
+ *  machine makes a row slower long before it makes it red. The rows therefore see a delay that the
+ *  page's code sets, and not a drawing that costs more of the processor. What the click reads and
+ *  draws is e2e/referenced-by-pages.e2e.ts's.
  *
  *  @stack real The rows are drawn from the real server's answer to the first page's read. */
 
@@ -32,6 +33,7 @@ import { asUser } from "./users";
 
 const LIMIT_MS = 200;
 const STEP_MS = 20;
+const DRAWN_MS = 15_000;
 
 declare global {
   interface Window {
@@ -64,7 +66,7 @@ async function expectWithoutMoreTime<T>(
         await page.clock.runFor(0);
         return read();
       },
-      { message, timeout: 0 }
+      { message, timeout: DRAWN_MS }
     )
     .toBe(wanted);
 }
