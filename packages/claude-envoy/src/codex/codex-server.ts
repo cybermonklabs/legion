@@ -99,7 +99,7 @@ import {
   retryManagedCodexAdmission,
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
-import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
+import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
@@ -191,6 +191,7 @@ import {
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
+import { decideMove, type SessionStanding } from "./codex-take-rule"
 import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
@@ -266,7 +267,7 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string, lineOf?: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
     notification: ChannelNotification,
@@ -1570,6 +1571,7 @@ function startCodexThreadRuntime(
     const boundSession = sessionOf(bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
+    let attachRole: (() => Promise<void>) | undefined
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1592,7 +1594,10 @@ function startCodexThreadRuntime(
           if (ended !== recordEnded) {
             recordEnded = ended
             if (ended) delivery?.sessionEnded()
-            else void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+            else {
+              void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+              void attachRole?.()
+            }
           }
         },
         RECORD_POLL_MS,
@@ -1714,8 +1719,9 @@ function startCodexThreadRuntime(
       const known = outages.get(thread)
       if (known !== undefined) return known
       const outage = recordsOutage({
-        show: (text, isOver) => {
-          const item = { content: text, status: true, line: { of: "places", isOver } } as const
+        show: (text, isOver, began) => {
+          const line = { of: "places", session: sessionOf(thread), outage: began, isOver } as const
+          const item = { content: text, status: true, line } as const
           codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
             warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
           })
@@ -1725,6 +1731,10 @@ function startCodexThreadRuntime(
       outages.set(thread, outage)
       return outage
     }
+    const standing = (): SessionStanding => ({
+      isPod: podSession !== undefined,
+      role: session?.role() ?? "not known",
+    })
     const takes = codexTakes({
       stateDirectory,
       adds,
@@ -1756,10 +1766,7 @@ function startCodexThreadRuntime(
         started: record.codex_started ?? undefined,
         generation: record.generation,
       }),
-      standing: () => ({
-        isPod: podSession !== undefined,
-        role: session?.role() ?? "not known",
-      }),
+      standing,
       outageOf,
       signal: stopping.signal,
     })
@@ -2067,6 +2074,7 @@ function startCodexThreadRuntime(
       },
       settle: takes.settle,
       entry: takes.entry,
+      move: () => decideMove(standing()),
       sessionId: runningSession,
       warn,
     })
@@ -2306,18 +2314,17 @@ function startCodexThreadRuntime(
       })
       session = started
       await requireActive()
-      void attachCodexEnvoyRole({
+      attachRole = codexRoleAttachment({
         marker: process.env["LEGION_CODEX_THREAD_FILE"],
         sessionID: () => id.id,
+        ended: () => recordEnded,
         client,
         clientInstanceID,
         session: started,
         signal: stopping.signal,
         log: warn,
-      }).catch((error: unknown) => {
-        if (!stopping.signal.aborted)
-          warn(`could not attach the Codex Legion role: ${messageFor(error)}`)
       })
+      void attachRole()
     }
     runtime = { client, clientInstanceID, identity: id, session }
     if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
