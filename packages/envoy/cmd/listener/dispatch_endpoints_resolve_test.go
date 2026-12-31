@@ -183,8 +183,8 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			item := dispatchItem(row.sessionID)
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
-				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
-				handOff: legionHandOff(rig.deps, &target, item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), &read),
+				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), probe: rig.deps.probeOf(row.sessionID),
+				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), &read),
 			})
 			if err != nil || got != row.want {
 				t.Fatalf("a send to %s is decided %+v (%v), want %+v", row.sessionID, got, err, row.want)
@@ -478,6 +478,22 @@ func TestTheSendRouteAndTheResolveJudgeTheRelayProbeAlike(t *testing.T) {
 			requireUntouched(t, row.sessionID)
 		})
 	}
+	t.Run("no entry, and the probe of a keyed repeat fails", func(t *testing.T) {
+		keyed := map[string]any{"idempotency_key": uuid.NewString()}
+		if first := rig.sendAsDispatch(t, running, keyed); first.status != http.StatusOK {
+			t.Fatalf("control: the first send is answered %d %s, want 200", first.status, first.raw)
+		}
+		unanswered.Store(&failed)
+		repeat := rig.sendAsDispatch(t, running, keyed)
+		unanswered.Store(nil)
+		if repeat.status != http.StatusServiceUnavailable || !strings.Contains(repeat.raw, `"code":"`+listenerwire.CodeMaybeStored+`"`) {
+			t.Errorf("the repeat of a stored message is answered %d %s, want 503 under the code %s", repeat.status, repeat.raw, listenerwire.CodeMaybeStored)
+		}
+		if answer := rig.sendAsDispatch(t, running, keyed); answer.status != http.StatusOK || !strings.Contains(answer.raw, `"duplicate":true`) {
+			t.Errorf("control: the repeat once the probe is answered: %d %s, want 200 for the stored copy", answer.status, answer.raw)
+		}
+		requireUntouched(t, running)
+	})
 	t.Run("a read for a private item to a session that only its record names", func(t *testing.T) {
 		requireRead(t, running, "PRIV", unresponsive)
 		requireRead(t, stopped, "PRIV", listenerwire.ResolvedStopped)

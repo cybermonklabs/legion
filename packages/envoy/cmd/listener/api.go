@@ -782,6 +782,22 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return stampWhileProbing(ctx, d, recipientSession, stampSession, &item, readers...)
 		}
 		var entryRead legionEntryRead
+		if !target.hasEntry {
+			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen}); answered {
+				return
+			}
+			var needsList bool
+			if target.soughtSession, needsList = target.withAgent(entryRead, hold); needsList {
+				refuseWithoutList(w, record)
+				return
+			}
+		}
+		if item.Role == "" {
+			var answered bool
+			if target.repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, target.unplaced(entryRead, hold)); answered {
+				return
+			}
+		}
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
 			address: targetSession, subject: placed.subject, payload: item.Payload, hold: hold, read: &entryRead, probe: probe,
@@ -794,12 +810,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					return nil
 				}
 				var answered bool
-				target.repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, target.unplaced(entryRead, hold))
-				return sendAnswered(answered)
-			},
-			handOff: func(ctx context.Context) (bool, error) {
-				var answered bool
-				handed, target.repeat, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
+				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
 					session: targetSession, stampSender: true,
 					checkFinishedBody: d.stampedTooLarge,
 					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
@@ -817,7 +828,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseWithoutList(w, record)
 			return
 		case errors.As(err, &unread):
-			record.write(probeUnread(w, unread.sessionID, unread.err), outcomeBusUnavailable)
+			code := listenerwire.CodeBusUnanswered
+			if target.repeat != nil {
+				code = listenerwire.CodeMaybeStored
+			}
+			record.write(probeUnread(w, code, unread.sessionID, unread.err), outcomeBusUnavailable)
 			return
 		case err != nil:
 			record.refuseBusUnavailable(w, err)
@@ -849,7 +864,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if target.entry.Delivery != session.DeliveryConsumer {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
-			target.judgeEntry(ctx, logger, probe)
+			target.judgeEntry(logger, heard, probeErr)
 		}
 		if repeat == nil {
 			if err := d.stampedTooLarge(item); err != nil {

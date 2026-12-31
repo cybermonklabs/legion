@@ -105,9 +105,9 @@ func (v sessionVerdict) viewState() string {
 	}
 }
 
-func probeUnread(w http.ResponseWriter, sessionID string, err error) int {
+func probeUnread(w http.ResponseWriter, code, sessionID string, err error) int {
 	w.Header().Set("Retry-After", "1")
-	writeOutage(w, listenerwire.CodeBusUnanswered, fmt.Sprintf("%s: the listener could not probe the relay subject of session %s: %v", busUnansweredPrefix, sessionID, err))
+	writeOutage(w, code, fmt.Sprintf("%s: the listener could not probe the relay subject of session %s: %v", busUnansweredPrefix, sessionID, err))
 	return http.StatusServiceUnavailable
 }
 
@@ -141,7 +141,7 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 	heard, probeErr := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
 	switch verdict := judgeSession(sessionReading{heard: heard}); {
 	case verdict == sessionUnread:
-		probeUnread(w, sessionID, probeErr)
+		probeUnread(w, listenerwire.CodeBusUnanswered, sessionID, probeErr)
 	case verdict.runs() || stopped:
 		info, err := recordedSession(hold, sessionID, entry, known, verdict.viewState())
 		if err != nil {
@@ -313,7 +313,7 @@ func (e *sessionUnreadError) Error() string {
 func writeListedWithoutEntryError(w http.ResponseWriter, err error) {
 	var unread *sessionUnreadError
 	if errors.As(err, &unread) {
-		probeUnread(w, unread.sessionID, unread.err)
+		probeUnread(w, listenerwire.CodeBusUnanswered, unread.sessionID, unread.err)
 		return
 	}
 	writePrivateHoldError(w, err)

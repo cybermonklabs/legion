@@ -166,20 +166,19 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case target.hasEntry && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
+	target.repeat, err = storedRepeat(ctx, d, logger, request.Envelope, keyed, false)
+	if err == nil {
+		err = answeredByRepeat(ctx, d, request.Envelope, target.repeat)
+	}
 	var read legionEntryRead
-	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, read: &read,
-		lookUp: func(ctx context.Context) error {
-			repeat, err := storedRepeat(ctx, d, logger, request.Envelope, keyed, false)
-			if err != nil {
-				return err
-			}
-			return target.meets(ctx, d, request.Envelope, repeat)
-		},
+	var decision sendDecision
+	if err == nil {
+		duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, probe: d.probeOf(request.SessionID)}
+		if request.Project == nil && request.Handoff && !request.ConnectedOnly {
+			duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, keyed, &read)
+		}
+		decision, err = decideSend(ctx, d, &target, duty)
 	}
-	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
-		duty.handOff = legionHandOff(d, &target, request.Subject, request.Envelope, keyed, &read)
-	}
-	decision, err := decideSend(ctx, d, &target, duty)
 	switch {
 	case errors.Is(err, errSendAnswered):
 		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{})
