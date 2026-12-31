@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -301,6 +302,203 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), tc.wantOutput) {
 				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
+			}
+		})
+	}
+}
+
+func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const test = "TestOutboxProjectReadsUseTheProjectIndex"
+	event := func(pkg, name, action, output string) string {
+		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(line) + "\n"
+	}
+	run := func(migrated bool, outputs ...string) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if migrated {
+				stream.WriteString(event(pkg, "TestOldRead", "output", "    template.go:99: rollback replay used a candidate-migrated clone\n"))
+			}
+			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+		}
+		for _, output := range outputs {
+			stream.WriteString(output)
+		}
+		stream.WriteString(event(store, "", "pass", ""))
+		stream.WriteString(event(record, "", "fail", ""))
+		return stream.String()
+	}
+	output := func(name string, lines ...string) string {
+		var events strings.Builder
+		for _, line := range lines {
+			events.WriteString(event(record, name, "output", line+"\n"))
+		}
+		return events.String()
+	}
+	result := func(name, action string) string {
+		return event(record, name, action, "")
+	}
+	logged := func(at, row string) []string {
+		return []string{
+			"2026/12/31 " + at + " INFO outbox notice queued row=" + row + " kind=goal-check issue=LEGION-801",
+			"2026/12/31 " + at + ` ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers="[/work/runner-temp/daemon-rollback-1576877009/previous/packages/daemon/internal/store/noticelog/noticelog.go:36]"`,
+		}
+	}
+	const header = "    outbox_project_measure_test.go:221: building the shared outbox fixture at 1x"
+	const captured = "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18"
+	measured := func(at, duration string, lines ...string) string {
+		body := append([]string{header}, logged(at, "2")...)
+		body = append(body, lines...)
+		body = append(body, logged(at, "5")...)
+		body = append(body, "--- FAIL: "+test+" ("+duration+")")
+		return output(test, body...) + result(test, "fail")
+	}
+	failed := "--- FAIL: " + test + " (<duration>)"
+	compared := func(lines ...string) string {
+		return strings.Join(append(append([]string{strings.TrimSpace(header)}, lines...), failed), "\n")
+	}
+	changed := func(name, untouched, migrated string) string {
+		return record + "/" + name + " failure changed after the candidate migrations\nuntouched: " + untouched + "\nmigrated: " + migrated
+	}
+	panicked := func(at, index string) string {
+		return output(test, append(append([]string{header}, logged(at, "2")...),
+			"--- FAIL: "+test+" (0.01s)",
+			"panic: runtime error: index out of range ["+index+"] with length "+index+" [recovered]",
+			"\tpanic: runtime error: index out of range ["+index+"] with length "+index,
+			"",
+			"goroutine 41 [running]:",
+			"testing.tRunner.func1.2({0x1a2b3c0, 0x1c4d5e0})",
+			"\t/usr/local/go/src/testing/testing.go:1734 +0x21c",
+		)...) + result(test, "fail")
+	}
+	trace := func(index string) string {
+		return strings.Join([]string{
+			"outbox_project_measure_test.go:221: building the shared outbox fixture at 1x",
+			"panic: runtime error: index out of range [" + index + "] with length " + index + " [recovered]",
+			"panic: runtime error: index out of range [" + index + "] with length " + index,
+			"goroutine 41 [running]:",
+			"testing.tRunner.func1.2({0x1a2b3c0, 0x1c4d5e0})",
+			"/usr/local/go/src/testing/testing.go:1734 +0x21c",
+			failed,
+		}, "\n")
+	}
+	timedOut := func(at, state string) string {
+		return output(test, append(append([]string{header}, logged(at, "2")...),
+			"panic: test timed out after 10m0s",
+			"\trunning tests:",
+			"\t\t"+test+" (10m0s)",
+			"",
+			"goroutine 77 ["+state+"]:",
+			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
+		)...) + result(test, "fail")
+	}
+	timeout := func(state string) string {
+		return strings.Join([]string{
+			"outbox_project_measure_test.go:221: building the shared outbox fixture at 1x",
+			"panic: test timed out after <duration>",
+			"running tests:",
+			test + " (<duration>)",
+			"goroutine 77 [" + state + "]:",
+			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
+		}, "\n")
+	}
+	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
+	lanes := func(at string, order []string, results map[string]string) string {
+		var events strings.Builder
+		for _, lane := range order {
+			name := parent + "/" + lane
+			action := results[lane]
+			lines := []string{}
+			if action == "fail" {
+				lines = append(lines, "    fence_reads_test.go:569: store Store.StartKeptPod sent no statement under Exclusive()")
+			}
+			lines = append(lines, "--- "+strings.ToUpper(action)+": "+name+" (2.73s)")
+			events.WriteString(output(name, lines...) + result(name, action))
+		}
+		events.WriteString(output(parent, append(logged(at, "3"), "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope", "--- FAIL: "+parent+" (46.97s)")...))
+		events.WriteString(result(parent, "fail"))
+		return events.String()
+	}
+	for _, tc := range []struct {
+		name, baseline, migrated, wantError, wantOutput string
+	}{
+		{
+			name:       "only logger lines differ",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured)),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured)),
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.TrimSpace(captured)) + "\n",
+		},
+		{
+			name:     "a test file's line differs",
+			baseline: run(false, measured("01:00:44", "18.93s", captured)),
+			migrated: run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
+			wantError: changed(test, compared(strings.TrimSpace(captured)),
+				compared("outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
+		},
+		{
+			name:     "a helper's line differs",
+			baseline: run(false, measured("01:00:44", "18.93s", "    fixture.go:58: seeded 18 outbox cases", captured)),
+			migrated: run(true, measured("01:14:17", "8.82s", "    fixture.go:58: seeded 17 outbox cases", captured)),
+			wantError: changed(test, compared("fixture.go:58: seeded 18 outbox cases", strings.TrimSpace(captured)),
+				compared("fixture.go:58: seeded 17 outbox cases", strings.TrimSpace(captured))),
+		},
+		{
+			name:     "a later line of a test's message differs",
+			baseline: run(false, measured("01:00:44", "18.93s", "    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Index Scan using outbox_project_idx on outbox")),
+			migrated: run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Seq Scan on outbox")),
+			wantError: changed(test, compared("outbox_project_measure_test.go:230: the plan of HolderClaims", "got  Index Scan using outbox_project_idx on outbox"),
+				compared("outbox_project_measure_test.go:230: the plan of HolderClaims", "got  Seq Scan on outbox")),
+		},
+		{
+			name:      "a panic differs",
+			baseline:  run(false, panicked("01:00:44", "18")),
+			migrated:  run(true, panicked("01:14:17", "17")),
+			wantError: changed(test, trace("18"), trace("17")),
+		},
+		{
+			name:      "a timeout's goroutine trace differs",
+			baseline:  run(false, timedOut("01:00:44", "select")),
+			migrated:  run(true, timedOut("01:14:17", "chan receive")),
+			wantError: changed(test, timeout("select"), timeout("chan receive")),
+		},
+		{
+			name:     "a subtest passes only after the migrations",
+			baseline: run(false, lanes("01:00:44", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail"})),
+			migrated: run(true, lanes("01:14:17", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "pass"})),
+			wantError: changed(parent,
+				"fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- FAIL: "+parent+"/lane_2 (<duration>)",
+				"fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- PASS: "+parent+"/lane_2 (<duration>)"),
+		},
+		{
+			name:       "parallel subtests finish in another order",
+			baseline:   run(false, lanes("01:00:44", []string{"lane_1", "lane_3", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
+			migrated:   run(true, lanes("01:14:17", []string{"lane_2", "lane_1", "lane_3"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
+			wantOutput: parent + " not covered: fails on the untouched v41.29.0 schema\nfence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: " + parent + " (<duration>)\n--- FAIL: " + parent + "/lane_1 (<duration>)\n--- FAIL: " + parent + "/lane_2 (<duration>)\n--- PASS: " + parent + "/lane_3 (<duration>)\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := readReplayOutput(io.Discard, strings.NewReader(tc.baseline))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := readReplayOutput(io.Discard, strings.NewReader(tc.migrated))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			err = compareReplay(&out, "v41.29.0", old, next)
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || err.Error() != tc.wantError) {
+				t.Errorf("compareReplay = %v\nwant %q", err, tc.wantError)
+			}
+			if !strings.Contains(out.String(), tc.wantOutput) {
+				t.Errorf("output = %q\nwant it to hold %q", out.String(), tc.wantOutput)
 			}
 		})
 	}
@@ -671,5 +869,56 @@ func TestTheRecordsCheckFailsOnlyWhenTheCandidateLacksARecordsFile(t *testing.T)
 				t.Errorf("checkRecords = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestASecondMigrationsClassificationRefusalStillStopsTheCheck runs check on a candidate that adds the
+// recorded migration and a second migration whose trigger draws a classification refusal of its own.
+// The record accepts only the recorded file's findings, and the second file's refusal fails the check.
+func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) {
+	const second = daemon + "/internal/store/migrations/20990101000001_probe_fence.up.sql"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL,
+		second: "create trigger probe_second_fence after insert on probe for each row execute function probe_fence();\n"})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	err := check(&out, "HEAD~1", "HEAD", false)
+	if want := "migration " + second + ": cannot classify migration statement: create trigger probe_second_fence"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
+	}
+	if err != nil && strings.Contains(err.Error(), recordedProbe) {
+		t.Errorf("check = %v, want no refusal of the recorded migration %s", err, recordedProbe)
+	}
+	for _, accepted := range acceptedProbeRefusals {
+		if !accepted.MatchString(out.String()) {
+			t.Errorf("output = %q, want a match for %q", out.String(), accepted)
+		}
+	}
+}
+
+// TestARecordDoesNotAcceptItsOwnFilesIndexRefusal runs check without -replay on a recorded migration
+// that also creates an index. The record accepts the two findings it lists, and the index refusal stands.
+func TestARecordDoesNotAcceptItsOwnFilesIndexRefusal(t *testing.T) {
+	sql := probeSQL + "create index probe_claim on probe (claim_token);\n"
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
+	var out strings.Builder
+	err := check(&out, "HEAD~1", "HEAD", false)
+	if want := "requires PostgreSQL replay to prove column bounds in the previous release"; err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "probe_claim") {
+		t.Errorf("check = %v, want the index refusal of probe_claim %q", err, want)
+	}
+	if got := strings.Count(out.String(), "\naccepted by record: the probe's audit\n"); got != 2 {
+		t.Errorf("accepted findings = %d, want 2; output %q", got, out.String())
+	}
+}
+
+// TestARecordWhoseFileIsNotNewDoesNotFailTheCheck runs check on a candidate that adds another
+// migration and holds the recorded file, which the previous commit already has, as after the release
+// that ships the recorded migration. The record is not stale, and the check passes.
+func TestARecordWhoseFileIsNotNewDoesNotFailTheCheck(t *testing.T) {
+	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL},
+		map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
+	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
+	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+		t.Errorf("check = %v, want a pass: the candidate holds the recorded file, which is not new", err)
 	}
 }
