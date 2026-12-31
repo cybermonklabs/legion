@@ -231,14 +231,15 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	requireStep("the held revoke was repeated", "held", api.InvocationStateAnsweredForTest, http.StatusNoContent)
 }
 
-func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
+func TestAStopThatCommittedAndLostItsAnswerIsAnsweredAgain(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
 		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
 	})
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.Url})
-	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
 	send := invocationSender(t, handler, "committed-stop")
 	stop := func() *httptest.ResponseRecorder {
 		return send(http.MethodPost, apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
@@ -257,12 +258,16 @@ func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
 	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
 	read := send(http.MethodGet, "/me/invocations/committed-stop", nil, "")
 	for where, response := range map[string]*httptest.ResponseRecorder{"a later refusal": later, "the invocation's read": read} {
-		if found, want := stepsNamed(t, response)["stop"], api.InvocationStateCommittedForTest+" 0"; found != want {
+		if found, want := stepsNamed(t, response)["stop"], api.InvocationStateRecoveredForTest+" 0"; found != want {
 			t.Errorf("%s shows the stop as %q, want %q: %s", where, found, want, response.Body)
 		}
 	}
-	if again := stop(); again.Code != http.StatusConflict || apitest.RefusalCode(again.Body.Bytes()) != apicode.KeyCommitted.Name() {
-		t.Errorf("the stop sent again: %d %s, want 409 %s", again.Code, again.Body, apicode.KeyCommitted.Name())
+	again := stop()
+	if again.Code != http.StatusOK {
+		t.Fatalf("the stop sent again: %d %s, want 200", again.Code, again.Body)
+	}
+	if got := apitest.DecodeBody[conversations.AgentInterruptResponseForTest](t, again); got.Outcome != agentstream.Stopped || got.Withdrawn == nil || !slices.Equal(*got.Withdrawn, []string{message.ID}) {
+		t.Errorf("the stop sent again answers %s, want it stopped with %s withdrawn", again.Body, message.ID)
 	}
 	if asked := stream.Interrupts(apitest.InterruptTestSession); len(asked) != 1 {
 		t.Errorf("the session was asked to stop %q, want one request", asked)

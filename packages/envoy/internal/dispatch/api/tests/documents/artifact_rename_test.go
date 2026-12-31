@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -255,7 +256,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				t.Fatalf("the shared token's correction on /api/%s naming %s: status=%d body=%s", version, session, shared.Code, shared.Body.String())
 			}
 			if version == "v2" {
-				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PATCH /api/v2/artifacts/{id}"), shared)
+				testserver.NewTourContract(t).Hold(t, apptest.TableRoute(t, "PATCH /api/v2/artifacts/{id}"), shared)
 			}
 			if stored := apitest.ReadDocument(t, handler, document.ID); stored.Name != name || stored.Slug != document.Slug {
 				t.Fatalf("the document after the session's correction on /api/%s = %#v, want %q under the slug %s",

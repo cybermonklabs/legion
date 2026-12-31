@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -55,7 +56,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		return apitest.WantStatus(t, "read a completed card", apitest.DispatchRequest(t, f.Handler, http.MethodGet,
 			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
 	}
-	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
+	contract, route := testserver.NewTourContract(t), apptest.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
 		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})

@@ -984,7 +984,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 				t.Fatal(err)
 			}
 			answers[i] = strings.NewReplacer(consumers[i], "<issue>", plans[i].ID, "<document>").Replace(string(body))
-			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
+			answers[i] = apitest.ReaderTimePattern.ReplaceAllString(answers[i], "<time>")
 			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
 
 			stored := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
