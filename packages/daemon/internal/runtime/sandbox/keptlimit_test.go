@@ -758,6 +758,12 @@ func TestAToldMarkWrittenWhileAPinnedLaunchReadsItsPodKeepsTheJudgedSandbox(t *t
 		[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	g.eventually(fmt.Sprintf("the status of Sandbox %s to observe its generation", name), func() bool {
+		s := g.sandbox(name)
+		return s != nil && len(s.Status.Conditions) > 0 && !slices.ContainsFunc(s.Status.Conditions, func(c metav1.Condition) bool {
+			return c.ObservedGeneration != s.Generation
+		})
+	})
 	awaitLimitEvents(t, g, 1)
 	secondRuntime(t, g, keptLimit(0))()
 	spec := workerSpec(t)
