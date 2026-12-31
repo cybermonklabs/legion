@@ -13,6 +13,7 @@ import { REFUSED_CONTROLS } from "./refused-controls";
 import { REVIEW_CONTROLS } from "./review-controls";
 import { TOLD_CONTROLS } from "./told-controls";
 import { TOPIC_CONTROLS } from "./topic-controls";
+import { WALK_CONTROLS } from "./walk-controls";
 export interface Control {
   readonly name: string;
   readonly edits: readonly (readonly [file: string, find: string, put: string])[];
@@ -241,4 +242,5 @@ export const CONTROLS: readonly Control[] = [
   ...NARROW_CONTROLS,
   ...DIFFERING_CONTROLS,
   ...GAP_CONTROLS,
+  ...WALK_CONTROLS,
 ];
