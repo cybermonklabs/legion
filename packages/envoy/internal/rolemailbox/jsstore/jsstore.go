@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 )
@@ -33,6 +35,8 @@ type Store struct {
 func New(conn *nats.Conn, stream string) *Store {
 	return &Store{conn: conn, stream: stream}
 }
+
+const jsAPI = "$JS.API."
 
 const (
 	writeLimit = 5 * time.Second
@@ -83,6 +87,9 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 		return answer{}, fmt.Errorf("%w: the answer to %s: %v", rolemailbox.ErrTryAgain, msg.Subject, err)
 	}
 	if a.Error != nil {
+		if api, asked := strings.CutPrefix(msg.Subject, jsAPI); asked {
+			eventline.APIError("Store.send", strings.TrimSuffix(api, "."+s.stream), a.Error)
+		}
 		return answer{}, fmt.Errorf("%w: %s: %w", meaning(a.Error), msg.Subject, a.Error)
 	}
 	return a, nil
@@ -107,7 +114,7 @@ func refusedWith(err error, codes ...nats.ErrorCode) bool {
 
 func (s *Store) request(api string, body any) *nats.Msg {
 	data, _ := json.Marshal(body)
-	return &nats.Msg{Subject: "$JS.API." + api + "." + s.stream, Data: data}
+	return &nats.Msg{Subject: jsAPI + api + "." + s.stream, Data: data}
 }
 
 func (s *Store) write(ctx context.Context, msg *nats.Msg) (answer, error) {

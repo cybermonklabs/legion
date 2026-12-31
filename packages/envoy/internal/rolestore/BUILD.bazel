@@ -24,6 +24,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/rolestore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/rolemailbox/jsstore",
@@ -58,6 +59,8 @@ go_test(
     embed = [":rolestore"],
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

@@ -10,12 +10,16 @@ import (
 	"log/slog"
 	"os"
 	"text/tabwriter"
+	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 const name = "envoy-role-service"
+
+const stopGrace = 15 * time.Second
 
 func main() {
 	ctx, stop := serviceboot.SignalContext(context.Background())
@@ -48,6 +52,14 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		logger.Error("role service settings refused", "error", err)
 		return 2
 	}
+	replica, err := os.Hostname()
+	if err != nil {
+		logger.Warn("role service lines name no replica: the host name is unreadable", "error", err)
+	}
+	lines := &eventline.StopWindow{}
+	lines.Watch(ctx, func(arrived time.Time) time.Time { return arrived.Add(stopGrace) })
+	eventline.Start(eventline.RoleService, replica)
+	defer lines.StopLog()
 	if err := server.Run(ctx, values, logger); err != nil {
 		logger.Error("role service failed", "error", err)
 		return 1

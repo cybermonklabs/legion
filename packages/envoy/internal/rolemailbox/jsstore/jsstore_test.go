@@ -15,6 +15,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/jsstore"
@@ -301,6 +303,47 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	}
 	if got, err := store.Subjects(testwait.Context(t), ""); err != nil || !slices.Equal(got, []string{subject}) {
 		t.Errorf("list the mail: %v, %v", got, err)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
+	const absent, small, subject = "ABSENT", "SMALL", "small.ACME.reviewer.1"
+	_, url := testnats.Start(t)
+	conn := connect(t, url)
+	config := streamConfig(small, "small.", 1)
+	config.MaxMsgSize = 100
+	testnats.CreateStreamOn(t, conn, config)
+	const gone, noMessage = 10059, 10037
+	for _, row := range []struct {
+		name, stream string
+		request      func(ctx context.Context, store *jsstore.Store) error
+		want         []eventlinetest.APIError
+	}{
+		{"a list", absent, func(ctx context.Context, store *jsstore.Store) error {
+			_, err := store.Subjects(ctx, "small.ACME.reviewer")
+			return err
+		},
+			[]eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "Store.send", Code: gone}}},
+		{"a read", absent, func(ctx context.Context, store *jsstore.Store) error { _, err := store.Read(ctx, subject); return err },
+			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "Store.send", Code: gone}}},
+		{"an end", absent, func(ctx context.Context, store *jsstore.Store) error { return store.End(ctx, subject, 1) },
+			[]eventlinetest.APIError{{Family: "STREAM.PURGE", Caller: "Store.send", Code: gone}}},
+		{"a read of a copy that is gone", small, func(ctx context.Context, store *jsstore.Store) error { _, err := store.Read(ctx, subject); return err },
+			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "Store.send", Code: noMessage}}},
+		{"control: a write, whose answer is no answer of the API", small, func(ctx context.Context, store *jsstore.Store) error {
+			return store.Put(ctx, subject, nil, make([]byte, 200))
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.RoleService, "mailbox-errors", time.Hour)
+			if err := row.request(testwait.Context(t), jsstore.New(conn, row.stream)); err == nil {
+				t.Fatal("the request was not refused")
+			}
+			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
+				t.Errorf("the request wrote the lines %+v, want %+v", got, row.want)
+			}
+		})
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -38,6 +40,21 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
+	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
+}
+
+func refusalWritesItsLine(t *testing.T, r *rig) {
+	rolestoretest.Delete(t, r.conn, native.RoleMailboxStream)
+	lines := eventlinetest.Install(t, eventline.RoleService, "stores", time.Hour)
+	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+		t.Fatal("the stores open without the stream of the mailboxes")
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "streamInfo", Code: 10059}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the refused question wrote the lines %+v, want %+v (%v)", got, want, err)
+	}
 }
 
 func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {

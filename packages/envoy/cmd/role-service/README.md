@@ -204,7 +204,7 @@ To anyone else they are `refused`, as a listener refuses them, but a daemon's is
 A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
 Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
 What the holder takes stands in its presence record (`capabilities`), so this holds for a silent holder too, as long as its record is there.
-Where nobody holds the role, or no record says what its holder takes, the message is stored, and the agent that reads it decides.
+Where nobody holds the role, or no record says what its holder takes, the mode decides nothing here, and the agent that reads the message decides.
 
 Where a listener serves the role, its answer becomes the send's answer:
 
@@ -349,6 +349,10 @@ Each send that the service finds no fault in writes one line `role send`, with `
 The line of a hand-over has `elapsed` too, and its `handover` is `answered` (with `listener_status`), `no_listener`, `no_answer`, `unreadable_answer`, or `none` where nothing was handed over.
 A send that the service turned away before that writes one line `role send refused`, with the same fields but the last two, and with an `error` where the reason alone does not say what is wrong.
 No line holds an envelope, a token or a value of an `authority` other than the caller's name.
+
+The lines with an `event` are those of Envoy's event log (`docs/architecture.md`, "Event lines"), which each server of Envoy writes in one form.
+This service writes `envoy.mark` at its start and then every 60 seconds, and `envoy.jetstream_api_error` for each request that JetStream refuses.
+A request can be refused with nothing wrong, such as the read of a message that ended just before.
 
 ## Stop
 
