@@ -1,5 +1,7 @@
 import { DETAILS, type Form, HEADER } from "./referenced-by-list-fixture";
 
+const ROWS = 20;
+
 export interface Setup {
   readonly name: string;
   readonly group: string;
@@ -81,11 +83,20 @@ export interface NamedCase {
     | "read again, two counts during the walk"
     | "read again, refresh first"
     | "read again joins a refresh"
+    | "read again joins a refresh, Retry"
+    | "read again, Retry"
+    | "read again, Retry joins an open"
+    | "read again, press gone"
     | "refill"
     | "failed read"
+    | "failed read, target"
+    | "failed read, closed again"
+    | "failed next page, refresh fails"
+    | "page of held rows"
     | "failed refill, no list open"
     | "press, reopened"
     | "covered press, refresh fails after a close"
+    | "covered press, page out"
     | "refresh"
     | "refresh, pages evicted"
     | "refresh, Retry"
@@ -99,6 +110,10 @@ export interface NamedCase {
 }
 
 const COUNTED_46 = "Details, 45 rows counted 46, the server counting 46, window 60, pages held";
+const COUNTED_46_AT_20 =
+  "Details, 45 rows counted 46, the server counting 46, window 20, pages held";
+const COUNTED_46_AT_40 =
+  "Details, 45 rows counted 46, the server counting 46, window 40, pages held";
 const COUNTED_46_COUNTING_45 =
   "Details, 45 rows counted 46, the server counting 45, window 60, pages held";
 
@@ -473,5 +488,194 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "answer page@40",
     ],
     setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again joins a refresh, Retry",
+    name: "a read again joins the read of an open after two refreshes failed, that read fails, and its Retry answers with no new row",
+    prefix: [
+      "add-first",
+      "remove-first",
+      "fail page@0",
+      "answer count",
+      "fail page@0",
+      "close",
+      "open",
+      "press",
+      "fail page@0",
+      "retry",
+      "answer page@0",
+      "answer page@20",
+      "answer page@40",
+      "answer count",
+      "answer count",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "failed next page, refresh fails",
+    name: "the refill's offset-20 read fails, a refresh that removes a row fails under that Retry, and the Retry answers",
+    prefix: [
+      "open",
+      "answer page@0",
+      "fail page@20",
+      "remove-first",
+      "fail page@0",
+      "retry",
+      "answer all",
+    ],
+    setup: setupNamed("Details, 53 rows, window 60, pages evicted"),
+  },
+  {
+    group: "page of held rows",
+    name: "twenty rows arrive while a press's read is out, and its page repeats the rows held",
+    prefix: ["press", ...Array.from({ length: ROWS }, () => "add-first"), "answer page@20"],
+    setup: setupNamed("the header, 53 rows, window 20, pages held"),
+  },
+  {
+    group: "failed read, target",
+    name: "the first page fails before and after a remount, and the Retry reads up to the window of the list that is open",
+    prefix: [
+      "open",
+      "fail page@0",
+      "unmount",
+      "mount",
+      "open",
+      "fail page@0",
+      "retry",
+      "answer page@0",
+    ],
+    setup: setupNamed("Details, 53 rows, window 40, pages evicted"),
+  },
+  {
+    group: "failed read, target",
+    name: "a refresh fails once the header is closed, and the Retry reads up to the window of the header that opens next",
+    prefix: [
+      "add-first",
+      "answer page@0",
+      "fail page@20",
+      "add-last",
+      "close",
+      "fail page@0",
+      "open",
+      "retry",
+      "answer page@0",
+      "answer page@20",
+    ],
+    setup: setupNamed("the header, 20 rows, window 60, pages held"),
+  },
+  {
+    group: "failed read, closed again",
+    name: "the open that reads a failed press's rows closes again, and the next open reads no more than its own window",
+    prefix: [
+      "press",
+      "fail page@20",
+      "close",
+      "remove-first",
+      "open",
+      "answer page@0",
+      "close",
+      "add-first",
+      "open",
+      "answer page@20",
+    ],
+    setup: setupNamed("the header, 53 rows, window 20, pages held"),
+  },
+  {
+    group: "covered press, page out",
+    name: "the header opens again while an earlier press's read is out, and a press over held rows draws at once",
+    prefix: [
+      "press",
+      "answer page@20",
+      "add-last",
+      "press",
+      "close",
+      "fail page@0",
+      "open",
+      "answer page@0",
+      "answer page@20",
+      "press",
+    ],
+    setup: setupNamed(
+      "the header, 45 rows counted 46, the server counting 45, window 20, pages held"
+    ),
+  },
+  {
+    group: "read again, press gone",
+    name: "Details closes on a read again, an edit replaces its read, and the next open names the row the count names",
+    prefix: [
+      "press",
+      "answer count",
+      "close",
+      "edit",
+      "open",
+      "answer count",
+      "answer page@0",
+      "answer page@20",
+      "answer page@40",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again, Retry",
+    name: "a read again fails after a remount, and its Retry answers with every row the press had drawn",
+    prefix: [
+      "press",
+      "answer page@40",
+      "press",
+      "unmount",
+      "mount",
+      "open",
+      "fail page@0",
+      "retry",
+      "answer page@0",
+      "fail count",
+      "answer page@20",
+      "answer page@40",
+      "answer count",
+    ],
+    setup: setupNamed(COUNTED_46_AT_40),
+  },
+  {
+    group: "read again, Retry",
+    name: "a read again fails, its Retry fails, a refresh fails under the second Retry, and that Retry answers",
+    prefix: [
+      "press",
+      "fail page@0",
+      "retry",
+      "remove-first",
+      "fail page@0",
+      "answer count",
+      "fail page@0",
+      "answer count",
+      "retry",
+      "answer page@0",
+      "answer count",
+      "answer page@20",
+      "answer page@40",
+    ],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again, Retry joins an open",
+    name: "the Retry of a read again joins the read of an open, which answers with every row",
+    prefix: [
+      "press",
+      "answer page@20",
+      "press",
+      "answer page@40",
+      "press",
+      "close",
+      "answer page@0",
+      "fail page@20",
+      "open",
+      "close",
+      "answer page@0",
+      "add-first",
+      "answer page@20",
+      "open",
+      "retry",
+      "answer page@40",
+    ],
+    setup: setupNamed(COUNTED_46_AT_20),
   },
 ];
