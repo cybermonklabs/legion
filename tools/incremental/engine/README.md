@@ -310,6 +310,11 @@ Use them only if the new result is the same as one from nothing.
   Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
   Only runs under `--watch` meet this, `run --watch` and `check --beside --watch`: without the recorder no answer that a unit got counts as seen by it.
   A unit that rewrites a file that it read comes to rest where it writes the new text to a file of its own and renames that over the old one, as `sed -i` does.
+  Where nobody says whose a change was, a file that the unit declared and that holds at the end of its run what it held at the start, though its time moved, counts as the unit's own write the second time in a row.
+  The first run that ends so leaves its record incomplete, and the next run starts the unit; where that one ends so too, with the same files and text, nothing else missing and no run between, its record is complete, and the run says `in was written while own ran and holds the same again`.
+  That costs one start after each change of the text. A run between that failed has a record of its own, and one that was ended after it wrote the file left that write, so neither counts as the first.
+  It never counts where the recorder saw the run and the unit did not change the file, or where a moment says that somebody else changed it last, or where the run says that it got other text there.
+  Somebody who writes other text into such a file while the unit reads it and puts the first text back before the end, in both runs, is not seen where the unit does not say what it got: the unit is kept on what it made of the other text.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.

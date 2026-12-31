@@ -1202,7 +1202,7 @@ impl<'a> Engine<'a> {
             // The path of which nobody knows what it read there, and who changed that where the record says it.
             let doubt = match &record.complete {
                 Complete::No(missing) => match &*missing.gap {
-                    Gap::Changed { question } => path_of(question).map(|path| (path, None)),
+                    Gap::Changed { question, .. } => path_of(question).map(|path| (path, None)),
                     Gap::Raced { path, unit, .. } => Some((path.as_str(), Some(unit))),
                     _ => None,
                 },
@@ -1386,7 +1386,7 @@ impl<'a> Engine<'a> {
         };
         let is_changed = match &record.complete {
             Complete::No(missing) => match &*missing.gap {
-                Gap::Changed { question } => is_theirs_anew(question),
+                Gap::Changed { question, .. } => is_theirs_anew(question),
                 Gap::WrittenOver { .. } => true,
                 _ => false,
             },
@@ -2297,7 +2297,7 @@ impl<'a> Engine<'a> {
             let newest = self.of_last(unit).cloned();
             let changed = newest.as_ref().and_then(|record| match &record.complete {
                 Complete::No(missing) => match &*missing.gap {
-                    Gap::Changed { question } => Some(question.clone()),
+                    Gap::Changed { question, .. } => Some(question.clone()),
                     _ => None,
                 },
                 Complete::Yes | Complete::Unsaid => None,
@@ -7071,7 +7071,7 @@ impl<'a> Engine<'a> {
             if places.iter().any(|place| !holds(&facts.notes.get(first[*place]).answer, before)) {
                 let why =
                     format!("{} was another one before the result was taken over than in that result", text(question));
-                return Err(Missing::new(Gap::Changed { question: question.clone() }, why));
+                return Err(Missing::new(Gap::Changed { question: question.clone(), same: Vec::new() }, why));
             }
             let note = self.store.facts.note(question.clone(), after.clone());
             places.into_iter().for_each(|place| first[place] = note);
@@ -7090,7 +7090,7 @@ impl<'a> Engine<'a> {
                 Some(there) if there == answer => {}
                 Some(_) => {
                     let why = format!("the plug-in added {} with another answer than the result has", text(question));
-                    return Err(Missing::new(Gap::Changed { question: question.clone() }, why));
+                    return Err(Missing::new(Gap::Changed { question: question.clone(), same: Vec::new() }, why));
                 }
                 None => first.push(self.store.facts.note(question.clone(), answer.clone())),
             }
@@ -7293,7 +7293,9 @@ impl<'a> Engine<'a> {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
         };
+        let (as_said, mut gaps) = (complete.clone(), 0);
         let mut miss = |missing: Missing| {
+            gaps += 1;
             // The first gap says why, and where the run did not say whether anything is missing, it says more than that.
             if matches!(complete, Complete::Yes | Complete::Unsaid) {
                 complete = Complete::No(missing);
@@ -7306,6 +7308,8 @@ impl<'a> Engine<'a> {
         }
         let held = &self.held[&unit];
         let (mut moved, mut meanwhile) = (held.moved, None);
+        // The files that hold again what they held before, though their times moved, once for each gap that they make.
+        let (watched, mut again) = (ran.observed_by == Some(Observer::Engine), Vec::new());
         let of_another = |number| (!self.is_own_doing(&unit, number)).then(|| self.question(number));
         let is_said = |note: &NoteNo| {
             let own = &notes[0][before.len()..];
@@ -7338,6 +7342,9 @@ impl<'a> Engine<'a> {
                     moved = true;
                     if matches!(*why.gap, Gap::Changed { .. }) {
                         meanwhile = meanwhile.or_else(|| of_another(question));
+                        if is_before && self.holds_as_it_began(&unit, held, *note, &notes, watched) {
+                            again.push(question);
+                        }
                     }
                     miss(why);
                 }
@@ -7406,6 +7413,24 @@ impl<'a> Engine<'a> {
             moved = true;
             miss(why);
         }
+        // Where all that it misses is that files that it was given hold again what they held before, though their times moved, and
+        // nobody says that somebody else changed them, its run before tells: where that ended so too, these are the unit's own
+        // writes, and the record is complete. Else the next run starts it again, and that run tells ([`Gap::Changed`]).
+        if !again.is_empty() && gaps == again.len() && as_said == Complete::Yes && ran.ended == Ended::Done {
+            let mut files = again;
+            files.sort_unstable();
+            files.dedup();
+            let same: Vec<Question> = files.iter().map(|one| self.question(*one)).collect();
+            if self.ended_so_before(&unit, held, &files) {
+                (complete, moved, meanwhile) = (as_said, held.moved, None);
+                crate::aside::tell(&crate::say::same_again(&unit, &same.iter().map(name).collect::<Vec<_>>()));
+            } else {
+                let holds = if same.len() == 1 { "holds" } else { "each holds" };
+                let names = same.iter().map(text).collect::<Vec<_>>().join(" and ");
+                let why = format!("{names} changed while it ran, and {holds} again what it held before");
+                complete = Complete::No(Missing::new(Gap::Changed { question: same[0].clone(), same }, why));
+            }
+        }
         // A run that did not say whether anything is missing is not complete, here as in the file: a store that stays open
         // between runs serves this record as it is ([`Store::again`]), and one that is read anew reads that from the file.
         if complete == Complete::Unsaid {
@@ -7459,9 +7484,15 @@ impl<'a> Engine<'a> {
     /// [`Engine::is_as_noted`]: a time from before that look says nothing of what it found. What is gone counts by its directory.
     /// A place that the unit changed and of which nobody says when is not taken as left by it.
     fn is_left_by(&self, unit: &str, held: &Held, note: NoteNo) -> bool {
-        use std::os::unix::fs::MetadataExt;
         let number = self.store.facts.notes.get(note).question;
-        let Some(path) = world::path_of(self.store.facts.questions.get(number)) else { return true };
+        self.left_as_said(held, number).unwrap_or_else(|| !self.is_own_doing(unit, number))
+    }
+
+    /// [`Engine::is_left_by`] where the recorder says when the unit last changed a place at the path of this question or below it,
+    /// else `None`.
+    fn left_as_said(&self, held: &Held, number: QuestionNo) -> Option<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let Some(path) = world::path_of(self.store.facts.questions.get(number)) else { return Some(true) };
         let real = |path: &Path| path.canonicalize().ok();
         let root = real(self.world.root()).unwrap_or_else(|| self.world.root().to_owned());
         let place = self.world.place(path);
@@ -7472,7 +7503,7 @@ impl<'a> Engine<'a> {
         let is_there = |at: &Path| places.iter().flatten().any(|place| at.starts_with(place));
         let its: Vec<&(PathBuf, u64)> = moments.iter().filter(|(at, _)| is_there(at)).collect();
         if its.is_empty() {
-            return !self.is_own_doing(unit, number);
+            return None;
         }
         let tick = u64::try_from(clock::TICK.as_nanos()).unwrap_or(u64::MAX);
         let changed = |meta: fs::Metadata| {
@@ -7489,7 +7520,52 @@ impl<'a> Engine<'a> {
             }
             Err(_) => false,
         };
-        its.iter().all(|(at, moment)| is_as_left(at, *moment))
+        Some(its.iter().all(|(at, moment)| is_as_left(at, *moment)))
+    }
+
+    /// Whether this note of a file from before the run is what the file holds again after the run, though its time moved, where
+    /// nobody says that somebody else changed it: no recorder saw the run, the unit says that it changed the file and nobody
+    /// says when, or the recorder says that the unit left it so ([`Engine::left_as_said`]). Each answer that the run says that
+    /// it got there is this one too: one that it read in between, after somebody wrote something else there, is another one.
+    fn holds_as_it_began(&self, unit: &str, held: &Held, note: NoteNo, notes: &[Notes], watched: bool) -> bool {
+        let facts = &self.store.facts;
+        let Note { question, answer, .. } = facts.notes.get(note);
+        let is_known = held.seen.get(question).is_none_or(|seen| seen == answer)
+            && held.stamps.get(question).is_some_and(|(.., was)| was == answer);
+        let is_nobody_elses = match self.left_as_said(held, *question) {
+            Some(is_left) => is_left,
+            None => !watched || self.is_own_doing(unit, *question),
+        };
+        let is_other = |one: &NoteNo| {
+            let one = facts.notes.get(*one);
+            one.question == *question && one.answer != *answer
+        };
+        let says_other = notes.iter().any(|list| list.iter().any(is_other));
+        is_known && is_nobody_elses && !says_other && self.is_as_noted(note)
+    }
+
+    /// Whether the newest record of this unit is of a run that ended as this one: its one gap was that these files held again
+    /// what they held before ([`Gap::Changed`]), with the answers that this run found before it began, and nothing changed them
+    /// after that record was written. A run in between that failed has a record of its own, and one that was ended before its
+    /// record left at least its write.
+    fn ended_so_before(&self, unit: &str, held: &Held, files: &[QuestionNo]) -> bool {
+        let Some(record) = self.store.records(unit).first() else { return false };
+        let Complete::No(missing) = &record.complete else { return false };
+        let Gap::Changed { same, .. } = &*missing.gap else { return false };
+        let facts = &self.store.facts;
+        let is_same = same.len() == files.len() && files.iter().all(|one| same.contains(facts.questions.get(*one)));
+        let written = i128::from(record.at_ms) * 1_000_000;
+        let notes = || record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
+        let holds = |one: &QuestionNo| {
+            let Some((stamp, _, answer)) = held.stamps.get(one) else { return false };
+            let changed = i128::from(stamp.changed.0) * 1_000_000_000 + i128::from(stamp.changed.1);
+            changed <= written && notes().any(|note| note.question == *one && note.answer == *answer)
+        };
+        record.of.is_none()
+            && record.ended == Ended::Done
+            && record.maker == self.maker
+            && is_same
+            && files.iter().all(holds)
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
@@ -7863,7 +7939,8 @@ fn in_a_whole(path: &Below, below: &Path, entry: foreseen::Entry) -> Option<(Bel
 }
 
 fn changed_while_it_ran(question: &Question) -> Missing {
-    Missing::new(Gap::Changed { question: question.clone() }, format!("{} changed while it ran", text(question)))
+    let gap = Gap::Changed { question: question.clone(), same: Vec::new() };
+    Missing::new(gap, format!("{} changed while it ran", text(question)))
 }
 
 /// The moment at which a unit ended that was decided under this, `by` since 1970, or a bit before: the times of files lag behind.

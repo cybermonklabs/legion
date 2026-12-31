@@ -58,6 +58,18 @@ pub fn elsewhere(names: &[String]) -> Option<String> {
     }
 }
 
+/// The one line of a run whose record is complete as the files that its unit was given hold again what they held before, though their
+/// times moved, as in the run before it ([`crate::reason::Gap::Changed`]). Only that run says it.
+pub fn same_again(unit: &str, names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("{one} was written while {unit} ran and holds the same again"),
+        [first @ .., last] => {
+            format!("{} and {last} were written while {unit} ran and hold the same again", first.join(", "))
+        }
+    }
+}
+
 /// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `has_run` is false for one
 /// that has an earlier result and did not start in this run. `last` is for one that gets no further start in this run: how often it
 /// started, and whether it has a result. A reader has to know then that this one is out of date.

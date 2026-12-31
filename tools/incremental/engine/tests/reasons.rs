@@ -28,7 +28,8 @@ fn what_a_record_misses_is_the_same_once_the_store_is_read_again() {
     let (question, text) = (|| Question::Tree("a b".to_owned()), |text: &str| text.to_owned());
     let output = || "o".to_owned();
     for gap in [
-        Gap::Changed { question: question() },
+        Gap::Changed { question: question(), same: Vec::new() },
+        Gap::Changed { question: question(), same: vec![question(), Question::File(text("r/x"))] },
         Gap::Unsure { question: question() },
         Gap::NotAskedAgain { question: question() },
         Gap::NoAnswer { question: question() },
@@ -82,6 +83,26 @@ fn a_record_whose_gap_has_no_kind_here_still_says_its_words() {
     // The control: the same bytes again leave the kind.
     let same = said_of(&missing, |scratch| rewrite(scratch, &from, &from));
     assert_eq!(same.kind, NotUsed::Incomplete(Gap::CutOff));
+}
+
+/// A change of a record from an engine before the files that hold again what they held has none of them, and one from a later
+/// engine can say more of a change than this one knows. Each is read as the change that it names, and nothing more.
+#[test]
+fn a_change_of_another_engine_is_the_change_that_it_names() {
+    let question = || Question::File("in".to_owned());
+    let missing = Missing::new(Gap::Changed { question: question(), same: vec![question()] }, "words");
+    let sized = |text: &[u8]| [&[2, u8::try_from(text.len()).unwrap()], text].concat();
+    let from = sized(&serde_json::to_vec(&missing).unwrap());
+    let changed = NotUsed::Incomplete(Gap::Changed { question: question(), same: Vec::new() });
+    let wanted = Excluded::new(changed, "its record may miss something: words");
+    let older = br#"{"gap":"changed","question":{"file":"in"},"why":"words"}"#;
+    let later = br#"{"gap":"changed","question":{"file":"in"},"later":[1],"why":"words"}"#;
+    for to in [sized(older), sized(later)] {
+        assert_eq!(said_of(&missing, |scratch| rewrite(scratch, &from, &to)), wanted);
+    }
+    // The control: the same bytes again leave the files.
+    let same = said_of(&missing, |scratch| rewrite(scratch, &from, &from));
+    assert_eq!(same.kind, NotUsed::Incomplete(Gap::clone(&missing.gap)));
 }
 
 #[test]

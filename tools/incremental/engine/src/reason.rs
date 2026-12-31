@@ -101,6 +101,11 @@ pub enum Gap {
     Changed {
         /// The question whose answer changed.
         question: Question,
+        /// Where it has any: each file that changed while the unit ran and holds at its end what it held when the unit began,
+        /// `question` first, and nothing else is missing. Nobody could say whose these changes were. Where the next run of the unit
+        /// ends so too, with the same files and answers, its record is complete ([`crate::engine`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        same: Vec<Question>,
     },
     /// Nobody can tell whether this changed while the unit ran.
     Unsure {
@@ -323,8 +328,12 @@ mod tests {
             (NotUsed::Failed, json!({"kind": "failed"})),
             (NotUsed::Moved { question: file() }, json!({"kind": "moved", "question": {"file": "a"}})),
             (
-                NotUsed::Incomplete(Gap::Changed { question: file() }),
+                NotUsed::Incomplete(Gap::Changed { question: file(), same: Vec::new() }),
                 json!({"kind": "incomplete", "gap": "changed", "question": {"file": "a"}}),
+            ),
+            (
+                NotUsed::Incomplete(Gap::Changed { question: file(), same: vec![file()] }),
+                json!({"kind": "incomplete", "gap": "changed", "question": {"file": "a"}, "same": [{"file": "a"}]}),
             ),
             (NotUsed::Incomplete(Gap::CutOff), json!({"kind": "incomplete", "gap": "cut_off"})),
             (
