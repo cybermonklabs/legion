@@ -663,3 +663,37 @@ func (w waiting) Read(p []byte) (int, error) {
 	<-w.may
 	return w.Reader.Read(p)
 }
+
+// A server that takes the connection and says nothing holds nats.go in its handshake, and with it every
+// other call.
+func TestTheProgramEndsInTimeWhileNATSStalls(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	taken := make(chan net.Conn, 1)
+	go func() {
+		conn, err := silent.Accept()
+		_ = silent.Close()
+		if err == nil {
+			taken <- conn
+		}
+	}()
+	nc := testnats.Connect(t, proxy.URL()+",nats://"+silent.Addr().String(), nats.DontRandomize(), nats.Timeout(time.Minute),
+		func(o *nats.Options) error { o.AllowReconnect = true; return nil })
+	ctx, end := context.WithCancel(t.Context())
+	ended, before := make(chan error, 1), nc.NumSubscriptions()
+	go func() { ended <- Serve(ctx, nc, session, nil, slog.New(slog.DiscardHandler)) }()
+	require.Eventually(t, func() bool { return nc.NumSubscriptions() > before }, 5*time.Second, time.Millisecond)
+	proxy.Cut()
+	conn := <-taken
+	t.Cleanup(func() { _ = conn.Close() })
+	end()
+	select {
+	case err := <-ended:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the program did not end within 5 seconds")
+	}
+}

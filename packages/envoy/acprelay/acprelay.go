@@ -49,6 +49,8 @@ const (
 	// How long the agent has to take what a viewer sent before it left, and a viewer to get what the agent
 	// said before the program ends.
 	restWait = 2 * time.Second
+	// A viewer can take restWait twice. The launcher ends the program after 5 seconds.
+	endWait = 2 * restWait
 )
 
 var (
@@ -99,7 +101,8 @@ func under(name, prefix string) bool {
 
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
 // It returns when each viewer has ended and NATS has read what was sent to them, so the caller can close nc
-// then. It waits for NATS until restWait after the end of ctx.
+// then. It returns at the latest endWait after the end of ctx: while NATS stalls, nats.go holds each call,
+// whatever the call's context says.
 func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context.Context) (io.ReadWriteCloser, error), log *slog.Logger) error {
 	free := make(chan struct{}, viewersMost)
 	in, err := nc.Subscribe(Subject(session, "open"), func(asked *nats.Msg) {
@@ -128,14 +131,18 @@ func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context
 		return err
 	}
 	<-ctx.Done()
-	err = errors.Join(ctx.Err(), in.Unsubscribe())
-	rest, stop := context.WithTimeout(context.WithoutCancel(ctx), restWait)
+	rest, stop := context.WithTimeout(context.WithoutCancel(ctx), endWait)
 	defer stop()
-	for range viewersMost {
-		free <- struct{}{}
-	}
-	_ = nc.FlushWithContext(rest)
-	return err
+	go func() {
+		defer stop()
+		_ = in.Unsubscribe()
+		for range viewersMost {
+			free <- struct{}{}
+		}
+		_ = nc.FlushWithContext(rest)
+	}()
+	<-rest.Done()
+	return ctx.Err()
 }
 
 func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(context.Context) (io.ReadWriteCloser, error)) error {
