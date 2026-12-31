@@ -47,8 +47,6 @@ const (
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
-	TypeReadUnpushed                 = "read-unpushed"
-	TypeReadUnpushedResult           = "read-unpushed-result"
 	TypeWorkspaceWork                = "workspace-work"
 	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
@@ -556,25 +554,6 @@ type LauncherRestored struct {
 	Error   string `json:"error,omitempty"`
 }
 
-const MaxReadUnpushedSessions = 256
-
-type ReadUnpushed struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	Merged      bool     `json:"merged"`
-	Sessions    []string `json:"sessions,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-	TimeoutMs   int      `json:"timeoutMs"`
-}
-
-type ReadUnpushedResult struct {
-	ID                 string `json:"id"`
-	OK                 bool   `json:"ok"`
-	Commits            int    `json:"commits"`
-	WorkingCopyChanged bool   `json:"workingCopyChanged"`
-	Error              string `json:"error,omitempty"`
-}
-
 type LauncherLeakCheck struct {
 	ID      string `json:"id"`
 	Index   int    `json:"index"`
@@ -635,8 +614,6 @@ func (LauncherStopResult) FrameType() string           { return TypeLauncherStop
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
-func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
-func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -800,16 +777,6 @@ func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherRestored, plain(f))
 }
 
-func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushed
-	return marshalFrame(TypeReadUnpushed, plain(f))
-}
-
-func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
-	type plain ReadUnpushedResult
-	return marshalFrame(TypeReadUnpushedResult, plain(f))
-}
-
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
 	type plain LauncherMemoryKill
 	return marshalFrame(TypeLauncherMemoryKill, plain(f))
@@ -867,39 +834,6 @@ func (f Handoff) Validate() error {
 		return fmt.Errorf("%w: handoff carries no id", ErrMalformedFrame)
 	case f.CustomInstructions == "":
 		return fmt.Errorf("%w: handoff carries no customInstructions", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f ReadUnpushed) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.Sessions) > MaxReadUnpushedSessions:
-		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
-	}
-	for _, session := range f.Sessions {
-		if !claim.SessionIDRule.MatchString(session) {
-			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
-		}
-	}
-	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
-}
-
-func (f ReadUnpushedResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
-	case f.Commits < 0:
-		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
-	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
-		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1364,10 +1298,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
-	case TypeReadUnpushed:
-		return decodeInto[ReadUnpushed](trimmed)
-	case TypeReadUnpushedResult:
-		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:
