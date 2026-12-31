@@ -63,12 +63,13 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
  * in its Legion tree that has one. The tree of the issue, and of each ancestor, is the one the
  * Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports
  * one. The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's
- * root, and before an ancestor whose tree differs from the issue's. An ancestor whose key is the
- * issue's tree counts as reporting that tree. While the issue's tree is known, an ancestor whose
- * tree is unknown, as neither it nor any issue above it reports one, counts as another tree: it
- * stops the walk, and as the parent it bars the parent's architect. While the issue's own tree is
- * unknown, no tree stops the walk. The parent's architect may not cancel an issue that reports
- * itself as a tree root, or one whose tree differs from the parent's. Dispatch refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
+ * root, at an ancestor whose key is the issue's tree, and before an ancestor whose tree differs
+ * from the issue's. An ancestor whose key is the issue's tree counts as reporting that tree. While
+ * the issue's tree is known, an ancestor whose tree is unknown, as neither it nor any issue above
+ * it reports one, counts as another tree: it stops the walk, and as the parent it bars the
+ * parent's architect. While the issue's own tree is unknown, no tree stops the walk. The parent's
+ * architect may not cancel an issue that reports itself as a tree root, an issue whose key is its
+ * own tree, or one whose tree differs from the parent's. Dispatch refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
  * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
  * never a pass, and keeps the check results.
  */

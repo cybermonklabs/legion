@@ -556,6 +556,7 @@ The tree of the issue, and of each ancestor, is the one the Legion daemon report
 where it reports none, for its nearest ancestor that reports one.
 The walk up stops at the Legion-labelled root,
 at an issue that reports itself as its tree's root,
+at an ancestor whose key is the issue's tree,
 and before an ancestor whose tree differs from the issue's.
 An ancestor whose key is the issue's tree counts as reporting that tree.
 While the issue's tree is known, an ancestor whose tree is unknown,
@@ -563,6 +564,7 @@ as neither it nor any issue above it reports one, counts as another tree:
 it stops the walk, and as the parent it bars the parent's architect.
 While the issue's own tree is unknown, no tree stops the walk.
 The parent's architect may not cancel an issue that reports itself as a tree root,
+an issue whose key is its own tree,
 or one whose tree differs from the parent's.
 The reason needs at least one visible character: a letter, digit, punctuation mark or symbol.
 The command sends one reasoned close request to `POST /api/v2/issues/{key}/close`.

@@ -457,8 +457,12 @@ func TestAReasonedCloseReadsTheTreeOfAnArchitectsIssueThatReportsNone(t *testing
 // neither A nor Y has reported; nor may Y's architect cancel C or D moved under another issue of Y
 // that has no architect. An ancestor whose key is the closed issue's tree counts as reporting that
 // tree: where a leaf reports its root's tree R and neither R nor the issue between them has
-// reported, R's architect cancels the leaf and a direct child that reports R. Where nobody on the
-// chain has reported, the issue's tree is unknown and stops nothing: the root's architect cancels a
+// reported, R's architect cancels the leaf and a direct child that reports R. Such an ancestor is
+// also that tree's root, so the walk stops at it. Where C under R under A, C and A report R, and R
+// has not reported, A's architect may not cancel C, nor R itself; when R has an architect too, A's
+// architect still may not cancel C and R's architect cancels it. A's architect may not cancel its
+// direct child that has not reported and that A reports as its tree. Where nobody on the chain has
+// reported, the issue's tree is unknown and stops nothing: the root's architect cancels a
 // grandchild and a direct child.
 func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) {
 	t.Parallel()
@@ -546,6 +550,35 @@ func TestAReasonedCloseCountsAnAncestorOfUnknownTreeAsAnotherTree(t *testing.T) 
 	report(direct, r)
 	closes(rootR, leaf, between, "a leaf that reports R below an issue and R that have not reported")
 	closes(rootR, direct, r, "a direct child that reports R, which has not reported")
+
+	const aboveR = "ses-architect-above-a-root-r-that-has-not-reported"
+	a = newFoldParentAtTesting(t, rig, aboveR)
+	r = rig.Issue(t, nil, a, "testing")
+	c = rig.Issue(t, nil, r, "in_progress")
+	report(c, r)
+	report(a, r)
+	refused(aboveR, c, "below R, which has not reported and has no architect, where it and A report R")
+	refused(aboveR, r, "R itself, which has not reported, where A reports R")
+	read.RequireIssue(t, c, "in_progress", r)
+	read.RequireIssue(t, r, "testing", a)
+
+	const aboveArchitectR, architectR = "ses-architect-above-a-root-r-with-an-architect", "ses-architect-of-a-root-r-below-another-architect"
+	a = newFoldParentAtTesting(t, rig, aboveArchitectR)
+	r = rig.Issue(t, nil, a, "testing")
+	rig.PublishRoles(t, r, testserver.ArchitectOf(architectR))
+	c = rig.Issue(t, nil, r, "in_progress")
+	report(c, r)
+	report(a, r)
+	refused(aboveArchitectR, c, "below R, which has not reported and has an architect, where it and A report R")
+	read.RequireIssue(t, c, "in_progress", r)
+	closes(architectR, c, r, "a child that reports R, where R has not reported and A above it reports R")
+
+	const parentOfOwnRoot = "ses-architect-of-a-root-that-reports-its-child-as-its-tree"
+	a = newFoldParentAtTesting(t, rig, parentOfOwnRoot)
+	direct = rig.Issue(t, nil, a, "in_progress")
+	report(a, direct)
+	refused(parentOfOwnRoot, direct, "a direct child, which has not reported, that A reports as its tree")
+	read.RequireIssue(t, direct, "in_progress", a)
 
 	const noReport = "ses-architect-of-a-tree-with-no-report"
 	r = newFoldParentAtTesting(t, rig, noReport)

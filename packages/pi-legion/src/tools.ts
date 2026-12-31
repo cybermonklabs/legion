@@ -874,11 +874,13 @@ export function createLegionTool(deps: {
         "  - If the child's work was abandoned or superseded, close it as ended. " +
         "Use the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
         "The tree of the child, and of each ancestor, is the one the daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
-        "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor whose tree differs from the child's. " +
+        "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the child's tree, " +
+        "and before an ancestor whose tree differs from the child's. " +
         "An ancestor whose key is the child's tree counts as reporting that tree. While the child's tree is known, an ancestor whose tree is unknown, " +
         "as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the parent's architect. " +
         "While the child's own tree is unknown, no tree stops the walk. " +
-        "The parent's architect may not end a child that reports itself as a tree root, or one whose tree differs from the parent's. " +
+        "The parent's architect may not end a child that reports itself as a tree root, a child whose key is its own tree, " +
+        "or one whose tree differs from the parent's. " +
         "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`, then run " +
         "`dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>`. " +
         "Say in the reason why the work was abandoned or superseded. The CLI sends one reasoned close request to Dispatch. " +
