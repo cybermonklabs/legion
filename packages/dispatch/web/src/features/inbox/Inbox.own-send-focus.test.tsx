@@ -30,7 +30,7 @@ import {
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
+import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
@@ -1315,7 +1315,7 @@ async function livePressThenTakenElsewhere(
   const { queryClient, unmount } = renderInbox(live.route, { main: true });
   const scrolls: WatchedScroll[] = [];
   let stopWatching = () => {};
-  let restoreClock: (() => void) | undefined;
+  let clockHeld = false;
   const readsSettled = () =>
     expect(
       queryClient.isFetching({ queryKey: ["inbox"] }) +
@@ -1344,7 +1344,7 @@ async function livePressThenTakenElsewhere(
     const waitsForSnoozeHold = kind === "an Un-snooze out in the head";
     if (waitsForSnoozeHold) {
       jest.useFakeTimers();
-      restoreClock = realClock;
+      clockHeld = true;
       await live.press(userOnFakeClock(), pane, layout);
       await tick(50, 10);
     } else {
@@ -1370,19 +1370,27 @@ async function livePressThenTakenElsewhere(
         const read = queryClient.invalidateQueries({ queryKey: ["inbox"] });
         if (waitsForSnoozeHold) await jump(SEND_DEADLINE_MS);
         await read;
+        if (waitsForSnoozeHold) {
+          expect(getInbox.mock.calls.length).toBeGreaterThan(inboxReads);
+          const inbox = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
+          expect(inbox?.map(({ id }) => id)).toEqual(ys.map(({ id }) => id));
+          try {
+            realClock();
+          } finally {
+            jest.useRealTimers();
+            clockHeld = false;
+          }
+        }
         await queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
       });
     } finally {
       await letFramesGo?.();
-      restoreClock?.();
-      restoreClock = undefined;
     }
     await waitFor(() =>
       expect(getInbox.mock.calls.length + listMyReplies.mock.calls.length).toBeGreaterThan(reads)
     );
     await waitFor(readsSettled);
     await afterFrameAndTasks();
-    if (waitsForSnoozeHold) expect(getInbox.mock.calls.length).toBeGreaterThan(inboxReads);
     if (document.activeElement !== focused) expect(document.activeElement).toBe(document.body);
 
     const { answer, beforeAnswer } = live;
@@ -1407,8 +1415,8 @@ async function livePressThenTakenElsewhere(
       scrolls,
     }).toEqual({ drawn: false, onBody: true, rows: ys.map((row) => row.id), scrolls: [] });
   } finally {
+    if (clockHeld) jest.useRealTimers();
     unmount();
-    restoreClock?.();
     stopWatching();
     narrow();
     live.restore();
