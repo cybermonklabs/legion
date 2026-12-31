@@ -3,6 +3,7 @@
 package native_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"testing"
@@ -15,6 +16,8 @@ import (
 type rolePassVectors struct {
 	ReadSubject       string `json:"read_subject"`
 	GroupNumberHeader string `json:"group_number_header"`
+	SideChangedHeader string `json:"side_changed_header"`
+	MoveHeader        string `json:"move_header"`
 	Questions         []struct {
 		Name    string          `json:"name"`
 		Lenient bool            `json:"lenient"`
@@ -30,6 +33,10 @@ type rolePassVectors struct {
 		Text   string  `json:"text"`
 		Number *uint64 `json:"number"`
 	} `json:"group_numbers"`
+	SideChangedAnswers []struct {
+		Call string          `json:"call"`
+		Body json.RawMessage `json:"body"`
+	} `json:"side_changed_answers"`
 }
 
 func readRolePassVectors(t *testing.T) rolePassVectors {
@@ -113,5 +120,43 @@ func TestAGroupsNumberIsReadFromItsHeaderAsItIsWritten(t *testing.T) {
 			continue
 		}
 		require.Zero(t, number, "%q", row.Text)
+	}
+}
+
+func TestTheHeadersOfAMoveHaveOneNameInBothLanguages(t *testing.T) {
+	t.Parallel()
+	vectors := readRolePassVectors(t)
+	require.Equal(t, vectors.SideChangedHeader, native.RoleSideChangedHeader)
+	require.Equal(t, vectors.MoveHeader, native.RoleMoveHeader)
+}
+
+func TestAReaderThatDoesNotKnowThatTheSideHasChangedTriesAgain(t *testing.T) {
+	t.Parallel()
+	read := map[string]func(body []byte) (string, error){
+		"send": func(body []byte) (string, error) {
+			answer, err := native.DecodeRoleSendAnswer(body)
+			return answer.Outcome, err
+		},
+		"read": func(body []byte) (string, error) {
+			answer, err := native.DecodeRoleLeaseRead(body)
+			return string(answer.Result), err
+		},
+		"claim": func(body []byte) (string, error) {
+			answer, err := native.DecodeRoleClaimAnswer(body)
+			return answer.Result, err
+		},
+		"release": func(body []byte) (string, error) {
+			answer, err := native.DecodeRoleEndAnswer(body)
+			return answer.Result, err
+		},
+	}
+	rows := readRolePassVectors(t).SideChangedAnswers
+	require.Len(t, rows, len(read))
+	for _, row := range rows {
+		var body bytes.Buffer
+		require.NoError(t, json.Compact(&body, row.Body))
+		result, err := read[row.Call](body.Bytes())
+		require.NoError(t, err, row.Call)
+		require.Equal(t, "unavailable", result, row.Call)
 	}
 }

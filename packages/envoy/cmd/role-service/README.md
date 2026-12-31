@@ -225,6 +225,9 @@ envoy-role-service change-group --group rest --side listener
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
+- The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
+  The command refuses a longer one.
+
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or the two contradict each other.
   Name the side that served the group last, since with the wrong one the roles get two holders.
   The small group needs its `--roles` too, and `--roles ""` if it has none.

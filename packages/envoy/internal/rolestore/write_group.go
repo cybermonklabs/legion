@@ -157,6 +157,7 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 		return roles.Group{}, err
 	}
 	record := roles.Group{Side: change.Side, Roles: change.Roles, LeasesLostAt: change.LeasesLostAt, RestoredAt: change.RestoredAt}
+	record.Place = s.read[0].Group.Place.Lower(s.read[1].Group.Place)
 	for _, stored := range s.read {
 		if !stored.Group.StartedAt.IsZero() {
 			return roles.Group{}, fmt.Errorf("one of the two records of %s comes from a move, and the next start of the program that moves the group repairs it", s.key)

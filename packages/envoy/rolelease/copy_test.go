@@ -157,7 +157,30 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a digest that is none":      changed(func(c *rolelease.CopyRecord) { c.Digest = "x" }),
 			"a lane with a wildcard":     changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "notifications.>" }),
 			"projects out of order":      changed(func(c *rolelease.CopyRecord) { c.Projects = []string{"CORE", "ACME"} }),
+			"a move above 2^53":          changed(func(c *rolelease.CopyRecord) { c.Move = 1 << 53 }),
 		})
+}
+
+func TestOnlyACopyOfAMoverNamesAMove(t *testing.T) {
+	t.Parallel()
+	sent := copyOf(t, message(fromSession))
+	text := `{"v":1,"origin":"` + origin + `","digest":"` + sent.Digest + `","projects":["ACME"],"placed":true,"sender_kind":"session","sender_principal":"ann","sender_session":"s9",` +
+		`"notice_to":"notifications.envoy.notice.ACME.s9","notice_id":"` + nonce + `","notice_event_id":"` + event + `"`
+	for move, end := range map[uint64]string{0: `}`, 1798387200: `,"move":1798387200}`, 1<<53 - 1: `,"move":9007199254740991}`} {
+		c := sent
+		c.Move = move
+		if raw, err := rolelease.EncodeCopy(c); err != nil || string(raw) != text+end {
+			t.Errorf("a copy of move %d is written as %s (%v), want %s", move, raw, err, text+end)
+		}
+		if back, err := rolelease.DecodeCopy([]byte(text + end)); err != nil || back.Move != move {
+			t.Errorf("a copy of move %d comes back with move %d (%v)", move, back.Move, err)
+		}
+	}
+	for _, end := range []string{`,"move":0}`, `,"move":null}`, `,"move":9007199254740992}`, `,"move":"7"}`} {
+		if back, err := rolelease.DecodeCopy([]byte(text + end)); !errors.Is(err, rolelease.ErrUnreadable) {
+			t.Errorf("a copy that ends with %s is read as %+v, %v", end, back, err)
+		}
+	}
 }
 
 func TestWhoSeesACopy(t *testing.T) {

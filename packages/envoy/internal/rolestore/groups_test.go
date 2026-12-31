@@ -396,8 +396,8 @@ func passLeavesWhatNobodyServes(t *testing.T, r *rig) {
 		"two sides without a number":                   {record(onService(0)), record(onListener(0))},
 		"a move began under one number":                {record(roles.Group{Side: roles.GroupService, StartedAt: started, Number: 3}), record(onService(3))},
 		"the copy alone has a number, and they differ": {record(onListener(0)), record(onService(3))},
-		"a later release wrote the first store":        {`{"v":2,"side":"service"}`, record(onService(3))},
-		"a later release wrote the copy":               {record(onService(3)), `{"v":2,"side":"listener","what":"else"}`},
+		"a later release wrote the first store":        {`{"v":3,"side":"service"}`, record(onService(3))},
+		"a later release wrote the copy":               {record(onService(3)), `{"v":3,"side":"listener","what":"else"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newGroupScene(t, r)

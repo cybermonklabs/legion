@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -216,17 +218,21 @@ func changeDuringAMove(t *testing.T, r *rig) {
 
 func changeOfNothing(t *testing.T, r *rig) {
 	lost, restored := time.UnixMilli(1_798_000_000_123).UTC(), time.UnixMilli(1_798_000_500_456).UTC()
+	one, two := strings.Repeat("1", 64), strings.Repeat("2", 64)
 	for what, row := range map[string]struct {
-		puts func(s *writerScene)
-		kept time.Time
+		puts  func(s *writerScene)
+		kept  time.Time
+		place rolelease.Place
 	}{
 		"no record":     {puts: func(*writerScene) {}},
 		"a spoiled one": {puts: func(s *writerScene) { s.put(s.T, firstBucket, small, []byte(`{"v":1}`)) }},
-		"two that do not agree": {kept: lost, puts: func(s *writerScene) {
-			record := onService(4)
-			record.LeasesLostAt = lost
-			s.writes(firstBucket, small, record)
-			s.writes(copyBucket, small, onListener(4))
+		"two that do not agree": {kept: lost, place: rolelease.Place{Number: 700, At: lost, Void: []string{one, two}}, puts: func(s *writerScene) {
+			first, second := onService(4), onListener(4)
+			first.LeasesLostAt = lost
+			first.Place = rolelease.Place{Number: 812, At: restored, Void: []string{one}}
+			second.Place = rolelease.Place{Number: 700, At: lost, Void: []string{two}}
+			s.writes(firstBucket, small, first)
+			s.writes(copyBucket, small, second)
 		}},
 	} {
 		for list, named := range map[string][]string{"a list": {"ACME.reviewer"}, "an empty list": {}} {
@@ -237,7 +243,7 @@ func changeOfNothing(t *testing.T, r *rig) {
 				s.refuses("a list without a side", s.changes(rolestore.GroupChange{Roles: named}), r.cluster.URL(), nil)
 				s.refuses("a side without a list", s.changes(rolestore.GroupChange{Side: roles.GroupListener}), r.cluster.URL(), nil)
 				s.refuses("a side that moves", s.changes(rolestore.GroupChange{Side: roles.GroupMoving, Roles: named}), r.cluster.URL(), nil)
-				whole := roles.Group{Side: roles.GroupListener, Roles: named, LeasesLostAt: row.kept, RestoredAt: restored}
+				whole := roles.Group{Side: roles.GroupListener, Roles: named, LeasesLostAt: row.kept, RestoredAt: restored, Place: row.place}
 				s.wrote("a side, a list and a restore", s.changes(rolestore.GroupChange{Side: roles.GroupListener, Roles: named, RestoredAt: restored}), whole, rolestore.CopyWritten)
 			})
 		}
@@ -393,7 +399,7 @@ func storeCannotBeRead(t *testing.T, r *rig) {
 func recordOfALaterRelease(t *testing.T, r *rig) {
 	for _, bucket := range bothBuckets {
 		s := newWriterScene(t, r)
-		s.put(t, bucket, small, []byte(`{"v":2,"side":"service"}`))
+		s.put(t, bucket, small, []byte(`{"v":3,"side":"service"}`))
 		for what, form := range s.each() {
 			s.refuses(what+" over a record of a later release in "+bucket, form, r.cluster.URL(), roles.ErrNewerGroup)
 		}

@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-pass.json";
+import { decodeRoleClaimAnswer, decodeRoleEndAnswer } from "./envoy-native-role-calls";
 import {
   decodeRolePassRead,
   encodeRolePassRead,
   parseRoleGroupNumber,
+  ROLE_GROUP_NUMBER_HEADER,
+  ROLE_MOVE_HEADER,
+  ROLE_SIDE_CHANGED_HEADER,
   type RolePassRead,
   roleGroupNumberText,
 } from "./envoy-native-role-pass";
+import { decodeRoleSendAnswer } from "./envoy-native-role-service";
+import { decodeRoleLeaseRead } from "./envoy-native-roles";
 
 type Row = Record<string, unknown>;
 
@@ -44,7 +50,6 @@ function changed({ set = {}, unset = [] }: Refusal): string {
 }
 
 describe("the question who holds a role, from the role service to a listener", () => {
-
   for (const { name, lenient, body } of questions) {
     test(`is taken and written again: ${name}`, () => {
       const text = JSON.stringify(body);
@@ -70,7 +75,6 @@ describe("the question who holds a role, from the role service to a listener", (
 });
 
 describe("the number of a group's record on a call that is passed on", () => {
-
   for (const row of vectors.group_numbers as readonly { text: string; number?: number }[]) {
     test(`${JSON.stringify(row.text)} names ${row.number ?? "none"}`, () => {
       expect(parseRoleGroupNumber(row.text)).toBe(row.number);
@@ -83,4 +87,24 @@ describe("the number of a group's record on a call that is passed on", () => {
       expect(() => roleGroupNumberText(number)).toThrow();
     }
   });
+});
+
+describe("the headers that carry the number of a group's record", () => {
+  test("have one name in both languages", () => {
+    expect(ROLE_GROUP_NUMBER_HEADER).toBe(vectors.group_number_header);
+    expect(ROLE_SIDE_CHANGED_HEADER).toBe(vectors.side_changed_header);
+    expect(ROLE_MOVE_HEADER).toBe(vectors.move_header);
+  });
+
+  const readers: Readonly<Record<string, (body: string) => unknown>> = {
+    send: (body) => decodeRoleSendAnswer(body).outcome,
+    read: (body) => decodeRoleLeaseRead(body)?.result,
+    claim: (body) => decodeRoleClaimAnswer(body).result,
+    release: (body) => decodeRoleEndAnswer(body).result,
+  };
+  for (const { call, body } of vectors.side_changed_answers) {
+    test(`a ${call} is to be tried again where the side has changed`, () => {
+      expect(readers[call]?.(JSON.stringify(body))).toBe("unavailable");
+    });
+  }
 });

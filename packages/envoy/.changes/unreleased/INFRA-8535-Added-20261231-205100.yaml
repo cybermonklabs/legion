@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The record that says which side serves a group of roles has a second version for a move: the goal of the move,
+  how far the move has read the side that the group leaves, and the place up to which the role messages in the
+  listeners' log are done. A record without them stays as it was. The list of the small group takes at most
+  30 KiB, so that the record of a move always fits into its store. No program writes the second version yet.
+time: 2026-12-31T20:51:00Z
+custom:
+  Issue: INFRA-8535

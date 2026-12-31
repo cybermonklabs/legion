@@ -16,6 +16,19 @@ const RolePassReadSubject = "envoy.roles.v1.pass.read"
 // since a false one would stop the group. ParseRoleGroupNumber reads it.
 const RoleGroupNumberHeader = "Envoy-Role-Group-Number"
 
+// RoleSideChangedHeader says, on the answer to a call that was passed on, that the side which got the call does not
+// serve the group either. Its value is the number of the group's record by which that side judged, as
+// ParseRoleGroupNumber reads it. The answer itself is the one of a call that is unavailable, so whoever does not know
+// the header tries again. Whoever knows it reads the record at the leader, and then serves the call under the same id
+// or passes it on once more.
+const RoleSideChangedHeader = "Envoy-Role-Side-Changed"
+
+// RoleMoveHeader says that a mover copied a role message into the log of the listeners. Its value is the number of the
+// group's record with which that move began, as ParseRoleGroupNumber reads it. Only a mover writes it. Whoever stores
+// a message for a caller leaves out what the caller says under this name: a message that carries it can be left out
+// when its group goes back.
+const RoleMoveHeader = "Envoy-Role-Move"
+
 // RolePassRead asks a listener who holds a role. Caller is the caller that the role service verified,
 // as in a RolePassRequest: the listener's answer hides a holder that Caller may not see.
 type RolePassRead struct {
