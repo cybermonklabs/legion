@@ -56,6 +56,8 @@ type DrawerVisit = {
   open: boolean;
   check?: { ids: string[]; accessRefusals: number };
   error?: string;
+  /** A transcript link found its session withheld, so the saved answers are checked again. */
+  recheck?: boolean;
 };
 
 const EMPTY_THREAD: Thread = { draft: "", mode: "scoped", turns: [], accessRefusals: 0 };
@@ -153,10 +155,12 @@ const TurnEntry = memo(function TurnEntry({
   turn,
   hideAnswer,
   onRetry,
+  onWithheld,
 }: {
   turn: Turn;
   hideAnswer: boolean;
   onRetry?: () => void;
+  onWithheld: () => void;
 }) {
   const { job } = turn;
   const error =
@@ -178,7 +182,9 @@ const TurnEntry = memo(function TurnEntry({
         </p>
       )}
       {job?.status === "complete" ? (
-        !hideAnswer && <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
+        !hideAnswer && (
+          <Answer answer={job.answer} elapsedMs={job.elapsedMs} onWithheld={onWithheld} />
+        )
       ) : (
         <>
           <p className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
@@ -223,13 +229,19 @@ export function AskDrawer({
   const thread = threads.get(key)?.thread ?? EMPTY_THREAD;
   const { accessRefusals } = thread;
   const [visit, setVisit] = useState<DrawerVisit>({ key, open });
-  if (visit.open !== open || visit.key !== key) {
+  if (visit.open !== open || visit.key !== key || visit.recheck) {
     const ids = open
       ? thread.turns.flatMap(({ job }) => (job?.status === "complete" ? [job.id] : []))
       : [];
     setVisit({ key, open, check: ids.length ? { ids, accessRefusals } : undefined });
   }
   const reopening = visit.check !== undefined;
+  // The server refuses a saved answer that shows a session withheld after it was read; the check
+  // that runs on reopening asks it and drops the refused answers.
+  const checkSavedAnswers = useCallback(
+    () => setVisit((current) => (current.check ? current : { ...current, recheck: true })),
+    []
+  );
   const last = thread.turns.at(-1);
   const job = last?.job;
   const working =
@@ -587,6 +599,7 @@ export function AskDrawer({
                   key={index}
                   turn={turn}
                   hideAnswer={reopening}
+                  onWithheld={checkSavedAnswers}
                   onRetry={index === thread.turns.length - 1 ? retry : undefined}
                 />
               ))}

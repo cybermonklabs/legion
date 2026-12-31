@@ -892,6 +892,97 @@ test("a transcript refused as withheld says that it is withheld and offers no re
   }).toEqual({ reads: 1, notes: 1, alerts: 0, retry: 0 });
 });
 
+const readTranscriptBody = {
+  receipt: { ...receipt, scope: { kind: "roots", roots: ["DEMO-3"] } },
+  issue: "DEMO-3",
+  host: "host-a",
+  session: "session-1",
+  entries: [{ id: "e1", at: "2025-01-01T03:00:00.000Z", kind: "user", text: "Fix the parser." }],
+  truncated: false,
+};
+const withheldNote = `This session's title and transcript are withheld because ${withheldWords}.`;
+
+// Fails if a transcript read again after a hold shows the entries of its read before the hold under
+// the withheld note: a refused read keeps the earlier data in the cache.
+test("a transcript withheld after it was read shows none of the entries read before", async () => {
+  let held = false;
+  replaceFetch(() =>
+    held
+      ? json({ error: { code: transcriptWithheldCode, message: withheldNote } }, 403)
+      : json(readTranscriptBody)
+  );
+  const page = renderAnswer({
+    ...answer,
+    links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+  });
+  const toggle = page.getByRole("button", { name: "Transcript: host-a · session-1" });
+  fireEvent.click(toggle);
+  await page.findByText("Fix the parser.");
+  fireEvent.click(toggle);
+  held = true;
+  fireEvent.click(toggle);
+  await waitFor(() => expect(page.queryAllByText(withheldNote).length).toBe(1));
+  expect(page.queryAllByText("Fix the parser.").length).toBe(0);
+});
+
+// Fails if a saved answer whose transcript link finds the session withheld stays on screen
+// without a check: the server refuses that answer on its next read. Control: a check that the
+// server answers keeps the answer, and the drawer does not check it again by itself.
+test.each([
+  { status: 409, kept: false },
+  { status: 200, kept: true },
+])(
+  "a transcript link withheld after a hold checks its saved answer (status $status)",
+  async ({ status, kept }) => {
+    const stale = "Access for this saved answer has changed. Ask a new question.";
+    const linked: AskResult = {
+      ...answer,
+      text: "Session session-1 fixed the parser.",
+      links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+    };
+    let held = false;
+    const sent = replaceFetch(({ path }) => {
+      if (path === "/api/ask/transcript")
+        return held
+          ? json({ error: { code: transcriptWithheldCode, message: withheldNote } }, 403)
+          : json(readTranscriptBody);
+      if (path === "/api/ask/status" && status === 409)
+        return json({ error: { code: "stale_generation", message: stale } }, 409);
+      return json({ id: firstJob, status: "complete", elapsedMs: 900, answer: linked });
+    });
+    const statusReads = () =>
+      sent.filter(({ path }) => path === "/api/ask/status").map(({ query }) => query.id);
+    const page = renderDrawer({ selection });
+    ask("What did session-1 do?");
+    await page.findByText(linked.text);
+    const toggle = () => page.getByRole("button", { name: "Transcript: host-a · session-1" });
+    fireEvent.click(toggle());
+    await page.findByText("Fix the parser.");
+    fireEvent.click(toggle());
+    held = true;
+    fireEvent.click(toggle());
+    await waitFor(() => expect(statusReads()).toEqual([firstJob]));
+    if (kept) {
+      await page.findByText(linked.text);
+      // Long enough for a second check to start if the drawer checked again by itself.
+      await Bun.sleep(50);
+    } else {
+      expect((await page.findByRole("alert")).textContent).toBe(stale);
+    }
+    expect({
+      answers: page.queryAllByText(linked.text).length,
+      entries: page.queryAllByText("Fix the parser.").length,
+      alerts: page.queryAllByRole("alert").length,
+      statusReads: statusReads(),
+    }).toEqual({
+      answers: kept ? 1 : 0,
+      entries: 0,
+      alerts: kept ? 0 : 1,
+      statusReads: [firstJob],
+    });
+  }
+);
+
 // Fails if a transcript response is shown without the contract check.
 test("a malformed transcript response shows an error", async () => {
   replaceFetch(() => json({ entries: [] }));

@@ -1,6 +1,6 @@
 import { Badge } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { AskFocus, AskResult, AskTranscript } from "../../../../shared/ask";
 import { type Selection, withheldWords } from "../../../../shared/contract";
 import { isTranscriptWithheld } from "../../api";
@@ -144,7 +144,7 @@ function TranscriptEntries({ transcript }: { transcript: AskTranscript }) {
   );
 }
 
-function TranscriptLink({ link }: { link: Link }) {
+function TranscriptLink({ link, onWithheld }: { link: Link; onWithheld?: () => void }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
   const transcript = useQuery({
@@ -152,6 +152,14 @@ function TranscriptLink({ link }: { link: Link }) {
     queryFn: ({ signal }) => readTranscript(link.href, signal),
     enabled: open,
   });
+  const withheld = isTranscriptWithheld(transcript.error);
+  // A hold recorded after this answer withholds a session that it shows, so the server refuses
+  // the saved answer too: its owner checks the answer again. A closed link keeps the last
+  // refusal in the cache, so only an open one reports it.
+  const refusedOpen = open && withheld;
+  useEffect(() => {
+    if (refusedOpen) onWithheld?.();
+  }, [refusedOpen, onWithheld]);
   return (
     <>
       <button
@@ -170,9 +178,8 @@ function TranscriptLink({ link }: { link: Link }) {
               Loading the transcript…
             </p>
           )}
-          {isTranscriptWithheld(transcript.error) ? (
-            // A hold recorded after the answer refuses this session's transcript, not the answer:
-            // a read again would be refused too, so the note offers no retry.
+          {withheld ? (
+            // A read again would be refused too, so the note offers no retry.
             <p className="text-xs text-text-muted" data-withheld-transcript>
               This session's title and transcript are withheld because {withheldWords}.
             </p>
@@ -181,7 +188,8 @@ function TranscriptLink({ link }: { link: Link }) {
               <LoadError error={transcript.error} reload={() => void transcript.refetch()} />
             )
           )}
-          {transcript.data && <TranscriptEntries transcript={transcript.data} />}
+          {/* A refused read keeps its earlier data in the cache: a withheld transcript shows none. */}
+          {transcript.data && !withheld && <TranscriptEntries transcript={transcript.data} />}
           <a className={`text-xs ${linkLook}`} href={link.href} target="_blank" rel="noreferrer">
             Transcript JSON
             <span className="sr-only"> (opens in a new tab)</span>
@@ -192,13 +200,19 @@ function TranscriptLink({ link }: { link: Link }) {
   );
 }
 
-function SourceLinks({ links }: { links: AskResult["links"] }) {
+function SourceLinks({
+  links,
+  onWithheld,
+}: {
+  links: AskResult["links"];
+  onWithheld?: () => void;
+}) {
   return (
     <ul aria-label="Source links" className="space-y-1 text-sm wrap-anywhere">
       {links.map((link) => (
         <li key={link.href}>
           {link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?") ? (
-            <TranscriptLink link={link} />
+            <TranscriptLink link={link} onWithheld={onWithheld} />
           ) : (
             <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">
               {linkKinds[link.kind]}: {link.label}
@@ -211,7 +225,16 @@ function SourceLinks({ links }: { links: AskResult["links"] }) {
   );
 }
 
-export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: number }) {
+export function Answer({
+  answer,
+  elapsedMs,
+  onWithheld,
+}: {
+  answer: AskResult;
+  elapsedMs: number;
+  /** Called when a transcript link finds that a hold now withholds its session. */
+  onWithheld?: () => void;
+}) {
   const exploratory = answer.kind === "exploratory";
   const { receipt, focus, queries, links } = answer;
   const featured = (["transcript", "dispatch", "pull"] as const).flatMap((kind) => {
@@ -239,12 +262,12 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
           before you rely on it.
         </p>
       )}
-      {featured.length > 0 && <SourceLinks links={featured} />}
+      {featured.length > 0 && <SourceLinks links={featured} onWithheld={onWithheld} />}
       <p className="text-sm wrap-anywhere whitespace-pre-wrap">{answer.text}</p>
       {more.length > 0 && (
         <details className="space-y-1">
           <summary className="py-1 text-sm font-medium">More source links ({more.length})</summary>
-          <SourceLinks links={more} />
+          <SourceLinks links={more} onWithheld={onWithheld} />
         </details>
       )}
       <details className="border-t border-border pt-2">
