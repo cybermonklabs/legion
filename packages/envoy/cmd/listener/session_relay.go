@@ -1644,13 +1644,13 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
 // restart loses the session's position. A restart that a stop or the end of its term cut off
-// between its resume record and its create leaves that record, and the restart of the pod that
-// holds the lease next, which has no start pending, creates the missing consumer from it at once
-// rather than waiting for the session's next registration. A consumer missing with neither was
-// never created, was removed after its inactive threshold, was deleted with its session, or was
-// deleted by an older build's restart, which creates it again: the relay looks again (lookAgain)
-// and pauses until the next registration only once the consumer has been missing for
-// relayMissingBound.
+// between its resume record and its create leaves that record marked, and the restart of the pod
+// that holds the lease next, which has no start pending, creates the missing consumer from any
+// marked record of this stream at once rather than waiting for the session's next registration.
+// A consumer missing with neither was never created, was removed after its inactive threshold,
+// was deleted with its session, or was deleted by an older build's restart, which creates it
+// again: the relay looks again (lookAgain) and pauses until the next registration only once the
+// consumer has been missing for relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the

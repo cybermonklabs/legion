@@ -154,9 +154,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The machine's durable acknowledges those records without relaying them. A session that returns with no resume point of its own can start after the recorded floor.
   In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends.
   A restart that cannot write the record deletes nothing.
-  A relay restart that finds the consumer gone and holds no start of its own, as the pod that holds the lease next does, makes it at once from a record that a restart wrote (`restart` marks it) for this stream, at its floor plus 1, where the session's next registration would make it; a record that a delete wrote, or none, leaves the consumer to that registration.
+  A relay restart that finds the consumer gone and holds no start of its own, as the pod that holds the lease next does, makes it at once at the floor plus 1 of a record that a restart marked (`restart` marks it) for this stream, so a session whose restart was cut between its delete and its create waits for no registration; a mark another restart left names a floor of the same session, so a create from it repeats messages at worst, and a record that a delete wrote, or none, leaves the consumer to the session's next registration.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer and the record again.
-  Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
+  Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, where the restarting listener stops first, or where another listener's restart made the consumer from the record, the floor stays and a later create can repeat messages.
   A record put back names when it was first written (`since`), and a create counts its life from then, and a restart's record that was left behind (`restart` marks it) is put back by no later restart.
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
@@ -1765,10 +1765,11 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each time a session's consumer went missing.
 
-A relay that finds no consumer, and no record that a cut restart left, looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+A relay that finds no consumer, and no record that a restart marked, looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 Another listener's restart may have deleted the consumer and not made it again yet.
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
-A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until it is stopped (`judgeReconnect` keeps the term, and `probe` accepts it).
+That build writes no mark before its delete, so the holder's relay looks again for it.
+A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until it is stopped (`judgeReconnect` keeps the term, and `probe` accepts it); its restart marks the record, so the holder makes the consumer from the mark instead of looking again.
 A consumer that is back holds the session's own position, so the relay goes on from there.
 The looks hold no restart turn, and all of them count as one find.
 Each marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.

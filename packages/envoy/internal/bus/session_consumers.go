@@ -133,6 +133,7 @@ type SessionConsumers struct {
 	deleteSendFault            func(consumer string) error
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
+	recordReadFault            func(sessionID string) error
 	requeueHooks               requeueHooks
 
 	flushEnded     func(SessionPullFlushEnd)
@@ -470,13 +471,17 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 //
 // In the fixed naming mode, a consumer it finds gone it creates at the start that a failed restart
 // of this listener left pending, or, with none pending, at the floor plus 1 of a resume record that
-// a restart wrote for this stream (SessionResumeRecord.Restart): the record of a restart cut
-// between that record and its create, on this listener or on another that held the session
-// before, as a pod that stopped or lost its lease leaves it. That is where the session's next
-// registration would create the consumer, so the pod that holds the lease next delivers from there
-// at once. A record that a delete wrote, or none, leaves the consumer to that registration, and the
-// restart answers ErrSessionConsumerNotFound. A read of the record that fails fails the restart,
-// which creates nothing.
+// any restart marked for this stream (SessionResumeRecord.Restart). The case it serves is a
+// restart cut between its record and its create, on this listener or on another that held the
+// session before, as a pod that stopped or lost its lease leaves it: the pod that holds the lease
+// next then delivers from that floor at once rather than waiting for the session to register
+// again. A mark that another listener's live restart wrote, or that a finished restart left
+// because its put-back failed, names a floor of the same session, so a create from it can repeat
+// messages the session already holds and loses none. The mark stays until a restart of this
+// session on the listener that wrote it takes the record back. A record that a delete wrote, or
+// none, leaves the consumer to the session's next registration, and the restart answers
+// ErrSessionConsumerNotFound. A read of the record that fails fails the restart, which creates
+// nothing.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -708,11 +713,11 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	case errors.Is(err, ErrSessionConsumerNotFound):
 		pending, ok := s.pendingStart(name)
 		if !ok {
-			floor, cut, readErr := s.cutRestartFloor(ctx, sessionID, stream)
+			floor, marked, readErr := s.restartMarkedFloor(ctx, sessionID, stream)
 			if readErr != nil {
 				return SessionConsumerStart{}, readErr
 			}
-			if !cut {
+			if !marked {
 				return SessionConsumerStart{}, err
 			}
 			pending = floor + 1

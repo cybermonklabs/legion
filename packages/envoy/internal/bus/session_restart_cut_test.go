@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -209,7 +211,12 @@ func heldRestartSession(t *testing.T, session string) (*Client, *SessionConsumer
 	if _, err := consumers.Ensure(testwait.Context(t), session, filters, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), "so that the floor is above 0")
+	finished := publishStored(t, owner, filters[0], "finished")
+	pull := pullSession(t, consumers, session)
+	if err := requireNext(t, pull, finished, "a message the session finishes, so that the floor is above 0").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
 	return owner, consumers, filters, holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
 }
 
@@ -429,10 +436,12 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 
 func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlone(t *testing.T) {
 	t.Parallel()
+	unreadable := errors.New("the resume record could not be read")
 	for i, row := range []struct {
-		name  string
-		leave func(t *testing.T, owner *Client, consumers *SessionConsumers, session string, filters []string)
-		made  bool
+		name      string
+		leave     func(t *testing.T, owner *Client, consumers *SessionConsumers, session string, filters []string)
+		readFault func(sessionID string) error
+		made      bool
 	}{
 		{name: "a restart cut before its create wrote the record", made: true, leave: func(t *testing.T, _ *Client, consumers *SessionConsumers, session string, filters []string) {
 			restartWhoseCreateFails(t, consumers, session, filters)
@@ -460,6 +469,9 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 				t.Fatalf("store the other stream's record: %v", err)
 			}
 		}},
+		{name: "a cut restart wrote the record and the next listener cannot read it", readFault: func(string) error { return unreadable }, leave: func(t *testing.T, _ *Client, consumers *SessionConsumers, session string, filters []string) {
+			restartWhoseCreateFails(t, consumers, session, filters)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -471,6 +483,19 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 				t.Fatalf("control: the consumer of %s reads %v, want none", session, err)
 			}
 			next := anotherListener(t)
+			if row.readFault != nil {
+				next.pendingMu.Lock()
+				next.recordReadFault = row.readFault
+				next.pendingMu.Unlock()
+				start, restarted := next.RestartAtFloor(ctx, session, filters)
+				if !errors.Is(restarted, unreadable) {
+					t.Fatalf("the restart whose record read failed = %+v, %v; want %v, so that its relay tries again", start, restarted, unreadable)
+				}
+				if _, err := next.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+					t.Fatalf("the consumer of %s reads %v after that restart, want none", session, err)
+				}
+				return
+			}
 			state, err := next.streamState(ctx)
 			if err != nil {
 				t.Fatalf("stream state: %v", err)
@@ -489,8 +514,8 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 				}
 				return
 			}
-			if !recorded {
-				t.Fatal("control: the cut restart left no resume record of this stream")
+			if !recorded || floor == 0 {
+				t.Fatalf("control: the cut restart left floor %d, held %t; want a floor above 0 of this stream, so that the start it gives is not the stream's first", floor, recorded)
 			}
 			if restarted != nil || !start.Created || start.StartSeq != floor+1 {
 				t.Fatalf("the restart = %+v, %v; want the consumer made at the record's floor %d plus 1", start, restarted, floor)
@@ -498,6 +523,39 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 			requireNext(t, pullSession(t, next, session), held, "the message the cut restart left unconfirmed")
 		})
 	}
+}
+
+func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrationsConsumerOnItsRetry(t *testing.T) {
+	t.Parallel()
+	const session = "ses_mark_create_lost_to_a_registration"
+	_, consumers, filters, held := heldRestartSession(t, session)
+	restartWhoseCreateFails(t, consumers, session, filters)
+	ctx := testwait.Context(t)
+	next, registering := anotherListener(t), anotherListener(t)
+	var registered error
+	var once sync.Once
+	next.SetCreateFault(func(string) error {
+		once.Do(func() { _, registered = registering.Ensure(ctx, session, filters, 1) })
+		return nil
+	})
+	start, restarted := next.RestartAtFloor(ctx, session, filters)
+	next.SetCreateFault(nil)
+	if registered != nil {
+		t.Fatalf("control: the registration at another listener: %v", registered)
+	}
+	if !errors.Is(restarted, jetstream.ErrConsumerExists) {
+		t.Fatalf("the restart whose create met the registration's consumer = %+v, %v; want %v, which its relay retries", start, restarted, jetstream.ErrConsumerExists)
+	}
+	retried, err := next.RestartAtFloor(ctx, session, filters)
+	if err != nil || retried.Created {
+		t.Fatalf("the retry = %+v, %v; want the registration's consumer kept", retried, err)
+	}
+	pull := pullSession(t, next, session)
+	first, err := pull.Next(ctx)
+	if err != nil || first.StreamSeq >= held {
+		t.Fatalf("the first message = %d, %v; want the finished message before %d, which the registration's start 1 repeats", first.StreamSeq, err, held)
+	}
+	requireNext(t, pull, held, "the message the cut restart left unconfirmed, which the registration's consumer still holds")
 }
 
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {

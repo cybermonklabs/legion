@@ -162,7 +162,9 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(con
 // a relay restart, which the lock keeps whole (locks). A restart already past its wanted check
 // on another goroutine finds the consumer missing with no pending start, the delete having
 // dropped it, and ends in bus.ErrSessionConsumerNotFound, which pauses its relay rather than
-// creating anything.
+// creating anything, unless the session's resume record carries a restart's mark, from which it
+// makes the consumer again (bus.SessionConsumers.RestartAtFloor); that restart then reads the
+// session's row again under the lock, and the holder's sweep removes a consumer no row wants.
 //
 // The floor the repair uses is the floor the delete recorded, and it is one value because one
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
