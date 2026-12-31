@@ -83,7 +83,9 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.ChargeWriter(r, session, input.Actor)
+	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
+		return refused(err)
+	}
 	ask, err := NewAskOf(input, true)
 	if err != nil {
 		return refused(err)

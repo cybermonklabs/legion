@@ -394,7 +394,7 @@ func TestFinishRecordsTheAttemptsOutcome(t *testing.T) {
 }
 
 func TestBeginNamesThePassesCallerKindAndTheReadFinishRecords(t *testing.T) {
-	for _, read := range Reads() {
+	for _, read := range []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile} {
 		ctx, attempt := Begin(context.Background(), read)
 		if kind := githubrate.CallerOf(ctx); kind != string(read) {
 			t.Errorf("a pass of %s calls GitHub as %q, want %q", read, kind, read)

@@ -124,11 +124,9 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			}, "", http.StatusCreated)
 		},
 		Counts: merged(objectNodeCounted(graphstore.KindArtifact), sessionNodeCounted, map[graphcensus.StoredKind][]string{
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-			{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
-			{refs.BlockNodeKind, graphstore.TupleDecidedBy}:      {"decision"},
+			{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
+			{refs.BlockNodeKind, graphstore.TupleDecidedBy}: {"decision"},
 		}),
 	}, {
 		Name: "docs/ask_blocks.go#claimCopies", Database: r.database,

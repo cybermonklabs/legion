@@ -337,7 +337,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.T-1.message.created"}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker}

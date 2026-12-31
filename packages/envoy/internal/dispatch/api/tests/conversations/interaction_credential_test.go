@@ -269,14 +269,20 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	refused := bob.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "Bob's comment for alice's run.", "actor": map[string]any{"kind": "session", "id": "bob-agent"},
 	}, run)
-	for name, stream := range map[string]*httptest.ResponseRecorder{
+	streams := map[string]*httptest.ResponseRecorder{
 		"a run nobody holds": bob.Request(t, handler, http.MethodGet, "/api/v2/going-requests/"+nobodysID+"/stream", nil, ""),
 		"alice's run":        bob.Request(t, handler, http.MethodGet, "/api/v2/going-requests/"+run+"/stream", nil, ""),
-	} {
+	}
+	if nobodys, alices := streams["a run nobody holds"], streams["alice's run"]; nobodys.Code != alices.Code ||
+		nobodys.Body.String() != alices.Body.String() || nobodys.Header().Get("Content-Type") != alices.Header().Get("Content-Type") {
+		t.Errorf("the stream answers %s %d %s for alice's run and %d %s for a run nobody holds",
+			bob.name, alices.Code, alices.Body.String(), nobodys.Code, nobodys.Body.String())
+	}
+	refusedCode, refusedText := testserver.RefusalOf(t, refused)
+	for name, stream := range streams {
 		t.Logf("%s's comment under alice's run: status=%d body=%s; the stream of %s to him: status=%d body=%s",
 			bob.name, refused.Code, refused.Body.String(), name, stream.Code, stream.Body.String())
-		if refused.Code != stream.Code || refused.Body.String() != stream.Body.String() ||
-			refused.Header().Get("Content-Type") != stream.Header().Get("Content-Type") {
+		if code, text := testserver.RefusalOf(t, stream); refused.Code != stream.Code || refusedCode != code || refusedText != text {
 			t.Errorf("%s's comment under alice's run answers %d %s, and the stream answers him %d %s for %s",
 				bob.name, refused.Code, refused.Body.String(), stream.Code, stream.Body.String(), name)
 		}

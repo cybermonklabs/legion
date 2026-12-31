@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +41,7 @@ func readHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T, kv, other bus.KeyVa
 	cache := newWindowCache(1)
 	timers := &pending{}
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), scripted(kv, paused.step()), kv.Streams()), cache,
-		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -109,7 +110,7 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	timers := &pending{}
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithKeys("a.*"), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger))
 	t.Cleanup(w.Stop)
 	w.Start()
 

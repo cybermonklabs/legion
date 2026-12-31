@@ -270,13 +270,13 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 		return err
 	})
 
-	requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
+	requireDueAt(t, lagging.clock, "the edit's wait for its room", lagging.clock.Now().Add(publishedLossRoomTimeout))
 	lagging.clock.Advance(time.Nanosecond)
 	if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", answered); err != nil {
 		t.Fatalf("edit a document whose room is busy: %v", err)
 	}
-	if published.lostVerdict {
-		t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
+	if !published.lostVerdict || len(published.lost) != 0 {
+		t.Errorf("the edit's check = lost %v, verdict %t; want nothing lost, read from the stored document", published.lost, published.lostVerdict)
 	}
 	if logged := lagging.logs.String(); !strings.Contains(logged, "wait for the room's other catch-up") {
 		t.Errorf("the server's log = %q, want it to name the wait that ended", logged)

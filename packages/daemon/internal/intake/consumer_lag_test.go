@@ -55,8 +55,8 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 
 	lags := consumers.Lag(ctx)
 	kept := keptConsumerName(spec.Project)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, wake, kept}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
 	for _, name := range []string{dispatch, kept} {
 		if lag := lagNamed(t, lags, name); lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
@@ -137,8 +137,8 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info = refused
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), wake, keptConsumerName(spec.Project)}) {
-			t.Fatalf("Lag = %+v, want the Dispatch, listener wake and stored notice consumers", lags)
+		if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
+			t.Fatalf("Lag = %+v, want every consumer the daemon opens, %q", lags, fixedNames(spec.Project))
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -228,7 +228,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	started := clock.Now()
 	oldest, whole := started.Add(consumerOldestBound), started.Add(consumerLagBound)
 	lags := answerOnceArmed(t, clock, "Lag",
-		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
+		fmt.Sprintf("the read of every consumer with a waiting message armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
 		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
@@ -236,6 +236,9 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: wakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+	}
+	for _, quiet := range ownWakeNames(spec.Project) {
+		want = append(want, ConsumerLag{Name: quiet})
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)

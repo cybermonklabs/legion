@@ -73,7 +73,7 @@ note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/shared-review.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/shared-review.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/review-launcher.test" ./internal/launcher
 pass
 

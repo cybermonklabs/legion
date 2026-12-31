@@ -287,6 +287,12 @@ var markMade = strconv.Itoa(markVisibility|markState) +
 	` + case when project_key is not null then ` + strconv.Itoa(markProject) + ` else 0 end` +
 	` + case when parties is not null then ` + strconv.Itoa(markParties) + ` else 0 end`
 
+const documentHeld = `(select held from documents) -> (case when kind = '` + blockKind + `' and strpos(id, '#') > 0 then split_part(id, '#', 1) end)`
+
+var markInserted = `((` + markMade + `)` +
+	` & ~(case when visibility = ` + documentHeld + ` ->> 'visibility' then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
+	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))`
+
 var nodeMarks atomic.Int64
 
 func nextNodeMark() int64 {
@@ -327,10 +333,19 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	queueSupertagCheck(b, nodes)
 	keepsCause := slices.ContainsFunc(nodes, func(node Node) bool { return node.KeepsCause })
 	var shared, projectArgs, scopeArgs, provenance []any
-	markParam := "$" + strconv.Itoa(len(nodeArrayTypes)+1)
+	markParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+1), "$"+strconv.Itoa(len(nodeArrayTypes)+2)
 	b.QueueBuilt("write graph nodes", `
 		insert into graph_nodes (`+nodeColumns+`)
-		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markMade)+`,
+		with documents (held) as materialized (
+			select jsonb_object_agg(document.id, jsonb_build_object('visibility', document.visibility, 'project', document.project_key))
+			from unnest(`+documentsParam+`::text[]) as named(id)
+			cross join lateral (
+				select g.id, g.visibility, g.project_key from graph_nodes g
+				where g.kind = '`+KindArtifact+`' and g.id = named.id
+				offset 0
+			) document
+		)
+		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
 		order by kind, id
@@ -347,7 +362,7 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark), nil
+		return append(args, mark, blockDocuments(nodes)), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -428,6 +443,22 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		return append(args, keeps, made[0], made[1], made[2], skips), nil
 	})
+}
+
+func blockDocuments(nodes []Node) []string {
+	documents := []string{}
+	named := map[string]struct{}{}
+	for index := range nodes {
+		document, _, ok := strings.Cut(nodes[index].ID, "#")
+		if nodes[index].Kind != blockKind || !ok {
+			continue
+		}
+		if _, held := named[document]; !held {
+			named[document] = struct{}{}
+			documents = append(documents, document)
+		}
+	}
+	return documents
 }
 
 var nodeMove, keptCauseNodeMove = func() (string, string) {
