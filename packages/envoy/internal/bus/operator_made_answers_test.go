@@ -332,3 +332,31 @@ func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
 		t.Fatalf("the read of a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
 	}
 }
+
+type armedStreamInfo struct {
+	nats.JetStreamContext
+	before bool
+	arm    func()
+}
+
+func (j armedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if j.before {
+		j.arm()
+	}
+	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
+	if !j.before {
+		j.arm()
+	}
+	return info, err
+}
+
+type armedLookup struct {
+	nats.JetStreamContext
+	arm func()
+}
+
+func (j armedLookup) KeyValue(bucket string) (nats.KeyValue, error) {
+	kv, err := j.JetStreamContext.KeyValue(bucket)
+	j.arm()
+	return kv, err
+}
