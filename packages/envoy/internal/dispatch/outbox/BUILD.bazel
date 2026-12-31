@@ -202,6 +202,7 @@ go_test(
         "role_keep_test.go",
         "role_kept_again_test.go",
         "role_retry_copy_test.go",
+        "role_schema_transaction_test.go",
         "role_send_lines_test.go",
         "role_service_ends_test.go",
         "role_test.go",
@@ -281,6 +282,8 @@ go_test(
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/platform/writequeue",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
@@ -301,6 +304,7 @@ go_test(
         "//packages/envoy/internal/roles",  # keep
         "//packages/envoy/internal/session",  # keep
         "//packages/envoy/internal/store",  # keep
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
