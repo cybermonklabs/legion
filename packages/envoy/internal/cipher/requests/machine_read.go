@@ -1573,23 +1573,26 @@ func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID stri
 	if err != nil {
 		return false, err
 	}
+	var firstErr error
 	for _, name := range names {
 		decision, err := m.requestDecision(set, name, requester)
 		if err != nil {
-			return false, err
+			firstErr = cmp.Or(firstErr, err)
+			continue
 		}
 		if decision.Reason == policy.ReasonRequesterGroupUnread {
-			return false, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups)
+			firstErr = cmp.Or(firstErr, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups))
+			continue
 		}
 		if set.Withholds(requester, name) {
 			continue
 		}
 		if decision.Outcome == policy.Approval {
 			err := record.CheckDecider(record.KindAgentSecret, decision.Approver, "", requester.Operator, set.Groups())
-			if errors.Is(err, record.ErrApproverNotAdmittedNow) {
-				return false, err
-			}
 			if err != nil {
+				if errors.Is(err, record.ErrApproverNotAdmittedNow) {
+					firstErr = cmp.Or(firstErr, err)
+				}
 				continue
 			}
 		} else if decision.Outcome != policy.Automatic {
@@ -1600,7 +1603,7 @@ func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID stri
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, firstErr
 }
 
 func (m *Machine) policyEnrollment(ctx context.Context, enrollmentID string) (enrollmentRow, error) {

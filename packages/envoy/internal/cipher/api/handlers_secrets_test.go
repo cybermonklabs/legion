@@ -451,6 +451,92 @@ func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
 	})
 }
 
+// Not parallel: this test records the process's default logger.
+func TestSignedRereadConfirmsAcrossProfiles(t *testing.T) {
+	const (
+		path       = "/v1/secrets/APP_KEY/reread"
+		sourceID   = confirmationFixturePrefix + "app-key"
+		firstGroup = "first@example.com"
+		lastGroup  = "last@example.com"
+	)
+	profile := func(name, group string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","requesters":["group:%s"],"github":{"accounts":["acme"],"permissions":{"metadata":"read"}}}`, name, group)
+	}
+	profiles := policytest.ProfilesFile(profile("APP_KEY_A", firstGroup), profile("APP_KEY_Z", lastGroup))
+	for _, row := range []struct {
+		name   string
+		unread []string
+		want   string
+	}{
+		{"unread first", []string{firstGroup}, sourceID + "/versions/1"},
+		{"unread last", []string{lastGroup}, sourceID + "/versions/1"},
+		{"all unread", []string{firstGroup, lastGroup}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			capture := &logtest.Recorder{}
+			logtest.SetDefault(t, capture)
+			directory := groupstest.New()
+			directory.Set(firstGroup, testApprover)
+			directory.Set(lastGroup, testApprover)
+			fake := gcptest.NewFake(map[string]gcptest.Stored{sourceID: {
+				Annotations: map[string]string{
+					policy.TagOwner: testApprover, policy.TagTier: policy.TierAgent,
+					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+					policy.TagRequesters: "group:" + firstGroup + " group:" + lastGroup,
+				},
+				ReplicationKey: gcpKeyName, VersionKey: gcpKeyName, State: secretmanagerpb.SecretVersion_ENABLED,
+				Value: []byte(policytest.TypeValue(policy.TypeGitHubApp)),
+			}})
+			ts := newBrokerTestServer(t, profiles, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+				func(loader *policy.Loader) {
+					loader.Store = gcp.New(gcptest.Start(t, fake), gcpKeyName)
+					loader.Configuration.Prefix = confirmationFixturePrefix
+					loader.Groups = directory
+				}, func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
+			for _, group := range row.unread {
+				directory.MarkStale(group)
+			}
+			id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+			status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+			if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+				t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+			}
+			if got := ts.machine.Policy.Get().ProfilesOf("APP_KEY"); !slices.Equal(got, []string{"APP_KEY_A", "APP_KEY_Z"}) {
+				t.Fatalf("APP_KEY profile order = %v; want [APP_KEY_A APP_KEY_Z]", got)
+			}
+			status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+			var warnings []string
+			for _, log := range capture.Records() {
+				if log.Level == slog.LevelWarn && log.Message == "broker: confirm secret version failed" {
+					var detail string
+					log.Attrs(func(attr slog.Attr) bool {
+						if attr.Key == "error" {
+							detail = attr.Value.String()
+						}
+						return true
+					})
+					warnings = append(warnings, detail)
+				}
+			}
+			if row.want == "" {
+				if status != http.StatusOK || string(body) != string(ordinary) {
+					t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+				}
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "APP_KEY_A: "+firstGroup) {
+					t.Errorf("confirmation warnings = %q; want one warning for APP_KEY_A and %s", warnings, firstGroup)
+				}
+			} else {
+				if status != http.StatusOK || decode[map[string]any](t, body)["version"] != row.want {
+					t.Errorf("confirmation = %d %s; want version %s", status, body, row.want)
+				}
+				if len(warnings) != 0 {
+					t.Errorf("confirmation warnings = %q; want none", warnings)
+				}
+			}
+		})
+	}
+}
+
 func (s *staleVersionListing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	listing, err := s.Store.Describe(ctx, id, opts)
 	if version, _ := s.version.Load().(string); version != "" {
