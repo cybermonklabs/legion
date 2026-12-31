@@ -77,6 +77,31 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 	}
 }
 
+func TestTaskLaunchBriefNamesTheBranchOfTheTasksId(t *testing.T) {
+	t.Parallel()
+	const input = `{
+		"issue":"LEGION-209", "project":"LEGION", "open":true,
+		"plan":{"version":1,"generation":1,"tasks":[
+			{"id":"a","role":"implementer","agent":"brief-worker","model":"saved-model"},
+			{"id":"b","role":"implementer","agent":"brief-worker","model":"saved-model"}
+		]},
+		"attempts":[
+			{"id":"a73401a7-e801-46bd-b838-598b80b0cae1","task":"b","task_key":"default/b",
+			 "definition":{"id":"b","role":"implementer","agent":"brief-worker","model":"saved-model","repository":"acme/widgets"}}
+		]
+	}`
+	got := deliverTaskBriefForTest(t, input, claim.RoleImplementer)
+	for _, want := range []string{
+		"Your task's branch is `legion/LEGION-209.b`.",
+		"run `\"$(which legion)\" working-copy --branch legion/LEGION-209.b",
+		`"branch":"legion/LEGION-209.b"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the brief of task b, which started first, omitted %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 	t.Parallel()
 	const input = `{
