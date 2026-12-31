@@ -595,9 +595,6 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
-	if result.Unspent && stopRecord != nil {
-		q.rememberUnspentReplayStop(fact.Issue, event, stopRecord.Generation)
-	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
