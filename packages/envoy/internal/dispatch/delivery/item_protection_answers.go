@@ -314,7 +314,7 @@ func itemAnswerRelations() string {
             and ((i.own_inputs->'inputs') - 'CommitKeys'::text - 'CommitTrailerKeys'::text) =
                 ((a.evidence->'inputs') - 'CommitKeys'::text - 'CommitTrailerKeys'::text)
             then i.own_inputs
-            when (a.evidence->>'whole')::boolean then null::jsonb else i.own_inputs end as own_inputs
+            when (a.evidence->>'commits_read')::boolean then null::jsonb else i.own_inputs end as own_inputs
     from public.pull_request_items i join item_requested p on i.repo = p.repo and i.number = p.number
     left join item_final_answers a on lower(a.repo) = i.repo and a.number = i.number
 ), item_answer_words as materialized (

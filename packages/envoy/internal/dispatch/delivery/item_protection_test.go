@@ -588,8 +588,16 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 			}
 			var answers HeadAnswers
 			answers.Add(pulls)
-			requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
-				PullRequestItemUse{TargetProjectKeys: tc.want})
+			args, argsErr := answers.itemArgs(requestCtx, rig.pool, []PullRequestKey{{Repo: gadgetsRepo, Number: number}})
+			t.Logf("DEBUG args %s %v", args, argsErr)
+			var row string
+			if err := rig.pool.QueryRow(rig.ctx, `select (select to_jsonb(i)::text from pull_request_items i where number = $1) || ' HEAD ' || (select to_jsonb(h)::text from pull_request_heads h where number = $1)`, number).Scan(&row); err != nil {
+				t.Error(err)
+			}
+			t.Logf("DEBUG row %s", row)
+			got := readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+			t.Logf("DEBUG use %+v", got)
+			requireAnswerItemUse(t, got, PullRequestItemUse{TargetProjectKeys: tc.want})
 		})
 	}
 }
