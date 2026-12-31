@@ -295,9 +295,7 @@ func TestAnotherConversationDoesNotReadOfACommand(t *testing.T) {
 
 func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.wrap = func(program agentrun.Program) agentrun.Program { return exact{program, r.agent} }
-		r.launch()
+		r := start(t)
 		writer := r.viewAs(ana, "write")
 		r.host.shell = prints("ok\n", nil)
 		writer.asksShell("m-1", "true")
