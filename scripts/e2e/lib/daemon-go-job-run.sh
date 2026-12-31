@@ -2,6 +2,27 @@
 set -euo pipefail
 
 
+daemon_go_inventory() {
+  jq -ces '
+    [.[] | select(.Action == "start") | .Package] as $packages |
+    [.[] | select(.Action == "output" and (.Output | type) == "string")
+      | {package: .Package, text: (.Output | rtrimstr("\n"))}] as $output |
+    [$output[] | select(.text | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
+    "legion-testwait-skip-child: " as $prefix |
+    [$output[] | select(.text | startswith($prefix)) | .text |= ltrimstr($prefix)] as $children |
+    ($listed | map(.text)) as $names |
+    if ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
+       any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
+    elif any($children[]; .package != $packages[0] or (.text | test("^Test[\\p{L}\\p{Nd}_]*$") | not))
+      then error("Go reported an invalid child test declaration")
+    elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
+    else
+      ($names - ($children | map(.text)) | sort) as $runnable |
+      if ($runnable | length) == 0 then error("Go listed no tests to run")
+      else {package: $packages[0], names: $runnable} end
+    end'
+}
+
 daemon_go_results() {
   local log=$1 names=$2 package=${3:-} count_skips=${4:-true}
   local ci_only=${5:-'{}'} paths=${6:-'{}'}
@@ -827,22 +848,13 @@ daemon_go_main() {
       step_status=0
       if [ "$whole" = true ]; then
         if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
-          ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+          LEGION_TESTWAIT_LIST_CHILDREN=1 ${database_from:+"$database_from"} "${runfiles[@]}" \
+          "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
           return 3
         fi
-        if ! inventory=$(jq -ces '
-          [.[] | select(.Action == "start") | .Package] as $packages |
-          [.[] | select(.Action == "output" and (.Output | type) == "string")
-            | {package: .Package, name: (.Output | rtrimstr("\n"))}
-            | select(.name | test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] as $listed |
-          ($listed | map(.name)) as $names |
-          if ($names | length) == 0 then error("Go listed no tests")
-          elif ($packages | length) != 1 or ($packages[0] | type) != "string" or $packages[0] == "" or
-               any($listed[]; .package != $packages[0]) then error("Go did not list tests for exactly one package")
-          elif ($names | length) != ($names | unique | length) then error("Go listed duplicate test names")
-          else {package: $packages[0], names: ($names | sort)} end' <<<"$listing"); then
+        if ! inventory=$(daemon_go_inventory <<<"$listing"); then
           echo "step $n: invalid Go test inventory for ${packages[0]}" >&2
           return 3
         fi
