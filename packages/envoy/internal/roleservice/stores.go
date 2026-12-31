@@ -59,15 +59,19 @@ type HeldLeases interface {
 
 // GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
 // nobody knows which roles are in it, so the rest is SideMissing too.
+//
+// The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
+// MakeWhole to repair such a loss. It changes nothing that Read says, and writes no record that is nowhere left.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
+	MakeWhole(ctx context.Context) error
 }
 
 // Side is who serves a group of roles.
 type Side uint8
 
 const (
-	// SideMissing is a group without a record. Nobody serves it.
+	// SideMissing is a group without a record that this service may follow. Nobody serves it.
 	SideMissing Side = iota
 	// SideMoving is a group that nobody serves now.
 	SideMoving

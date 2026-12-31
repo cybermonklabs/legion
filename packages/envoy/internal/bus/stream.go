@@ -124,14 +124,15 @@ const (
 	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
-	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
-	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
-	// an account of its own (natslayout).
-	RoleLeasesBucket     = "envoy_role_leases"
-	RoleSuccessionBucket = "envoy_role_succession"
-	RoleGroupsBucket     = "envoy_role_groups"
+	// RoleSuccessionBucket its succession records, and RoleGroupsBucket and RoleGroupsCopyBucket each
+	// the two records under RoleGroupKeys. Only the role service opens them; the account layout places
+	// the first two each in an account of its own (natslayout).
+	RoleLeasesBucket     = topology.RoleLeasesBucket
+	RoleSuccessionBucket = topology.RoleSuccessionBucket
+	RoleGroupsBucket     = topology.RoleGroupsBucket
+	RoleGroupsCopyBucket = topology.RoleGroupsCopyBucket
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
-	RoleOutcomesBucket = "envoy_role_outcomes"
+	RoleOutcomesBucket = topology.RoleOutcomesBucket
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -145,10 +146,11 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
-// as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
-// which group a role is in.
+// The keys of the two records that say who serves a role, the listener or the role service
+// (internal/roles, Group). RoleGroupKeys is the subject filter of both. Each record lies in
+// RoleGroupsBucket and in RoleGroupsCopyBucket, so that the loss of one of them stops no role, and
+// roles.JoinGroup says which of the two counts. A record that is missing in both counts as one that says
+// moving. Without RoleGroupSmall no role at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"

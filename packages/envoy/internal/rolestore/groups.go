@@ -1,68 +1,292 @@
 package rolestore
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
+var (
+	groupBuckets = [...]string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
+	groupKeys    = [...]string{bus.RoleGroupSmall, bus.RoleGroupRest}
+)
+
 type groups struct {
-	bucket *Bucket
-	seen   *Seen
+	stores  [len(groupBuckets)]*groupStore
+	seen    *Seen
+	signals *roleservice.Signals
+	logger  *slog.Logger
+}
+
+type groupStore struct {
+	name   string
+	open   func(ctx context.Context) (*Bucket, error)
+	bucket atomic.Pointer[Bucket]
+}
+
+type storedGroup struct {
+	roles.GroupAnswer
+	text     []byte
+	revision uint64
+	why      error
+}
+
+type groupsRead struct {
+	records map[string]storedGroup
+	at      time.Time
 }
 
 var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
 
-// Read asks for the store's clock last, so its answer is never older than the records. An older record than
-// one that was read before counts as none: Bucket.Read has logged and counted it.
-func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
-	small, inSmall, err := g.record(ctx, bus.RoleGroupSmall)
-	if err != nil {
-		return roleservice.Groups{}, err
+func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) (groups, error) {
+	g := groups{seen: seen, signals: signals, logger: logger}
+	var away []error
+	for i, name := range groupBuckets {
+		g.stores[i] = &groupStore{name: name, open: func(ctx context.Context) (*Bucket, error) {
+			bucket, err := openBucket(ctx, conn, name, signals, logger)
+			if err == nil {
+				bucket.ask = seen.groups[i].Ask
+			}
+			return bucket, err
+		}}
+		info, err := g.stores[i].info(ctx)
+		switch {
+		case err == nil:
+			if err := unfit(name, info.Config); err != nil {
+				return groups{}, err
+			}
+			if name == bus.RoleGroupsBucket {
+				seen.groupsWritten.Store(true)
+			}
+			continue
+		case name == bus.RoleGroupsBucket && !bus.BucketMissing(err) && !seen.groupsWritten.Load():
+			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", err)
+		}
+		away = append(away, err)
 	}
-	rest, _, err := g.record(ctx, bus.RoleGroupRest)
-	if err != nil {
-		return roleservice.Groups{}, err
+	if len(away) == len(g.stores) {
+		return groups{}, errors.Join(away...)
 	}
-	info, err := g.bucket.info(ctx)
-	if err != nil {
-		return roleservice.Groups{}, err
-	}
-	if small.Side == roleservice.SideMissing {
-		return roleservice.Groups{StoreTime: info.TimeStamp}, nil
-	}
-	read := roleservice.Groups{Small: small, Rest: rest, InSmall: inSmall, StoreTime: info.TimeStamp}
-	g.seen.note(read)
-	return read, nil
+	return g, nil
 }
 
-func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[string]bool, error) {
-	record, err := g.bucket.Read(ctx, key)
+func (s *groupStore) opened(ctx context.Context) (*Bucket, error) {
+	if bucket := s.bucket.Load(); bucket != nil {
+		return bucket, nil
+	}
+	bucket, err := s.open(ctx)
+	if err == nil {
+		s.bucket.Store(bucket)
+	}
+	return bucket, err
+}
+
+func (s *groupStore) info(ctx context.Context) (jetstream.StreamInfo, error) {
+	bucket, err := s.opened(ctx)
+	if err != nil {
+		return jetstream.StreamInfo{}, err
+	}
+	return bucket.info(ctx)
+}
+
+// Read asks both stores at once, and each for its clock last, so its answer is never older than the records. A
+// store that is away, or whose settings would lose a record, says nothing of either group. Bucket.Read has
+// logged and counted what it could not read.
+func (g groups) Read(ctx context.Context) (roleservice.Groups, error) {
+	read, joined := g.both(ctx)
+	if ctx.Err() == nil {
+		g.compare(ctx, read, joined)
+	}
+	for _, key := range groupKeys {
+		if joined[key].Unread {
+			return roleservice.Groups{}, fmt.Errorf("read %s: %w", key, errors.Join(read[0].records[key].why, read[1].records[key].why))
+		}
+	}
+	now := roleservice.Groups{StoreTime: cmp.Or(read[0].at, read[1].at)}
+	small := joined[bus.RoleGroupSmall].Group
+	if small.Side == "" {
+		return now, nil
+	}
+	now.Small, now.Rest, now.InSmall = groupOf(small), groupOf(joined[bus.RoleGroupRest].Group), make(map[string]bool, len(small.Roles))
+	for _, role := range small.Roles {
+		now.InSmall[role] = true
+	}
+	g.seen.note(now)
+	return now, nil
+}
+
+func groupOf(record roles.Group) roleservice.Group {
+	return roleservice.Group{Side: sides[record.Side], StartedAt: record.StartedAt, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt}
+}
+
+func (g groups) both(ctx context.Context) (read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
+	join := map[string]func(first, second roles.GroupAnswer) roles.JoinedGroup{}
+	for _, key := range groupKeys {
+		join[key] = g.seen.joined.Ask(key)
+	}
+	var asked sync.WaitGroup
+	for i, store := range g.stores {
+		asked.Go(func() {
+			var err error
+			if read[i], err = store.read(ctx); err != nil {
+				unread := storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupUnread}, why: err}
+				read[i] = groupsRead{records: map[string]storedGroup{bus.RoleGroupSmall: unread, bus.RoleGroupRest: unread}}
+			}
+		})
+	}
+	asked.Wait()
+	joined = map[string]roles.JoinedGroup{}
+	for key, joins := range join {
+		joined[key] = joins(read[0].records[key].GroupAnswer, read[1].records[key].GroupAnswer)
+	}
+	return read, joined
+}
+
+func (s *groupStore) read(ctx context.Context) (groupsRead, error) {
+	bucket, err := s.opened(ctx)
+	if err != nil {
+		return groupsRead{}, err
+	}
+	read := groupsRead{records: map[string]storedGroup{}}
+	for _, key := range groupKeys {
+		if read.records[key], err = bucket.group(ctx, key); err != nil {
+			return groupsRead{}, err
+		}
+	}
+	info, err := bucket.info(ctx)
+	if err != nil {
+		return groupsRead{}, err
+	}
+	read.at = info.TimeStamp
+	return read, unfit(s.name, info.Config)
+}
+
+func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
+	record, err := b.Read(ctx, key)
+	stored := storedGroup{text: record.Value, revision: record.Revision, why: err}
+	switch {
+	case errors.Is(err, roles.ErrOlderGroup):
+		stored.Said = roles.GroupOlder
+	case errors.Is(err, bus.ErrNoGoodValue):
+		stored.Said = roles.GroupSpoiled
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		stored.Said = roles.GroupUnread
+	case err != nil:
+		return storedGroup{}, fmt.Errorf("read %s of bucket %s: %w", key, b.kv.Bucket(), err)
+	case record.Found:
+		stored.Said = roles.GroupGood
+		if stored.Group, stored.why = roles.DecodeGroup(key, record.Value); stored.why == nil {
+			break
+		}
+		b.signals.UnreadableRecord()
+		stored.Said = roles.GroupSpoiled
+		if errors.Is(stored.why, roles.ErrNewerGroup) {
+			stored.Said = roles.GroupNewer
+		}
+	}
+	return stored, nil
+}
+
+func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
+	differ := false
+	for _, key := range groupKeys {
+		if joined[key].Whole {
+			continue
+		}
+		differ = true
+		for i, store := range g.stores {
+			if why := read[i].records[key].differs(joined[key].Group); why != "" {
+				g.logger.ErrorContext(ctx, "the two stores of the groups' records do not agree", "bucket", store.name, "key", key, "why", why)
+			}
+		}
+	}
+	g.signals.GroupStoresDiffer(differ)
+}
+
+func (s storedGroup) differs(counts roles.Group) string {
+	switch {
+	case s.why != nil:
+		return s.why.Error()
+	case s.Said == roles.GroupAbsent:
+		return "it has no record"
+	case counts.Side == "":
+		return "its record cannot be followed beside that of the other store, or is older than one that was seen"
+	case !s.Group.Equal(counts):
+		return "its record is not the one that counts"
+	}
+	return ""
+}
+
+// MakeWhole brings each store up to the record that counts. Where nobody may serve a group, only a person can
+// say which record is right, so it leaves that one alone, and a store that it could not read as well.
+//
+// A record without a number goes by its revision (roles.GroupMemory), and in a store that was made again that
+// one starts anew: no process that has read the former store follows it. So after such a write MakeWhole looks
+// again, and gives the record a number.
+func (g groups) MakeWhole(ctx context.Context) error {
+	err := g.repair(ctx)
 	if errors.Is(err, roles.ErrOlderGroup) {
-		return roleservice.Group{}, nil, nil
+		err = g.repair(ctx)
 	}
-	if err != nil {
-		return roleservice.Group{}, nil, fmt.Errorf("read %s: %w", key, err)
+	return err
+}
+
+func (g groups) repair(ctx context.Context) error {
+	read, joined := g.both(ctx)
+	var failed []error
+	for _, key := range groupKeys {
+		if counts := joined[key]; counts.Group.Side != "" && !counts.Whole {
+			failed = append(failed, g.write(ctx, key, counts.Group, read[0].records[key], read[1].records[key]))
+		}
 	}
-	if !record.Found {
-		return roleservice.Group{}, nil, nil
+	return errors.Join(failed...)
+}
+
+func (g groups) write(ctx context.Context, key string, counts roles.Group, stored ...storedGroup) error {
+	var text []byte
+	for _, s := range stored {
+		if text == nil && s.Said == roles.GroupGood && s.Group.Equal(counts) {
+			text = s.text
+		}
 	}
-	group, err := roles.DecodeGroup(key, record.Value)
-	if err != nil {
-		g.bucket.signals.UnreadableRecord()
-		return roleservice.Group{}, nil, err
+	for _, s := range stored {
+		if s.Said == roles.GroupOlder && bytes.Equal(s.text, text) {
+			text = nil
+		}
 	}
-	named := make(map[string]bool, len(group.Roles))
-	for _, role := range group.Roles {
-		named[role] = true
+	if text == nil {
+		counts.Number = max(uint64(g.seen.now().Unix()), counts.Number+1)
+		var err error
+		if text, err = roles.EncodeGroup(key, counts); err != nil {
+			return err
+		}
 	}
-	return roleservice.Group{
-		Side: sides[group.Side], StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
-	}, named, nil
+	for i, s := range stored {
+		if s.Said == roles.GroupUnread || s.Said == roles.GroupGood && bytes.Equal(s.text, text) {
+			continue
+		}
+		landed, err := g.stores[i].bucket.Load().Write(ctx, key, text, s.revision)
+		if err != nil {
+			return fmt.Errorf("write %s in bucket %s: %w", key, g.stores[i].name, err)
+		}
+		if !landed {
+			return nil
+		}
+	}
+	return nil
 }

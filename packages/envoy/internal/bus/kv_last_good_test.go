@@ -125,7 +125,7 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 			if got.Kind != c.kind || string(got.Value) != c.value || !errors.Is(err, c.err) {
 				t.Errorf("LastGood = %+v, %v, want kind %d, value %q and error %v", got, err, c.kind, c.value, c.err)
 			}
-			if err == nil && len(c.stored) > 0 && newest != stored {
+			if len(c.stored) > 0 && newest != stored {
 				t.Errorf("LastGood says that the newest revision is %d, want %d", newest, stored)
 			}
 			if after := last(); after != stored {

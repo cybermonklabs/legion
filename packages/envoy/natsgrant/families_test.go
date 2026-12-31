@@ -67,6 +67,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		bucket("$KV.envoy_role_leases.>", slices.Concat([]string{storage}, held)...),
 		bucket("$KV.envoy_role_succession.>", storage),
 		bucket("$KV.envoy_role_groups.>", storage),
+		bucket("$KV.envoy_role_groups_copy.>", storage),
 		bucket("$KV.envoy_role_outcomes.>", storage),
 		row("notifications.envoy.mailbox.role.0.hold.barrier", mailboxes, held...),
 		row("notifications.envoy.mailbox.role.1.hold.barrier", mailboxes, held...),
