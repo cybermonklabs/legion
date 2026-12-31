@@ -47,13 +47,13 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
 import { CommentDeliveryList, targetPart, useMentionRetry } from "./CommentDeliveryList";
 import type { ReplyTarget } from "./composer-model";
+import type { Conversation, MessageConversation } from "./conversation-model";
 import {
   type CommentDeliveryAttempt,
-  type Conversation,
   commentDeliveries,
-  type MessageConversation,
-} from "./conversation-model";
-import { deliveryMode, MODE_LABELS } from "./delivery";
+  deliveryMode,
+  MODE_LABELS,
+} from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";

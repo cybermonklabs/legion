@@ -19,7 +19,11 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode, ConversationPage } from "./conversation-wire";
+import {
+  type ConversationNode,
+  type ConversationPage,
+  conversationTreeKey,
+} from "./conversation-wire";
 import { conversationPage, KEY, treeNode } from "./tree-fixtures";
 
 beforeAll(async () => {
@@ -63,11 +67,13 @@ function page(failed?: readonly CommentDelivery[]): ConversationPage {
 }
 
 interface Server {
+  capabilities?: readonly string[];
   page: ConversationPage;
   hold?: Promise<void>;
 }
 
 interface DrawnTree {
+  readonly readAgain: () => Promise<void>;
   readonly row: (id: string) => HTMLElement;
   readonly user: UserEvent;
 }
@@ -84,6 +90,29 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
           .getAll("id")
           .filter((id) => id === MARLIN.session)
           .map((id) => ({ session_id: id, title: MARLIN.title })),
+      })
+    ),
+    http.get("/api/v1/agents/states", () =>
+      Response.json({
+        items:
+          given.capabilities === undefined
+            ? []
+            : [
+                {
+                  capabilities: given.capabilities,
+                  dir: "/work",
+                  host: "box-1",
+                  last_seen: null,
+                  machine_id: "box-1",
+                  roles: [],
+                  session_id: MARLIN.session,
+                  state: "live",
+                  title: MARLIN.title,
+                },
+              ],
+        limit: 100,
+        offset: 0,
+        total: given.capabilities === undefined ? 0 : 1,
       })
     )
   );
@@ -109,7 +138,9 @@ async function withTree(given: Server, body: (tree: DrawnTree) => Promise<void>)
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user: userEvent.setup() });
+    const readAgain = () =>
+      act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    await body({ readAgain, row, user: userEvent.setup() });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -148,6 +179,21 @@ test("a delivered post, a pending one and one with no mention draw no mention li
         `the row of ${id}`
       ).toBeNull();
     }
+  });
+});
+
+test("a session that no longer takes a Send is offered no Retry, and the line says so", async () => {
+  const given: Server = {
+    capabilities: ["aside"],
+    page: page([refusedMention(POSTS.failed)]),
+  };
+  await withTree(given, async ({ row }) => {
+    await waitFor(() =>
+      expect(deliveriesOf(row(POSTS.failed))).toHaveTextContent(
+        `${MARLIN.title} · failed · ${GATE_REFUSAL} ${MARLIN.title} no longer supports Send.`
+      )
+    );
+    expect(within(row(POSTS.failed)).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
 
@@ -192,6 +238,53 @@ test("a Retry the server takes hides the line before the tree is read again", as
     });
   } finally {
     reread.resolve();
+    retry.mockRestore();
+  }
+});
+
+test("a Retry whose failure arrives after somebody else's attempt was taken brings no line back", async () => {
+  const given: Server = { page: page([refusedMention(POSTS.failed)]) };
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  try {
+    await withTree(given, async ({ readAgain, row, user }) => {
+      const list = await drawnDeliveries(() => row(POSTS.failed));
+      await user.click(within(list).getByRole("button", { name: "Retry" }));
+      given.page = page();
+      await readAgain();
+      await waitFor(() => expect(deliveriesOf(row(POSTS.failed))).toBeNull());
+      const reread = Promise.withResolvers<void>();
+      given.hold = reread.promise;
+      await act(async () => {
+        answer.resolve(refusedMention(POSTS.failed, { attempt: 2 }));
+        await answer.promise;
+      });
+      expect(deliveriesOf(row(POSTS.failed))).toBeNull();
+      await act(async () => {
+        reread.resolve();
+        await reread.promise;
+      });
+      expect(deliveriesOf(row(POSTS.failed))).toBeNull();
+    });
+  } finally {
+    retry.mockRestore();
+  }
+});
+
+test("a Retry's answer reads the tree again, so a newer attempt than its own is the one shown", async () => {
+  const newest = "refused a third time by the test's gate";
+  const given: Server = { page: page([refusedMention(POSTS.failed)]) };
+  const retry = spyOn(api, "createCommentDelivery").mockImplementation(async () => {
+    given.page = page([refusedMention(POSTS.failed, { attempt: 3, error: newest })]);
+    return mentionAttempt(POSTS.failed, { attempt: 2, state: "queued" });
+  });
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const list = await drawnDeliveries(() => row(POSTS.failed));
+      await user.click(within(list).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(deliveriesOf(row(POSTS.failed))).toHaveTextContent(newest));
+    });
+  } finally {
     retry.mockRestore();
   }
 });

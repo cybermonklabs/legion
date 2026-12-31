@@ -1,15 +1,20 @@
-import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { type CorrectionFeed, correctionFeed } from "../../__tests__/correction-feed";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { Comment, CommentDelivery, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import {
+  deliveryEvent,
   GATE_REFUSAL,
   MARLIN,
   MARLIN_MENTION,
@@ -95,7 +100,12 @@ interface Served {
   thread: [Comment, ...Comment[]];
 }
 
-function openThread(served: Served) {
+function FedThread(): ReactNode {
+  useEventFeed();
+  return <ThreadBody thread={threadRow} />;
+}
+
+function openThread(served: Served, before?: (client: QueryClient) => void): QueryClient {
   answerRequests(
     http.get("/api/v1/agents/known", ({ request }) =>
       Response.json({
@@ -117,13 +127,15 @@ function openThread(served: Served) {
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: PERSON.id });
+  before?.(client);
   render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ThreadBody thread={threadRow} />
+        <FedThread />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return client;
 }
 
 const turnOf = (id: string): HTMLElement => {
@@ -154,18 +166,20 @@ test("a thread whose root's mention failed says so in today's words under the ro
   expect(within(list).getByRole("button", { name: "Retry" })).toBeTruthy();
 });
 
-for (const [shape, deliveries] of [
-  ["a delivered mention", [mentionAttempt(ROOT)]],
-  ["a pending mention", [mentionAttempt(ROOT, { state: "pending" })]],
+for (const [shape, root] of [
+  ["whose mention arrived", rootWith([mentionAttempt(ROOT)])],
   [
-    "a mention that failed and was then sent",
-    [refusedMention(ROOT), mentionAttempt(ROOT, { attempt: 2 })],
+    "whose root was deleted after its mention failed",
+    {
+      ...rootWith([refusedMention(ROOT)]),
+      deleted_at: new Date(Date.now() - 60_000).toISOString(),
+      deleted_by: PERSON,
+    },
   ],
-  ["no mention", []],
 ] as const) {
-  test(`a thread with ${shape} draws no mention line and no Retry`, async () => {
-    openThread({ thread: [rootWith(deliveries)] });
-    await drawnThread();
+  test(`a thread ${shape} draws no mention line and no Retry`, async () => {
+    openThread({ thread: [root] });
+    await waitFor(() => expect(turnOf(ROOT)).toBeTruthy());
     expect(deliveriesOf(document.body)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
@@ -181,6 +195,40 @@ test("a reply's failed mention shows on the reply's turn and not the root's", as
   const list = await drawnDeliveries(() => turnOf(REPLY));
   expect(list).toHaveTextContent(`${MARLIN.title} · failed · ${GATE_REFUSAL}`);
   expect(deliveriesOf(turnOf(ROOT))).toBeNull();
+});
+
+test("an open thread draws a reply's failure when its delivery fails, and takes it away when somebody else's Retry arrives", async () => {
+  const replied = (deliveries: CommentDelivery[]) =>
+    comment(REPLY, `Ask again. ${MARLIN_MENTION}`, {
+      created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+      deliveries,
+      reply_to: ROOT,
+    });
+  const served: Served = {
+    thread: [rootWith([]), replied([mentionAttempt(REPLY, { state: "pending" })])],
+  };
+  const feeds: CorrectionFeed[] = [];
+  const client = openThread(served, (made) => feeds.push(correctionFeed(made)));
+  const [feed] = feeds;
+  if (feed === undefined) throw new Error("the page has no event feed");
+  restores.push({ mockRestore: () => feed.restore() });
+  await drawnThread();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  feed.start();
+  expect(deliveriesOf(document.body)).toBeNull();
+
+  const failed = refusedMention(REPLY);
+  served.thread = [rootWith([]), replied([failed])];
+  setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+  feed.receive(deliveryEvent(failed));
+  const list = await drawnDeliveries(() => turnOf(REPLY));
+  expect(list).toHaveTextContent(GATE_REFUSAL);
+
+  const taken = mentionAttempt(REPLY, { attempt: 2 });
+  served.thread = [rootWith([]), replied([failed, taken])];
+  setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+  feed.receive(deliveryEvent(taken));
+  await waitFor(() => expect(deliveriesOf(turnOf(REPLY))).toBeNull());
 });
 
 test("Retry in a thread sends once, and the line goes once the server says the attempt was taken", async () => {

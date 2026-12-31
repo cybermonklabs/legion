@@ -887,9 +887,13 @@ function TreeRowView({
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />
           )}
-          {row.kind === "post" && (row.node.failed_deliveries?.length ?? 0) > 0 ? (
-            <TreeMentionFailures issueKey={issueKey} row={row} />
-          ) : null}
+          {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
+            <TreeMentionFailures
+              attempts={row.node.failed_deliveries}
+              issueKey={issueKey}
+              row={row}
+            />
+          )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (
             <div

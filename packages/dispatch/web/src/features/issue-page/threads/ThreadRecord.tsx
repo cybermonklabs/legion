@@ -1,4 +1,4 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -13,9 +13,10 @@ import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { placeInView } from "../../doc/readers-place";
+import { threadMentionFailures } from "../../inbox/ThreadMentionFailures";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
@@ -198,6 +199,10 @@ export function OpenedRecord({
     </li>
   );
 
+  const mentionReads: readonly QueryKey[] =
+    record.kind === "ask"
+      ? [["asks", issue.key, "threads"], askQuery(record.thread).queryKey]
+      : [["comments", issue.key, "threads"], commentQuery(record.thread).queryKey];
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
     const own =
       record.kind !== "message" &&
@@ -223,6 +228,9 @@ export function OpenedRecord({
                 </div>
               ),
             }
+          : {})}
+        {...("suggestion" in post
+          ? { failures: threadMentionFailures(post, { fit: "line", reads: mentionReads }) }
           : {})}
         {...(focus === post.id ? { focusRef: focused } : {})}
         key={post.id}

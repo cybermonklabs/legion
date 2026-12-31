@@ -22,9 +22,10 @@ import { sessionOfAddress } from "../refs/party-mention";
 import type { PostDeletion } from "../refs/post-marks";
 import { nodeRouteFromHref } from "../refs/routes";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import type { CommentDeliveryAttempt } from "./conversation-model";
 import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
+  type CommentDeliveryAttempt,
+  capabilitiesForTarget,
   duplicateText,
   endedByDeleteText,
   failedSendWords,
@@ -37,7 +38,6 @@ import {
   takenLater,
   withGuidance,
 } from "./delivery";
-import { capabilitiesForTarget } from "./TargetedMessageCard";
 import { useTabAgents } from "./tab-values";
 
 export function targetPart(
@@ -187,11 +187,14 @@ export function CommentDeliveryList({
               </button>
             )}
             {canRetry ? null : (
-              <span className={textMutedOnSurface}>
-                <AgentParts
-                  parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
-                />
-              </span>
+              <>
+                {line ? " " : null}
+                <span className={line ? undefined : textMutedOnSurface}>
+                  <AgentParts
+                    parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
+                  />
+                </span>
+              </>
             )}
           </li>
         );

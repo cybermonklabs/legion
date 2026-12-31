@@ -47,7 +47,6 @@ import {
   acceptedTurnText,
   answeredTurnText,
   deliveryMode,
-  failedMentions,
   noDeliveryLine,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
@@ -83,7 +82,7 @@ import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadDocument, threadOwner } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
-import { ThreadMentionFailures } from "./ThreadMentionFailures";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 
 export interface ThreadTurn {
@@ -489,10 +488,7 @@ function issueThreadTurns(
 
 function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
   const suggestion = comment.suggestion === null ? null : <TurnSuggestion comment={comment} />;
-  const failures =
-    failedMentions(comment.deliveries ?? []).length === 0 ? null : (
-      <ThreadMentionFailures comment={comment} threadId={threadId} />
-    );
+  const failures = threadMentionFailures(comment, { reads: [commentQuery(threadId).queryKey] });
   return {
     author: comment.author,
     body: comment.body,

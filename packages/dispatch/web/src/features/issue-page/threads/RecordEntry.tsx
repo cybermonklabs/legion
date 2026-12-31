@@ -65,6 +65,7 @@ export function RecordEntry({
   author,
   depth,
   edit,
+  failures,
   focusRef,
   kind,
   markRef,
@@ -76,6 +77,7 @@ export function RecordEntry({
   readonly author: string;
   readonly depth: number;
   readonly edit?: ReactNode;
+  readonly failures?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
   readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
@@ -116,6 +118,7 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
+      {failures}
       {deleted !== null || edit !== undefined ? null : (
         <EntryActs id={post.id} onEdit={onEdit} onReply={onReply} />
       )}

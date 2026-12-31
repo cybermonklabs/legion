@@ -1,54 +1,71 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { CommentDelivery, CommentWithTrees } from "../../api/types";
-import { CommentDeliveryList, useMentionRetry } from "../conversation/CommentDeliveryList";
-import { commentDeliveries } from "../conversation/conversation-model";
 import { failedMentions, withAnswer } from "../conversation/delivery";
-import { useAgentText } from "../refs/AgentName";
+import { MentionFailures } from "../conversation/MentionFailures";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery } from "../refs/reference-target";
 
-function answered<Post extends Pick<CommentWithTrees, "id" | "deliveries">>(
-  post: Post,
-  answer: CommentDelivery
-): Post {
-  return post.id === answer.comment_id
-    ? { ...post, deliveries: withAnswer(post.deliveries ?? [], answer) }
-    : post;
+interface MentionPlace {
+  readonly fit?: "whole" | "line";
+  readonly reads: readonly QueryKey[];
 }
 
-export function ThreadMentionFailures({
+interface ThreadsRead {
+  readonly comment?: CommentWithTrees;
+  readonly pages?: readonly ThreadsRead[];
+  readonly replies?: readonly CommentWithTrees[] | null;
+  readonly thread?: ThreadsRead;
+  readonly threads?: readonly ThreadsRead[] | null;
+}
+
+function answeredRead(read: ThreadsRead, answer: CommentDelivery): ThreadsRead {
+  const inside = (one: ThreadsRead) => answeredRead(one, answer);
+  const answered = (post: CommentWithTrees): CommentWithTrees =>
+    post.id === answer.comment_id
+      ? { ...post, deliveries: withAnswer(post.deliveries ?? [], answer) }
+      : post;
+  return {
+    ...read,
+    ...(read.comment === undefined ? {} : { comment: answered(read.comment) }),
+    ...(read.pages === undefined ? {} : { pages: read.pages.map(inside) }),
+    ...(read.replies == null ? {} : { replies: read.replies.map(answered) }),
+    ...(read.thread === undefined ? {} : { thread: inside(read.thread) }),
+    ...(read.threads == null ? {} : { threads: read.threads.map(inside) }),
+  };
+}
+
+function ThreadMentionFailures({
+  attempts,
   comment,
-  threadId,
-}: {
+  fit,
+  reads,
+}: MentionPlace & {
+  readonly attempts: readonly CommentDelivery[];
   readonly comment: CommentWithTrees;
-  readonly threadId: string;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const agentText = useAgentText(comment);
-  const retry = useMentionRetry(agentText, (answer) => {
-    const { queryKey } = commentQuery(threadId);
-    if (answer !== null) {
-      queryClient.setQueryData(queryKey, (read) =>
-        read === undefined
-          ? read
-          : {
-              ...read,
-              comment: answered(read.comment, answer),
-              replies: read.replies?.map((reply) => answered(reply, answer)) ?? read.replies,
-            }
-      );
-    }
-    void queryClient.invalidateQueries({ queryKey });
-  });
-  const failed = commentDeliveries(failedMentions(comment.deliveries ?? []));
-  return failed.length === 0 ? null : (
-    <CommentDeliveryList
-      comment={comment}
-      deleted={postDeletion(comment)}
-      deliveries={failed}
-      onRetry={retry.press}
-      retrying={retry.retrying}
+  return (
+    <MentionFailures
+      attempts={attempts}
+      fit={fit}
+      onAnswer={(answer) => {
+        for (const queryKey of reads) {
+          if (answer !== null) {
+            queryClient.setQueriesData<ThreadsRead>({ queryKey }, (read) =>
+              read === undefined ? read : answeredRead(read, answer)
+            );
+          }
+          void queryClient.invalidateQueries({ queryKey });
+        }
+      }}
+      post={comment}
     />
+  );
+}
+
+export function threadMentionFailures(comment: CommentWithTrees, place: MentionPlace): ReactNode {
+  const attempts = comment.deliveries ?? [];
+  return postDeletion(comment) !== null || failedMentions(attempts).length === 0 ? null : (
+    <ThreadMentionFailures attempts={attempts} comment={comment} {...place} />
   );
 }

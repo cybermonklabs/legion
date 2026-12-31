@@ -1,6 +1,5 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import {
-  DELETED_POST_DELIVERY_ERROR,
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
@@ -10,6 +9,7 @@ import {
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
+import type { AgentStateRow, CommentDelivery } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
@@ -36,6 +36,23 @@ export function deliveryModesOf(capabilities: readonly string[]): MessageDeliver
     if (mode !== undefined && !modes.includes(mode)) modes.push(mode);
   }
   return modes;
+}
+
+export function capabilitiesForTarget(
+  target: string | null | undefined,
+  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
+): readonly string[] | undefined {
+  if (target === null || target === undefined || agents === undefined) return undefined;
+  if (target.startsWith("session:")) {
+    const held = agents.find((agent) => `session:${agent.session_id}` === target);
+    return held === undefined ? undefined : (held.capabilities ?? []);
+  }
+  if (target.startsWith("role:")) {
+    const role = target.slice("role:".length);
+    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
+    return held === undefined ? undefined : (held.capabilities ?? []);
+  }
+  return undefined;
 }
 
 export const TITLES_JOINER = " and ";
@@ -139,9 +156,25 @@ export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): 
 
 interface MentionAttemptRow {
   readonly attempt: number;
-  readonly error: string | null;
   readonly state: string;
   readonly target: string;
+}
+
+export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
+  readonly answeredWithError: boolean;
+  readonly delivery: MessageDeliveryMode;
+  readonly state: DeliveryOutcome["state"];
+};
+
+export function commentDeliveries(
+  deliveries: readonly CommentDelivery[]
+): CommentDeliveryAttempt[] {
+  return deliveries.map((row) => ({
+    ...row,
+    answeredWithError: rowAnsweredWithError(row),
+    delivery: deliveryMode(row.delivery) ?? "steer",
+    state: deliveryOutcomeState(row.state),
+  }));
 }
 
 export function failedMentions<Row extends MentionAttemptRow>(rows: readonly Row[]): Row[] {
@@ -150,9 +183,7 @@ export function failedMentions<Row extends MentionAttemptRow>(rows: readonly Row
     const held = newest.get(row.target);
     if (held === undefined || row.attempt > held.attempt) newest.set(row.target, row);
   }
-  return [...newest.values()].filter(
-    (row) => row.state === "failed" && row.error !== DELETED_POST_DELIVERY_ERROR
-  );
+  return [...newest.values()].filter((row) => row.state === "failed");
 }
 
 export function withAnswer<Row extends MentionAttemptRow>(

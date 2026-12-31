@@ -3,6 +3,7 @@ import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -74,16 +75,19 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
+  askId,
   comment,
   current = false,
   markRef,
   owner,
   threadOn,
 }: {
+  askId: string;
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
@@ -109,6 +113,7 @@ const AskReply = memo(function AskReply({
           wholeText
         />
       </div>
+      {threadMentionFailures(comment, { reads: [askThreadQuery(askId).queryKey] })}
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
@@ -471,6 +476,7 @@ export function AskThread({
       <ul className="space-y-2">
         {shown.map((comment) => (
           <AskReply
+            askId={ask.id}
             comment={comment}
             current={comment.id === currentReplyId}
             key={comment.id}
@@ -490,6 +496,7 @@ export function AskThread({
         <ul className="space-y-2" id={id}>
           {folded.map((comment) => (
             <AskReply
+              askId={ask.id}
               comment={comment}
               current={comment.id === currentReplyId}
               key={comment.id}
