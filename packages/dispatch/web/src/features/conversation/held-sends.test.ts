@@ -447,16 +447,16 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
   }
 });
 
-test("a held comment on table cells that stand apart keeps its anchor across a reload", async () => {
+test("a held comment on several table cells keeps its anchor across a reload", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
   );
   const key: MutationKey = ["margin-composer", "send-apart"];
   const anchor = {
+    apart: true,
     artifact: "artifact-1",
     mark_id: "mark-1",
-    placement: "apart",
     quote: "b1\nb2",
   } as const;
   try {

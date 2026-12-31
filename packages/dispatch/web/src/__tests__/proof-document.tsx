@@ -125,6 +125,7 @@ interface ProbedMargin {
   focusBlock(blockId: string): void;
   documentBridge:
     | {
+        focusComment?(anchor: ComposerAnchor): void;
         focusMark(markId: string): void;
         setActiveMarks(markIds: string[]): void;
         whenSent(timeoutMs: number): Promise<void>;

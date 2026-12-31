@@ -6,7 +6,7 @@ import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/m
 import type { RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, markText } from "./dispatch-marks";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { oneRun, quoteOf, type TextRanges, textRanges } from "./selected-text";
+import { onSeveralCells, oneRun, quoteOf, type TextRanges, textRanges } from "./selected-text";
 
 const MARK_TYPE_FOR_KIND: Record<SelectionBarActionKind, string> = {
   ask: "dispatchAsk",
@@ -109,7 +109,7 @@ export function createRecordMark(
 }
 
 function markedQuote(doc: ProseMirrorNode, ranges: TextRanges): string {
-  const run = oneRun(doc, ranges);
+  const run = onSeveralCells(doc, ranges) ? null : oneRun(doc, ranges);
   return quoteOf(doc, run === null ? ranges : [run]);
 }
 
@@ -122,7 +122,7 @@ export function retypeMark(
   const held = findRecordMark(view.state.doc, markId);
   if (held === null) return { refused: "missing" };
   const quote = markedQuote(view.state.doc, held.ranges);
-  const placement = placementOfRanges(view.state.doc, held.ranges, quote);
+  const placement = placementOf(view.state.doc, held.ranges, quote);
   if (held.type === MARK_TYPE_FOR_KIND[kind]) return { markId, placement, quote };
   const created = createRecordMark(view, kind, held.ranges, quote, by);
   if (created === null) return { refused: "unmarkable" };
@@ -249,15 +249,17 @@ export function blockWithId(
 
 export function placementOf(
   doc: ProseMirrorNode,
-  range: MarkRange,
+  ranges: TextRanges,
   quote: string
-): RecordMarkPlacement | null {
+): RecordMarkPlacement | "apart" | null {
+  if (onSeveralCells(doc, ranges)) return "apart";
   if (quote === "") return null;
-  const $start = doc.resolve(range.from);
+  const [{ from }] = ranges;
+  const $start = doc.resolve(from);
   if (!$start.parent.isTextblock) return null;
   const base = $start.start();
   const text = textOf($start.parent);
-  const offset = range.from - base;
+  const offset = from - base;
   if (text.slice(offset, offset + quote.length) !== quote) return null;
   const after = offset + quote.length;
   const blocks = [{ at: 0, base, length: text.length }];
@@ -267,16 +269,6 @@ export function placementOf(
     readings: readingsOf(text, quote, NO_SURROUNDINGS, blocks).count,
     suffix: text.slice(after, after + QUOTE_CONTEXT_CHARS),
   };
-}
-
-export function placementOfRanges(
-  doc: ProseMirrorNode,
-  ranges: TextRanges,
-  quote: string
-): RecordMarkPlacement | "apart" | null {
-  const run = oneRun(doc, ranges);
-  if (run === null || quoteOf(doc, [run]) !== quote) return "apart";
-  return placementOf(doc, run, quote);
 }
 
 export function resolveRecordMarkRange(
@@ -332,7 +324,7 @@ export function remarkRecordMark(
   const ranges = resolveRecordMarkRange(view.state, markId, quote, placement);
   if ("refused" in ranges) return ranges;
   const marked = markedQuote(view.state.doc, ranges);
-  const placed = placementOfRanges(view.state.doc, ranges, marked);
+  const placed = placementOf(view.state.doc, ranges, marked);
   const created = createRecordMark(view, kind, ranges, marked, by);
   if (created === null) return { refused: "unmarkable" };
   removeRecordMark(view, markId);

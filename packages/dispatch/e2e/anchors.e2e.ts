@@ -364,6 +364,10 @@ function cellAt(table: Locator, row: number, column: number): Locator {
   return table.locator("tr").nth(row).locator("th, td").nth(column);
 }
 
+function backgroundOf(cell: Locator): Promise<string> {
+  return cell.evaluate((element) => getComputedStyle(element).backgroundColor);
+}
+
 async function dragOver(page: Page, { columns, rows }: CellArea, backwards = false) {
   const table = documentEditor(page).locator("table");
   const first = cellAt(table, rows[0], columns[0]);
@@ -372,6 +376,13 @@ async function dragOver(page: Page, { columns, rows }: CellArea, backwards = fal
   await expect(table.locator(".selectedCell"), "the drag selected other cells").toHaveCount(
     wordsOf(gridOf({ columns, rows })).length
   );
+  const unselected = await backgroundOf(table.locator("td:not(.selectedCell)").first());
+  await expect
+    .soft(last, "a selected cell looks as one that is not selected")
+    .not.toHaveCSS("background-color", unselected, { timeout: 1_000 });
+  await expect
+    .soft(first, "two selected cells look different")
+    .toHaveCSS("background-color", await backgroundOf(last), { timeout: 1_000 });
 }
 
 async function openChecks(browser: Browser, title: string, closed = false) {
@@ -464,7 +475,7 @@ for (const { area, kind, name } of [
         expect(anchor?.mark_id, `${way}: the stored mark`).toBe(made[0]);
         expect
           .soft(anchor, `${way}: the stored quote`)
-          .toMatchObject({ orphaned: false, quote: words.join("\n") });
+          .toMatchObject({ orphaned: false, quote: words.join(" ") });
         marks.push({ body, id: made[0] });
       }
 
@@ -493,7 +504,7 @@ for (const { area, kind, name } of [
             await storedAnchor(issueKey, artifactId, kind, body),
             `${body} The stored quote after the edit`
           )
-          .toMatchObject({ orphaned: false, quote: wordsOf(selectedNow).join("\n") });
+          .toMatchObject({ orphaned: false, quote: wordsOf(selectedNow).join(" ") });
       }
     } finally {
       await alice.close();
@@ -518,7 +529,7 @@ test("on a closed issue a comment on a row, selected by a drag, quotes the row",
     await expect(form).toHaveCount(0);
     expect
       .soft(await storedAnchor(issueKey, artifactId, "Comment", "Is this row done?"))
-      .toMatchObject({ orphaned: false, quote: words.join("\n") });
+      .toMatchObject({ orphaned: false, quote: words.join(" ") });
   } finally {
     await alice.close();
   }
