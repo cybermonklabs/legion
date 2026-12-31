@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
@@ -163,8 +164,9 @@ func workflowPath(file string) error {
 	return nil
 }
 
-// uniqueMembers refuses an object, at any depth of value, that names one member twice in any case:
-// Go's decoder matches a member to its field in any case and keeps the last of two.
+// uniqueMembers refuses an object, at any depth of value, that names one member twice in any case,
+// or names a member in other than ASCII: Go's decoder matches a member to its field under Unicode
+// case folding and keeps the last of two.
 func uniqueMembers(value json.RawMessage) error {
 	type frame struct {
 		object, wantKey bool
@@ -196,9 +198,13 @@ func uniqueMembers(value json.RawMessage) error {
 			switch {
 			case top == nil || !top.object:
 			case top.wantKey:
-				key := strings.ToLower(fmt.Sprint(token))
+				name := fmt.Sprint(token)
+				if strings.ContainsFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) {
+					return fmt.Errorf("member %q is not ASCII, which Go's decoder could match to another member's field", name)
+				}
+				key := strings.ToLower(name)
 				if top.keys[key] {
-					return fmt.Errorf("member %q is named twice", token)
+					return fmt.Errorf("member %q is named twice", name)
 				}
 				top.keys[key], top.wantKey = true, false
 			default:
