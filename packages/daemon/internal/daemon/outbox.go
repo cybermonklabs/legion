@@ -3698,10 +3698,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
+		end := supervise.RequestEnd{Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}.Of(held)
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
+			}
+			if errors.Is(err, supervise.ErrEndOutdated) {
+				return wait.Routine(wait.Errorf("end claim %s: the row runs again and decides on the run the claim holds then: %w", token, err))
 			}
 			return fmt.Errorf("end claim %s: %w", token, err)
 		}
@@ -3919,6 +3922,7 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 
 func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
 	held := machine.Claim()
+	request = request.Of(held)
 	token := held.Token
 	if held.Tree == issue.Tree || held.RunsNothing() {
 		return "", false, nil
@@ -3937,6 +3941,11 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 		return "", false, err
 	}
 	if !held.RunsNothing() {
+		if held.Tree == issue.Tree {
+			// The claim moved into the issue's tree and runs there: the end, decided on its run in the tree it left,
+			// was refused (supervise.ErrEndOutdated), and nothing it runs now is this stop's to end.
+			return "", false, nil
+		}
 		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
 	}
 	return "", true, nil
