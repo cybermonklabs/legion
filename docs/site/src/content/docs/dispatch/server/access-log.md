@@ -42,7 +42,7 @@ An issue list's line names only the query parameters that the lists take (`query
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
-After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
+The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves writes one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
@@ -156,7 +156,7 @@ A route declares its own bound where its code bounds the work before its answer 
 | `GET /api/v1/priorities` and `GET /api/v2/priorities`, unless `summary` | 75 s | before the read of the live priorities, and again before the statement that reads the work under them |
 | a file version's file-store open | 35 s | right before the open |
 | `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
-| the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before the shared read |
+| the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before each shared read, of which a request can have two |
 | `GET /api/v2/agents/pods` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
 | the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
 | `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |

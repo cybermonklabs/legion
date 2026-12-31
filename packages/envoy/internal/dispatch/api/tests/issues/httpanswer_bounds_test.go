@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 // TestAStreamedListingWithNoBoundSetEndsAtTheDefault130Seconds holds the production bound of the
@@ -21,8 +21,8 @@ import (
 // a server whose Deps.IssueStreamBound is zero ends each listing 130 s after its start.
 func TestAStreamedListingWithNoBoundSetEndsAtTheDefault130Seconds(t *testing.T) {
 	t.Parallel()
-	if api.DefaultIssueStreamBound != 130*time.Second {
-		t.Fatalf("DefaultIssueStreamBound = %s, want 130s", api.DefaultIssueStreamBound)
+	if issues.DefaultIssueStreamBound != 130*time.Second {
+		t.Fatalf("DefaultIssueStreamBound = %s, want 130s", issues.DefaultIssueStreamBound)
 	}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	if served.Deps.IssueStreamBound != 0 {
