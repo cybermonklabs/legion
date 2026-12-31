@@ -96,7 +96,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		select issue, url, 'url' from pulls order by n`,
 		`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select e.repo, p.n, p.head, 'check_run', 'github', p.run_id::text, e.event_at + shift, e.recorded_at + shift
-		from pulls p cross join merge_window_events e where e.repo = $3 and e.number = $2 order by p.n`,
+		from pulls p cross join merge_window_events e where e.repo = $3 and e.number = $2 and false order by p.n`,
 		`insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks, updated_at)
 		select c.repo, n, head,
 			jsonb_set(jsonb_set(c.settlement, '{check_runs,0,id}', to_jsonb(run_id)), '{check_runs_by_app,0,id}', to_jsonb(run_id)),
