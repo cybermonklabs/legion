@@ -491,20 +491,20 @@ type replayPiece struct {
 }
 
 type replayCase struct {
-	name     string
-	pkg      string
-	result   string
-	elapsed  string
-	lines    []string
-	reports  []replayReport
-	records  []string
-	unplaced []string
-	crashed  bool
-	clone    bool
-	template int
-	partial  string
-	pending  bool
-	kind     string
+	name      string
+	pkg       string
+	result    string
+	elapsed   string
+	lines     []string
+	reports   []replayReport
+	records   []string
+	unplaced  []string
+	crashed   bool
+	clone     bool
+	templates []string
+	partial   string
+	pending   bool
+	kind      string
 }
 
 type replaySuite struct {
@@ -522,19 +522,38 @@ func (suite replaySuite) hasTestFailures() bool {
 	return false
 }
 
-func (suite replaySuite) templates() int {
-	count := 0
+func (suite replaySuite) templates() map[string]int {
+	counts := map[string]int{}
 	for _, test := range slices.Concat(slices.Collect(maps.Values(suite.cases)), slices.Collect(maps.Values(suite.packages))) {
-		count += test.template
+		for _, prefix := range test.templates {
+			counts[prefix]++
+		}
 	}
-	return count
+	return counts
+}
+
+func (suite replaySuite) unnamed(schema string) []error {
+	var problems []error
+	templates := suite.templates()
+	for _, prefix := range slices.Sorted(maps.Keys(templates)) {
+		drawn := 0
+		for name := range suite.databases {
+			if strings.HasPrefix(name, prefix+"_template_") && len(name) == len(prefix+"_template_")+16 {
+				drawn++
+			}
+		}
+		if drawn < templates[prefix] {
+			problems = append(problems, fmt.Errorf("UNKNOWN: the database hook wrote %d %s_template_ names for %d migrated %s templates on the %s schema", drawn, prefix, templates[prefix], prefix, schema))
+		}
+	}
+	return problems
 }
 
 var (
 	replayDatabaseName = regexp.MustCompile(`^[A-Za-z0-9_]+_[0-9a-f]{16}$`)
 	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(([0-9]+\.[0-9]+s)\)$`)
 	replayApplied      = regexp.MustCompile(`^` + regexp.QuoteMeta(replayMarker) + `[1-9][0-9]*$`)
-	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
+	replayTemplate     = regexp.MustCompile(`^testdb: migrated template (legion_(?:store|record)_test) in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
 	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)((?:` + replayStoreField.String() + `)*)$`)
 	replayStoreField   = regexp.MustCompile(` [A-Za-z_][A-Za-z0-9_]*=(` + replayFieldValue + `)`)
 	replayRetry        = regexp.MustCompile("^" + regexp.QuoteMeta("WARN tree lock: retrying transaction") + " operation=" + replayFieldValue + " reason=" + replayFieldValue + "(?: cause=" + replayFieldValue + ")?$")
@@ -624,8 +643,8 @@ func (test *replayCase) classify(line, kind string) {
 		if replayApplied.MatchString(line) {
 			return
 		}
-		if replayTemplate.MatchString(line) {
-			test.template++
+		if template := replayTemplate.FindStringSubmatch(line); template != nil {
+			test.templates = append(test.templates, template[1])
 			return
 		}
 		if test.name == "" && replayTraceSummary.MatchString(line) {
@@ -1017,14 +1036,15 @@ func (suite replaySuite) validate(schema string) error {
 			problems = append(problems, fmt.Errorf("UNKNOWN: %s failed outside a named test on the %s schema", pkg, schema))
 		}
 	}
-	if len(suite.databases) < suite.templates() {
-		problems = append(problems, fmt.Errorf("UNKNOWN: the %s", suite.drawn(schema)))
-	}
-	return errors.Join(problems...)
+	return errors.Join(append(problems, suite.unnamed(schema)...)...)
 }
 
 func (suite replaySuite) drawn(schema string) string {
-	return fmt.Sprintf("database hook wrote %d names for %d migrated templates on the %s schema", len(suite.databases), suite.templates(), schema)
+	templates := 0
+	for _, count := range suite.templates() {
+		templates += count
+	}
+	return fmt.Sprintf("database hook wrote %d names for %d migrated templates on the %s schema", len(suite.databases), templates, schema)
 }
 
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
