@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A NATS layout is refused where its catch-up input gives another stream than the notification stream a
+  subject under `notifications.envoy.notice.` or `notifications.envoy.brokerwake.`, two lanes that the
+  notification stream can take. Such a layout was accepted before. No layout in use has such a subject.
+time: 2026-12-30T22:31:00Z
+custom:
+    Issue: INFRA-9529

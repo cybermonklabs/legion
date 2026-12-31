@@ -35,7 +35,7 @@ func catchupStores() []string {
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
-	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
 	for _, st := range stores() {
 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}
