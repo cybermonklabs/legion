@@ -621,3 +621,67 @@ func TestARecordWhoseCreateIsNeverAnsweredTakesInItsPendingAttempts(t *testing.T
 		})
 	}
 }
+
+func TestTakingInPendingAttemptsOutlastsAReconnect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		cut     time.Duration
+		attempt int
+		refused int
+	}{
+		{"a cut that ends within the wait", 3 * time.Second, 2, 0},
+		{"a cut that outlasts the wait", RecordWait, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCILossRig(t)
+			fake := clocktest.New(time.Now())
+			var logs logtest.Buffer
+			writer := openStoreLogging(t, r.conn, logging.NewWithWriter("test", &logs), WithClock(fake))
+			h := head{"example-org", "example-repo", "70", fmt.Sprintf("%040x", 0x70)}
+			noteBeforeRecord(t, writer, h, 7002)
+			putRecord(t, writer, h, func(*State) {})
+
+			r.hold.Cut()
+			testwait.Until(t, "the client to notice the cut", func() (string, bool) { return r.conn.Status().String(), r.conn.IsReconnecting() })
+			began, ended := fake.Now(), make(chan struct{})
+			go func() {
+				defer close(ended)
+				writer.takePendingJobs(t.Context(), h.owner, h.repo, h.number, h.sha)
+			}()
+			waits := func(what string, enough func(time.Duration) bool) {
+				t.Helper()
+				testwait.Until(t, what, func() (time.Duration, bool) {
+					waited := fake.Now().Sub(began)
+					select {
+					case <-ended:
+						return waited, true
+					default:
+					}
+					if enough(waited) {
+						return waited, true
+					}
+					fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+						if len(armed) == 0 || armed[0].After(now.Add(recordBackoffCap)) {
+							return now, false
+						}
+						return armed[0], true
+					})
+					return waited, false
+				})
+			}
+			waits("the cut to last", func(waited time.Duration) bool { return waited >= row.cut })
+			r.hold.Restore()
+			testwait.Until(t, "the client to reconnect", func() (string, bool) { return r.conn.Status().String(), r.conn.IsConnected() })
+			waits("the taking in to end", func(time.Duration) bool { return false })
+
+			if got := getState(t, r.store, h.owner, h.repo, h.number, h.sha).JobAttempts[7002]; got != row.attempt {
+				t.Errorf("after a cut of %s the record places job 7002 in attempt %d, want %d", row.cut, got, row.attempt)
+			}
+			if got := strings.Count(logs.String(), "ci record did not take in the pending job attempts of its commit"); got != row.refused {
+				t.Errorf("after a cut of %s the log names %d losses, want %d:\n%s", row.cut, got, row.refused, logs.String())
+			}
+		})
+	}
+}

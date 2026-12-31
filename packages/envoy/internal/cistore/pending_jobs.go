@@ -137,32 +137,33 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {
 	ctx = bus.ShareLeaderAsks(ctx)
 	key := pendingJobsKey(owner, repo, sha)
-	var err error
-	for attempt := range pendingJobsAttempts {
-		if attempt > 0 {
-			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
-				return pendingJobs{}, err
-			}
-		}
+	for tries := 0; ; {
 		kv := s.kv()
-		var entry nats.KeyValueEntry
-		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		if err == nil {
+			var pending pendingJobs
+			if err := json.Unmarshal(entry.Value(), &pending); err != nil {
+				return pendingJobs{}, fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
+			}
+			return pending, nil
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
 		if errors.Is(err, bus.ErrUnreadableSubject) {
 			return pendingJobs{}, err
 		}
-		if err != nil {
-			continue
+		pause := recordBackoffCap
+		if !errors.Is(err, bus.ErrReconnecting) {
+			if tries++; tries == pendingJobsAttempts {
+				return pendingJobs{}, err
+			}
+			pause = casBackoff(tries - 1)
 		}
-		var pending pendingJobs
-		if err := json.Unmarshal(entry.Value(), &pending); err != nil {
-			return pendingJobs{}, fmt.Errorf("cistore: the pending jobs of %s do not decode: %w", key, err)
+		if ended := s.clock.Sleep(ctx, pause); ended != nil {
+			return pendingJobs{}, fmt.Errorf("%w: %w", err, ended)
 		}
-		return pending, nil
 	}
-	return pendingJobs{}, err
 }
 
 func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
