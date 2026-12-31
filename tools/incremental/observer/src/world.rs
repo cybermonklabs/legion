@@ -583,6 +583,11 @@ impl State {
         Some(who)
     }
 
+    /// Whether what this span made at a path is gone, and nobody of the work took it away.
+    fn is_missed(&self, name: &[u8], target: usize) -> bool {
+        self.owned.is_missed(name, &|by| self.spans.is_own(by, target))
+    }
+
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
     /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
     fn use_own(&mut self, path: &[u8], to: &Place, who: Doer) {
@@ -661,6 +666,9 @@ impl Answers {
     }
 }
 
+/// How long the kernel takes at most to make a call once it has the recorder's answer, but on a machine with far too much to do.
+const UNDER_WAY: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// What is asked about a path, where this version of it has no answer yet. It gives back what it could not see.
 type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String)>;
 
@@ -691,6 +699,17 @@ impl World {
             && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
         {
             return false;
+        }
+        if state.is_missed(&to.name, target) {
+            // Another process of the unit can be at making it: the recorder hears of that call before the kernel makes it.
+            drop(state);
+            std::thread::sleep(UNDER_WAY);
+            state = self.state();
+            known = state.places.get(&*key(path, kind)).copied();
+            if state.is_missed(&to.name, target) {
+                let what = "the unit made it, and somebody else took it away while the work ran";
+                state.spans.gap(target, "moved", path, what.to_owned());
+            }
         }
         match state.owner(&to, kind, target) {
             // The recorder's own `/proc/self` led to it, and that of the unit leads elsewhere.

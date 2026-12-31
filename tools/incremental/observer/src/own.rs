@@ -13,7 +13,9 @@
 //! Units can be at work at the same time, so one can change what another one did. No question of the other one says that, and
 //! nobody asks here who came first: [`crate::races`] says who changed what beside whom.
 
+use crate::Got;
 use crate::answer::{self, Stamp};
+use crate::mem;
 use crate::name::{Names, Place, Swapped, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
@@ -37,6 +39,12 @@ pub struct Made {
     pub new: bool,
     /// What was moved there, by its device and its inode. The kernel can refuse a move, and then this is not what is there.
     moved: Option<(u64, u64)>,
+    /// When the call that makes it came, by the clock that gives files their times.
+    since: (i64, i64),
+    /// The same by [`Owned::tick`].
+    turn: usize,
+    /// Whether nobody may make anything there, so that the kernel refuses the call.
+    is_refused: bool,
 }
 
 impl Made {
@@ -273,6 +281,26 @@ impl Owned {
         self.made.get(path).filter(|made| made.is_there(path))
     }
 
+    /// Whether these spans made something at this very path that is gone, and nobody of the work took it away. The kernel can have refused
+    /// to make it. Then nothing came into the directory either, and that has the time from before.
+    pub fn is_missed(&self, name: &[u8], is_own: &dyn Fn(usize) -> bool) -> bool {
+        let Some(made) = self.made.get(name).filter(|made| !made.is_refused && is_own(made.by.span)) else {
+            return false;
+        };
+        if self.taken.contains_key(name) || answer::stat(name, false).is_ok() {
+            return false;
+        }
+        // What is below a directory goes with it. One of that name that came later never had it.
+        let is_another =
+            |at| self.taken.contains_key(at) || self.made.get(at).is_some_and(|above| above.turn > made.turn);
+        let dir = split(name).0;
+        !ups(dir).any(is_another)
+            && match answer::stat(dir, false) {
+                Ok(there) => mem::is_since(answer::stamp(&there).ctime, made.since),
+                Err(_) => self.is_missed(dir, is_own),
+            }
+    }
+
     /// What the work made at a path or the closest above it.
     fn nearest(&self, path: &[u8]) -> Option<&Made> {
         ups(path).find_map(|at| self.made_at(at))
@@ -397,10 +425,12 @@ impl Owned {
             self.links.remove(name);
         }
         self.turns(name, by.span, !new);
+        let (since, turn) = (mem::file_tick(), self.clock);
+        let is_refused = matches!(answer::may(split(name).0, "write"), Got::Found(how) if how != "yes");
         let was_taken = self.taken.remove(name).is_some();
         // What a run makes, takes away and makes again was not there before it either.
         let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
-        self.made.insert(name.to_vec(), Made { by, new, moved: None });
+        self.made.insert(name.to_vec(), Made { by, new, moved: None, since, turn, is_refused });
     }
 
     /// Another file is about to be at a path, or none.
@@ -430,6 +460,11 @@ impl Owned {
         self.races.note(to, by.span, BELOW);
         if let Some(made) = self.made.get_mut(to) {
             made.moved = moved;
+        }
+        if is_dir {
+            // What is below it is there under the new names from now on.
+            let turn = self.clock;
+            self.made.iter_mut().filter(|(path, _)| below(path, to)).for_each(|(_, made)| made.turn = turn);
         }
         if is_mixed {
             self.mixed.insert(to.to_vec());
