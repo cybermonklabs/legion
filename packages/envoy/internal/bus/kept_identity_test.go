@@ -72,7 +72,7 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 				if WithdrawnKeptFrame(stored, item, role) {
 					t.Fatal("a caller's withdrawn. key became a withdrawal")
 				}
-				if canonicalStorageID(stored.MsgID) != keyed {
+				if KeyedMessageID(stored.MsgID) != keyed {
 					t.Fatalf("%s stored ID %q", path, stored.MsgID)
 				}
 				forward := item

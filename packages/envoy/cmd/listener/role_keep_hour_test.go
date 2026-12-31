@@ -607,7 +607,7 @@ func (s *publishSeam) installDeadLetters(t *testing.T, rig *hourRig) {
 	for i, l := range rig.listeners {
 		client := l.harness.client
 		l.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishStoredAs(ctx, subject, item, msgID) })
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishOwnNotice(ctx, subject, item, msgID) })
 		}
 		l.rewire(t)
 	}
