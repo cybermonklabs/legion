@@ -238,6 +238,28 @@ test("new absence differs from disappearance of an indexed transcript", async ()
   expect((await rows.read()).kind).toBe("unavailable")
 })
 
+test("a start whose look for the transcript came before another process of the session recorded one reads it", async () => {
+  const dir = temp()
+  const path = join(dir, "transcript.jsonl")
+  const metadataFile = join(dir, "journal")
+  const running = createClaudeRecordRows({ binding, path: async () => path, metadataFile })
+  let looks = 0
+  const starting = createClaudeRecordRows({
+    binding,
+    metadataFile,
+    async path() {
+      looks += 1
+      if (looks > 1) return path
+      await writeFile(path, line(user("one")))
+      found(await running.read())
+      return undefined
+    },
+  })
+  const read = await starting.read()
+  expect(read).toMatchObject({ kind: "found", value: { rows: [{ uuid: "one" }] } })
+  expect(found(read).journal).toEqual(found(await running.read()).journal)
+})
+
 test("a scanner that has read its transcript never makes a removed directory again, and a new one makes its own", async () => {
   const directory = join(temp(), "workspace")
   const path = join(directory, "transcript.jsonl")

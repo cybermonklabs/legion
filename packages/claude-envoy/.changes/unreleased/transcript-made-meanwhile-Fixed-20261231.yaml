@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Claude Code session that starts while another process of the same session writes the first line of the
+  transcript gets its messages at once. Before, the start could take that transcript for missing, and the
+  session received nothing until the next heartbeat.
+time: 2026-12-31T16:20:00Z
+custom:
+  Issue: INFRA-8612
