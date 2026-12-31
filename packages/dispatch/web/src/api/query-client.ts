@@ -388,7 +388,7 @@ function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undef
   return query === undefined ? undefined : failedReads.get(query);
 }
 
-export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
+export function useFailedRead(queryKey: QueryKey): Error | undefined {
   const client = useQueryClient();
   const queryHash = hashKey(queryKey);
   const subscribe = useCallback(
@@ -398,7 +398,7 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
       }),
     [client, queryHash]
   );
-  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey)?.error);
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
