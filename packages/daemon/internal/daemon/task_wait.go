@@ -130,7 +130,16 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
-	if err != nil || !found || launch.EndedAt != nil || launch.Session != taskWait.Session {
+	if err != nil || !found || launch.Session != taskWait.Session {
+		return err
+	}
+	ended, err := store.TaskProcessEnded(ctx, r.pool, launch)
+	if err != nil {
+		return err
+	}
+	if ended {
+		// Nobody is there to hear that the time came. The end of the wait lets the next launch start.
+		_, err := client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
