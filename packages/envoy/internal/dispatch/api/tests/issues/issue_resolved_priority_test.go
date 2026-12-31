@@ -80,7 +80,7 @@ func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.
 	t.Run("after a person's write of A's priority to 1", func(t *testing.T) {
 		apitest.RequireTaken(t, "a person's write of A's priority to 1", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+seed.A, map[string]any{"priority": 1}, "alice"), http.StatusOK)
 		for _, key := range []string{seed.C, seed.G} {
-			read := apitest.ReadResolved(t, handler, key)
+			read := apitest.ReadIssue(t, handler, key, "alice")
 			seed.RequireResolvedAs(t, "GET /api/v1/issues/{key} after A's write", apitest.ResolvedWant{Key: key, Resolved: new(1), From: seed.A},
 				read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		}
@@ -111,7 +111,7 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 		{"priority=0&priority=none", slices.Concat(zero, none)},
 	} {
 		listed := []string{}
-		for _, row := range apitest.ListResolved(t, handler, "project=ACME&"+filter.query) {
+		for _, row := range apitest.ListIssues(t, handler, "project=ACME&"+filter.query, "alice") {
 			listed = append(listed, row.Key)
 		}
 		for _, key := range filter.want {
@@ -362,7 +362,7 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 		t.Helper()
 		apitest.RequireTaken(t, "the shared token's PATCH of "+seed.Name(key), shared.Send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
 		for _, want := range wants {
-			read := apitest.ReadResolved(t, rig.Handler, want.Key)
+			read := apitest.ReadIssue(t, rig.Handler, want.Key, "alice")
 			seed.RequireResolvedAs(t, "GET /api/v1/issues/{key} after the write", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		}
 	}
@@ -445,11 +445,11 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 	person := rig.Credential(t, "a personal token holding person")
 	detached := func(t *testing.T, seed testserver.ResolvedSeed, key string, wants ...apitest.ResolvedWant) {
 		t.Helper()
-		if parent := apitest.ReadResolved(t, rig.Handler, key).Parent; parent != nil {
+		if parent := apitest.ReadIssue(t, rig.Handler, key, "alice").Parent; parent != nil {
 			t.Errorf("%s after the detach is under %s, want a root", seed.Name(key), seed.Name(*parent))
 		}
 		for _, want := range wants {
-			read := apitest.ReadResolved(t, rig.Handler, want.Key)
+			read := apitest.ReadIssue(t, rig.Handler, want.Key, "alice")
 			seed.RequireResolvedAs(t, "GET /api/v1/issues/{key} after the detach", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		}
 	}
@@ -622,7 +622,7 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 	shared := rig.Credential(t, apitest.LegionSharedToken)
 	refusedClose := func(t *testing.T, seed testserver.ResolvedSeed, key string, body map[string]any, kept ...string) {
 		t.Helper()
-		spec := apitest.ReadResolved(t, rig.Handler, key).PrimaryArtifactID
+		spec := apitest.ReadIssue(t, rig.Handler, key, "alice").PrimaryArtifactID
 		if _, err := apitest.ReplaceDocumentText(rig.Database, api.ServerDepsForTest(rig.Served).Docs, spec,
 			"Context\n\n:::ask{#p0-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
 			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}); err != nil {

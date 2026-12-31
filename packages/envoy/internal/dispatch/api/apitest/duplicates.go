@@ -19,7 +19,7 @@ func CreateIssueRequest(t *testing.T, handler http.Handler, body map[string]any)
 
 func CreateIssueOnTheSide(t *testing.T, handler http.Handler, body map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return StartJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v1/issues", body)
+	return StartJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v2/issues", body)
 }
 
 func CreateDuplicateTestProject(t *testing.T, handler http.Handler, key string) {
