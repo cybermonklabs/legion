@@ -1,10 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -418,7 +420,37 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject == held.TeamProject {
 		return nil
 	}
-	return Errorf(apicode.RunReportForbidden, "only the plan holder's current architect can write the plan")
+	return errNotPlanArchitect
+}
+
+var errNotPlanArchitect = Errorf(apicode.RunReportForbidden, "only the plan holder's current architect can write the plan")
+
+// RequireTaskPlanVersion is RequireTaskPlanSelection for the version tasks. Where the caller is not
+// the plan holder's current architect, its refusal also names each task of the selected plan that the
+// version changes or removes, if the caller can read the issue. Nil tasks, a write that is no plan of
+// tasks, names none.
+func RequireTaskPlanVersion(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string, tasks []workflowstore.PlanTask) error {
+	refusal := RequireTaskPlanSelection(ctx, q, writer, issue, project, planAttempt, architectSession)
+	if refusal != errNotPlanArchitect || tasks == nil {
+		return refusal
+	}
+	held, err := workflowstore.NewestPlan(ctx, q, issue)
+	if err != nil {
+		return err
+	}
+	changed := held.TasksChangedBy(tasks)
+	if len(changed) == 0 {
+		return refusal
+	}
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{issue})
+	if err != nil || !visible[issue] {
+		return cmp.Or(err, refusal)
+	}
+	named := "task " + changed[0]
+	if len(changed) > 1 {
+		named = "tasks " + strings.Join(changed, ", ")
+	}
+	return Errorf(apicode.RunReportForbidden, "%s, so this version cannot change or remove %s of %s", errNotPlanArchitect.Message, named, issue)
 }
 
 func TaskTakeOwners(issue, teamIssue string) []store.Owner {
