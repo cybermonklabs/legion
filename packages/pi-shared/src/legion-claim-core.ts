@@ -263,15 +263,21 @@ const CLAIMED_AGAIN: Record<string, true> = {
 };
 
 export function claimAgainReason(error: unknown): "was answered 503" | "did not land" | undefined {
+  let reason: "did not land" | undefined;
   for (let failure = error; failure instanceof Error; failure = failure.cause) {
     if (failure.name === "EnvoyApiError") {
       return answered503(failure) ? "was answered 503" : undefined;
     }
-    if (CLAIMED_AGAIN[failure.name] === true && !(failure.cause instanceof Error)) {
-      return "did not land";
-    }
+    if (failure.name === "EnvoyCredentialError" || olderCredentialError(failure)) return undefined;
+    if (CLAIMED_AGAIN[failure.name] === true) reason = "did not land";
   }
-  return undefined;
+  return reason;
+}
+
+function olderCredentialError({ name, message, cause }: Error): boolean {
+  return (
+    name === "EnvoyUnansweredError" && cause instanceof Error && message === messageFor(cause)
+  );
 }
 
 function answered503(error: Error): boolean {

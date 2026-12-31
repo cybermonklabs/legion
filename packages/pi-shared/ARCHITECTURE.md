@@ -109,8 +109,10 @@ This file owns the interface between those two plugins and the rules both follow
   It is made again (`claimRoleAgainOnBusy`) after 1, 2, 4, 8 and 16 s and then every 30 s, until it lands or the session stops, for each failure that an outage gives: a connection that was refused or reset, an answer that did not come in time, a 503, and a session with no relay subject yet.
   Oh My Pi registers again at each try, and Claude Code and Codex register only until the listener has accepted a registration of the session.
   Any other answer ends the claim, since the listener judged it, but after a 408 or a 5xx other than 503 `setRole` first asks again itself for up to 30 s.
-  A credential that the secrets broker refuses ends the claim too, whatever the tries before it met.
-  The failure can be the cause of another error, and the plugin that reads it is not the one that made it, so `claimAgainReason` reads the causes by error name, and a failure that has a cause is judged by that cause.
+  A credential that the secrets broker refuses ends the claim too, whatever the tries before it met: after a request without an answer, that failure is an `EnvoyCredentialError`.
+  The failure can be the cause of another error, and the plugin that reads it is not the one that made it, so `claimAgainReason` reads the names of an error and of its causes.
+  An answer or a credential failure among them decides, and without one a connection failure among them has the claim made again, whether or not it carries a cause of its own.
+  A pi-envoy older than that name throws an `EnvoyUnansweredError` with the credential failure as its cause and with that failure's own message, and the message tells it from a request that got no answer.
   Each try after the first asks for the role only if no other session holds it (`/v1/roles/set-if-holder`), so a session that comes back from an outage leaves the role with a session that took it meanwhile.
   Three repeats inside `setRole` ask outright instead, and can take it: those after a first claim whose connection was refused, and those after a first claim that the listener answered with `role_claim_not_written`, each for up to 30 s, and each one after a 405 from an older listener, which has no conditional route.
   A claim names as replaced only the session that the daemon gives, because the listener hands that session's messages over with the role.
