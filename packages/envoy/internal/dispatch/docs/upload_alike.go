@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const alikeBudget = 1 << 26
+const (
+	alikeBudget      = 1 << 26
+	refusingQuarters = 3
+)
 
 type alikeBlock struct {
 	pmdoc.BlockSpan
@@ -28,6 +31,7 @@ type alikeBlocks struct {
 	live, uploaded []alikeBlock
 	liveAt         map[*pmdoc.Node]int
 	liveTexts      map[string]struct{}
+	stands         map[*pmdoc.Node]*pmdoc.Node
 	standing       map[*pmdoc.Node]standsBy
 	left           int
 	undecided      map[*pmdoc.Node]bool
@@ -35,7 +39,7 @@ type alikeBlocks struct {
 
 func newAlikeBlocks(u uploadAnchors) *alikeBlocks {
 	alike := &alikeBlocks{
-		liveAt: map[*pmdoc.Node]int{}, liveTexts: map[string]struct{}{}, standing: make(map[*pmdoc.Node]standsBy, len(u.stands)),
+		liveAt: map[*pmdoc.Node]int{}, liveTexts: map[string]struct{}{}, stands: u.stands, standing: make(map[*pmdoc.Node]standsBy, len(u.stands)),
 		left: alikeBudget, undecided: map[*pmdoc.Node]bool{},
 	}
 	known := map[string]int32{}
@@ -121,8 +125,12 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 			return pmdoc.BlockSpan{}, false
 		}
 	}
+	refusing := (refusingQuarters*shared + 3) / 4
 	for index, live := range a.live {
-		if index != at && pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) && asAlike(stand, live) {
+		if index == at || !pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) || !asAlike(stand, live) {
+			continue
+		}
+		if a.standing[a.stands[live.Node]] < standsByWords || a.shared(stand, live, refusing) >= refusing {
 			return pmdoc.BlockSpan{}, false
 		}
 	}
