@@ -1378,6 +1378,36 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestASentSideQuestionWhoseRecordFailsAfterItsPassEndedIsLogged(t *testing.T) {
+	listener, sends, started, release := stallingSweepListener(t)
+	defer release()
+	handler, database, _, registered := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: clocktest.Held(),
+	})
+	rig := testserver.SweepRig{T: t, Database: database}
+	strandedSideQuestionsOn(t, handler, rig, "RECORD", 1, "30 seconds")
+	ticks := clocktest.New(time.Now())
+	lifetime, end := ticks.WithDeadline(t.Context(), ticks.Now().Add(2*api.MaintenanceSweepInterval))
+	defer end()
+	served := testserver.DirectServer(*api.ServerDepsForTest(registered))
+	*api.ServerLifetimeForTest(served) = lifetime
+	logged := apitest.CaptureLog(t)
+	done := startResumeSweep(t, ticks, api.MaintenanceSweepInterval, apitest.SweepLeases(t, database), api.ServerSettleOwedDeliveriesFuncForTest(served))
+	testwait.Receive(t, "the listener to receive the side question before the cutoff", started)
+	ticks.Advance(api.MaintenanceSweepInterval)
+	release()
+	if err := testwait.Receive(t, "the pass to end", done); err != nil {
+		t.Fatal(err)
+	}
+	if keys, claimed := apitest.KeysOf(sends), rig.Count(`select count(*) from definitions where side_question_claimed_at is not null`); len(keys) != 1 || claimed != 1 {
+		t.Fatalf("the listener received %v and %d claims stay, want one side question sent and its record failed", keys, claimed)
+	}
+	if !strings.Contains(logged.String(), "dispatch: resume an owed side question") {
+		t.Errorf("no line says that the record of the sent side question failed:\n%s", logged)
+	}
+}
+
 func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testing.T) {
 	t.Parallel()
 	listener, sends, started, release := stallingSweepListener(t)

@@ -232,16 +232,22 @@ func TestAClaimWithNoAnswerEndsAtItsLimitAndCountsNoAttempt(t *testing.T) {
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Clock = fake
 	served := testserver.DirectServer(deps)
-	claimed := make(chan error, 1)
-	go func() { claimed <- api.ServerResumeDefinitionForTest(served, t.Context(), id, "alice") }()
-	storetest.WaitForLockWaiters(t, holder, 1)
 	limit := fake.Now().Add(core.DefinitionClaimWaitForTest)
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), fake, core.DefinitionClaimWaitForTest/2)
+	defer stop()
+	claimed := make(chan error, 1)
+	go func() { claimed <- api.ServerResumeDefinitionForTest(served, pass, id, "alice") }()
+	storetest.WaitForLockWaiters(t, holder, 1)
 	if armed := fake.Armed(); !slices.ContainsFunc(armed, limit.Equal) {
 		t.Fatalf("a claim that waits for the database has the limits %v, want one at %v", armed, limit)
 	}
 	fake.Advance(core.DefinitionClaimWaitForTest)
-	if err := testwait.Receive(t, "the claim to end at its limit", claimed); !errors.Is(err, context.DeadlineExceeded) {
+	err := testwait.Receive(t, "the claim to end at its limit", claimed)
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the claim at its limit answered %v, want an error that wraps context.DeadlineExceeded", err)
+	}
+	if pass.Err() == nil || core.SweepPassErrorForTest(pass, err) == nil {
+		t.Errorf("a pass that ended (%v) before the claim's limit takes %q for its own end, want it reported", pass.Err(), err)
 	}
 	testwait.Until(t, "the database to drop the ended claim (the waiting claims last read)", func() (int, bool) {
 		waiting, err := storetest.LockWaiters(t.Context(), holder)

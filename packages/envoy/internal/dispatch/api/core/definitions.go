@@ -238,7 +238,7 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
 	if err := s.SettleSideQuestion(claim, err == nil); err != nil {
-		return fmt.Errorf("settle definition %s's side question: %w", id, err)
+		return ownTimeError{fmt.Errorf("settle definition %s's side question: %w", id, err)}
 	}
 	return nil
 }

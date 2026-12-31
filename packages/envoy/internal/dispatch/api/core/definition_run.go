@@ -263,7 +263,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("claim a stopped Define: %w", err)
+		return ownTimeError{fmt.Errorf("claim a stopped Define: %w", err)}
 	}
 	if !ended {
 		s.Detached.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
