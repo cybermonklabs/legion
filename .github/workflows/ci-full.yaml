@@ -5,6 +5,8 @@ on:
     types: [opened, ready_for_review, labeled]
 
 permissions:
+  # ci.yaml asks for it: its ci job reads the Daemon rollback run of a required selection alone.
+  actions: read
   contents: read
   # ci.yaml signs in to the build service with an OIDC token (bazel/remote/README.md).
   id-token: write

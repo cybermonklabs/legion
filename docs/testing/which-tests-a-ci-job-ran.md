@@ -27,6 +27,11 @@ They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
+A pull request whose merge changes daemon migrations (`packages/daemon/internal/store/migrations`), test-database template setup (`packages/daemon/internal/testpg`, `testdb.Template` or `testpg.Main` callers, and the files that define `Store.Migrate`, `pg.Open` and `Pool.Migrate`), or the rollback check itself also needs the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), the check that Release Packages runs after the merge.
+As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
+The `plan` job must pass, along with `static check` and `replay from the published release` for migration changes and `replay of this merge's tests` for template setup changes.
+On any other pull request `ci` waits for nothing.
+The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.

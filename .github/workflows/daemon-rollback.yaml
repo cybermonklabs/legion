@@ -1,0 +1,133 @@
+name: Daemon rollback
+run-name: >-
+  ${{ format('Daemon rollback for #{0} at {1}{2}', github.event.pull_request.number,
+      github.event.pull_request.head.sha, github.event.pull_request.draft && ' (draft)' || '') }}
+
+# Release Packages' daemon_rollback job, run on a pull request before it merges: it refuses what
+# the release would refuse. The plan job reads the merge's changes, and each check runs only where
+# they need it (ci-daemon-rollback.py plan). ci.yaml's required ci job waits for this run when the
+# merge needs a check, and passes only when each job the merge needs passed; on any other pull
+# request it waits for nothing (ci-daemon-rollback.py wait).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+# A new head's run cancels the run of the head it replaced, whose replays would only take runners.
+# A re-run keeps a group of its own, so re-running jobs cancels no other run.
+concurrency:
+  group: ${{ github.run_attempt != '1' && format('daemon-rollback-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('daemon-rollback-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
+jobs:
+  plan:
+    name: plan
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      migrations: ${{ steps.plan.outputs.migrations }}
+      templates: ${{ steps.plan.outputs.templates }}
+      previous: ${{ steps.previous.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Choose the checks this merge needs
+        id: plan
+        run: python3 -I .github/scripts/ci-daemon-rollback.py plan "$(git rev-parse HEAD^1)" "$GITHUB_SHA"
+      - name: Select the published release before this merge
+        id: previous
+        if: steps.plan.outputs.migrations == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-rollback-target.sh legion-v . ''
+      - name: Require a published release
+        if: steps.plan.outputs.migrations == 'true'
+        env:
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
+        run: |
+          if [[ -z "$PREVIOUS_VERSION" || "$PREVIOUS_VERSION" == 0.0.0 ]]; then
+            echo '::error::No published legion-v release is in this merge.'
+            exit 1
+          fi
+
+  static:
+    name: static check
+    needs: plan
+    if: needs.plan.outputs.migrations == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Check the new migrations against that release
+        env:
+          PREVIOUS_VERSION: ${{ needs.plan.outputs.previous }}
+          TMPDIR: ${{ runner.temp }}
+        run: .github/scripts/release-check-daemon-rollback.sh --static "$PREVIOUS_VERSION" "$GITHUB_SHA"
+
+  replay:
+    name: replay from the published release
+    needs: plan
+    if: needs.plan.outputs.migrations == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Replay that release's database tests on this merge's migrations
+        env:
+          PREVIOUS_VERSION: ${{ needs.plan.outputs.previous }}
+          TMPDIR: ${{ runner.temp }}
+        run: .github/scripts/release-check-daemon-rollback.sh "$PREVIOUS_VERSION" "$GITHUB_SHA"
+
+  template-replay:
+    name: replay of this merge's tests
+    needs: plan
+    if: needs.plan.outputs.templates == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # The next release's check takes this merge as the release before it. Its tests must take
+      # one more migration the way they take the published release's: each template applies it once.
+      - name: Commit one fixture migration after this merge
+        id: fixture
+        run: python3 -I .github/scripts/ci-daemon-rollback.py fixture "$GITHUB_SHA"
+      - name: Replay this merge's database tests on the fixture migration
+        env:
+          FIXTURE: ${{ steps.fixture.outputs.commit }}
+          TMPDIR: ${{ runner.temp }}
+        run: .github/scripts/release-check-daemon-rollback.sh --previous-commit "$GITHUB_SHA" "$FIXTURE"
