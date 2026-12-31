@@ -3,6 +3,7 @@ package verification
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -29,6 +30,7 @@ func (d *decider) taskEvidence() error {
 		return err
 	}
 	var acceptances []Record
+	var refusedAcceptances []string
 	for _, deciding := range decided.Basis.Reports {
 		task := w.Plan.TaskByKey(deciding.Task)
 		if task == nil || !task.Checking() {
@@ -40,10 +42,20 @@ func (d *decider) taskEvidence() error {
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
 			// The merge gate counted this report by its own rule (MergeEvidence): the decision only
-			// refuses more.
-			if made && elsewhere == nil && (d.namedHere(named) || named == nil && d.took(a, decided.Producer)) {
+			// refuses more. The report counts where it or its launch names pr, or, where neither
+			// names a pull request, where its attempt took the work that binds pr.
+			switch {
+			case !made:
+				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s was made for %s", task.ID, deciding.Receipt, madeFor(a)))
+			case elsewhere != nil:
+				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s names %s#%d, not #%d", task.ID, deciding.Receipt,
+					elsewhere.Repository, elsewhere.Number, d.pr.Number))
+			case d.namedHere(named) || d.launchedHere(a, deciding.Launch) || named == nil && d.took(a, decided.Producer):
 				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 				acceptances = append(acceptances, record)
+			default:
+				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s names no pull request, and its attempt took no attempt of the work that binds #%d",
+					task.ID, deciding.Receipt, d.pr.Number))
 			}
 			continue
 		}
@@ -76,6 +88,11 @@ func (d *decider) taskEvidence() error {
 		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
 		return nil
 	}
+	// One acceptance the decision counts hides no other that the gate counted and the decision
+	// refuses.
+	for _, detail := range refusedAcceptances {
+		d.miss(KindAcceptance, "%s", detail)
+	}
 	for _, record := range acceptances {
 		d.count(record)
 	}
@@ -99,6 +116,14 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *r
 		}
 	}
 	return nil
+}
+
+// launchedHere reports whether the launch that made the report is placed on pr.
+func (d *decider) launchedHere(a *workflowstore.TaskAttempt, launch uint64) bool {
+	return slices.ContainsFunc(a.Launches, func(made workflowstore.AttemptLaunch) bool {
+		return uint64(made.Number) == launch && made.Placement != nil &&
+			d.namedHere(&report.ResultPullRequest{Repository: made.Placement.Repository, Number: made.Placement.PullRequest})
+	})
 }
 
 func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {

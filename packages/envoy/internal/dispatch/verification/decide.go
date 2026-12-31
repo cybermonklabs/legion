@@ -104,11 +104,12 @@ type Reader interface {
 // its task attests now, or where the report or its launch names another pull request (spec R25: a
 // run that names another pull request decides nothing for it). Only a testing or review task attests
 // (spec R25 (2)), so only its report counts, as an attestation. An acceptance task's report counts
-// where its attempt was made for its task's role and type and neither it nor its launch names
-// another pull request, and, where neither names one, only where its attempt took the attempt of
-// the work that binds pr as an input, directly or through the attempts it took: the inputs saved
-// when it was made, not the plan read now. A work task that no testing or review task attests is
-// missing, and an acceptance task's report must accept the head. Under a plan of steps each task the
+// where its attempt was made for its task's role and type, neither it nor its launch names another
+// pull request, and it or its launch names pr, or, where neither names one, its attempt took the
+// attempt of the work that binds pr as an input, directly or through the attempts it took: the
+// inputs saved when it was made, not the plan read now. Each other acceptance report the gate
+// counted is missing, even where another counts. A work task that no testing or review task
+// attests is missing, and an acceptance task's report must accept the head. Under a plan of steps each task the
 // pull request carries must hold a passing attestation of each of its attesters, and the daemon's
 // acceptance must name the head. There an attestation record that names no pull request counts
 // only where its task's daemon run names pr and its attesting run's step record names no other pull
