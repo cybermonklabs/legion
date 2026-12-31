@@ -1126,12 +1126,17 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 // its author alone, so after the private scrub, with no private project, no row of any table holds what
 // was written, no request and no row that hangs on one is left, each question keeps its byte length in
 // its node and its tuple, and each run's node and its source tuple still name the source by which the
-// hour's sweep removes a run (graphstore.SourceGoingRequests).
+// hour's sweep removes a run (graphstore.SourceGoingRequests). Each answer also has a word of the server's
+// own vocabulary, which the pass over private words keeps, so that only the scrub of a frame's text
+// takes it away.
 func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const marker, lower = "GoingSentinelQuokka", "goingsentinelquokka"
+	const marker, lower, serverWord = "GoingSentinelQuokka", "goingsentinelquokka", "budget"
+	if !copyServerVocabulary[serverWord] {
+		t.Fatalf("the server's vocabulary lacks %q, so a frame that the scrub leaves out would lose it too", serverWord)
+	}
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('PUBGO', 'Public', 'alice', 'public')`); err != nil {
 		t.Fatal(err)
 	}
@@ -1141,7 +1146,7 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 		swept   bool
 	}{{project: "PUBGO"}, {project: ""}, {project: "PUBGO", swept: true}} {
 		project := asked.project
-		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+"."
+		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+" within its "+serverWord+"."
 		var run string
 		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, $1, $2, now() + interval '1 hour') returning id::text`, project, question).Scan(&run); err != nil {
@@ -1196,6 +1201,13 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 		if strings.Contains(strings.ToLower(line), lower) {
 			t.Errorf("a row holds %s after the scrub: %s => %s", marker, table, line)
 		}
+	}
+	var kept int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where kind = 'frame' and strpos(to_id, $1) > 0`, serverWord).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Errorf("%d frames hold %q of an answer after the scrub, want none", kept, serverWord)
 	}
 	for run, question := range questions {
 		var nodeWords, wordsTuple, source, sourceTuple string
