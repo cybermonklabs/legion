@@ -66,6 +66,7 @@ type checkStatesSettler struct {
 	backlog           *checkStatesBacklog
 	buildCommit       string
 	refused           refusedIssues
+	offCI             map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -109,7 +110,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
-		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit, offCI: map[string]checksVersion{},
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -277,12 +278,19 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		}
 		holdBacklog = !uniform
 	}
+	issues, err = c.dropCIMarks(ctx, issues)
+	if err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}
+		}
+		slog.Warn("dispatch: drop the marks of CI facts that no check rests on; each issue is settled", "error", err)
+	}
 	for _, issue := range issues {
-		if holdBacklog && c.backlog.holds(issue) {
+		if holdBacklog && c.backlog.holds(issue.key) {
 			soon = true
 			continue
 		}
-		ran, settleFailed, owed := c.settle(ctx, issue)
+		ran, settleFailed, owed := c.settle(ctx, issue.key)
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
@@ -316,28 +324,29 @@ const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 
 const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
 
-func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
+func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]owedIssue, error) {
 	rows, err := c.pool.Query(ctx, `
-		select issue_key from (
-			select issue_key, min(id) as first from check_states_owed where due_at <= now() group by issue_key
+		select issue_key, case when bool_and(ci) then min(marks) end from (
+			select issue_key, min(id) as first, bool_and(ci) as ci, array_agg(id) as marks
+			from check_states_owed where due_at <= now() group by issue_key
 			union all
-			select issue_key, null from check_states where event_seq = 0 and not issue_key = any($2)
+			select issue_key, null, false, null from check_states where event_seq = 0 and not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
+			select issue_key, null, false, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_sets where verification_serial is null and not issue_key = any($2)
+			select issue_key, null, false, null from check_state_sets where verification_serial is null and not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_sets where (`+checkStatePullScopeOwed+`) and not issue_key = any($2)
+			select issue_key, null, false, null from check_state_sets where (`+checkStatePullScopeOwed+`) and not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_pull_scope_owed where not issue_key = any($2)
+			select issue_key, null, false, null from check_state_pull_scope_owed where not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
+			select issue_key, null, false, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 			union all
-			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
+			select issue_key, null, false, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
 			union all
-			select issue_key, null from workflow_review_checks_owed where not issue_key = any($2)
+			select issue_key, null, false, null from workflow_review_checks_owed where not issue_key = any($2)
 			union all
-			select issue_key, null from workflow_task_github_readiness_owed where pending and not issue_key = any($2)
+			select issue_key, null, false, null from workflow_task_github_readiness_owed where pending and not issue_key = any($2)
 		) owed
 		group by issue_key
 		having min(first) is not null or not exists (select 1 from check_states_owed retry
@@ -346,7 +355,10 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedIssue, error) {
+		var issue owedIssue
+		return issue, row.Scan(&issue.key, &issue.ciMarks)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -410,6 +422,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 	}
+	delete(c.offCI, issue)
 	if c.hooks.AfterMarks != nil {
 		c.hooks.AfterMarks(issue)
 	}
@@ -487,6 +500,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 		c.refused.release(issue)
+		if computed.offCI != nil && !computed.retry && !computed.recheckJoined {
+			c.offCI[issue] = *computed.offCI
+		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
@@ -585,6 +601,7 @@ type checkStatesComputed struct {
 	expiries          []checkStateExpiry
 	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+	offCI             *checksVersion
 }
 
 type checkStateWholeReads struct {
@@ -621,6 +638,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
+	}
+	if computed.offCI, err = c.checksOffCI(ctx, issue, checksVersion{artifact.ID, version}, checks); err != nil {
+		return computed, err
 	}
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
