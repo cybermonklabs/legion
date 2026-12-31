@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -114,18 +115,21 @@ func readRoots(ctx context.Context, tx pgx.Tx, issues []string) (map[string]tree
 	if len(issues) == 0 {
 		return roots, nil
 	}
-	rows, err := tx.Query(ctx, readRootsSQL, issues)
-	if err != nil {
-		return nil, err
-	}
-	var issue string
-	var at treeRoot
-	_, err = pgx.ForEachRow(rows, []any{&issue, &at.ownID, &at.root, &at.id}, func() error {
-		if at.root == "" {
-			return fmt.Errorf("dispatch: %s is its own ancestor, so its issue tree has no root", issue)
+	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, readRootsSQL, issues)
+		if err != nil {
+			return err
 		}
-		roots[issue] = at
-		return nil
+		var issue string
+		var at treeRoot
+		_, err = pgx.ForEachRow(rows, []any{&issue, &at.ownID, &at.root, &at.id}, func() error {
+			if at.root == "" {
+				return fmt.Errorf("dispatch: %s is its own ancestor, so its issue tree has no root", issue)
+			}
+			roots[issue] = at
+			return nil
+		})
+		return err
 	})
 	return roots, err
 }

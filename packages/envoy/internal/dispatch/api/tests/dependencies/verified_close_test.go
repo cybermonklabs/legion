@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +30,7 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 	pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob", apitest.ResultBody("k1", "pass", apitest.MergeCommit, map[string]any{"run_branch": branch}))
 	apitest.WantStatus(t, "say that the pass supersedes the fail",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The repaired environment passed."), "alice"), http.StatusOK)
-	if _, err := api.ServerReadCloseChecksForTest(rig.Served, t.Context(), issue, nil, false); err != nil {
+	if _, err := api.ServerReadCloseChecksForTest(rig.Served, store.WithSystemWork(t.Context()), issue, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	testserver.SettledResultsCut(t, rig.Database, rig.Served)
