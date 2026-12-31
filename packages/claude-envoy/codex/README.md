@@ -86,10 +86,6 @@ The plugin's `dispatch` tool ends a command after 13 min 20 s, room for a write 
 npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 ```
 
-When the release list names `codex-envoy` for `envoy`, the package also exposes `bin/envoy` as
-an npm command. The launcher uses the optional platform package or the verified release archive.
-[Legion CLI packages](https://github.com/cybermonklabs/legion/tree/main/packages/legion-cli)
-
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
 The server records a take in the session's own host-record file, `codex-host-records/<session>.jsonl` under `PLUGIN_DATA`; outside a registered pod the session's id is the thread's.

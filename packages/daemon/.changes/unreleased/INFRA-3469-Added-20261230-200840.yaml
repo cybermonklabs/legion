@@ -1,5 +1,0 @@
-kind: Added
-body: The worker and distribution images can carry the Go binaries listed in .github/legion-cli.json. The images put each binary on PATH and provide the platform package used by the selected Envoy plugins.
-time: 2026-12-30T20:08:40.213311478Z
-custom:
-    Issue: INFRA-3469

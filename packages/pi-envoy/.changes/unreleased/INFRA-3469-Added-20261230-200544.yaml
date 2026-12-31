@@ -1,5 +1,0 @@
-kind: Added
-body: Prepare the plugin package to carry the Envoy CLI launcher when the release list includes it.
-time: 2026-12-30T20:05:44.455597938Z
-custom:
-    Issue: INFRA-3469
