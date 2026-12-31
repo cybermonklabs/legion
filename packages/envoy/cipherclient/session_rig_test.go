@@ -257,9 +257,10 @@ func newDeviceLogin(t *testing.T, rig *ciphertest.Rig) deviceLoginFixture {
 	}
 	expires, _ := token.Extra("credential_expires_at").(string)
 	answered, _ := token.Extra("credential_id").(string)
-	if token.AccessToken == "" || token.RefreshToken == "" || expires == "" || answered != credentialID || token.ExpiresIn <= 0 {
-		t.Fatalf("the device token answer holds credential_id %q (approved %q), credential_expires_at %q and expires_in %d, an access token %t and a refresh token %t; want all of them",
-			answered, credentialID, expires, token.ExpiresIn, token.AccessToken != "", token.RefreshToken != "")
+	life, _ := token.Extra("expires_in").(float64)
+	if token.AccessToken == "" || token.RefreshToken == "" || expires == "" || answered != credentialID || life <= 0 {
+		t.Fatalf("the device token answer holds credential_id %q (approved %q), credential_expires_at %q and expires_in %v, an access token %t and a refresh token %t; want all of them",
+			answered, credentialID, expires, life, token.AccessToken != "", token.RefreshToken != "")
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -277,7 +278,7 @@ func newDeviceLogin(t *testing.T, rig *ciphertest.Rig) deviceLoginFixture {
 	}{
 		Key: base64.StdEncoding.EncodeToString(der), CredentialID: credentialID, RefreshToken: token.RefreshToken,
 		ExpiresAt: expires, Broker: rig.URL, AccessToken: token.AccessToken,
-		AccessExpiresAt: token.Expiry.UTC().Format("2006-01-02T15:04:05.000Z"), AccessLifeSeconds: token.ExpiresIn,
+		AccessExpiresAt: token.Expiry.UTC().Format("2006-01-02T15:04:05.000Z"), AccessLifeSeconds: int64(life),
 	})
 	if err != nil {
 		t.Fatal(err)

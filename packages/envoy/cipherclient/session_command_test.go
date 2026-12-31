@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -84,7 +86,9 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 	o := newOrigin(t)
 	const session = "e2e-dispatch-files"
 	key := ciphertest.NewSigningKey(t)
-	answer := ciphertest.TokenForm(t, rig.URL, key, ciphertest.PodExchangeForm(rig.MintSubjectToken(t, ciphertest.ExchangeRolesAccount, ""), session))
+	pod := uuid.NewString()
+	registerPodSession(t, rig, pod, session, keyThumbprint(t, key))
+	answer := ciphertest.TokenForm(t, rig.URL, key, ciphertest.PodExchangeForm(rig.MintSubjectToken(t, ciphertest.ExchangeRolesAccount, pod), session))
 	if answer.Status != http.StatusOK || answer.AccessToken == "" {
 		t.Fatalf("the rig's trade for the token file = %d %s, want 200 and an access token", answer.Status, answer.Body)
 	}
