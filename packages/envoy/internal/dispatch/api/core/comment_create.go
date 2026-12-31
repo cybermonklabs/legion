@@ -854,7 +854,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	}
 	events = append(events, event)
 	comment.Anchor = AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
-	if comment.AskID != nil {
+	if comment.AskID != nil && comment.ID == "" {
 		following, err := asks.FollowAuthor(r.Context(), ledger.Asks, start.lock, *comment.AskID, actor, comment.CreatedAt)
 		if err == nil {
 			err = ledger.Queue(func(b *store.WriteBatch) error {
