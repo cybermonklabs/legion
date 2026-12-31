@@ -39,11 +39,15 @@ func TestTheOwnerLockGateContractCatalogCheckRejectsOmittedDrops(t *testing.T) {
 func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
+	started := time.Now()
 	database := openMigratedTestStore(t, ownerLockGateContractPredecessor(t))
+	t.Logf("store timing stage=opened-contract-predecessor elapsed=%s", time.Since(started))
 	call := stageOwnerLockGateCall(t, database)
+	t.Logf("store timing stage=staged-old-call elapsed=%s", time.Since(started))
 	if err := database.MigrateThrough(ctx, ownerLockGateContractPredecessor(t)); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("store timing stage=migrated-through-predecessor elapsed=%s", time.Since(started))
 	private := migrationsThrough(t, ownerLockGateContractVersion)
 	contract := "migrations/" + ownerLockGateContractMigration
 	_, drops, found := strings.Cut(string(private[contract].Data), "$owner_lock_gate_guard$;")
@@ -55,6 +59,7 @@ func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T)
 	if err := database.migrate(ctx, private); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("store timing stage=applied-private-migration elapsed=%s", time.Since(started))
 	if err := ownerLockGateContractCatalogError(ctx, database); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +68,7 @@ func TestTheOwnerLockGateContractDrainBypassBreaksTheStagedOldBody(t *testing.T)
 	if !errors.As(err, &pgErr) || (pgErr.Code != "42P01" && pgErr.Code != "42883") {
 		t.Fatalf("the resumed old body answered %v, want a missing helper or relation", err)
 	}
+	t.Logf("store timing stage=checked elapsed=%s", time.Since(started))
 	t.Logf("drain-bypass control: SQLSTATE=%s where=%s error=%v", pgErr.Code, pgErr.Where, err)
 }
 

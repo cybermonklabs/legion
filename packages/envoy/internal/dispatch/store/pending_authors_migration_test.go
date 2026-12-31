@@ -3,12 +3,15 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	started := time.Now()
 	store := openMigratedTestStore(t, 83)
+	t.Logf("store timing stage=opened-version-83 elapsed=%s", time.Since(started))
 	var artifactID string
 	if err := store.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name) values ('CORE', 'Core') returning key),
@@ -20,10 +23,13 @@ func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *tes
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed a document owing a settlement at 0083: %v", err)
 	}
+	t.Logf("store timing stage=seeded-settlement elapsed=%s", time.Since(started))
 	nameADefaultAssigneeOnEveryProject(t, store)
+	t.Logf("store timing stage=staged-default-assignee elapsed=%s", time.Since(started))
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through 0084: %v", err)
 	}
+	t.Logf("store timing stage=migrated elapsed=%s", time.Since(started))
 
 	var owed int
 	var lastActorNull bool
@@ -49,4 +55,5 @@ func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *tes
 	`, artifactID); err != nil {
 		t.Fatalf("record one author at two writing updates after 0084: %v", err)
 	}
+	t.Logf("store timing stage=checked elapsed=%s", time.Since(started))
 }

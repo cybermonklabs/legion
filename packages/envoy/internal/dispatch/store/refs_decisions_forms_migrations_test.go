@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +37,9 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	started := time.Now()
 	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
+	t.Logf("store timing stage=opened-trigger-version elapsed=%s", time.Since(started))
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	if _, err := store.Pool.Exec(ctx, `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment); err != nil {
@@ -44,10 +47,12 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	}
 	owed := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	enqueued := owed[owedSource{"comment", fixture.comment}]
+	t.Logf("store timing stage=owed-relay-recorded elapsed=%s", time.Since(started))
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	t.Logf("store timing stage=migrated elapsed=%s", time.Since(started))
 
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
@@ -58,6 +63,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
 		owedSource{"message", fixture.message})
+	t.Logf("store timing stage=checked elapsed=%s", time.Since(started))
 }
 
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
