@@ -75,6 +75,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		if err := w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
 			return err
 		}
+		_, _ = client.TakeTask(ctx, saved.Issue, saved.Task, dispatch.TaskTake{
+			TeamRun: saved.TeamRun, RequestID: saved.RequestID + "-again", ReadinessRevision: saved.ReadinessRevision, DependencyInputs: inputs,
+		})
 		if w.life != nil {
 			go w.wakeTaskObservation(w.life, snapshot.Issue)
 		}
