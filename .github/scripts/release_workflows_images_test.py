@@ -206,6 +206,35 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
+    def test_push_plan_guard_rejects_missing_resolved_version(self):
+        steps = load_workflow("release.yaml")["jobs"]["worker_image"]["steps"]
+        [step] = [s for s in steps if s.get("id") == "image"]
+        script = step["run"]
+        start = script.index("resolve=")
+        end = script.index("done >>", start) + len('done >> "$GITHUB_OUTPUT"')
+        loop = script[start:end]
+        output = self.work / "guard-output"
+        plan = json.dumps({"pi_envoy": {"resolved_version": "1.0.0"}, "pi_legion": {"resolved_version": "2.0.0"}})
+        resolve = self.work / ".github" / "scripts" / "release-resolve-version.sh"
+        resolve.parent.mkdir(parents=True, exist_ok=True)
+        resolve.write_text("#!/bin/bash\necho 0.0.0\n")
+        resolve.chmod(0o755)
+        base = os.environ | {"RELEASE_PLAN": plan, "GITHUB_OUTPUT": str(output), "GITHUB_WORKSPACE": str(self.work)}
+        for event, expect_fail in (("push", True), ("workflow_dispatch", False)):
+            with self.subTest(event=event):
+                output.write_text("")
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", loop],
+                                        env=base | {"GITHUB_EVENT_NAME": event},
+                                        capture_output=True, text=True)
+                if expect_fail:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    resolved = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+                    self.assertEqual(resolved["pi_envoy"], "1.0.0")
+                    self.assertEqual(resolved["pi_legion"], "2.0.0")
+                    self.assertEqual(resolved["pi_dispatch"], "0.0.0")
+
 
 class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_newer_bare_tags_do_not_supersede_but_public_releases_gate_each_family(self):
