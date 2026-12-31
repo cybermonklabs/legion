@@ -72,10 +72,10 @@ A complete read ends each repair owed before it began whose pull request it read
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit.
 An `UNKNOWN` answer leaves that pull request’s conflict result unread.
-While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`.
-The repair pass and the snapshot take a row where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over), so the only rows they leave out are rows only the release before wrote whose reason is `mergeable`: those owe this release no read and make no pull request unread, and this release leaves them to the release before and deletes them once their pull request closes.
-A row only the release before wrote with another reason stays owed from its own time.
-Its write over a repair this release owes leaves that repair owed from the repair's time, and a repair this release owes over its row is owed from the new repair's time.
+While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
+The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
+The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
+A repair this release owes over a row where `not read_owed and reason = 'mergeable'` is owed from its own time, with its own reason; over any other row it keeps that row's time, a microsecond later, and its reason.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
 A larger fall between two first deliveries therefore usually means that messages left the stream undelivered, by a purge, an expiry or a loss.
