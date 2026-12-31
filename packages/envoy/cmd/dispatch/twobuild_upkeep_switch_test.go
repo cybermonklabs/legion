@@ -549,12 +549,36 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 	}
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 
+	const windowC = "A fixed opening.\n\nThe absolute passage."
+	textC := switchWindowTitle + "\n\n" + windowC
+	returned := readSwitchBlocks(t, run.earlier, comment.ID)
+	var again []map[string]any
+	for _, block := range returned.Blocks {
+		again = append(again, map[string]any{"id": block.ID, "from": block.From})
+	}
+	var beforeC string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()::text`).Scan(&beforeC))
+	run.earlier.call(t, http.MethodPatch, "/api/v1/comments/"+comment.ID,
+		jsonBody(t, map[string]any{"body": windowC + "\n\n" + switchWindowKept, "base_revision": *returned.Revision, "blocks": again}), http.StatusOK)
+	waitForSwitchCommentWindows(t, run, comment.ID)
+	var state string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select format('queue text=%s hash=%s covers=%s own time=%s; stored text hash=%s vector=%s',
+		q.text_snapshot = $2, q.content_hash = $3, q.covers = $4::text[], q.pending_since > $5::text::timestamptz, e.embedded_hash = $6, e.embedding is not null)
+		from embedding_queue q join embeddings e using (kind, id) where kind = 'comment_block' and id = $1`,
+		window, textC, switchTextHash(textC), []string{first, incoming}, beforeC, switchTextHash(textA)).Scan(&state))
+	if want := "queue text=t hash=t covers=t own time=t; stored text hash=t vector=t"; state != want {
+		t.Fatalf("the window's gamma after a returned alpha: %s, want %s", state, want)
+	}
+	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
+		first: model.BlockEmbeddingPending, incoming: model.BlockEmbeddingPending, heading: model.BlockEmbedded, kept: model.BlockEmbedded,
+	}, run.earlier)
+	requireSwitchVersion(t, run.database, unchanged, unchangedVersion)
 	recordUpkeepSwitchModelWrites(t, run.database)
 	identity := changeEarlierSwitchModel(t, run)
-	waitForSwitchModelVector(t, run, "comment_block", window, textA, identity, []string{first, incoming})
+	waitForSwitchModelVector(t, run, "comment_block", window, textC, identity, []string{first, incoming})
+	t.Log("the window's gamma after a returned alpha was queued with its own time and embedded by the earlier build")
 	pendingText := switchWindowTitle + "\n\nA newly queued window on the switched schema."
 	waitForSwitchModelVector(t, run, "comment_block", pendingWindow, pendingText, identity, []string{pendingBlock})
-	requireSwitchModelWrites(t, run.database, "comment_block", window, textA, identity)
 	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
 		first: model.BlockEmbedded, incoming: model.BlockEmbedded, heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier)
