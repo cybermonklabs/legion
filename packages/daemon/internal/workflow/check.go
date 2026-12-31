@@ -255,7 +255,10 @@ func lookRunsCheck(block *dispatch.CheckBlock) bool {
 }
 
 func giveLookID(check *record.ProductionCheck) {
-	check.LookID, check.LookIDLook, check.LookIDOpenedAt = rand.Text(), check.Looks, check.OpenedAt
+	if check.LookID == "" {
+		check.LookID = rand.Text()
+	}
+	check.LookIDLook, check.LookIDOpenedAt = check.Looks, check.OpenedAt
 }
 
 func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread, target string) (record.SuperviseRequest, error) {
