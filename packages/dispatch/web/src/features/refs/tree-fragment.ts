@@ -47,7 +47,11 @@ function htmlOf(node: DisplayTree): string | undefined {
   return typeof attrs?.value === "string" ? attrs.value : undefined;
 }
 
-function joinedRuns(node: DisplayTree, runOf: (node: DisplayTree) => string | undefined): string {
+function joinedRuns(
+  node: DisplayTree,
+  runOf: (node: DisplayTree) => string | undefined,
+  under = childrenOf
+): string {
   let words = "";
   let apart = false;
   const read = (current: DisplayTree): void => {
@@ -58,7 +62,7 @@ function joinedRuns(node: DisplayTree, runOf: (node: DisplayTree) => string | un
       return;
     }
     apart = true;
-    const children = childrenOf(current);
+    const children = under(current);
     if (children !== undefined) {
       for (const child of children) {
         read(child);
@@ -74,19 +78,36 @@ export function wordsOf(node: DisplayTree): string {
   return joinedRuns(node, textOf);
 }
 
-function linkedTextOf(node: DisplayTree): string | undefined {
-  const text = textOf(node);
-  if (text === undefined || text.trim() !== "") return text;
+function linkOf(node: DisplayTree | undefined): string | undefined {
+  if (node === undefined || textOf(node) === undefined) return undefined;
   const marks: unknown = node.marks;
   const link: unknown = Array.isArray(marks)
     ? marks.find((mark: { readonly type?: unknown }) => mark.type === "link")
     : undefined;
   const href = (link as { readonly attrs?: { readonly href?: unknown } } | undefined)?.attrs?.href;
-  return typeof href === "string" ? href : text;
+  return typeof href === "string" ? href : undefined;
+}
+
+function blankLinksAsAddresses(node: DisplayTree): readonly DisplayTree[] | undefined {
+  const children = childrenOf(node);
+  if (children === undefined) return undefined;
+  const read: DisplayTree[] = [];
+  for (let at = 0, past = 0; at < children.length; at = past) {
+    const href = linkOf(children[at]);
+    const inLink = (index: number): boolean =>
+      linkOf(children[index]) === href ||
+      (children[index]?.type === "hardbreak" && linkOf(children[index + 1]) === href);
+    past = at + 1;
+    while (href !== undefined && past < children.length && inLink(past)) past += 1;
+    const runs = children.slice(at, past);
+    if (href !== undefined && !runs.some(holdsWords)) read.push({ text: href, type: "text" });
+    else for (const run of runs) read.push(run);
+  }
+  return read;
 }
 
 export function linkedWordsOf(node: DisplayTree): string {
-  return joinedRuns(node, linkedTextOf);
+  return joinedRuns(node, textOf, blankLinksAsAddresses);
 }
 
 export function bodyWordsOf(node: DisplayTree): string {

@@ -835,9 +835,28 @@ test("the map and a row's first line read a link to another row of the tree as t
   expect(firstLineIn(tree, worded(`Per [ ](dispatch://requirement/${IDS.r2}).`), 200)).toBe(
     "Per A rejected requirement stays drawn in its place until the page is loaded again.."
   );
+  for (const [text, line] of [
+    [`[**Use** *this*](dispatch://requirement/${IDS.r2}) first.`, "Use this first."],
+    ["[`a` `b`](https://example.com/a) first.", "a b first."],
+    ["[a\\\n*b*](https://example.com/a) first.", "a b first."],
+    ["See [` ` ` `](https://example.com/a).", "See https://example.com/a."],
+  ] as const) {
+    expect(firstLineIn(tree, worded(text)), text).toBe(line);
+  }
   expect(
     firstLineIn(tree, worded("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d."))
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
+});
+
+test("a row that cites a very long row very often has a name of its room", () => {
+  const long = "x".repeat(1_000_000);
+  const often = `dispatch://requirement/${IDS.r2} `.repeat(2_200);
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.r2 ? { ...node, text: long, text_tree: displayTree(long) } : node
+  );
+  const tree = assembleTree(nodes);
+  expect(firstLineIn(tree, worded(often))).toBe(`${"x".repeat(79)}…`);
+  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe(`At ${"x".repeat(36)}…`);
 });
 
 test("times that differ below a millisecond keep their order: a post made just before the answer stands above it", () => {

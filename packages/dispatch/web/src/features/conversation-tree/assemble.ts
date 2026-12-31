@@ -264,8 +264,9 @@ export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): st
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
+    if (named.length > limit) break;
     const cited = tree.rows.get(tree.byAddress.get(value) ?? "");
-    const words = cited === undefined ? "" : firstLineOfRow(cited);
+    const words = cited === undefined ? "" : firstLineOfRow(cited).slice(0, limit + 1);
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;
