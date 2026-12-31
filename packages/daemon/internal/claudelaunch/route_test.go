@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
@@ -471,11 +472,88 @@ func TestEachClaudeCodeRouteReportsTheLaunchsIssueToTheGateway(t *testing.T) {
 	}
 }
 
+// TestTheLaunchersRouteReportsTheIssueOnTheHeldRoutesAlone checks the environment that
+// PrepareModelRouteOfRole gives, where the pod's launcher prepares the route of a role that it runs
+// itself: the launch's tag line on the two routes that the host holds, and the role's other lines
+// with no tag line on the role's own route or for an issue that is not an issue key.
+func TestTheLaunchersRouteReportsTheIssueOnTheHeldRoutesAlone(t *testing.T) {
+	t.Parallel()
+	const brought = "X-Route-Probe: kept\nX-LiteLLM-Tags: legion-issue:OLD-1"
+	keyCommand := filepath.Join(t.TempDir(), "model-key")
+	writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+	for name, tc := range map[string]struct {
+		brought string
+		env     []string
+		want    string
+	}{
+		"the environment key":                         {brought, []string{"ANTHROPIC_API_KEY=x", "LEGION_ISSUE=ABC-12"}, "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		"the environment key, no header of the role":  {"", []string{"ANTHROPIC_API_KEY=x", "LEGION_ISSUE=ABC-12"}, "x-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		"the environment key, an invalid issue":       {brought, []string{"ANTHROPIC_API_KEY=x", "LEGION_ISSUE=abc-12"}, "X-Route-Probe: kept"},
+		"the environment key, no issue":               {brought, []string{"ANTHROPIC_API_KEY=x"}, "X-Route-Probe: kept"},
+		"the key command":                             {brought, []string{runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand, "LEGION_ISSUE=ABC-12"}, "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		"the role's own route":                        {brought, []string{"LEGION_ISSUE=ABC-12"}, "X-Route-Probe: kept"},
+		"the role's own route, no header of the role": {"", []string{"LEGION_ISSUE=ABC-12"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := []string{"HOME=/home/legion", "PATH=/usr/bin:/bin"}
+			if tc.brought != "" {
+				env = append(env, "ANTHROPIC_CUSTOM_HEADERS="+tc.brought)
+			}
+			_, got, err := PrepareModelRouteOfRole(testwait.Context(t), append(env, tc.env...), realTempDir(t), runOfRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			if values := customHeaderValues(got); !slices.Equal(values, want) {
+				t.Errorf("the launcher gives Claude Code ANTHROPIC_CUSTOM_HEADERS %q, want %q", values, want)
+			}
+		})
+	}
+}
+
+// realTempDir is a temporary directory with no symlink in its path, as PrepareModelRouteOfRole needs.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// runOfRole runs a command that PrepareModelRouteOfRole gives to run as a command of the role.
+func runOfRole(ctx context.Context, argv, env []string) error {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = env
+	if said, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, said)
+	}
+	return nil
+}
+
 // bridgeLaunch is the environment and the added arguments of Claude Code where the bridge launches it
 // on the route that PrepareModelRoute gives for env.
 func bridgeLaunch(t *testing.T, env []string) ([]string, []string) {
 	t.Helper()
 	settings, env, err := PrepareModelRoute(testwait.Context(t), env)
+	return launchOn(t, settings, env, err)
+}
+
+// launcherLaunch is the environment and the added arguments of Claude Code where the pod's launcher
+// launches it on the route that PrepareModelRouteOfRole gives for env. The launcher gives the settings
+// to Claude Code's adapter, which passes them on as --settings.
+func launcherLaunch(t *testing.T, env []string) ([]string, []string) {
+	t.Helper()
+	settings, env, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
+	return launchOn(t, settings, env, err)
+}
+
+func launchOn(t *testing.T, settings ModelRouteSettings, env []string, err error) ([]string, []string) {
+	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +568,7 @@ func bridgeLaunch(t *testing.T, env []string) ([]string, []string) {
 }
 
 // TestClaudeCodeSendsTheLaunchsIssueToTheGateway runs the pinned Claude Code on each route of the
-// bridge (PrepareModelRoute) and of the launcher (HoldModelRoute), whose role brings an old tag, beside
+// bridge (PrepareModelRoute) and of the launcher (PrepareModelRouteOfRole), whose role brings an old tag, beside
 // settings of the checkout that move its calls or set its headers. A route that the host holds sends
 // each call to the gateway with the launch's issue, and the checkout's settings change neither. The
 // role's own route sends no issue of the launch, also where the checkout's settings move its calls.
@@ -517,12 +595,17 @@ func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
 			rolesOwnKey(t, r)
 			return bridgeLaunch(t, env)
 		}},
-		{"the launcher, the environment key", true, func(_ *testing.T, _ role, env []string) ([]string, []string) {
-			return HoldModelRoute(append(env, "ANTHROPIC_API_KEY=synthetic-key")), nil
+		{"the launcher, the environment key", true, func(t *testing.T, _ role, env []string) ([]string, []string) {
+			return launcherLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
+		}},
+		{"the launcher, the key command", true, func(t *testing.T, r role, env []string) ([]string, []string) {
+			keyCommand := filepath.Join(r.root, "model-key")
+			writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+			return launcherLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
 		}},
 		{"the launcher, the role's own route", false, func(t *testing.T, r role, env []string) ([]string, []string) {
 			rolesOwnKey(t, r)
-			return HoldModelRoute(env), nil
+			return launcherLaunch(t, env)
 		}},
 	}
 	checkouts := []struct {
@@ -605,8 +688,8 @@ func TestWhatClaudeCodesToolShellsSeeOfTheCustomHeaders(t *testing.T) {
 				writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
 				return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
 			}},
-		{"the launcher, the environment key", "unset|ABC-12", func(_ *testing.T, _ role, env []string) ([]string, []string) {
-			return HoldModelRoute(append(env, "ANTHROPIC_API_KEY=synthetic-key")), nil
+		{"the launcher, the environment key", "unset|ABC-12", func(t *testing.T, _ role, env []string) ([]string, []string) {
+			return launcherLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
 		}},
 		{"the bridge, the role's own route", "X-Route-Probe: kept|ABC-12", func(t *testing.T, r role, env []string) ([]string, []string) {
 			writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
