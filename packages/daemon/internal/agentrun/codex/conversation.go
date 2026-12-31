@@ -48,13 +48,17 @@ type part struct {
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
 func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	files, err := c.files(id)
+	kinds := marks
+	if sought.Seen {
+		kinds = append(slices.Clone(marks), after...)
+	}
 	var places []agentrun.Place
 	for _, file := range files {
 		if err != nil {
 			break
 		}
-		before, seen, newest := len(places), len(places), false
-		_, err = rows.Read(file, 0, marks, func(line row) bool {
+		seen, asked, newest := len(places), 0, false
+		_, err = rows.Read(file, 0, kinds, func(line row) bool {
 			switch {
 			case line.is(sought):
 				places, newest = append(places, line.place(sought)), true
@@ -62,10 +66,12 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, erro
 				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
 			case line.isMessage():
 				newest = false
-			case line.Type == "compacted":
-				seen = before
-			case line.seen():
-				before, seen = seen, len(places)
+			case line.answers():
+				asked = len(places)
+			case line.starts(), line.Type == "compacted":
+				asked = 0
+			case line.goesOn():
+				seen = max(seen, asked)
 			}
 			return true
 		})
@@ -76,14 +82,23 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, erro
 	return places, err
 }
 
-// seen says whether the model saw each message that is in the conversation before this row. At the end of a
-// turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
-// to a request after it does say it, and so does a person's stop after it: the request that was stopped had the
-// message, or else the next one has it. But the request right before the row of a compaction only wrote the summary,
-// and the agent does nothing on it.
-func (r row) seen() bool {
-	return r.Type == "token_usage_record" || r.Payload.Type == "turn_aborted"
+// answers says whether the model answered a request. Codex writes each message before the request that has it, so the
+// request had all that the conversation has before this row. At the end of a turn, Codex writes what waits and asks the
+// model nothing more, so a message alone says nothing. A request of a compaction only wrote the summary, and the agent
+// does nothing on it. Its row looks the same, and the row of the compaction comes some milliseconds later. So an answer
+// counts only when the turn went on or ended after it (goesOn), and not when a compaction or a new turn comes first.
+func (r row) answers() bool { return r.Type == "token_usage_record" }
+
+func (r row) starts() bool { return r.Payload.Type == "task_started" }
+
+// goesOn says that the agent did something with the last answer: it has the output of a tool, or its turn is over.
+func (r row) goesOn() bool {
+	return strings.HasSuffix(r.Payload.Type, "_output") || r.Payload.Type == "task_complete" || r.Payload.Type == "turn_aborted"
 }
+
+// seen says whether the model has each result of a subagent before this row, or gets it with the next request: that one
+// was answered, or a person stopped it.
+func (r row) seen() bool { return r.answers() || r.Payload.Type == "turn_aborted" }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
 // message, and the runner then gives it the whole message again. When Codex sends the conversation again,
@@ -406,7 +421,8 @@ func link(name, uri string) string {
 }
 
 var (
-	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"task_started"`}
+	after    = []string{`_output"`, `"type":"task_complete"`, `"type":"turn_aborted"`}
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)

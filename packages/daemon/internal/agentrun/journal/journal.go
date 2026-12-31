@@ -109,6 +109,8 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
+	// KindPointing is a KindWork turn that points to each unread message, and BeginTurn gives and saves it as KindWork.
+	KindPointing Kind = "pointing"
 	// KindCompact is a compaction of the conversation. The launcher does not try it again.
 	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
@@ -170,9 +172,9 @@ type Ending struct {
 	NextTry time.Time              `json:"next_try,omitzero"`
 }
 
-// Holds says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
+// halts says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
 // long for the model, or the model refused to answer.
-func (e Ending) Holds() bool {
+func (e Ending) halts() bool {
 	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
 }
 
@@ -290,8 +292,9 @@ const (
 // program first, and Actor is who sent it: a message whose turn completed keeps both, and its Window,
 // because the conversation can show it later than the end.
 //
-// The other fields are only of messages of clients. Unread says of a started message that it went into a
-// turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without a
+// Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
+// that had it. Into says that the end of a job went into the turn that Turn names, and that nobody has found it in the
+// conversation yet. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
 // its own the program or the launcher did not survive. Unsure says that another message with the same words
 // had no proof either when the launcher started, so nobody can tell which row is whose.
@@ -303,6 +306,7 @@ type Message struct {
 	Window  Window
 	Dropped bool
 	Unread  bool
+	Into    bool
 	Alone   bool
 	Lost    int
 	Unsure  bool
@@ -405,7 +409,11 @@ func (j *Journal) Conversation() (Conversation, bool) {
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held = nil
+			s.Held, s.Halted = nil, false
+			for id, m := range s.Messages {
+				m.Inside = false
+				s.Messages[id] = m
+			}
 		}
 		s.Conversation = conversation
 		return nil
@@ -554,12 +562,16 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // held back is owed again. actor is who sent the message, and words is a key of the words of a client's
 // message, and empty for each other one. An empty one keeps the actor or the words from before. The good
 // end of the turn proves a client's message, as Shown does.
-// A new turn reads each unread message. Only a compaction does not, so the message stays unread, unless no turn is
-// to start for it by itself.
+// A KindPointing turn is from then on the one that an unread message gets, and none of them gets another such turn,
+// unless the program or the launcher dies in this one. A message that had its own already keeps that one.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
 	var begun Turn
+	points := kind == KindPointing
+	if points {
+		kind = KindWork
+	}
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
 		case message != "" && s.Messages[message].Proof != "":
@@ -571,12 +583,13 @@ func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, erro
 		}
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
-		last, _ := s.lastEnd()
-		unread := kind == KindCompact && !last.Holds()
 		for id, m := range s.Messages {
-			m.Stopped, m.Inside = false, m.Inside && (m.Proof == "" || unread)
+			m.Stopped = false
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
+			}
+			if points && m.unread() && m.Pointed == "" {
+				m.Pointed = begun.ID
 			}
 			s.Messages[id] = m
 		}
@@ -608,19 +621,63 @@ func (j *Journal) Steer(message, actor, words string) error {
 	})
 }
 
-// Unread gives the messages of which Message says that they are unread.
-func (j *Journal) Unread() (messages []string) {
+// Into saves that the end of a job goes into the turn that runs, before the program gets it. When Shown gives its proof,
+// it is unread. Until then a stop does not hold it, and Message says of it only that it went into the turn.
+func (j *Journal) Into(turn, job string) error {
+	return j.change(func(s *state, now time.Time) error {
+		m := s.Messages[job]
+		switch {
+		case m.Proof != "":
+			return ErrStarted
+		case s.Open == nil || s.Open.ID != turn:
+			return ErrNotOpen
+		}
+		m.Turn, m.Inside, m.At = turn, true, now
+		s.Messages[job] = m
+		return nil
+	})
+}
+
+// NotIn records that the end of a job surely did not get into the conversation in the turn that Into has saved.
+func (j *Journal) NotIn(job string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		m := s.Messages[job]
+		switch {
+		case !m.into():
+		case m.Window == Window{}:
+			delete(s.Messages, job)
+		default:
+			m.Inside = false
+			s.Messages[job] = m
+		}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread. Only Seen and another conversation change
+// that. due says whether a turn is to start by itself that points to them: one of them had no such turn yet, and
+// Halted does not hold it back.
+func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for id, m := range j.state.Messages {
-		if m.Inside && m.Proof != "" {
-			messages = append(messages, id)
+		if m.unread() {
+			messages, due = append(messages, id), due || m.Pointed == ""
 		}
 	}
-	return messages
+	return messages, due && !j.state.Halted
 }
 
-// Seen records that the model read the message.
+// Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
+// of a prompt ended in another way. A compaction and a turn that the program started itself change nothing: Claude Code
+// can write a note about a dead job in one, and ask the model nothing. No turn for an unread message starts by itself then.
+func (j *Journal) Halted() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Halted
+}
+
+// Seen records that the model answered a request that had the message.
 func (j *Journal) Seen(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if m, known := s.Messages[message]; known {
@@ -717,7 +774,7 @@ func (j *Journal) Stop(turn string) error {
 		s.Open.Stopped = true
 		s.drop(true)
 		for id, m := range s.Messages {
-			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
+			if m.Proof == "" && !m.into() && (m.Turn == turn || m.Deferred) {
 				m.Deferred, m.Stopped, m.At = true, true, now
 				s.Messages[id] = m
 			}
@@ -794,6 +851,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				m.Dropped = true
 				s.Messages[open.Message] = m
 			}
+		}
+		if open.Kind == KindWork || ending.halts() {
+			s.Halted = ending.halts()
 		}
 		s.ended(*open, ending.Reason, now)
 		s.owe(open.Kind, end, calls)
@@ -916,9 +976,12 @@ func (j *Journal) Message(id string) Message {
 	case m.Proof != "":
 		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
 		return message
+	case m.into() && m.Window == Window{}:
+		return Message{Turn: m.Turn, Into: true}
 	case m.Stopped:
 		message.State = MessageStopped
 	}
+	message.Into = m.into()
 	message.Dropped, message.Alone, message.Lost, message.Unsure = m.Dropped, m.Alone, m.Lost, m.Unsure
 	return message
 }

@@ -784,7 +784,7 @@ func TestARowSoonAfterALaterTurnIsWaitedFor(t *testing.T) {
 			pass(100 * time.Millisecond)
 			v.prompt("m-82", "Go on.")
 			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Go on.")
+			wantPrompts(t, r, "Do it.", "Go on.", pointing)
 			wantShown(t, r, "Use main.", 1)
 			v.wantStates("m-81", "saved")
 		})
@@ -935,6 +935,7 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() != "Do it." {
+						s.unseen.Store(false)
 						return agentruntest.Outcome{}
 					}
 					turn.ShowSteered(<-turn.Steers())
@@ -958,57 +959,6 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				pass(time.Hour)
 				wantPrompts(t, r, tc.want...)
 				v.wantStates("m-81", "saved")
-			})
-		})
-	}
-}
-
-func TestAMessageFoundOnlyInTheNextTurnGetsATurnUnlessThatOneReadIt(t *testing.T) {
-	t.Parallel()
-	const reads = "What came in before this message, at the very end of your turn"
-	for name, tc := range map[string]struct {
-		takes time.Duration
-		reads bool
-		want  []string
-	}{
-		"it fails at once":                        {want: []string{"Do it.", "Go on.", reads}},
-		"it fails after a while":                  {takes: time.Minute, want: []string{"Do it.", "Go on.", reads}},
-		"it reads the message":                    {reads: true, want: []string{"Do it.", "Go on."}},
-		"it reads the message only after a while": {takes: time.Minute, reads: true, want: []string{"Do it.", "Go on."}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r, s := scripted(t)
-				s.unseen.Store(!tc.reads)
-				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
-				r.launch()
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
-					switch turn.Text() {
-					case "Do it.":
-						text := <-turn.Steers()
-						time.Sleep(10 * time.Millisecond)
-						turn.ShowSteered(text)
-					case "Go on.":
-						time.Sleep(tc.takes)
-						if !tc.reads {
-							return agentruntest.Overloaded()
-						}
-						turn.Say("Done.")
-					}
-					return agentruntest.Outcome{}
-				}
-				v := r.viewAs(ana, "write")
-				r.turn("m-1", "Do it.").next()
-				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(20 * time.Millisecond)
-				v.wantStates("m-81")
-				v.prompt("m-83", "Go on.")
-				pass(time.Hour)
-				v.wantStates("m-81", "saved")
-				wantPrompts(t, r, tc.want...)
-				wantShown(t, r, "Use main.", 1)
 			})
 		})
 	}
@@ -1281,7 +1231,7 @@ func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 				r.turn("m-1", "Do it.").next()
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(1100 * time.Millisecond)
+				pass(3 * time.Second)
 				v.wantStates("m-81", "saved")
 				s.unseen.Store(true)
 				r.dies()

@@ -296,7 +296,7 @@ func (r *runner) saveStart(t *turn) error {
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
+	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()

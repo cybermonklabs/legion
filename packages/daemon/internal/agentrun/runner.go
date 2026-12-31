@@ -133,10 +133,13 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
+	r.readWriters()
+	if err := r.completeProofs(); err != nil {
+		return err
+	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = r.heldItems()
 	}
-	r.readWriters()
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
@@ -217,6 +220,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
@@ -394,9 +398,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	err = r.goOn()
-	r.watchUnread()
-	return err
+	return r.goOn()
 }
 
 func (r *runner) goOn() error {

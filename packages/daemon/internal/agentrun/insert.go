@@ -27,26 +27,31 @@ import (
 // also when the conversation shows it in another way. Where only the program has the result (Job.Untold),
 // the item then stays until the model has that too, but starts no other turn.
 //
-// A program can write an item that a turn takes at the very end of it, and ask the model nothing more. So such
-// an item stays until a request to the model came after it. When no other turn brings one, the item starts a
-// turn that points to it. Until Codex has compacted, its request for the summary looks like such a request, so a
-// look during a compaction does not count.
+// A program can write an item that a turn takes at the very end of it, and ask the model nothing more. So the journal
+// has it as one that went into the turn before the program gets it. The item goes when the conversation has it, and from
+// then on the journal has it as unread (readUnread).
 //
 // A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
 // dies also the results that it held. One item then names all these jobs. Those that a person's stop ended
-// keep their own.
+// keep their own. When one of them went into a turn, and the launcher died before it found the line, the conversation can
+// have it as unread. Then the turn of the item is the one that points to each unread message.
 type item struct {
 	id     string
 	jobs   []journal.Held
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
+	// unread is set when the conversation can have the end of one of these jobs, and the model did not read it.
+	unread bool
 	// told is set when the model has the text of the item.
 	told bool
 	// asked is the last turn after which the runner asked untold again.
 	asked string
 	// sought is set while a goroutine looks for the item in the conversation.
 	sought bool
+	// soon is set while that look ends with the turn that took the item. The look for an item's own prompt can last as long
+	// as the launcher.
+	soon bool
 	// absent is the last window of the item's own turn that surely does not show it.
 	absent journal.Window
 	// passed is a turn that did not take the item.
@@ -74,7 +79,13 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost, r.hasTask())...)
+	for _, it := range lostItem(lost, r.hasTask()) {
+		if it.unread = slices.ContainsFunc(lost, func(job journal.Held) bool { return r.journal.Message(job.ID).Into }); it.unread {
+			it.blocks = []acp.ContentBlock{acp.TextBlock(unreadNote + "\n\n" + it.blocks[0].Text.Text)}
+		}
+		items = append(items, it)
+	}
+	return items
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -267,7 +278,7 @@ func (r *runner) nextItem() func() {
 		case message.Window != it.absent:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
-		case r.starts():
+		case r.startsFor(it):
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
@@ -277,10 +288,14 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-// starts says whether the runner may start a turn for an item now.
-func (r *runner) starts() bool {
+// startsFor says whether the runner may start a turn for this item now. After a failure for good only an unread item gets
+// one, and gets it once. A stop that holds back the turn for unread messages holds back this item too.
+func (r *runner) startsFor(it *item) bool {
+	if r.session == nil || r.closing || !r.free() || r.owes() || it.unread && r.journal.Halted() {
+		return false
+	}
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0
+	return retry.Failures == 0 || it.unread && !r.triesAgain() && r.journal.Message(it.id).Window == journal.Window{}
 }
 
 // startFor starts the turn of an item, or forgets the item when the model has its result.
@@ -295,9 +310,13 @@ func (r *runner) startFor(it *item) {
 	case len(blocks) == 0:
 		r.went(it)
 	case it.told:
-	case r.starts():
+	case r.startsFor(it):
 		it.blocks = blocks
-		err = r.begin(journal.KindWork, it.id, blocks)
+		kind := journal.KindWork
+		if it.unread {
+			kind = journal.KindPointing
+		}
+		err = r.begin(kind, it.id, blocks)
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -306,8 +325,16 @@ func (r *runner) startFor(it *item) {
 	}
 }
 
-// steer puts the item into the turn of a prompt that runs.
+// steer puts the item into the turn of a prompt that runs. When the journal cannot say so first, it does not go.
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
+	switch err := r.failure(r.journal.Into(t.id, it.id)); {
+	case errors.Is(err, journal.ErrNotOpen):
+		return
+	case err != nil:
+		r.log.Error("the journal does not say that the end of a job goes into a turn, so it waits", "job", it.id, "turn", t.id, "error", err)
+		_ = backoff.Sleep(r.life, retryDelay)
+		return
+	}
 	since := time.Now().Add(-time.Millisecond)
 	err := session.Steer(r.life, it.blocks, nil)
 	r.mu.Lock()
@@ -316,61 +343,46 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	switch {
 	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrSteerRefused):
 		it.passed = t
+		r.notIn(it)
 		return
 	case err != nil && inside:
 		r.log.Warn("the program did not say whether it took the end of a job", "job", it.id, "error", err)
 	}
-	r.given(it, t, Sought{Blocks: it.blocks, Seen: inside, Since: since}, inside)
+	r.given(it, t, Sought{Blocks: it.blocks, Since: since}, inside)
 }
 
 // given tells the clients of an item that the program got in this turn, and looks for it. When it went
-// inside the turn, the end of the turn without it says that it is not in the conversation.
+// inside the turn, the end of the turn without it says that it is not in the conversation. When the conversation
+// has it, it is unread like a message of a client (readUnread), and the launcher lets go of the job.
 func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
+	turn := t.id
+	if it.quiet {
+		turn = ""
+	}
+	it.soon = inside
 	r.seek(it, func() bool {
 		over := !t.runs()
+		shown, read := r.find(&sent{id: it.id, turn: turn, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
+		if !shown && !(over && it.quiet && t.answered()) {
+			return over && read && inside && r.notIn(it)
+		}
 		r.mu.Lock()
-		past := r.past
-		r.mu.Unlock()
-		shown, read := r.find(&sent{id: it.id, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
-		if shown || over && it.quiet && t.answered() {
-			r.mu.Lock()
-			r.went(it)
-			if !shown {
-				r.hub.MessageState(it.id, legionacp.MessageSaved)
-			}
-			r.mu.Unlock()
-			return true
+		defer r.mu.Unlock()
+		r.went(it)
+		if !shown {
+			r.hub.MessageState(it.id, legionacp.MessageSaved)
 		}
-		if !over || !read || !inside {
-			return false
-		}
-		unread := &sent{id: it.id, conversation: t.conversation, sought: []Sought{sought}}
-		unread.sought[0].Seen = false
-		return r.locate(unread) && (len(unread.places) == 0 || r.pointTo(it, past))
+		return true
 	})
 }
 
-// pointTo starts a turn that points to an item, because the conversation shows it and the model did not see it.
-// While another turn runs or is due, it says no: the first request of that turn has the item too. So it does when
-// more turns are past than before the look at the conversation.
-func (r *runner) pointTo(it *item, past int) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.starts() || r.past != past {
-		return false
+func (r *runner) notIn(it *item) bool {
+	err := r.failure(r.journal.NotIn(it.id))
+	if err != nil {
+		r.log.Error("the journal does not say that the end of a job is not in the conversation", "job", it.id, "error", err)
 	}
-	blocks := unreadPrompt()
-	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
-		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
-		return false
-	}
-	it.blocks = blocks
-	return true
-}
-
-func unreadPrompt() []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
+	return err == nil
 }
 
 // answered says whether the model answered the prompt of this turn, which is over. The model had the
@@ -408,7 +420,7 @@ func (r *runner) seek(it *item, look func() bool) {
 			}
 		}
 		r.mu.Lock()
-		it.sought = false
+		it.sought, it.soon = false, false
 		r.notify()
 		r.mu.Unlock()
 	})

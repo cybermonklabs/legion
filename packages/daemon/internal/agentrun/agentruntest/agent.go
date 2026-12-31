@@ -67,7 +67,8 @@ func (r Request) Text() string {
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
 // Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
-// starts itself right after this one, before it takes another prompt.
+// starts itself right after this one, before it takes another prompt. Late are messages that came with _session/steering:
+// the agent writes them into the conversation after its last request to the model, as Codex does.
 type Outcome struct {
 	Stop     acp.StopReason
 	Error    *acp.RequestError
@@ -75,6 +76,7 @@ type Outcome struct {
 	Silent   bool
 	Terminal string
 	CostUSD  float64
+	Late     []string
 	Then     func(*Turn) Outcome
 }
 
@@ -637,6 +639,14 @@ func (t *Turn) Dismiss() {
 	t.answer = nil
 }
 
+// ShowAnswer writes the row of an answer of the model: it has read each message before it.
+func (t *Turn) ShowAnswer() {
+	t.live.store.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+	})
+}
+
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()
 	l := t.live
@@ -664,6 +674,24 @@ func (t *Turn) end(outcome Outcome) {
 		}
 		l.raw(result)
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
+	}
+
+	switch {
+	case outcome.Stop == acp.StopReasonCancelled:
+		l.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "interruptedByCancel": true,
+			"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock("[Request interrupted by user]")})},
+		})
+	case outcome.Error != nil, outcome.Stop == acp.StopReasonRefusal:
+		l.store.write(map[string]any{
+			"type": "assistant", "uuid": uuid.NewString(), "isApiErrorMessage": true,
+			"message": map[string]any{"role": "assistant", "model": "<synthetic>", "content": []any{}},
+		})
+	case !strings.HasPrefix(textOf(t.Prompt), "/"):
+		t.ShowAnswer()
+	}
+	for _, text := range outcome.Late {
+		t.ShowSteered(text)
 	}
 
 	switch {
