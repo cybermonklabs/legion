@@ -310,7 +310,7 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1, owes: true},
 		readyWorker(claim.RoleTester),
 	)
 	rig.driftsBy(driftOf(runtime.DriftImage))

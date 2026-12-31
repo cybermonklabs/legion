@@ -632,8 +632,8 @@ Dispatch read them, delete the files, then install every App from
   Claude Code agent's conversation, which the session database holds. A Codex role's session home
   is on the issue's disk, so it outlives the pod only where that disk does.
   The daemon keeps admitted issues' pods between turns.
-  Ordinary issue teardown can delete the pod without reading its workspace.
-  A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
+  Ordinary issue teardown deletes the pod without reading its workspace.
+  So does the separate cleanup pass for a departed child's pod still standing while its tree runs on, subject to the close's pod and turn checks.
   The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
@@ -917,7 +917,6 @@ What each part is for:
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
   refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
   default work task's text to change".
-  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -2228,12 +2227,12 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
+  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
+  not taken. A new release alone restarts no agent.
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

@@ -259,6 +259,8 @@ type RequestEnd struct {
 	ProjectRelease bool
 	PodUID         string
 	TurnStart      *time.Time
+	StartRow       int64
+	StartAttempt   string
 }
 
 type RequestFreshSession struct {
@@ -1558,8 +1560,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
-			return err
+		if PluginWorkOwed(m.claim) {
+			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
+				return err
+			}
 		}
 	}
 	if held := m.turnRepoint; held != nil {
@@ -2152,6 +2156,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		start = r.Start
 		if r.Row != 0 {
 			if err := m.stopHeldStart("retry"); err != nil {
+				return err
+			}
+			if err := m.supersededStart(ctx, "retry", r.Row, start); err != nil {
 				return err
 			}
 		}
