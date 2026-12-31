@@ -10,7 +10,6 @@ import (
 	"net/http"
 
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -99,10 +98,15 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 
 const directConversationEventSQL = `(e.issue_key is null and (e.type like 'message.%' or e.artifact_id is null and e.type like 'comment.%'))`
 
+<<<<<<< refs/keep/pr19050
 func directConversationEvent(event model.Event) bool {
 	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
 }
 
+=======
+// directConversationEventsText is what the event log's routes say of the person rule they hold a
+// reader to (directConversationEventVisibleSQL).
+>>>>>>> origin/main
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
 	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +

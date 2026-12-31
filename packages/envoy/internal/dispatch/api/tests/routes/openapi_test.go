@@ -27,34 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
-// write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
-func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
-	t.Parallel()
-	first, err := api.RenderOpenAPI()
-	if err != nil {
-		t.Fatalf("RenderOpenAPI: %v", err)
-	}
-	second, err := api.RenderOpenAPI()
-	if err != nil {
-		t.Fatalf("RenderOpenAPI: %v", err)
-	}
-	want := len(testserver.OpenAPIVersions) + 1
-	if len(first) != want || len(second) != want {
-		t.Fatalf("two runs rendered %d and %d documents, want %d: one per version, and the test hooks' own", len(first), len(second), want)
-	}
-	for index := range first {
-		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
-				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
-		}
-		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("%s does not end with a newline", first[index].Path)
-		}
-	}
-}
-
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
 // generator renders as `unknown` or refuses outright, and nothing else in the pipeline would say
 // which reference it was.
@@ -120,42 +92,6 @@ func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 			t.Fatal("no path of the document has a parameter, so this test proves nothing")
 		}
 	})
-}
-
-func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
-	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
-	root := tree.(map[string]any)
-	for name, fields := range map[string][]string{
-		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
-		"SessionMoveReserveInput": {"sandbox_uid", "registration_proof"},
-		"SessionMoveAssignInput":  {"sandbox_uid", "session_id", "person", "generation"},
-	} {
-		schema := apitest.OpenAPIAt(root, "components", "schemas", name)
-		required := openAPIRequiredOf(t, name, schema)
-		for _, field := range fields {
-			if !slices.Contains(required, field) {
-				t.Errorf("%s requires %v, want %s", name, required, field)
-			}
-		}
-	}
-	for _, path := range []string{"/api/v2/session-moves", "/api/v2/session-moves/consume", "/api/v2/session-moves/assign"} {
-		item := apitest.OpenAPIAt(root, "paths", path)
-		post := apitest.OpenAPIAt(item, "post")
-		if post == nil {
-			t.Errorf("OpenAPI is missing POST %s", path)
-			continue
-		}
-		for _, level := range []map[string]any{item, post} {
-			parameters, _ := level["parameters"].([]any)
-			for _, raw := range parameters {
-				parameter, _ := raw.(map[string]any)
-				if parameter["name"] == "session" {
-					t.Errorf("POST %s lists a session parameter: %v", path, parameter)
-				}
-			}
-		}
-	}
 }
 
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
@@ -391,25 +327,6 @@ func openAPITypeHolds(declared any, want string) bool {
 	return false
 }
 
-func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []string {
-	t.Helper()
-	held, carried := schema["required"].([]any)
-	if !carried {
-		return nil
-	}
-	required := make([]string, 0, len(held))
-	for _, property := range held {
-		text, isText := property.(string)
-		if !isText {
-			t.Errorf("%s requires %v, which is no property name", name, property)
-			continue
-		}
-		required = append(required, text)
-	}
-	sort.Strings(required)
-	return required
-}
-
 func openAPIAnyOfRefs(schema map[string]any) []string {
 	alternatives, _ := schema["anyOf"].([]any)
 	refs := make([]string, 0, len(alternatives))
@@ -464,6 +381,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	}
 }
 
+<<<<<<< refs/keep/pr19050
 // TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
 // fragment beside null (never {}), and on Issue and the issue list's row (IssueSummary in v1,
@@ -557,6 +475,8 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	})
 }
 
+=======
+>>>>>>> origin/main
 type (
 	rawFieldTwiceE struct {
 		X json.RawMessage `json:"x"`
@@ -920,6 +840,7 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 	}
 }
 
+<<<<<<< refs/keep/pr19050
 func TestSignedRetroRatingOpenAPI(t *testing.T) {
 	t.Parallel()
 	_, legacy := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
@@ -947,3 +868,96 @@ func TestSignedRetroRatingOpenAPI(t *testing.T) {
 		}
 	}
 }
+=======
+// A member that a row's answer can leave out at a cut is one a client cannot count on, so the
+// /api/v2 document requires only those whose field names the client that needs it (StillRequired).
+func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	document := tree.(map[string]any)
+	resolve := func(schema map[string]any) []map[string]any {
+		found := []map[string]any{}
+		pending := []map[string]any{schema}
+		for len(pending) > 0 {
+			next := pending[0]
+			pending = pending[1:]
+			if reference, named := next["$ref"].(string); named {
+				pending = append(pending, apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix)))
+				continue
+			}
+			found = append(found, next)
+			for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
+				arms, _ := next[keyword].([]any)
+				for _, arm := range arms {
+					pending = append(pending, arm.(map[string]any))
+				}
+			}
+		}
+		return found
+	}
+	rows, members := 0, 0
+	for _, route := range apptest.Table(false) {
+		name := route.Method + " " + route.Pattern
+		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
+			continue
+		}
+		rows++
+		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		for _, field := range route.AbsentFields {
+			holders := resolve(answer)
+			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
+			for _, segment := range segments[:len(segments)-1] {
+				var below []map[string]any
+				for _, holder := range holders {
+					next, held := holder["items"].(map[string]any)
+					if segment != "*" {
+						properties, _ := holder["properties"].(map[string]any)
+						next, held = properties[segment].(map[string]any)
+					}
+					if held {
+						below = append(below, resolve(next)...)
+					}
+				}
+				holders = below
+			}
+			member, declared := segments[len(segments)-1], false
+			for _, holder := range holders {
+				if properties, _ := holder["properties"].(map[string]any); properties[member] == nil {
+					continue
+				}
+				declared = true
+				if required := slices.Contains(openAPIRequiredOf(t, name, holder), member); required != (field.StillRequired != "") {
+					t.Errorf("%s can leave %s out at a cut and says that it is still required because %q; the /api/v2 document requires %s: %t",
+						name, field.Pointer, field.StillRequired, member, required)
+				}
+			}
+			if !declared {
+				t.Errorf("%s leaves %s out at a cut, and the /api/v2 document declares no such member of its answer", name, field.Pointer)
+			}
+			members++
+		}
+	}
+	if rows == 0 || members == 0 {
+		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, so this test proves nothing", members, rows)
+	}
+}
+
+func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []string {
+	t.Helper()
+	held, carried := schema["required"].([]any)
+	if !carried {
+		return nil
+	}
+	required := make([]string, 0, len(held))
+	for _, property := range held {
+		text, isText := property.(string)
+		if !isText {
+			t.Errorf("%s requires %v, which is no property name", name, property)
+			continue
+		}
+		required = append(required, text)
+	}
+	sort.Strings(required)
+	return required
+}
+>>>>>>> origin/main
