@@ -1,0 +1,18 @@
+//go:build !testhooks
+
+package apirefusal
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+// PolicyHooks is empty: in the production build only the log hears of a violation.
+type PolicyHooks struct{}
+
+func (PolicyHooks) beforeUndeclaredLog(*http.Request, string, Scope, apicode.Code) (taken bool) {
+	return false
+}
+
+func (PolicyHooks) afterUnsentBody(*http.Request, string, Scope, apicode.Code, string) {}
