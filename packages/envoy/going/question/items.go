@@ -206,7 +206,9 @@ func (i issueRead) whole(now time.Time) string {
 		b.WriteString("claim: nobody holds it\n")
 	}
 	if i.Route != nil && *i.Route != "" {
-		fmt.Fprintf(&b, "route: events go to %s\n", strings.TrimPrefix(*i.Route, "session:"))
+		fmt.Fprintf(&b, "route: its events go to the agent session %s\n", strings.TrimPrefix(*i.Route, "session:"))
+	} else {
+		b.WriteString("route: none, so no agent session gets its events\n")
 	}
 	if len(i.BlockedBy) > 0 {
 		fmt.Fprintf(&b, "blocked by %s\n", strings.Join(i.BlockedBy, ", "))

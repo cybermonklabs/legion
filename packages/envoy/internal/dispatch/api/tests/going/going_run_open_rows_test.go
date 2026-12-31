@@ -487,3 +487,64 @@ func TestTheFilterOfAReadOpenToAllAsksTheDatabaseOnceWhateverTheCountOfItsRows(t
 		})
 	}
 }
+
+func TestAnOpenReadOfOnePageGivesNoTotalThatCountsARowItsPersonMayNotSee(t *testing.T) {
+	t.Parallel()
+	const firstPage, secondPage = "/api/v2/agents?limit=1", "/api/v2/agents?limit=1&offset=1"
+	// Two pages of one read: the first holds the session of FERRY, the second the session of VAULT.
+	pages := map[string]string{
+		firstPage:  fmt.Sprintf(`{"items":[{"session_id":%q,"title":%q}],"total":2,"limit":1,"offset":0}`, publicRow.session, publicRow.words),
+		secondPage: fmt.Sprintf(`{"items":[{"session_id":%q,"title":%q}],"total":2,"limit":1,"offset":1}`, privateRow.session, privateRow.words),
+	}
+	for _, asker := range []openRowsAsker{openRowsAskers[0], openRowsAskers[len(openRowsAskers)-1]} {
+		t.Run(asker.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, publicRow.words)
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", privateRow.words)
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			apitest.SeedExec(t, w.Db, "place the sessions", `insert into session_projects (session_id, project_key) values ($1, 'VAULT'), ($2, $3)`,
+				privateRow.session, publicRow.session, publicRow.project)
+			if asker.set != nil {
+				asker.set(t, w)
+			}
+			reads := api.ServerAgentReadsForTest(w.Server)
+			routes := *reads
+			*reads = http.HandlerFunc(func(out http.ResponseWriter, in *http.Request) {
+				if body, crafted := pages[in.URL.RequestURI()]; crafted {
+					out.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(out, body)
+					return
+				}
+				routes.ServeHTTP(out, in)
+			})
+			run := w.Claimed(t, w.Bob, "how many sessions work")
+			for _, path := range []string{firstPage, secondPage} {
+				read, err := run.Get(t.Context(), "Count the sessions", path)
+				if err != nil {
+					t.Fatalf("read %s: %v", path, err)
+				}
+				var page struct {
+					Items   []map[string]any `json:"items"`
+					Total   *int             `json:"total"`
+					HasMore *bool            `json:"has_more"`
+				}
+				if err := json.Unmarshal(read.Body, &page); err != nil {
+					t.Fatalf("%s: %v: %s", path, err, read.Body)
+				}
+				more := path == firstPage
+				switch {
+				case asker.sees && (page.Total == nil || *page.Total != 2 || len(page.Items) != 1):
+					t.Errorf("control: bob, on the list of VAULT, reads %s as %d rows of a total of %v, want 1 of 2: %s", path, len(page.Items), page.Total, read.Body)
+				case asker.sees:
+				case page.Total != nil:
+					t.Errorf("bob is given a total of %d at %s, which counts the session of private VAULT on the second page: %s", *page.Total, path, read.Body)
+				case page.HasMore == nil || *page.HasMore != more:
+					t.Errorf("bob reads %s with has_more %v, want %v: the answer may say how many rows it holds and whether more follow: %s", path, page.HasMore, more, read.Body)
+				case strings.Contains(string(read.Body), privateRow.session) || strings.Contains(string(read.Body), apitest.HarbourCode):
+					t.Errorf("bob is given the session of private VAULT at %s: %s", path, read.Body)
+				}
+			}
+		})
+	}
+}

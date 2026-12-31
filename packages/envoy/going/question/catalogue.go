@@ -370,6 +370,7 @@ type catalogueRows struct {
 	pages   []any
 	targets []string
 	total   int
+	counted bool
 	status  int
 	moved   bool
 	cut     bool
@@ -405,6 +406,8 @@ func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Opera
 	switch {
 	case read.moved:
 		r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q changed each time Dispatch read it, so only part of it is given here: say so, and give no number for all of them.", label))
+	case read.cut && !read.counted:
+		r.a.facts = append(r.a.facts, fmt.Sprintf("Only part of the list %q is given here, and Dispatch has no count of it all: say so, and give no number for all of them.", label))
 	case read.cut:
 		r.a.facts = append(r.a.facts, fmt.Sprintf("The list %q holds %d in all, and only part of it is given here: say so, and give no other number for all of them.", label, read.total))
 	}
@@ -420,9 +423,12 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 		}
 	}
 	seen := map[string]bool{}
-	last, rows, spent := "", 0, 0
+	last, rows, spent, next := "", 0, 0, first
 	for {
 		offset := first + max(rows-1, 0)
+		if len(read.pages) > 0 && !read.counted {
+			offset = next
+		}
 		paged, shown := call, label
 		if reading > 1 {
 			shown += " again"
@@ -454,16 +460,20 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 			return read, nil
 		}
 		items, total, counted := listOf(value)
+		more, says := moreOf(value)
 		if len(read.pages) > 0 {
-			if len(items) < 2 || itemKey(items[0]) != last || total != read.total {
+			overlaps := len(items) > 0 && itemKey(items[0]) == last
+			if counted != read.counted || counted && (len(items) < 2 || !overlaps || total != read.total) {
 				read.moved = true
 				return read, nil
 			}
-			items = items[1:]
-			value.(map[string]any)["items"] = items
+			if overlaps {
+				items = items[1:]
+				value.(map[string]any)["items"] = items
+			}
 		}
-		read.status, read.total = status, total
-		if counted {
+		read.status, read.total, read.counted = status, total, counted
+		if counted || says {
 			for _, item := range items {
 				if seen[itemKey(item)] {
 					read.moved = true
@@ -471,19 +481,26 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 				}
 				seen[itemKey(item)] = true
 			}
-			if first+rows+len(items) > total {
-				read.moved = true
-				return read, nil
-			}
+		}
+		if counted && first+rows+len(items) > total {
+			read.moved = true
+			return read, nil
 		}
 		read.pages, read.targets = append(read.pages, value), append(read.targets, target)
 		rows += len(items)
-		if !counted || len(items) == 0 || first+rows == total {
+		span := pageSpan(value, paged.Query["limit"])
+		next = offset + span - 1
+		switch {
+		case counted && (len(items) == 0 || first+rows == total):
+			return read, nil
+		case !counted && (!says || !more):
 			return read, nil
 		}
-		last = itemKey(items[len(items)-1])
+		if len(items) > 0 {
+			last = itemKey(items[len(items)-1])
+		}
 		spent += min(len(body), readChars)
-		if !takes(operation, "offset") || r.used >= r.bound || r.chars+spent >= readsChars {
+		if !takes(operation, "offset") || !counted && span < 2 || r.used >= r.bound || r.chars+spent >= readsChars {
 			read.cut = true
 			return read, nil
 		}
@@ -503,6 +520,26 @@ func listOf(value any) (items []any, total int, counted bool) {
 		}
 	}
 	return items, 0, false
+}
+
+func moreOf(value any) (more, says bool) {
+	object, _ := value.(map[string]any)
+	more, says = object["has_more"].(bool)
+	return more, says
+}
+
+func pageSpan(value any, asked goingapi.QueryValues) int {
+	object, _ := value.(map[string]any)
+	if number, isNumber := object["limit"].(json.Number); isNumber {
+		if limit, err := number.Int64(); err == nil {
+			return int(limit)
+		}
+	}
+	if len(asked) != 1 {
+		return 0
+	}
+	limit, _ := strconv.Atoi(asked[0])
+	return limit
 }
 
 func itemKey(item any) string {
@@ -577,7 +614,7 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, val
 	}
 	if isObject {
 		rest := maps.Clone(object)
-		for _, name := range []string{"items", "total", "limit", "offset"} {
+		for _, name := range []string{"items", "total", "limit", "offset", "has_more"} {
 			delete(rest, name)
 		}
 		if len(rest) != 0 {

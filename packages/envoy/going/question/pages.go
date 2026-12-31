@@ -22,13 +22,29 @@ type pageList[T any] struct {
 }
 
 type paged[T any] struct {
-	rows   []T
-	total  int
-	steps  []int
-	pages  int
-	whole  bool
-	moved  bool
-	unread bool
+	rows    []T
+	total   int
+	counted bool
+	next    int
+	steps   []int
+	pages   int
+	whole   bool
+	moved   bool
+	unread  bool
+}
+
+type servedPage[T any] struct {
+	Items []T   `json:"items"`
+	Total *int  `json:"total"`
+	More  *bool `json:"has_more"`
+	Limit int   `json:"limit"`
+}
+
+func ofAll(counted bool, total int) string {
+	if !counted {
+		return ""
+	}
+	return " " + strconv.Itoa(total)
 }
 
 func readPages[T any](ctx context.Context, a *answer, l pageList[T], from paged[T]) (paged[T], error) {
@@ -62,7 +78,11 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 		if len(out.rows) > 0 {
 			last = l.key(out.rows[len(out.rows)-1])
 		}
-		switch offset := max(len(out.rows)-1, 0); {
+		offset := max(len(out.rows)-1, 0)
+		if len(out.steps) > 0 && !out.counted {
+			offset = out.next
+		}
+		switch {
 		case l.after == "":
 			values.Set("offset", strconv.Itoa(offset))
 			if offset > 0 {
@@ -72,7 +92,7 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 			values.Set(l.after, last)
 			label += ", after " + last
 		}
-		var page list[T]
+		var page servedPage[T]
 		read, found, err := a.get(ctx, label, l.path+"?"+values.Encode(), &page)
 		if err != nil {
 			return out, err
@@ -81,17 +101,21 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 			out.unread = true
 			return out, nil
 		}
+		first := len(out.steps) == 0
 		out.steps = append(out.steps, read.Step)
-		added := page.Items
+		added, counted := page.Items, page.Total != nil
 		switch {
-		case len(out.rows) == 0:
-			out.total = page.Total
+		case first:
+			out.total, out.counted = 0, counted
+			if counted {
+				out.total = *page.Total
+			}
 		case l.after != "":
-		case len(added) == 0 || l.key(added[0]) != last:
+		case len(added) > 0 && l.key(added[0]) == last:
+			added = added[1:]
+		case counted:
 			out.moved = true
 			return out, nil
-		default:
-			added = added[1:]
 		}
 		for _, row := range added {
 			if seen[l.key(row)] {
@@ -101,12 +125,24 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 			seen[l.key(row)] = true
 			out.rows = append(out.rows, row)
 		}
+		span := l.limit
+		if page.Limit > 0 {
+			span = page.Limit
+		}
+		out.next = offset + span - 1
 		switch {
-		case page.Total != out.total || len(out.rows) > out.total || len(added) == 0 && len(out.rows) < out.total:
+		case !counted && page.More == nil:
+			return out, nil
+		case counted != out.counted:
 			out.moved = true
 			return out, nil
-		case len(out.rows) == out.total:
+		case counted && (*page.Total != out.total || len(out.rows) > out.total || len(added) == 0 && len(out.rows) < out.total):
+			out.moved = true
+			return out, nil
+		case counted && len(out.rows) == out.total:
 			out.whole = true
+		case !counted && !*page.More:
+			out.whole, out.total, out.counted = true, len(out.rows), true
 		case l.enough != nil && l.enough(added):
 			return out, nil
 		}
