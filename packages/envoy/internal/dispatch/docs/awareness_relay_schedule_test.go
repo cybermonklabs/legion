@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -18,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/awareness"
-	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
 )
@@ -116,6 +116,8 @@ func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
 func (p *relayProcess) log() *slog.Logger { return logTo(nil) }
 
 func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
+
+func (*relayProcess) dropRoomSync(string, int) {}
 
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
 	state, held := p.aw.GetStates()[client]
@@ -448,14 +450,6 @@ func (s *relaySchedule) begin(op relayOp) {
 	}
 }
 
-func relayStateEntry(client, clock uint64, state string) []byte {
-	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(client)
-		encoder.WriteVarUint(clock)
-		encoder.WriteVarString(state)
-	})
-}
-
 func (s *relaySchedule) start(what string, onDone func(), body func()) {
 	s.started++
 	what = fmt.Sprintf("#%d %s", s.started, what)
@@ -662,14 +656,6 @@ func describeNotification(payload string) string {
 		entries = append(entries, fmt.Sprintf("%d at clock %d", entry.client, entry.clock))
 	}
 	return fmt.Sprintf("%s's notification of [%s]", message.Sender, strings.Join(entries, "; "))
-}
-
-func relayNotificationUpdate(message awarenessMessage) ([]awarenessEntry, error) {
-	update, err := base64.StdEncoding.DecodeString(message.Data)
-	if err != nil {
-		return nil, err
-	}
-	return decodeAwarenessEntries(update)
 }
 
 func playRelaySchedule(seed uint64, paths int) string {

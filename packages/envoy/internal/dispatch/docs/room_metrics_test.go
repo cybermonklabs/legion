@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -171,10 +173,6 @@ func TestOnlyAwarenessCountsRoomSyncSends(t *testing.T) {
 	}
 	requireSends(1, "after one awareness send")
 }
-
-func (*closingRelayHost) dropRoomSync(string, int) {}
-
-func (*relayProcess) dropRoomSync(string, int) {}
 
 func TestFailedPostgresAwarenessCountsEveryUnsentPayload(t *testing.T) {
 	t.Parallel()

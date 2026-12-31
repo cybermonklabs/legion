@@ -15,13 +15,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -1037,6 +1041,182 @@ func (seams *issueSeams) afterMissingRecord(room string) {
 func (seams *issueSeams) beforeSocketRecord(room string) {
 	if seams.beforeSocketIssueRecord != nil {
 		seams.beforeSocketIssueRecord(room)
+	}
+}
+
+type persistenceSeams struct {
+	afterAppendCommit       func(room string, version persistence.Version)
+	afterAppendCommitFailed func(room string, cause error)
+	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
+	afterAppendRelease      func(room string)
+	storedHistoryHeld       func(room string)
+	beforePruneLock         func(room string)
+	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
+	beforeFold              func(room string)
+}
+
+func (seams *persistenceSeams) onAppendCommit(room string, run []persistence.Version) {
+	if seams.afterAppendCommit != nil {
+		for _, version := range run {
+			seams.afterAppendCommit(room, version)
+		}
+	}
+}
+
+func (seams *persistenceSeams) onAppendCommitFailed(room string, cause error) {
+	if seams.afterAppendCommitFailed != nil {
+		seams.afterAppendCommitFailed(room, cause)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRollback(room string, conn *pgxpool.Conn) {
+	if seams.beforeAppendRollback != nil {
+		seams.beforeAppendRollback(room, conn)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRelease(room string) {
+	if seams.afterAppendRelease != nil {
+		seams.afterAppendRelease(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryHeld(room string) {
+	if seams.storedHistoryHeld != nil {
+		seams.storedHistoryHeld(room)
+	}
+}
+
+func (seams *persistenceSeams) onPruneLock(room string) {
+	if seams.beforePruneLock != nil {
+		seams.beforePruneLock(room)
+	}
+}
+
+func (seams *persistenceSeams) onCompactionFold(room string) {
+	if seams.duringCompactionFold != nil {
+		seams.duringCompactionFold(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryMerge(readBack *crdt.Doc) *crdt.Doc {
+	if seams.duringHistoryMerge != nil {
+		return seams.duringHistoryMerge(readBack)
+	}
+	return readBack
+}
+
+func (seams *persistenceSeams) onFold(room string) {
+	if seams.beforeFold != nil {
+		seams.beforeFold(room)
+	}
+}
+
+type catchUpSeams struct {
+	decided   func(room string)
+	afterRead func(room string)
+}
+
+func (seams *catchUpSeams) noteRead(room string) {
+	if seams.afterRead != nil {
+		seams.afterRead(room)
+	}
+}
+
+func (seams *catchUpSeams) noteDecided(room string) {
+	if seams.decided != nil {
+		seams.decided(room)
+	}
+}
+
+type closeGateSeams struct {
+	awaitingCloseGate func(room string)
+}
+
+func (seams *closeGateSeams) onGateWait(room string) {
+	if seams.awaitingCloseGate != nil {
+		seams.awaitingCloseGate(room)
+	}
+}
+
+type roundTripSeams struct {
+	roundTripped func(received, returned time.Time, outcome string)
+}
+
+func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied bool) {
+	if seams.roundTripped == nil {
+		return
+	}
+	outcome := roundTripRefused
+	if applied {
+		outcome = roundTripApplied
+	}
+	seams.roundTripped(received, returned, outcome)
+}
+
+// kept for one release: one-source-ref-repair
+type oneSourceSeams struct {
+	held func(refs.OneSourceSeedBatch) time.Duration
+}
+
+func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
+	if seams.held != nil {
+		*held = seams.held(batch)
+	}
+}
+
+type awarenessWindows struct {
+	beforeWatch        func(room string, aw *awareness.Awareness)
+	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
+}
+
+func (s *Service) awarenessWindows() awarenessWindows {
+	return awarenessWindows{
+		beforeWatch:        s.beforeAwarenessWatch,
+		beforeRecord:       s.beforeAwarenessRecord,
+		beforeAnswerRecord: s.beforeAwarenessAnswerRecord,
+		beforeResolve:      s.beforeAwarenessResolve,
+	}
+}
+
+func (w awarenessWindows) onWatch(room string, aw *awareness.Awareness) {
+	if w.beforeWatch != nil {
+		w.beforeWatch(room, aw)
+	}
+}
+
+func (w awarenessWindows) onSnapshot(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeSnapshot != nil {
+		w.beforeSnapshot(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeRecord != nil {
+		w.beforeRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onAnswerRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeAnswerRecord != nil {
+		w.beforeAnswerRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onResolve(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeResolve != nil {
+		w.beforeResolve(room, batch)
+	}
+}
+
+func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeRaise != nil {
+		w.beforeRaise(room, batch)
 	}
 }
 

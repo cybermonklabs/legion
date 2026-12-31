@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -215,4 +216,22 @@ func TestAProcessHearsABrowserThatOnlyAnotherProcessHolds(t *testing.T) {
 		hears := pair.taskB.awarenessRelay.hearsRemote(pair.artifactID)
 		return hears, !hears
 	})
+}
+
+func TestEachChangeOfTheBusConnectionAsksForTheOpenRoomsAwareness(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t)
+	unread := createIssueDocument(t, pair.database, 2, "# No reader")
+	if err := pair.taskA.warmLiveDocument(context.Background(), unread); err != nil {
+		t.Fatalf("load task A's room of a document with no reader: %v", err)
+	}
+	postgres := tapPostgresAwareness(t, pair)
+	pair.openReader(t, pair.serverA, "alice")
+	pair.openReader(t, pair.serverB, "bob")
+
+	pair.busServer.Stop(t)
+	requireAwarenessQueries(t, postgres, pair, true, "once their bus connections ended")
+	askInAnOutage(t, pair)
+	pair.busServer.Start(t)
+	requireAwarenessQueries(t, postgres, pair, false, "once their bus connections were back")
 }
