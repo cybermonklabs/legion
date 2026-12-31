@@ -46,6 +46,8 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
+	windowHooks
+
 	pool                *store.Pool
 	github              *githubapp.Client
 	ci                  cievents.Reader
@@ -57,9 +59,6 @@ type WindowReconcile struct {
 	attributor          *Attributor
 	broker              *events.Broker
 	clock               clock.Clock
-	waiting             func(at time.Time, ok bool)
-	waitingReadiness    func()
-	fileChoosing        func()
 	fileRecoveryMu      sync.Mutex
 	fileRecoveryThrough map[windowFileRecoveryKey]time.Time
 	fileBaseProof       func(context.Context, conflicts.FileListBaseRequest) ([]conflicts.FileListBaseStatus, error)
@@ -142,11 +141,6 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 // for its head, draft flag, mergeable answer or stack.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
-	return r
-}
-
-func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
-	r.clock = c
 	return r
 }
 
@@ -272,7 +266,7 @@ const (
 // or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
 // writes nothing once a later holder has taken it.
 //
-//   - A Repair at start and every interval after, under duty.ExclusiveFenced with that
+//   - A Sweep at start and every interval after, under duty.ExclusiveFenced with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -321,7 +315,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
-		whole, err := r.sweep(ctx, r.events == nil)
+		whole, err := r.Sweep(ctx, false)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -352,10 +346,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    wake,
-		MinGap:  gap,
-		Clock:   r.clock,
-		Waiting: r.waiting,
+		Wake:   wake,
+		MinGap: gap,
+		Clock:  r.clock,
+		Hooks:  r.passLoopHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
@@ -420,7 +414,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 // marks that repository's unconfirmed approvals unread and the refresh goes on to the next
 // repository; one the refresh's end cuts short marks that repository's and every later
 // repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
-// as it ends a complete pass's read of it (Pass), and the refresh goes on to the next repository:
+// as it ends a complete pass's read of it (Sweep), and the refresh goes on to the next repository:
 // the direct read marks each approval of its repository it did not write, and every link's read
 // it did not end stays owed. The deadline at a read ends the refresh: every unconfirmed approval
 // of the repositories after it has its reviews marked unread as well. Any other failure of one
@@ -626,26 +620,6 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. Then it reads the changed files of each repository it read completely
-// (readPassFiles), with time of their own past that deadline, so no backlog of file lists keeps a
-// later repository from its read and no repository read leaves the file reads no time. It gives
-// the first turn to the repository whose last first turn was longest ago, from a shared record, so
-// a repository started near a deadline still gets a full first turn after a lease handoff; the file
-// reads take the same order. An attempt is recorded before its read starts and is not a complete
-// read. Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
-// another unless the deadline ends. A repository
-// the deadline left unstarted is a failure of the pass, logged as not started, while file reads
-// their end left undone are none. Each repository logs its result and failed stage; the pass's line
-// counts the repositories read completely (complete); every call is counted under the window
-// caller.
-func (r *WindowReconcile) Pass(ctx context.Context) error {
-	_, err := r.sweep(ctx, true)
-	return err
-}
-
 func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, error) {
 	rows, err := r.pool.Query(ctx, `
 		select configured.repo
@@ -691,6 +665,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			mergeable_unknown_base, mergeable_unknown_reads
 		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
+	}
+	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
+			"repo", full, "error", err)
 	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
