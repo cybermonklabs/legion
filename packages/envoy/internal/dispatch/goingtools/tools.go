@@ -156,7 +156,7 @@ func WritesV2() map[string][]Route { return writeRoutesV2 }
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
-			table[name] = slices.Concat(write.routes, write.unplanned)
+			table[name] = slices.Concat(write.routes, table[name])
 		}
 	}
 	return table
@@ -181,6 +181,14 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members:   map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
 		},
 	},
+	"dispatch_follow": {{
+		Method: http.MethodPut, Pattern: commentFollower,
+		Path: map[string]string{"id": "comment", "session_id": CallerSession},
+	}},
+	"dispatch_unfollow": {{
+		Method: http.MethodDelete, Pattern: commentFollower,
+		Path: map[string]string{"id": "comment", "session_id": CallerSession},
+	}},
 	"dispatch_edit_ask": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
 		Path: map[string]string{"id": "ask"}, Relations: []string{"mentions"},
