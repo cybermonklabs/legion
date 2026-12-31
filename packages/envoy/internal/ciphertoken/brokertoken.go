@@ -73,26 +73,23 @@ var proofAlgorithmNames = func() []string {
 // Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
-// built before them. OmittedProjects are the projects that the token listed and may no longer reach
-// (the answer's member of that name). They give no right: a reader takes from them only that the
-// token was held to more than Projects says.
+// built before them.
 type Caller struct {
-	Session         string
-	Person          string
-	PersonPod       bool
-	SandboxUID      string
-	BoxMachine      string
-	KeyThumbprint   string `json:"-"`
-	Service         string
-	Projects        []string
-	OmittedProjects []string
-	ProjectScope    string
-	Consented       []string
-	SignIn          string
-	ReadOnly        bool
-	ResultsOnly     bool
-	CI              *oauthwire.Run
-	Held            bool
+	Session       string
+	Person        string
+	PersonPod     bool
+	SandboxUID    string
+	BoxMachine    string
+	KeyThumbprint string `json:"-"`
+	Service       string
+	Projects      []string
+	ProjectScope  string
+	Consented     []string
+	SignIn        string
+	ReadOnly      bool
+	ResultsOnly   bool
+	CI            *oauthwire.Run
+	Held          bool
 	// NotHeldUntil describes the broker's answer and times nothing here: the broker counts the
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
@@ -466,27 +463,12 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		(shape == shapeDelegated && !servesDelegation) ||
 		(shape == shapeDeploys && !servesDeploys) ||
 		(named && len(issued.Projects) > 1) ||
-		(named && answer.Person == "" && len(issued.Projects) == 0 && len(answer.OmittedProjects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
+		(named && answer.Person == "" && len(issued.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(issued.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
 		oauthwire.ValidProjects(issued.Projects) != nil || oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
-	if len(answer.OmittedProjects) > 0 {
-		whole := answer
-		whole.Projects, whole.OmittedProjects = withOmitted(answer.Projects, answer.OmittedProjects), nil
-		if _, err := sessionCaller(whole, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys); err != nil {
-			return Caller{}, err
-		}
-		if (!named && oauthwire.BaseProjectScope(answer.ProjectScope) != ProjectScopePerson) ||
-			oauthwire.ValidProjects(answer.OmittedProjects) != nil {
-			return Caller{}, ErrNotASession
-		}
-	}
 	return callerOf(answer, shape, run, cut), nil
-}
-
-func withOmitted(projects, omitted []string) []string {
-	return slices.Sorted(slices.Values(slices.Concat(projects, omitted)))
 }
 
 // The outer cache lookup and the flight's own cache lookup are one lookup (cached), which treats a
