@@ -57,7 +57,7 @@ export function PhoneInboxBar({
           >
             {done ? DONE_WORDS.name : "Inbox"}
             {done || count === 0 ? null : " "}
-            {done ? null : <InboxCountBadge count={count} onScale />}
+            {done ? null : <InboxCountBadge count={count} />}
           </h1>
           <IconButton
             icon="search"

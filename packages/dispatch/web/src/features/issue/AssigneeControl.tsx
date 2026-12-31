@@ -74,7 +74,7 @@ export function AssigneeControl({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -82,7 +82,7 @@ export function AssigneeControl({
               {assignee === null ? null : (
                 <span
                   aria-hidden="true"
-                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
+                  className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
                   data-initial={assignee.charAt(0).toUpperCase()}
                 />
               )}

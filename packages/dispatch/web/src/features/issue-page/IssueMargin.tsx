@@ -386,7 +386,13 @@ export function IssueMarginPanel({
           </Row>
         )}
         {}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row
+          clearsPresses
+          glyph="↑"
+          label={PROPERTY_LABELS.parent}
+          row="parent"
+          valueRef={parentValue}
+        >
           {isClosed || editingField === "parent" ? null : (
             <PageButton
               onClick={() => onEditingField("parent")}
@@ -536,10 +542,16 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row clearsPresses glyph={FLAG} label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row
+          clearsPresses
+          glyph="→"
+          label={PROPERTY_LABELS.route}
+          row="route"
+          valueRef={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}

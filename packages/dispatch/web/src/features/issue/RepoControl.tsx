@@ -247,7 +247,7 @@ function RepositoryList({
       {failure === null ? null : (
         <QueryError
           message={failure}
-          onRetry={() => void projects.refetch()}
+          onRetry={() => projects.refetch()}
           retrying={projects.isFetching}
         />
       )}

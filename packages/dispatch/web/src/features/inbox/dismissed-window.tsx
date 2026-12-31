@@ -48,12 +48,12 @@ interface PendingFocus {
 
 interface DismissedWindowProps {
   readonly box: RefObject<HTMLElement | null> | undefined;
+  readonly children: (row: InboxListRow) => ReactNode;
   readonly hidden: boolean;
   readonly handle: RefObject<DismissedWindowHandle | null>;
   readonly nextCursor: string | undefined;
   readonly onNearEnd: (() => void) | undefined;
   readonly openIndex: number;
-  readonly renderRow: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;
   readonly rows: readonly InboxListRow[];
 }
@@ -106,13 +106,13 @@ function DismissedBoxWindow(
 
 function DismissedRows({
   box,
+  children,
   handle,
   hidden,
   nextCursor,
   onMargin,
   onNearEnd,
   openIndex,
-  renderRow,
   rows,
   virtualizer,
 }: DismissedWindowProps & {
@@ -322,7 +322,7 @@ function DismissedRows({
             key={rowId(row)}
             value={{ count: rows.length, index: item.index, measure: virtualizer.measureElement }}
           >
-            {renderRow(row)}
+            {children(row)}
           </WindowSlotContext>
         );
       })}

@@ -3,7 +3,12 @@ import { type ReactNode, type RefCallback, useCallback } from "react";
 
 import { focusableIn } from "../../components/focus-place";
 import { useHandOn } from "../../hooks/useFocusHandOff";
-import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  pressClearanceStack,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
@@ -79,10 +84,10 @@ function WriteList({
       <p className={textSecondaryOnSurface} id={wordsId}>
         {words(first.login)}
       </p>
-      <ul className="mt-2 space-y-1">
+      <ul className={`mt-2 space-y-1 ${pressClearanceStack}`}>
         {rows.map((row) => (
           <li
-            className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
+            className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
             data-kept-write={row.id}
             key={row.id}
             ref={rowRef}
