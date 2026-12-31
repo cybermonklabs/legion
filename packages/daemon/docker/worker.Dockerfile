@@ -159,8 +159,9 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-legion \
     && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+ARG PI_DISPATCH_VERSION
 WORKDIR /repo/plugins/pi-dispatch
-RUN jq '.omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
+RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-dispatch \
@@ -1286,6 +1287,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,
 ARG BAZEL_VERSION
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
+ARG ROLE_RULES=2
+LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
 USER root
@@ -1397,6 +1400,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$version" = "$expected"; \
     daemon_version="$(legiond version)"; echo "$daemon_version"; \
     test "$daemon_version" = "legiond${expected#legion}"; \
+    role_rules="$(legion version --role-rules)"; echo "role rules: $role_rules, the image's label $ROLE_RULES"; \
+    test "$role_rules" = "$ROLE_RULES"; \
     contracts="$(legion version --contracts)"; echo "$contracts"; \
     last="$(jq -e max /tmp/source/released-contracts.json)"; \
     expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \
