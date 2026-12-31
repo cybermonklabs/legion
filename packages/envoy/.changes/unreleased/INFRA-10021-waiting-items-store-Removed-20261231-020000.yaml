@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The hub's store for items that wait for a session-access answer is removed. No listener used it. With it go the stream `KV_envoy_waiting_items` and its grants, the reserved key `session_use_floor` of `envoy_privacy_answer`, the edge hand-off subjects `envoy.waiting.edge.<machine id>.v1`, the clustered hub's input `waitingItemsMetricsImage`, the command `envoy-infra waiting-items-metrics` and the three waiting-items alert rules.
+
+  Before the update, take `waitingItemsMetricsImage` out of your hub's configuration and the three rules out of your alerts. On a VM hub the changed grants replace the VM; a clustered hub reloads them.
+
+  A hub on which `envoy-infra topology apply` of release 65.9.0 ran keeps the stream. It stays empty, `topology apply` and `topology check` neither delete nor report it, and it keeps 4 GiB reserved on each of three servers. To free that, run `nats stream rm KV_envoy_waiting_items` once, with a login that may delete streams. Take `envoy-infra` and the hub's configuration from the same release: with the new grants, the hub refuses the stream to the `topology apply` of 65.9.0, which then exits 1.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-10021

@@ -2,9 +2,6 @@ package gcp_test
 
 import (
 	"bytes"
-	"flag"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,16 +13,11 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var updateHubGoldens = flag.Bool("update-hub-goldens", false, "rewrite the VM cloud-config golden")
-
 // If this test fails because it is brittle, delete it.
 func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	t.Parallel()
-	doc, text, err := gcp.CloudConfigOf(exampleArgs())
+	doc, _, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)
-	if *updateHubGoldens {
-		require.NoError(t, os.WriteFile(filepath.Join("testdata", "cloud-config.golden"), []byte(text), 0o644))
-	}
 	golden := readGolden(t, "cloud-config.golden")
 	require.True(t, strings.HasPrefix(golden, "#cloud-config\n"))
 
