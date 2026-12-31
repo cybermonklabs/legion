@@ -1131,64 +1131,69 @@ func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(
 
 func TestAColdListenerHoldsUnnamedProjectsUnknownUntilASyncedListing(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
-	const claimant, service = "ses_cold_claimant", "ses_cold_service"
-	token := rig.namedToken(claimant, "INFRA")
-	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
-	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
-	requireUnknown := func(t *testing.T, answer *httptest.ResponseRecorder, what string) {
-		t.Helper()
-		requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, what)
-		if retry := answer.Header().Get("Retry-After"); retry != "1" {
-			t.Errorf("%s: Retry-After = %q, want 1", what, retry)
-		}
+	for _, operatorMade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("%s=%t", bus.StreamsOperatorMadeEnvVar, operatorMade), func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: operatorMade})
+			const claimant, service = "ses_cold_claimant", "ses_cold_service"
+			token := rig.namedToken(claimant, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
+			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
+			// checkCold reads the bucket as it stands and holds each act that needs the list to 503
+			// private_projects_unknown, with an act that needs no list beside each as its control.
+			checkCold := func(role string) func(*testing.T) {
+				return func(t *testing.T) {
+					rig.private.refresh(t.Context())
+					if got := rig.private.unknown(); got != 1 {
+						t.Errorf("envoy_private_projects_unknown reads %d, want 1", got)
+					}
+					requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, role), "the INFRA token's claim of a PUB role")
+					requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of its own role")
+					requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, privRole), "the INFRA token's claim of a PRIV role")
+					// The shared bearer has no broker token of its own, so it names no private project, and
+					// with no list it cannot tell PUB from a private project; Dispatch's verified principal
+					// keeps access.
+					claim := fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-4-architect")
+					requirePrivateProjectsUnknown(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", claim), "the shared bearer's claim of a PUB role")
+					requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", claim), http.StatusOK, "control: Dispatch's claim of a PUB role")
+					requirePrivateProjectsUnknown(t, rig.callShared(t, http.MethodGet, "/v1/sessions", ""), "the shared bearer's list of sessions")
+					requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "control: Dispatch's list of sessions")
+				}
+			}
+			t.Run("missing bucket", checkCold("legion-pub-pub-1-architect"))
+			createUnsyncedBucket(t, rig.harness.client.JS())
+			t.Run("unsynced bucket", checkCold("legion-pub-pub-2-architect"))
+			if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+				t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
+			}
+			t.Run("bucket deleted before the first sync", checkCold("legion-pub-pub-3-architect"))
+			createSyncedBucket(t, rig.harness.client.JS())
+			rig.read(t)
+			if got := rig.private.unknown(); got != 0 {
+				t.Errorf("a finished bucket: envoy_private_projects_unknown reads %d, want 0", got)
+			}
+			if projects, _ := rig.private.current(); len(projects) != 0 {
+				t.Errorf("the copy reads private projects %v, want none: the completion marker is no project", projects)
+			}
+			requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-5-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
+			bucket, err := rig.harness.client.JS().KeyValue(bus.PrivateProjectsBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("completion marker deleted after a synced listing", checkCold("legion-pub-pub-6-architect"))
+			if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
+				t.Fatal(err)
+			}
+			rig.read(t)
+			if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("bucket deleted after a synced listing", checkCold("legion-pub-pub-7-architect"))
+		})
 	}
-	checkColdClaim := func(t *testing.T) {
-		requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of its own role")
-		// The shared bearer has no broker token of its own, so it names no private project, and
-		// with no list it cannot tell PUB from a private project; Dispatch's verified principal
-		// keeps access.
-		claim := fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")
-		requireUnknown(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", claim), "the shared bearer's claim of a PUB role")
-		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", claim), http.StatusOK, "control: Dispatch's claim of a PUB role")
-		requireUnknown(t, rig.claimAs(t, token, claimant, privRole), "the INFRA token's claim of a PRIV role")
-	}
-	rig.private.refresh(t.Context())
-	t.Run("missing bucket", checkColdClaim)
-	if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
-		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
-	}
-	rig.private.refresh(t.Context())
-	t.Run("unsynced bucket", checkColdClaim)
-	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
-		t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
-	}
-	rig.private.refresh(t.Context())
-	t.Run("bucket deleted before the first sync", checkColdClaim)
-	createSyncedBucket(t, rig.harness.client.JS())
-	rig.read(t)
-	if projects, _ := rig.private.current(); len(projects) != 0 {
-		t.Errorf("the copy reads private projects %v, want none: the completion marker is no project", projects)
-	}
-	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-5-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
-	bucket, err := rig.harness.client.JS().KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
-		t.Fatal(err)
-	}
-	rig.private.refresh(t.Context())
-	requireUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
-		t.Fatal(err)
-	}
-	rig.read(t)
-	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
-		t.Fatal(err)
-	}
-	rig.private.refresh(t.Context())
-	requireUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
 func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {

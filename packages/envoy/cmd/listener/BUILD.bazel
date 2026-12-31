@@ -2564,11 +2564,30 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_slack_wake_held_lost_list",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    env = _FANOUT_ENV,
+    filter = "TestAFollowedWakeForSlackNeedsNoPrivateList/lost_list",
+    library = ":listener_lib",
+    message = "Slack wake with the lost_list: the handler sent",
+    patch = "faults/slack_wake_held.patch",
+    services = [],
+    tags = [],
+    test = ":fanout_faults_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
-    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
+    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [
+        ":control_no_durable_comparison_hold",
+        ":control_slack_wake_held_lost_list",
+    ],
 )

@@ -1545,6 +1545,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
   Startup and refresh require the same evidence, with `ENVOY_STREAMS_OPERATOR_MADE` set or not.
   A missing bucket, a bucket missing `synced`, or a refused read leaves the list unknown until a synced read succeeds, from the listener's first read on.
+  Every listener of a machine thus judges a project alike: one that starts after the list is lost takes no project as public that another holds back, and a take-over relays no frame that the listener before it held back for want of the list.
   A completion marker that the NATS server wrote or that holds no time in RFC3339Nano is unknown at every read, until Dispatch's next pass writes it again (`bus.PrivateProjectsMarker`).
   While the list is unknown, a request that acts for a project its caller's broker token does not name is answered `503` `private_projects_unknown` with `Retry-After: 1`, and a frame or a mail that names such a project waits until the list stands: Slack messages, as the item on Slack below says, and a message to a session whose own token does not name its project, which the session gets once the list is there.
   A finished list that names no private project is a list like any other, and stands through failed reads as the lines below say.

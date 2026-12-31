@@ -44,6 +44,53 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
 		t.Fatalf("private-projects stream configuration: %+v", info.Config)
 	}
+	t.Run("both", func(t *testing.T) {
+		t.Parallel()
+		_, uri := testnats.Start(t)
+		err := run([]string{"-url", uri, "-private-projects", "-private-projects-synced"}, io.Discard, noFixtureEnv)
+		if err == nil || !strings.Contains(err.Error(), "two states of one bucket") {
+			t.Fatalf("fixturebuckets answered %v for both private-projects flags, want a refusal", err)
+		}
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.StreamInfo(bustest.MarkerStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("the refused fixture provisioned the server (%s read: %v)", bustest.MarkerStream, err)
+		}
+	})
+}
+
+func TestFixturebucketsGivesAnAlreadyMarkedServerTheSyncedBucketItAsksFor(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, io.Discard, noFixtureEnv); err != nil {
+		t.Fatal(err)
+	}
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.StreamInfo(bustest.MarkerStream); err != nil {
+		t.Fatalf("UNKNOWN: the first run left no %s, so the second run tests nothing: %v", bustest.MarkerStream, err)
+	}
+	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("UNKNOWN: the first run made the private-projects bucket (%v), so the second run tests nothing", err)
+	}
+	if err := run([]string{"-url", uri, "-private-projects-synced"}, io.Discard, noFixtureEnv); err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := js.KeyValue("envoy_private_projects")
+	if err != nil {
+		t.Fatalf("a -private-projects-synced run on a marked server left no private-projects bucket: %v", err)
+	}
+	if _, err := bucket.Get("synced"); err != nil {
+		t.Fatalf("a -private-projects-synced run on a marked server left no synced marker: %v", err)
+	}
 }
 
 func TestFixturebucketsProvisionsBothPrivateCIStreamsOnlyWhenAsked(t *testing.T) {

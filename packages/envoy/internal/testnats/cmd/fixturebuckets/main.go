@@ -57,6 +57,9 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	if *ciEvidence && *ciEvidenceMaxBytes <= 0 {
 		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
 	}
+	if *privateProjects && *privateProjectsSynced {
+		return fmt.Errorf("-private-projects and -private-projects-synced ask for two states of one bucket: give -private-projects where a Dispatch fills it, and -private-projects-synced where none runs")
+	}
 	if *url == "" {
 		*url = getenv("FIXTUREBUCKETS_URL")
 	}

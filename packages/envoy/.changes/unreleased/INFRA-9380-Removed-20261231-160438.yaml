@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  The listener no longer logs `listener finds no synced list of private projects: until Dispatch
+  writes one, it reads no project as private and holds Slack messages` or `listener found the
+  bucket of private projects: it holds each broker token to the private projects it names`. While
+  it holds no finished list of private projects it may act on, a missing bucket or one with no
+  `synced` marker included, it logs `listener holds no list of private projects it may act on` at
+  WARN every 30 seconds and `envoy_private_projects_unknown` reads 1; an alert or a log search on
+  either removed line should read that line or that gauge instead.
+time: 2026-12-31T16:04:38Z
+custom:
+  Issue: INFRA-9380
