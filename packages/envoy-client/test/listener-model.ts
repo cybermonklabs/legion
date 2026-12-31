@@ -80,6 +80,39 @@ export interface ListenerModel {
   readonly roleClaim: (role: string) => RoleClaimRow | undefined;
 }
 
+export interface RelayedMail<Message extends { readonly reply: string }> {
+  readonly send: (subject: string, message: Message, push: RelayPush<Message>) => void;
+  readonly subscribed: (subject: string, push: RelayPush<Message>) => void;
+  readonly answered: (reply: string, answer: string) => void;
+}
+
+type RelayPush<Message> = (message: Message, delivered: number) => void;
+
+export function createRelayedMail<
+  Message extends { readonly reply: string },
+>(): RelayedMail<Message> {
+  const open = new Map<
+    string,
+    { readonly subject: string; readonly message: Message; delivered: number }
+  >();
+  return {
+    send(subject, message, push) {
+      open.set(message.reply, { subject, message, delivered: 1 });
+      push(message, 1);
+    },
+    subscribed(subject, push) {
+      for (const sent of open.values()) {
+        if (sent.subject !== subject) continue;
+        sent.delivered += 1;
+        push(sent.message, sent.delivered);
+      }
+    },
+    answered(reply, answer) {
+      if (answer === "done") open.delete(reply);
+    },
+  };
+}
+
 /**
  * What an unfollow that names an ordinary topic outlives. The `older` listener applies it for 12
  * seconds, also after its caller hung up; the `newer` one for 3.5 seconds, and not after a hang-up.

@@ -29,6 +29,7 @@ import {
   type SimProcesses,
   savedIn,
   takeDueTimers,
+  takeEveryFrame,
   takeFrame,
   useSimProcesses,
 } from "../test/process-scope";
@@ -82,6 +83,63 @@ async function failedUnfollow(
   const { details } = await scheduler.settled("the failed unfollow", pending);
   return String(details.registration_error ?? "");
 }
+
+describe("a follow made while the process is on its way through another session", () => {
+  test("it is the other session's: that session follows the topic, and the first one does not", async () => {
+    const sessionID = "ses_rows_away";
+    const away = `${sessionID}_away`;
+    const topic = "notifications.github.acme.widgets.issue.95.>";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 83 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    const reading = listener.holdNext(({ op }) => op === "read", "before-apply");
+    try {
+      const { pending: visiting } = await act(scheduler, host, "visit", async () => {
+        await host.visit(away, "new");
+        await host.visit(sessionID, "resume");
+      });
+      const arrival = await reading.reached;
+      const madeIn = host.session();
+      const { pending: following } = await act(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic] })
+      );
+      reading.release();
+      const { details } = await scheduler.settled("the follow", following);
+      const atTheFollow = registered(listener, away, topic);
+      await scheduler.settled("the visit", visiting);
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      const followed = await scheduler.settled("the followed topics", host.followed());
+
+      expect({
+        heldFor: arrival.session,
+        madeIn,
+        answer: details.added,
+        atTheFollow,
+        backIn: host.session(),
+        followedBack: followed.includes(topic),
+        rows: {
+          away: registered(listener, away, topic),
+          first: registered(listener, sessionID, topic),
+        },
+      }).toEqual({
+        heldFor: away,
+        madeIn: away,
+        answer: expect.arrayContaining([topic]),
+        atTheFollow: true,
+        backIn: sessionID,
+        followedBack: false,
+        rows: { away: true, first: false },
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
 
 describe("what a Pi session follows, at the listener and across a restart", () => {
   const BASE = "notifications.dispatch.issue.INFRA-41";
@@ -1551,7 +1609,7 @@ describe("a topic that Legion's plugin follows for a role", () => {
     topic: string
   ): Promise<number> => {
     mail(host, label, seq, storedAt, topic);
-    await takeFrame(scheduler, host);
+    await takeEveryFrame(scheduler, host);
     return shownTimes(host, label);
   };
 

@@ -28,6 +28,7 @@ import {
   mail,
   type PiHost,
   savedIn,
+  savedListsIn,
   useSimProcesses,
 } from "../test/process-scope";
 import type { ToolResult } from "../test/stand-in-host";
@@ -183,6 +184,8 @@ function openRun(run: number): ExploreRun {
     const pendingAct: Act = {
       kind,
       process: name,
+      session: host.session(),
+      saves: savedListsIn(entries).length,
       topics,
       at: now(),
       calls: model.log().length,
@@ -229,7 +232,9 @@ function openRun(run: number): ExploreRun {
     schedule.push({
       kind: "removal",
       process: name,
-      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      session: sessionID,
+      saves: savedListsIn(entries).length,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
       at: now(),
       calls: model.log().length,
     });
@@ -359,7 +364,7 @@ function openRun(run: number): ExploreRun {
         log: model.log(),
         row: model.row(sessionID),
         hosts: views,
-        durable: { state, consumer: position },
+        durable: { state, saves: savedListsIn(entries), consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained,

@@ -2,6 +2,8 @@ import { legacyTwin, normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../src/consumer-delivery";
 import type { LedgerState } from "../src/delivery-ledger";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
+import type { HostRecord } from "../src/host/records";
+import { followsAfter } from "../src/host/saved-follows";
 import { seededDraw } from "./harness-scheduler";
 import type { Arrival, ListenerRow } from "./listener-model";
 
@@ -46,6 +48,8 @@ export type ScheduleEntry =
   | {
       readonly kind: "follow" | "unfollow";
       readonly process: string;
+      readonly session?: string;
+      readonly saves?: number;
       readonly topics: readonly string[];
       readonly at: number;
       readonly calls: number;
@@ -54,6 +58,8 @@ export type ScheduleEntry =
   | {
       readonly kind: "removal";
       readonly process: string;
+      readonly session?: string;
+      readonly saves?: number;
       readonly topics: readonly string[];
       readonly at: number;
       readonly calls: number;
@@ -66,6 +72,7 @@ export interface HostView {
 
 export interface DurableView {
   readonly state?: LedgerState | undefined;
+  readonly saves?: readonly LedgerState[];
   readonly consumer?: Pick<ConsumerDeliverySnapshot, "follows"> | undefined;
 }
 
@@ -194,13 +201,23 @@ export async function recordStep(
   schedule[at] = entryOf(outcome);
 }
 
+export function savedLists(records: readonly HostRecord[]): readonly LedgerState[] {
+  const lists: LedgerState[] = [];
+  for (const { kind, payload } of records) {
+    if (kind === "follow-change") lists.push(followsAfter(lists.at(-1), payload));
+  }
+  return lists;
+}
+
 export function removable(
   schedule: readonly ScheduleEntry[],
   topics: readonly string[],
-  storedAt: number
+  storedAt: number,
+  session?: string
 ): string[] {
   const acts = schedule
     .filter(isAct)
+    .filter((act) => act.session === session)
     .filter((act) => act.kind === "removal" || !changedNothing(act));
   return topics.filter((topic) => {
     const last = acts.filter((act) => holds(act.topics, topicIdentity(topic))).at(-1);
@@ -395,7 +412,10 @@ function stepsSucceed({ schedule }: Observation, report: Report): void {
 function followCounts({ schedule }: Observation, report: Report): void {
   schedule.forEach((entry, position) => {
     if (entry.kind !== "follow" || entry.outcome !== "left-out") return;
-    const later = schedule.slice(position + 1).filter(isAct);
+    const later = schedule
+      .slice(position + 1)
+      .filter(isAct)
+      .filter(({ session }) => session === entry.session);
     for (const topic of new Set(entry.topics.map(topicIdentity))) {
       if (later.some((act) => act.kind !== "follow" && holds(act.topics, topic))) continue;
       report({
@@ -454,17 +474,36 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     (arrival) =>
       arrival.op === "unsubscribe" && arrival.end === "answered" && arrival.status === 200
   );
+  const isAlreadyOff = (act: Placed, topic: string): boolean => {
+    const prior = acts
+      .filter((each) => each.position < act.position && holds(each.topics, topic))
+      .at(-1);
+    if (prior === undefined || !isRemoving(prior)) return false;
+    const before = log.filter(({ index }) => index < act.calls);
+    const removal = lastApplied(before, "unsubscribe", topic);
+    if (removal === undefined || removal.held !== undefined || !answers.includes(removal))
+      return false;
+    return (removal.appliedAt ?? 0) > (lastApplied(before, "subscribe", topic)?.appliedAt ?? 0);
+  };
   for (const owed of acts) {
     if (!owed.owed) continue;
     for (const topic of new Set(owed.topics.map(topicIdentity))) {
       const settled =
         answers.some((arrival) => names(arrival, topic) && arrival.index >= owed.calls) ||
         acts.some((act) => act.position > owed.position && holds(act.topics, topic));
-      if (settled || holds(state.unfollowed, topic) || undoneByOther(owed.process, topic)) continue;
+      if (settled || isAlreadyOff(owed, topic)) continue;
+      if (holds(state.unfollowed, topic) || undoneByOther(owed.process, topic)) continue;
+      const wasSaved = (durable.saves ?? [state])
+        .slice(owed.saves ?? 0)
+        .some(({ unfollowed }) => holds(unfollowed, topic));
       report({
         invariant: "settles-what-was-sent",
         topic,
-        read: `${owed.process}'s owed removal left the saved debt with no removal of it answered`,
+        read: `no call answered ${owed.process}'s owed removal, and ${
+          wasSaved
+            ? "its debt was saved but is no longer on the saved list"
+            : "no list saved after it ever held its debt"
+        }`,
       });
     }
   }
@@ -586,14 +625,18 @@ function debtApplied(observation: Observation, report: Report): void {
 
 export function judge(observation: Observation): readonly Finding[] {
   const found: Finding[] = [];
+  const { session: judged } = observation;
   const own = {
     ...observation,
-    log: observation.log.filter(({ session }) => session === observation.session),
+    schedule: observation.schedule.map((entry) =>
+      isAct(entry) && (entry.session ?? judged) !== judged ? { ...entry, topics: [] } : entry
+    ),
+    log: observation.log.filter(({ session }) => session === judged),
   };
+  for (const check of [actsSettle, stepsSucceed, followCounts]) {
+    check(observation, (finding) => found.push(finding));
+  }
   for (const check of [
-    actsSettle,
-    stepsSucceed,
-    followCounts,
     mailStartsAfterFollow,
     settlesWhatWasSent,
     restartFollowsUser,

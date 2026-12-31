@@ -8,6 +8,7 @@ import {
   recordStep,
   removable,
   type ScheduleEntry,
+  savedLists,
   topicIdentity,
   unsettled,
 } from "@legion/envoy-client/test/harness-invariants"
@@ -113,7 +114,10 @@ function openRun(run: number): ExploreRun {
   const sessionID = `ses_claude_explore_${run}`
   const stateDirectory = scratchState()
   const model = createListenerModel()
-  const { scheduler, start, saved } = scheduledClaude(model, { seed: EXPLORE.seed, product })
+  const { scheduler, start, records, saved } = scheduledClaude(model, {
+    seed: EXPLORE.seed,
+    product,
+  })
   const schedule: ScheduleEntry[] = []
   const hosts = new Map<string, Host>()
   const held = new Set<string>()
@@ -198,6 +202,8 @@ function openRun(run: number): ExploreRun {
     const entry: Act = {
       kind,
       process: name,
+      session: host.claude.session(),
+      saves: savedLists(records(sessionID)).length,
       topics,
       at: process.now(),
       calls: model.log().length,
@@ -242,7 +248,9 @@ function openRun(run: number): ExploreRun {
     schedule.push({
       kind: "removal",
       process: process.name,
-      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt),
+      session: sessionID,
+      saves: savedLists(records(sessionID)).length,
+      topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
       at: process.now(),
       calls: model.log().length,
     })
@@ -388,7 +396,7 @@ function openRun(run: number): ExploreRun {
               followed: session.topics(),
             }))
           : [],
-        durable: { state, consumer: position },
+        durable: { state, saves: savedLists(records(sessionID)), consumer: position },
         mail: { frames: [...frames], cards: [...cards] },
         quiet,
         drained,
