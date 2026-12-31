@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -34,20 +33,10 @@ func TestThePromptsProcessChecksReadThisProcessInAPIDNamespaceOfItsOwn(t *testin
 	}
 	t.Run("a group whose parent waits in the same session is not orphaned", func(t *testing.T) {
 		dir := t.TempDir()
-		check := promptCheckProcess(t, "check", dir)
-		check.SysProcAttr = newPIDNamespace()
-		check.SysProcAttr.Setpgid = true
-		var out strings.Builder
-		check.Stdout, check.Stderr = &out, &out
-		if err := check.Start(); err != nil {
-			t.Skipf("this system starts no process in a user and PID namespace of its own: %v", err)
-		}
-		if err := check.Wait(); err != nil {
-			t.Fatalf("the check in its own PID namespace: %v: %s", err, out.String())
-		}
+		runPromptCheckParent(t, "group-parent", dir, nil)
 		got := waitPromptCheck(t, dir)
 		if got.Orphaned || got.OrphanedErr != "" {
-			t.Errorf("processGroupOrphaned() = %t, %q in a group of its own whose parent, this test, is in the same session; want false and no error", got.Orphaned, got.OrphanedErr)
+			t.Errorf("processGroupOrphaned() = %t, %q in a group of its own whose parent is in the same session; want false and no error", got.Orphaned, got.OrphanedErr)
 		}
 		if got.LeaderGone || got.LeaderErr != "" {
 			t.Errorf("sessionLeaderGone() = %t, %q in this test's session, whose leader runs; want false and no error", got.LeaderGone, got.LeaderErr)
@@ -55,15 +44,7 @@ func TestThePromptsProcessChecksReadThisProcessInAPIDNamespaceOfItsOwn(t *testin
 	})
 	t.Run("a session whose leader exited has lost its leader", func(t *testing.T) {
 		dir := t.TempDir()
-		leader := promptCheckProcess(t, "leader", dir)
-		leader.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		out, err := leader.CombinedOutput()
-		if refused, readErr := os.ReadFile(filepath.Join(dir, "refused")); readErr == nil {
-			t.Skipf("this system starts no process in a user and PID namespace of its own: %s", refused)
-		}
-		if err != nil {
-			t.Fatalf("the session leader: %v: %s", err, out)
-		}
+		runPromptCheckParent(t, "leader", dir, &syscall.SysProcAttr{Setsid: true})
 		if err := os.WriteFile(filepath.Join(dir, "leader-gone"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +53,19 @@ func TestThePromptsProcessChecksReadThisProcessInAPIDNamespaceOfItsOwn(t *testin
 			t.Errorf("sessionLeaderGone() = %t, %q after its session's leader exited; want true and no error", got.LeaderGone, got.LeaderErr)
 		}
 	})
+}
+
+func runPromptCheckParent(t *testing.T, role, dir string, attr *syscall.SysProcAttr) {
+	t.Helper()
+	parent := promptCheckProcess(t, role, dir)
+	parent.SysProcAttr = attr
+	out, err := parent.CombinedOutput()
+	if refused, readErr := os.ReadFile(filepath.Join(dir, "refused")); readErr == nil {
+		t.Skipf("this system starts no process in a user and PID namespace of its own: %s", refused)
+	}
+	if err != nil {
+		t.Fatalf("the check's parent (%s): %v: %s", role, err, out)
+	}
 }
 
 func promptCheckRole(t *testing.T, role, dir string) {
@@ -85,18 +79,30 @@ func promptCheckRole(t *testing.T, role, dir string) {
 			}
 		}
 		writePromptCheck(t, dir)
-	case "leader":
+	case "group-parent", "leader":
 		log, err := os.Create(filepath.Join(dir, "check.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer log.Close()
-		check := promptCheckProcess(t, "check-after-leader", dir)
+		child := "check-after-leader"
+		if role == "group-parent" {
+			child = "check"
+		}
+		check := promptCheckProcess(t, child, dir)
 		check.SysProcAttr = newPIDNamespace()
+		check.SysProcAttr.Setpgid = role == "group-parent"
 		check.Stdout, check.Stderr = log, log
 		if err := check.Start(); err != nil {
 			if err := os.WriteFile(filepath.Join(dir, "refused"), []byte(err.Error()), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			return
+		}
+		if role == "group-parent" {
+			if err := check.Wait(); err != nil {
+				out, _ := os.ReadFile(log.Name())
+				t.Fatalf("the check in its own PID namespace: %v: %s", err, out)
 			}
 		}
 	default:
