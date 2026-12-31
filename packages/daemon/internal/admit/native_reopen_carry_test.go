@@ -20,8 +20,9 @@ import (
 // daemon as Dispatch sends them, so generation 4 starts with the person's request carried and runs
 // no task of the plan in force again.
 //
-// The faults it catches are a reopen that starts no next change, one that drops the request, and
-// one that runs a task of the plan in force again at generation 4.
+// The faults it catches are a reopen that starts no next change, one that drops the request, one
+// that leaves the request uncarried by generation 4, and one that runs a task of the plan in force
+// again at generation 4.
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -82,8 +83,9 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 			}
 		}
 	})
-	if len(requests) != 1 || requests[0].Person != "alice" {
-		t.Fatalf("the next change of %s carries the requests %+v, want alice's request alone", root, requests)
+	if len(requests) != 1 || requests[0].Person != "alice" || requests[0].CarriedBy != started.Generation {
+		t.Fatalf("the next change of %s at generation %d carries the requests %+v, want alice's request alone, carried by it",
+			root, started.Generation, requests)
 	}
 	if carried := storedPlanAt(t, pool, root, 4); carried != nil {
 		for _, task := range carried.Tasks {
