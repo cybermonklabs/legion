@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -110,7 +110,7 @@ func TestAMessageToAReleasedRootArchitectWaitsOnlyForAStartThatComes(t *testing.
 				}
 			}
 			waited := rig.runner.awaitsBootStart(ctx, machine.View(), "the role message")
-			if tc.startDue && (waited == nil || !strings.Contains(waited.Error(), "after the start the daemon's boot gives a claim the project release stopped")) {
+			if tc.startDue && !errors.As(waited, new(releaseBootStartWait)) {
 				t.Errorf("awaitsBootStart = %v; want the wait for the architect's coming start", waited)
 			}
 			if !tc.startDue && waited != nil {
