@@ -222,21 +222,17 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	return nil
 }
 
-// modelRoute gives Claude Code the model route of the role. The file of its settings lies in dir, the
-// private directory of the generation, which the next start clears.
-func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings, dir string) error {
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
+// its settings lies in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude claudecode.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	run := func(ctx context.Context, argv, env []string) error {
 		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
 	}
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, run)
-	if err != nil {
-		return err
-	}
 	if route.File != "" {
 		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
 	}
-	claude.ModelRoute, claude.Environment = route, env
-	return nil
+	return route, env, err
 }
 
 type lastLines struct {
@@ -672,13 +668,15 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return err
 	}
 	host := &agentHost{m: m, generation: command.Generation, active: active}
-	if err := host.modelRoute(life, &claude, dir); err != nil {
-		return err
-	}
 	program, err := claudecode.Prepare(claude)
 	if err != nil {
 		return err
 	}
+	route, env, err := host.modelRoute(life, claude, dir)
+	if err != nil {
+		return err
+	}
+	program.UseModelRoute(route, env)
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true

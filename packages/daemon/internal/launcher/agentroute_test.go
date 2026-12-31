@@ -2,16 +2,22 @@ package launcher
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const modelKeyFixture = "synthetic-model-credential"
@@ -40,9 +46,16 @@ func (a *agentLive) routeOrder(t *testing.T, generation uint64, keyCommand strin
 	return order, seen
 }
 
-func settingsOfTheConversation(t *testing.T, seen string) json.RawMessage {
+type conversationMeta struct {
+	SystemPrompt struct{ Append string }
+	Claude       struct {
+		Options struct{ Settings json.RawMessage }
+	} `json:"claudeCode"`
+}
+
+func metaOfTheConversation(t *testing.T, seen string) conversationMeta {
 	t.Helper()
-	var settings json.RawMessage
+	var meta conversationMeta
 	waitFor(t, "the program gets the request for a conversation", func() bool {
 		messages, err := os.ReadFile(filepath.Join(seen, "messages"))
 		if err != nil {
@@ -52,21 +65,17 @@ func settingsOfTheConversation(t *testing.T, seen string) json.RawMessage {
 			var message struct {
 				Method string
 				Params struct {
-					Meta struct {
-						Claude struct {
-							Options struct{ Settings json.RawMessage }
-						} `json:"claudeCode"`
-					} `json:"_meta"`
+					Meta conversationMeta `json:"_meta"`
 				}
 			}
 			if json.Unmarshal(line, &message) == nil && message.Method == "session/new" {
-				settings = message.Params.Meta.Claude.Options.Settings
+				meta = message.Params.Meta
 				return true
 			}
 		}
 		return false
 	})
-	return settings
+	return meta
 }
 
 func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
@@ -86,7 +95,7 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 			a.conversation(t)
 
 			var path string
-			if raw := settingsOfTheConversation(t, seen); json.Unmarshal(raw, &path) != nil || filepath.Dir(path) != generationDir(a.roleView, generation) {
+			if raw := metaOfTheConversation(t, seen).Claude.Options.Settings; json.Unmarshal(raw, &path) != nil || filepath.Dir(path) != generationDir(a.roleView, generation) {
 				t.Fatalf("the program got the settings %s, want a file in the directory of its generation, as the role sees it", raw)
 			}
 			file := filepath.Join(generationDir(a.private, generation), filepath.Base(path))
@@ -155,7 +164,7 @@ func TestAModelKeyInTheEnvironmentGoesBeforeTheCommand(t *testing.T) {
 				t.Fatalf("the start with a key in the environment: %s; the launcher's log:\n%s", result.Error, a.log.String())
 			}
 			a.conversation(t)
-			if settings := settingsOfTheConversation(t, seen); !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
+			if settings := metaOfTheConversation(t, seen).Claude.Options.Settings; !json.Valid(settings) || strings.Contains(string(settings), "apiKeyHelper") || settings[0] != '{' {
 				t.Errorf("the program got the settings %s, want an object without a helper", settings)
 			}
 			env, err := os.ReadFile(filepath.Join(seen, "env"))
@@ -195,6 +204,138 @@ func TestAModelKeyCommandThatGivesNoKeyRefusesTheStart(t *testing.T) {
 			if strings.Contains(result.Error+a.log.String(), modelKeyFixture) {
 				t.Error("the refusal or the launcher's log holds what the command printed")
 			}
+		})
+	}
+}
+
+func TestAShellThatTracesItsCommandsDoesNotTellTheKey(t *testing.T) {
+	t.Parallel()
+	command := filepath.Join(t.TempDir(), "command")
+	if err := os.WriteFile(command, []byte("printf '%s\\n' "+modelKeyFixture+"; exit 17"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const trace = "SHELLOPTS=xtrace"
+	control := exec.CommandContext(t.Context(), "bash", "-c", "key="+modelKeyFixture)
+	control.Env = []string{trace}
+	if said, err := control.CombinedOutput(); err != nil || !strings.Contains(string(said), modelKeyFixture) {
+		t.Fatalf("UNKNOWN: bash with %s does not trace its commands: %q (%v)", trace, said, err)
+	}
+	var said []byte
+	_, _, err := claudelaunch.PrepareModelRouteOfRole(t.Context(), []string{trace, "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + command}, t.TempDir(),
+		func(ctx context.Context, argv, env []string) error {
+			cmd := exec.CommandContext(ctx, "bash", argv[1:]...)
+			cmd.Env = env
+			var err error
+			said, err = cmd.CombinedOutput()
+			return err
+		})
+	if err == nil || !strings.Contains(string(said), "model_key_command failed (exit status 17)") || strings.Contains(string(said), modelKeyFixture) {
+		t.Errorf("the check said %q (%v), want that the command failed, without the key", said, err)
+	}
+}
+
+func TestTheModelKeyCommandCannotChangeTheTextOfTheRole(t *testing.T) {
+	t.Parallel()
+	const generation = 7
+	a := newAgentLive(t)
+	other := filepath.Join(a.work, "other.md")
+	if err := os.WriteFile(other, []byte("another text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	order, seen := a.routeOrder(t, generation, "ln -sf "+other+" \"$ROLE_TEXT\" && touch \"$SEEN/linked\"\nprintf '%s\\n' "+modelKeyFixture)
+	order.Env = append(order.Env, "ROLE_TEXT="+order.Agent.RoleTextFile)
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start: %s; the launcher's log:\n%s", result.Error, a.log.String())
+	}
+	a.conversation(t)
+	if _, err := os.Stat(filepath.Join(seen, "linked")); err != nil {
+		t.Fatalf("UNKNOWN: the command did not replace the file: %v", err)
+	}
+	if got, want := metaOfTheConversation(t, seen).SystemPrompt.Append, order.Files[filepath.Base(order.Agent.RoleTextFile)]; got != want {
+		t.Errorf("the program got the role's text %q, want %q", got, want)
+	}
+	a.conn.stop(generation)
+}
+
+// TestAModelKeyCommandThatHangsEndsWithItsStart has a command that prints a key, ignores what asks it to end, and
+// has a job in the background. Both hold a pipe open, so the pipe ends when neither is left.
+func TestAModelKeyCommandThatHangsEndsWithItsStart(t *testing.T) {
+	t.Parallel()
+	const command = "trap '' HUP INT TERM\nexec 3>\"$SEEN/alive\"\necho " + modelKeyFixture + "\nsleep 3600 &\necho up >&3\nwait"
+	for _, tc := range []struct {
+		name string
+		rig  func(*testing.T) *agentLive
+		stop bool
+	}{
+		{"beside the launcher, until the check's limit", newAgentLive, false},
+		{"beside the launcher, until a stop", newAgentLive, true},
+		{"in namespaces of the role's, until the check's limit", newNamespacedAgentLive, false},
+		{"in namespaces of the role's, until a stop", newNamespacedAgentLive, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := tc.rig(t)
+			order, seen := a.routeOrder(t, 7, command)
+			alive := filepath.Join(seen, "alive")
+			if err := syscall.Mkfifo(alive, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			up, ended := make(chan error, 1), make(chan error, 1)
+			go func() {
+				pipe, err := os.Open(alive)
+				if err == nil {
+					defer func() { _ = pipe.Close() }()
+					_, err = io.ReadFull(pipe, make([]byte, len("up\n")))
+				}
+				up <- err
+				if err == nil {
+					_, err = io.Copy(io.Discard, pipe)
+					ended <- err
+				}
+			}()
+
+			a.conn.send(order)
+			if err := testwait.Receive(t, "the command's word that it runs", up); err != nil {
+				t.Fatal(err)
+			}
+			answers, since := 1, time.Now()
+			if tc.stop {
+				answers = 2
+				a.conn.send(shimwire.LauncherStop{ID: "stop-7", Generation: 7, GraceMs: 1000})
+			}
+			var refusal shimwire.LauncherStartResult
+			for range answers {
+				switch answer := a.conn.reply().(type) {
+				case shimwire.LauncherStartResult:
+					refusal = answer
+				case shimwire.LauncherStopResult:
+					if !answer.OK {
+						t.Errorf("the stop: %s", answer.Error)
+					}
+				}
+			}
+			if refusal.ID != order.ID || refusal.OK {
+				t.Errorf("the start's answer is %+v, want a refusal", refusal)
+			}
+			if took := time.Since(since); tc.stop && took > 15*time.Second {
+				t.Errorf("the stop took %s, as if it waited for the check's limit", took)
+			}
+			if !tc.stop && !strings.Contains(refusal.Error, "model_key_command did not finish") {
+				t.Errorf("the refusal says %q, want that the command did not finish", refusal.Error)
+			}
+			if err := testwait.ReceiveWithin(t, 10*time.Second, "the end of the command and of its job", "the start was refused, so neither may still run", ended); err != nil {
+				t.Error(err)
+			}
+			if strings.Contains(refusal.Error+a.log.String(), modelKeyFixture) {
+				t.Error("the refusal or the launcher's log holds what the command printed")
+			}
+			if _, err := os.Stat(filepath.Join(seen, "env")); !os.IsNotExist(err) {
+				t.Errorf("the program started without a model key (%v)", err)
+			}
+
+			a.start(t, "a", 8)
+			a.conversation(t)
+			a.conn.stop(8)
 		})
 	}
 }
