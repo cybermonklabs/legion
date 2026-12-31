@@ -464,6 +464,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
+  The answer holds its session ids in both orders of the agents lists, sorted once when it is built.
+  `GET /api/v2/agents` keeps the ids its caller may see, cuts its page from them and only then reads open asks and last activity, so those two reads name at most one page of sessions however many are listed.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
@@ -1352,6 +1354,9 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
   It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
+  A family that a store captures names that store's account at each step, so the closed-list checks follow a bucket when it moves out of `JETSTREAM`.
+  Each family, one that no store captures too, is also judged at the account that holds `ENVOY_NOTIFICATIONS`, and so is a Legion lane without a row.
+  It is a condition of this list that the writer of a family on it publishes only on subjects that it has made itself.
 
 - `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and the subjects its streams capture or can take.
   It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
@@ -1379,6 +1384,13 @@ The four share one module, which pins their dependency versions, and one image; 
 ### The infrastructure module
 
 The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
+
+- A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
+  A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
+  A rendered kubeconfig holds no credential: it holds the cluster's endpoint, CA certificate and name, and its user runs `gke-gcloud-auth-plugin`.
+  Dispatch's CA certificate comes secret because the Google provider marks the cluster's whole `masterAuth` secret for the client key in it, which no rendered kubeconfig takes.
+  The hub checks each `gkeCluster` value before it renders, so no value adds a line to the kubeconfig or brings a private key into it.
+  A kubeconfig that a caller writes can hold a token, a password or a client key, so it reaches the provider as a secret, however the caller gave it.
 
 ## Invariants
 
@@ -1429,6 +1441,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's follows also take the receipt, which then stands for both.
+
+- The topology declares `envoy_fanout`, with the reader of each slice's rows and behind marks, and `envoy_fanout_liveness`.
+  No program in this build uses them.
+  `envoy_fanout` keeps one value of each key, refuses roll-ups and lets a message carry an age of its own, so a row ends by itself while places, owners and behind marks stand.
+  Provisioning makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS` by name (`topology.FanoutLogReaders`) and never writes that stream's configuration, which belongs to the listener.
+  Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
+  That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
 
 - The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
   No listener in this build uses it.
@@ -1710,6 +1729,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
+
+- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`, today `envoy_private_projects` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
+  It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
+  Where two steps make the store at the same time, the identity of the first stands.
+  Where two give one to a store that has none, the later write stands.
+  The next step keeps it in both cases.
+  For such a store the step takes the configuration from the stream's leader alone, and updates it only where that leader has led for a minute; until then it reads again.
+  A member that is behind can answer with the configuration from before the identity was given or replaced, and one that has just come back can lead before it knows what the cluster decided meanwhile.
+  A recovery and this step never run on a stack at the same time: the update sends back the whole configuration that the step read, and JetStream takes no condition with it.
+  The identity is always random, never derived from the store's name or creation time.
+  A recovery gives a store a new identity in place, so a derived one could bring back the one from before the loss, and a reader would hear of no loss and pass over messages.
+  A random one costs a reader at worst one more full read.
+  Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
+  Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
+  No command writes an `envoy_recovery.` key yet, and no program reads the identity of either store yet.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
@@ -2116,7 +2150,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A name of a daemon's consumer stays in the inventory after its row is gone (`consumernames.DaemonDurables`), because a reader that an earlier daemon left can still stand.
 
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers or allows no subject of the family, and whatever its builder holds.
-  Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake` and `bus.PrivateLegionWakeSubjects`, and `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream.
+  An edge listener, the listener beside Dispatch under an entry of its own (`DispatchListener`), the tool that moves a session (`SessionMove`) and the storage logins of the role service and the read service (`RoleStorage`, `CatchupStore`) take these denies from the auth service's answer alone: a hub's static edge user brings its own rules, which have to hold them.
+  Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake`, `bus.PrivateLegionWakeSubjects` and the unused `private.*.notifications.legion.*.wake`, which login level 1 denies, `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream, and `RoleStorage` that of the role mailboxes' stream.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
@@ -2606,12 +2641,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - At the first hold and at the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
   The verifier refuses a static user there that does, and an import of these subjects into any other account, under their own name or another.
 
+- At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
+  The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.
+  A login of the auth service gets the denies of the readers from the owner of its kind (`natsgrant.ProtectedConsumers`), and no grant but those of fan-out, topology and the operator reaches a store.
+
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
 - The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
-  No consumer call on it crosses there, since the create of a consumer under a free name could change fan-out's reader of the bucket, so `presence` lists the sessions with no consumer.
+  No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
   From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.

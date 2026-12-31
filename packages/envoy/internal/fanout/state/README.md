@@ -73,3 +73,7 @@ The rules by which an owner takes over a slice remain outside this package.
 Rows, places, claims and marks go through this package's own writes, and the test publishes the two forms of a sign note and the loss values itself.
 It includes a gap row with its change and log number, and the end marker of a mark.
 It counts each condition's revision as twenty digits, since a real one is shorter.
+
+`TestTheLargestFormsReadBackUnchangedThroughOneImport` writes each form at its largest into the bucket that `topology.Declared` declares, from an account that reaches it by service imports alone, and reads it back at the leader.
+It holds the bucket's largest message to the largest behind mark with the line that the server adds at an import.
+`TestARowStandsUntil144HoursAfterItsLastWrite` runs a server on a controlled clock: a row ends 144 hours after its last write, and each kind of list entry gives it a new life and leaves its copy fields as they were.

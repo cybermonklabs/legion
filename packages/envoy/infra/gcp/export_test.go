@@ -24,6 +24,14 @@ import (
 
 type CloudConfig = cloudConfig
 
+func UserInputs() []string {
+	var inputs []string
+	for _, kind := range userKinds(NATSUserArgs{}) {
+		inputs = append(inputs, kind.input)
+	}
+	return inputs
+}
+
 var (
 	ShellCommand                     = shellCommand
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
@@ -295,6 +303,10 @@ func DispatchPoolSettings() []DispatchPoolSetting {
 
 func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
+}
+
+func RefuseGkeCluster(endpoint, ca, name string) error {
+	return refuseGkeCluster(endpoint, ca, name)
 }
 
 func DispatchListenerEnvError(hostname, url string) error {

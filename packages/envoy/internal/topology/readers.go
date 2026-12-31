@@ -91,7 +91,7 @@ func (s readerStreams) of(ctx context.Context, conn Requester, name string) (rea
 	}
 	stream := readerStream{found: found}
 	if found {
-		config, err := legacyConfig[nats.StreamConfig](held)
+		config, err := legacyConfig[nats.StreamConfig](held.Config)
 		if err != nil {
 			return readerStream{}, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}

@@ -56,6 +56,7 @@ var rules = []func(*judge){
 	catchupSessionPublish,
 	catchupLiveExport,
 	fanoutCrossing,
+	fanoutStaticUser,
 	readerReset,
 	closedListCaptured,
 	closedListCrossed,
@@ -67,7 +68,6 @@ var (
 	fanoutStream          = kvStream + native.FanoutBucket
 	contextStream         = kvStream + native.ContextRecordsBucket
 	contextKeys           = kvKeys + native.ContextRecordsBucket + ".>"
-	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutReadinessKey
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
@@ -220,11 +220,12 @@ func closedCrossing(j *judge) {
 	notifications := j.holder(bus.Stream)
 	allowed := slices.Concat(j.rows.closed, j.rows.lanes)
 	for _, x := range j.arrivals {
-		if x.Account != notifications || x.From != natslayout.ClientsAccount {
+		if x.From != natslayout.ClientsAccount {
 			continue
 		}
 		for _, f := range j.rows.families {
-			if reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
+			judged := x.Account == notifications || x.Account == f.CaptureAccount[string(j.l.Step)]
+			if judged && reaches(x.Subject, f) && !slices.Contains(allowed, f.Pattern) {
 				j.refuse(RuleClosedCrossing, x.Account, x.Subject, "the crossing from %s reaches %s, which the closed list does not hold", x.From, f.Pattern)
 			}
 		}
@@ -424,7 +425,7 @@ func deleteImport(j *judge) {
 				continue
 			}
 			for _, d := range []struct{ subject, taker string }{
-				{mailboxMsgDelete, natslayout.FanoutAccount},
+				{mailboxMsgDelete, ""},
 				{roleMailPurge, natslayout.RoleAccount},
 				{notificationMsgDelete, ""},
 			} {
@@ -505,7 +506,7 @@ func wakeCrossing(j *judge) {
 				j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a wake crossing from %s that is no same-name service import of %s from its writers' accounts", x.From, wake)
 			}
 		}
-		writes := x.From == natslayout.ClientsAccount || x.From == natslayout.RoleAccount
+		writes := slices.Contains([]string{natslayout.ClientsAccount, natslayout.RoleAccount, natslayout.FanoutAccount}, x.From)
 		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && writes && x.Subject == bus.LegionWakeTopic) {
 			j.refuse(RuleWakeCrossing, x.Account, x.Subject, "the crossing from %s reaches the shared wake %s", x.From, bus.LegionWakeTopic)
 		}
@@ -1124,9 +1125,8 @@ func fanoutCrossing(j *judge) {
 			}
 			sameName := i.Alias == ""
 			switch {
-			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
+			case a.Name == natslayout.FanoutAccount && sameName && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
 			case a.Name == natslayout.CatchupStoreAccount && sameName && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
-			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
@@ -1142,6 +1142,36 @@ func fanoutCrossing(j *judge) {
 	}
 }
 
+func fanoutStaticUser(j *judge) {
+	for _, o := range j.occupants() {
+		if o.Kind != natslayout.KindStatic || !o.hasGrant {
+			continue
+		}
+		var order []string
+		forms := map[string][]string{}
+		for _, call := range natsgrant.FanoutCallsOf(o.grant) {
+			if forms[call.On] == nil {
+				order = append(order, call.On)
+			}
+			forms[call.On] = append(forms[call.On], call.Form)
+		}
+		for len(order) > 0 {
+			calls := forms[order[0]]
+			var on []string
+			order = slices.DeleteFunc(order, func(name string) bool {
+				alike := slices.Equal(forms[name], calls)
+				if alike {
+					on = append(on, name)
+				}
+				return alike
+			})
+			j.refuse(RuleFanoutStaticUser, o.account, occupantName(o.Occupant),
+				"a static user may change what fan-out keeps or take its messages: deny %s, for each of %s, in the user's publish rules or in staticPublishDeny; a topology login, which needs the creates, signs in through the auth service at a step",
+				strings.Join(calls, ", "), strings.Join(on, ", "))
+		}
+	}
+}
+
 func readerReset(j *judge) {
 	for _, r := range j.l.FanoutReaders {
 		reset := jsAPI + "CONSUMER.RESET." + r.Stream + "." + r.Durable
@@ -1152,7 +1182,8 @@ func readerReset(j *judge) {
 		}
 		for _, a := range j.l.Accounts {
 			for _, i := range a.ServiceImports {
-				if j.firstHoldAPI(a.Name, i) {
+				anyConsumer := r.Stream == bus.Stream && a.Name == natslayout.ClientsAccount && i.From == j.holder(bus.Stream)
+				if j.firstHoldAPI(a.Name, i) || anyConsumer {
 					continue
 				}
 				if a.Name != natslayout.FanoutAccount && natsgrant.SubjectsOverlap(i.Subject, reset) {
@@ -1166,12 +1197,19 @@ func readerReset(j *judge) {
 	}
 }
 
+func (j *judge) closedListAccount(pattern string) string {
+	if family, ok := covered(j.rows.families, pattern); ok {
+		return family.CaptureAccount[string(j.l.Step)]
+	}
+	return j.holder(bus.Stream)
+}
+
 func closedListCaptured(j *judge) {
-	notifications := j.holder(bus.Stream)
-	captures := j.captures(notifications)
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+		account := j.closedListAccount(family)
+		captures := j.captures(account)
 		if !slices.ContainsFunc(captures, func(c capture) bool { return subjectUnder(family, c.subject) }) {
-			j.refuse(RuleClosedListCaptured, notifications, family, "no capture of the account holds this closed-list family")
+			j.refuse(RuleClosedListCaptured, account, family, "no capture of the account holds this closed-list family")
 		}
 	}
 }
@@ -1180,13 +1218,13 @@ func closedListCrossed(j *judge) {
 	if j.l.Step != natslayout.StepFirstHold {
 		return
 	}
-	notifications := j.holder(bus.Stream)
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+		account := j.closedListAccount(family)
 		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {
-			return x.Account == notifications && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject) &&
+			return x.Account == account && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject) &&
 				(x.Service == nil || subjectUnder(family, x.Service.LocalSubject()))
 		}) {
-			j.refuse(RuleClosedListCrossed, notifications, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
+			j.refuse(RuleClosedListCrossed, account, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
 		}
 	}
 }

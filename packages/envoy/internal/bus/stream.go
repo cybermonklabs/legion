@@ -127,11 +127,12 @@ const (
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
-	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
-	// an account of its own (natslayout).
+	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. Only the role service opens
+	// them; the account layout places the first two each in an account of its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
 	RoleGroupsBucket     = "envoy_role_groups"
+	RoleGroupsCopyBucket = "envoy_role_groups_copy"
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
 	RoleOutcomesBucket = "envoy_role_outcomes"
 )
@@ -147,10 +148,10 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
-// as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
-// which group a role is in.
+// The keys in RoleGroupsBucket and RoleGroupsCopyBucket of the two records that say who serves a role,
+// the listener or the role service (internal/roles, Group). RoleGroupKeys is the subject filter of
+// both. A missing record counts as one that says moving. Without RoleGroupSmall no role at all is
+// served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
@@ -377,11 +378,11 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
-// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
-// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
-// lane; the account layout crosses it from fan-out's account (natslayout).
+// PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
+// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
+// and fan-out publish there, each from its own account of the account layout (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,

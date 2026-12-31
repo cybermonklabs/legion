@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -11,6 +12,7 @@ go_library(
         "daemon.go",
         "families.go",
         "fanout.go",
+        "fanout_calls.go",
         "flow_control.go",
         "grants.go",
         "held_rows.go",
@@ -221,4 +223,28 @@ go_tagged_test(
     of = "natsgrant_test",
     deadline = 60,
     tag = "natslive",
+)
+
+# keep
+go_control_run_test(
+    name = "control_fanout_answer_store_rights",
+    size = "small",
+    timeout = "short",
+    filter = "TestTheFanoutAnswerGrantReachesNoStore",
+    library = ":natsgrant",
+    message = "the answering login publishes past Dispatch's answers",
+    patch = "faults/fanout-answer-store-rights.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natsgrant_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/natsgrant/faults/"],
+    runs = [":control_fanout_answer_store_rights"],
 )
