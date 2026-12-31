@@ -526,7 +526,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (49), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 8 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 2.
@@ -745,7 +745,7 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 987 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 994 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (3: the search index build, the meaning-vector index build and the owed index build, each kept to one at a time by the advisory key its backend holds), `versions` (1) and the operator's read login (2), which are 7 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 52, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -770,7 +770,7 @@ connectionBudget:
   maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 705 # 5 × dispatchConnectionsPerPod
+    server: 710 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: outlived-index-build, count: 3, connections: 1 }
@@ -1221,8 +1221,9 @@ app pod gets a projected volume of its own, `agent-secrets-account-token`, whose
 `agent-secrets-account-token` and mounted read-only into `envoy-dispatch` at
 `/var/run/secrets/dispatch`; `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names
 `/var/run/secrets/dispatch/agent-secrets-account-token`. The kubelet rewrites that file in place
-before the token expires and Dispatch reads it on every call, so nothing stores the token, no
-rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass exists for it.
+before the token expires and Dispatch reads it again within 30 seconds, so nothing stores the
+token, no rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass
+exists for it.
 The URL must be reachable from the app pod's own network, because Dispatch's broker client dials
 it directly, never through the front door's SOCKS5 proxy, which only the NATS clients use and only
 without `natsInCluster`: an Internet host through Cloud NAT, an in-cluster Service, or a name a
