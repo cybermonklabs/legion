@@ -1722,11 +1722,9 @@ Three inputs work otherwise:
   Until the rename, `natsUrl` names the old, offline node, so the hub's clients reconnect only
   after it, to the new VM's empty stream.
 
-A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) holds no key-value
-bucket, and no listener creates one ([the module README](../README.md#envoy-infra-buckets)).
-Every listener that reaches it answers 503 to each write and names the missing buckets on
-`/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
-meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
+A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) needs the operator-managed key-value buckets ([the module README](../README.md#envoy-infra-buckets)).
+While a required bucket is missing, an already running listener answers 503 to writes that need it and reports 200 `degraded` on `/healthz` if its other checks pass.
+A listener starting up waits for its required buckets and reports 503 `waiting` on `/healthz`.
 
 The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
 its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
@@ -2397,8 +2395,13 @@ After it, a user in `CLIENTS` reads the store's live configuration with `$JS.API
 An edge listener hands waiting items to cluster listeners through `CLIENTS`-local core requests on `envoy.waiting.edge.<machine id>.v1` (queue `envoy-waiting-edge`) and replies under `_INBOX_envoy._waiting_edge.<machine id>.>`, with no account import or export and no waiting-store grant on the edge user.
 [Waiting-items store](../../deploy/README.md#waiting-items-store) lists the steps and checks before a listener that uses the store is deployed.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
-`CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
-The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
+`CATCHUP_STORE`, the read service's storage account, has no JetStream.
+A supplied `CatchupStorageCalls` row creates a same-name service import from the target store's account.
+Its own store, `KV_envoy_session_records`, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, with no storage route into `CLIENTS`.
+Of the records of moves it has only the reads.
+Production supplies no catch-up storage calls or live session-answer subjects.
+At either step `CATCHUP_STORE` imports only `$JS.API.INFO`, so the running heartbeat service still needs a hub with one account.
+`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 
@@ -3457,11 +3460,9 @@ writes one copy can trail another by a few messages in a single scrape: give the
 duration longer than a few scrapes. A stream whose every server is down has no series at all,
 which the pod-down alert covers.
 
-A key-value bucket a listener copies that is missing has no series either, while the pods serve:
-no listener creates one, so every write that needs it answers 503 until
-the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as
-its runbook line says).
+A missing operator-managed key-value bucket has no series while the pods serve.
+Writes that need a missing required bucket answer 503 until the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+Use `--break-glass` until the auth service's cutover, as that runbook describes.
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 
