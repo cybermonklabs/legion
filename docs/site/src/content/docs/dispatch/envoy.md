@@ -266,7 +266,8 @@ with the wait for its turn included, does the delivery get a 503 (`github ci rec
 stored. The redelivery sweep, where Dispatch runs one, asks for it again if the App's webhook sent it.
 Once the copy follows the store again, one line, `ci store asked in place of a copy that did not follow
 it`, counts the deliveries that asked the store (`reads`), those that found a record (`found`) and those
-that failed (`failed`).
+that failed (`failed`). A delivery that found one record while the store could not read another one
+counts in both.
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
 attempt with that attempt's start. Each record it changes logs a `github recorded` line with
@@ -1117,9 +1118,9 @@ plugin kept and that record, or at the record alone when the plugin has none, as
 or a fresh install, and never past the stream's end. So it is handed what was published while it
 was away. Its plugin drops a message it already wrote, so each message is written once. An
 Oh My Pi session finds it in the records of its own transcript, which stay as long as the
-conversation. A Codex session finds it in its record file, which the plugin never removes. A
-Claude Code session finds it in its delivery ledger, within the ledger's limits: 72 hours and
-20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+conversation. A Codex or Claude Code session finds it in its record file, which the plugin never
+removes. A Claude Code session that keeps no records finds it in its delivery ledger, within the
+ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
 `packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
@@ -1171,10 +1172,10 @@ notification topic.
   session does not take it as the person's turn and does not answer a BTW. A BTW that comes back
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
-- **Once:** the session records what it was shown, in its transcript (Oh My Pi), in a record file
-  (Codex) or in a state file per session (Claude Code), so a restart or resume does not show a
-  message again. Oh My Pi's records stay as long as the conversation, and Codex's plugin never
-  removes its file; Claude Code's file holds up to 20,000 messages shown in
+- **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a record file
+  (Codex and Claude Code), so a restart or resume does not show a message again. Oh My Pi's records
+  stay as long as the conversation, and the plugin of Codex and Claude Code never removes its file.
+  A Claude Code session that keeps no records remembers up to 20,000 messages shown in
   72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
   takes it, and one still waiting when the session stopped is shown after the restart. A
@@ -1186,16 +1187,16 @@ notification topic.
   If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
-  A Codex session shows a message again only where its conversation does not hold it yet, and adds no line.
+  A Codex or Claude Code session shows a message again only where its conversation does not hold it yet, and adds no line.
   After `/new` or `/resume` outside a pod, a Codex session can also show a message that the session before it had shown, where that session cannot be read for a minute.
-  A Claude Code session shows again a message that it had shown and not yet recorded, and adds no line.
+  A Claude Code session that keeps no records shows again a message that it had shown and not yet recorded, and adds no line.
   An agent can act twice on a message that shows again, for example send a mail twice.
-- **A person's message once:** a Claude Code session records each attempt it has handled in
-  `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
-  attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
-  and no restart spends an attempt twice.
-  The same file maps each delivered row of the conversation to the Dispatch message it is, which
-  is what shows a person's own message once in the live view.
+- **A person's message once:** a Claude Code session records each attempt before it asks Dispatch to
+  accept it, and keeps that across a restart, so no restart spends an attempt twice.
+  It also records which Dispatch message each delivered row of the conversation is, which is what
+  shows a person's own message once in the live view.
+  Both are in its record file, or in `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json` for a session
+  that keeps no records.
 
 ## The session list
 
@@ -1594,6 +1595,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_PROXY_PORT` | An optional second port for a trusted TCP proxy. This port requires a PROXY protocol v1 or v2 TCP header and uses the peer address from that header. Only trusted proxies may reach it. The main port does not read PROXY headers. Both ports use the same authentication. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; an entry refused, an IPv4-mapped IPv6 prefix among them, refuses startup, naming its position. From a peer in them, the caller is the entry second to last of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; every entry left of it is the client's own text and chooses nothing. That address is the caller record's `peer` and the broker token check's per-address bucket. A request from such a peer without that line is answered `400`, and one without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) `401`, counted in `envoy_listener_proxy_refusals_total` by route and logged with its forwarded caller: every machine that reaches the proxy reaches the listener through it. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. A peer outside the ranges is served as before. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. |
 | `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
+| `ENVOY_LISTENER_SOURCE_CHECK` | `true` makes the listener refuse a message whose `source` may not publish on its subject, whose `source_session` is a publisher's name, or whose topic does not match its subject. Unset, empty or `false`, the default, checks nothing; any other value refuses startup. Read [when to turn it on and off](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#nats-routing-replicas-and-consumers) first. `/v1/messages/send` and `/v1/messages/publish` answer such a request `400` with the field and value, and store nothing. A stored message is refused before each delivery and each copy. A publisher's copy that needs its first subject in a header keeps that header even where the copy is too large with it. The listener's letters to a session wait until their own subject takes them, and never go to the session's agent subject instead. `envoy_source_messages_refused_total{reason,source,path}` counts the refusals, and the listener writes one INFO line for each. A copy that arrives without that header is refused too, with a line at ERROR beside it. |
 | `ENVOY_LISTENER_FINISHED_BODY_LIMIT` | Set to `1` to add a 1,000,000-byte finished-body limit on send and publish: the stored envelope, including its sender stamp, encoded again as one JSON string. Live role forwards include their prefix and holder epoch; a kept forward reserves the widest epoch and time it can be given. Refusals are `413`, recorded `too_large` and counted separately from server payload refusals. Off by default. The server's wire limit applies in both modes. |
 | `ENVOY_API_TOKEN` | The bearer token `/v1` callers must send. |
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |

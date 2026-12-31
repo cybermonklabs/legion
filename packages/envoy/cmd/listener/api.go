@@ -530,11 +530,9 @@ const sendSessionReadTimeout = 1 * time.Second
 const senderStampReadTimeout = 1 * time.Second
 
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, msgID string) bool {
-	tooLarge := d.client.TooLargeToPublishAs
-	if item.Source == "dispatch" || item.Role != "" {
-		tooLarge = d.client.SessionCopyTooLarge
-	}
-	err := d.tooLargeToPublish(item, msgID, tooLarge)
+	err := d.tooLargeToPublish(item, msgID, func(item contracts.Envelope, msgID string) error {
+		return d.client.FirstCopyTooLarge(item, msgID, bus.Keep{})
+	})
 	if err == nil {
 		return false
 	}
@@ -644,6 +642,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Role = request.Role
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
+		if item.Source != "dispatch" || dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == "" {
+			if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
+				return
+			}
+		}
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
@@ -710,9 +714,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
-			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
-				return
-			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
@@ -755,9 +756,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			target, recipientState, err = result.Entry, result.HolderState, nil
-			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
-				return
-			}
 		}
 		hasEntry := err == nil
 		wakeOwed := false
@@ -1168,6 +1166,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
+		if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
+			return
+		}
 		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
@@ -1347,10 +1349,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			if request.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
-			}
-			return d.client.PublishAckOn(ctx, item, jetStream)
+			return d.client.PublishAckOn(ctx, item, msgID, jetStream)
 		}
 		duplicate, err := publishHeld(ctx, d.client, item.Topic, publish, record, senderOf(r, item), &item)
 		if err != nil {

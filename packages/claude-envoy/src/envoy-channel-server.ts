@@ -30,7 +30,6 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
-  inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -75,6 +74,7 @@ import {
   settledWithin,
 } from "@legion/envoy-client/registration-lane"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
+import { ServerClock } from "@legion/envoy-client/server-clock"
 import {
   type SessionConfigFile,
   sessionConfigFile,
@@ -141,8 +141,7 @@ import {
   MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
-  type ModRowAttribution,
-  type ModRowAttributionAnswer,
+  type ModSessionEndReason,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
@@ -161,6 +160,7 @@ import {
   START_STOPPING,
   sessionAdmission,
 } from "./channel-connection"
+import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
 import {
   type ChannelConnection,
   type ChannelTopicSubscription,
@@ -170,8 +170,15 @@ import {
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import { createClaudeHostRecords } from "./claude-host-records"
-import { type ClaudeKeeper, createClaudeKeeper, watchKeeperOwner } from "./claude-keeper"
 import {
+  CLAUDE_SAVE_SOCKET,
+  type ClaudeKeeper,
+  createClaudeKeeper,
+  watchKeeperOwner,
+} from "./claude-keeper"
+import {
+  type ActiveDelivery,
+  answerNotice,
   type ClaudeRecordDelivery,
   type ClaudeRecordRuntime,
   type ClaudeRecordRuntimeOptions,
@@ -181,6 +188,7 @@ import {
   createClaudeRecordRuntime,
   type DeliveryRecords,
   DeliveryVisitEndedError,
+  moveOwedCards,
   recordClaudeGap,
   untilAborted,
 } from "./claude-record-delivery"
@@ -220,6 +228,7 @@ import {
   INBOX_CAPABILITIES,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  type InboxCapabilities,
   trackPaneCards,
 } from "./legion-inbox"
 import {
@@ -237,6 +246,7 @@ import {
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
+import { replyWarning } from "./recorded-user-turns"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -276,7 +286,6 @@ import {
   createUserTurnRouter,
   type PreparedUserTurn,
   pendingWrites,
-  replyWarning,
   type TellSession,
   type UnrecordedTurnRouter,
   type UserTurnRouter,
@@ -296,11 +305,12 @@ const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
   "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
   "Load the `using-dispatch` skill for the workflow."
-const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
+const CLEARED_CARDS_MS = 5_000
+const BRIDGE_OFFER_MS = 2_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -348,6 +358,7 @@ interface ChannelNotificationOf<Block> {
   readonly inputUuid?: string
   readonly repeats?: string
   readonly cameByMove?: true
+  readonly mayWrite?: () => Promise<void>
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -383,7 +394,7 @@ export function terminalNotifier(
 ): ChannelNotifier {
   return {
     notification: async (
-      { content, blocks, eventId, dispatchMessageId, status },
+      { content, blocks, eventId, dispatchMessageId, mayWrite, status },
       _relayDeliveryKey,
       checkRecipient,
     ) => {
@@ -408,6 +419,7 @@ export function terminalNotifier(
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(mayWrite === undefined ? {} : { mayWrite }),
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       const { end } = answer
@@ -834,7 +846,7 @@ function notifierPerSession(
 }
 
 export function claudeNotifier(
-  claude: Pick<ModSession, "connected" | "show" | "showStatus">,
+  claude: Pick<ModSession, "show" | "showStatus">,
   receipt?: DeliveryReceipt,
   findDurable?: FindDurableEvent,
   pane?: ChannelNotifier,
@@ -842,14 +854,14 @@ export function claudeNotifier(
   return (
     pane ?? {
       ...terminalNotifier(claude, receipt, findDurable),
-      note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+      note: (content) => claude.showStatus(content),
     }
   )
 }
 
 /** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
 export function claudeSessionNotifier(options: {
-  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly claude: Pick<ModSession, "show" | "showStatus">
   readonly configDir: string
   readonly environment: ClaudeSessionEnvironment
   readonly pane?: ChannelNotifier | undefined
@@ -908,13 +920,6 @@ export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
-
-export interface ChannelInboxEntry {
-  readonly event_id: string
-  readonly at: string
-  readonly from: string
-  readonly summary: string
-}
 
 type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
@@ -975,6 +980,7 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
 interface ChannelWaitingMark {
   ids?(): Promise<readonly string[]>
+  noteRefused?(): void
   finish(
     stopped: readonly string[] | undefined,
     withdrawnInputs?: readonly string[] | undefined,
@@ -1133,7 +1139,8 @@ type HostRecordsOptions =
     }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<ChannelNotification, SessionTitle> &
-  HostRecordsOptions
+  HostRecordsOptions &
+  Pick<ClaudeRecordRuntimeOptions, "clockOffset">
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -1326,12 +1333,7 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
         `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
       )
     }
-    inbox.unshift({
-      event_id: eventId ?? "unknown",
-      at: inboundTimestamp(envelope.issued_at),
-      from: envelope.source_session ?? envelope.source,
-      summary: envelope.payload_summary ?? "unknown",
-    })
+    inbox.unshift(channelInboxEntry(envelope))
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
@@ -2280,18 +2282,34 @@ async function flushThroughRedials(
   }
 }
 
-async function attributeModRow(
-  row: ModRowAttribution,
-  host: {
-    readonly attribute: (row: ModRowAttribution) => Promise<string | undefined>
-    readonly warn: (text: string) => void
-  },
-): Promise<ModRowAttributionAnswer> {
-  try {
-    return { saved: (await host.attribute(row)) !== undefined }
-  } catch (error) {
-    host.warn(`could not save which message a person's row carries — ${messageFor(error)}`)
-    return { saved: false }
+const canConfirm = ({ inputUuid, correlatedAnswers }: InboxCapabilities): boolean =>
+  inputUuid && correlatedAnswers
+
+export function sessionHostRecords(session: {
+  readonly served: string
+  readonly transcript: string
+  readonly configDir: string
+  readonly requiresKeeper: boolean
+  readonly bridge?: Pick<ReturnType<typeof createInboxNotifier>, "capabilities"> | undefined
+  readonly offered?: InboxCapabilities | undefined
+}): ClaudeRecordsConfig | undefined {
+  const { bridge, configDir, offered, requiresKeeper } = session
+  if (session.served !== session.transcript) return undefined
+  if (!requiresKeeper && offered !== undefined && !canConfirm(offered)) return undefined
+  return {
+    configDir,
+    requiresKeeper,
+    ...(bridge === undefined
+      ? {}
+      : {
+          ready: async () => {
+            if (!canConfirm(await bridge.capabilities())) {
+              throw new Error(
+                "the Legion bridge has no stable input UUID and correlated-answer capability",
+              )
+            }
+          },
+        }),
   }
 }
 
@@ -2346,6 +2364,8 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   recorded: Records | undefined
   recordDelivery: RecordDelivery | undefined
   tellUntold: (() => Promise<void>) | undefined
+  sessionEnd: ModSessionEndReason | undefined
+  cleared: { readonly records: Records; readonly moved: () => void } | undefined
   registryWrites: Promise<unknown>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
@@ -2389,6 +2409,8 @@ function newChannelSessionState(
     recorded: undefined,
     recordDelivery: undefined,
     tellUntold: undefined,
+    sessionEnd: undefined,
+    cleared: undefined,
     registryWrites: Promise.resolve(),
     ledgerBound: undefined,
     stateWriter: undefined,
@@ -2662,7 +2684,8 @@ function installChannelSetup<Host extends object, Mod>(
   }
   const tell: TellSession = (notice, addressed) => {
     if (vars.shuttingDown || addressed !== identity.id) return
-    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
+    const content = answerNotice(notice)
+    const telling = options.notifier.note?.(content) ?? noticeOnceRead(content, addressed)
     telling.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
@@ -3251,6 +3274,9 @@ function installRelay(
                   options.notifier,
                   notice,
                   JSON.stringify([notice.key.stream_id, notice.key.sequence]),
+                  () => {
+                    if (vars.recorded !== records) throw new DeliveryVisitEndedError()
+                  },
                 )
                 gapRegistrationPending = true
               },
@@ -3643,6 +3669,7 @@ function installRecordRestore(
     restoreTurns,
   } = scope
   let recordsFailure: string | undefined
+  const runningCommands = new Set<ActiveDelivery>()
   const outages = new Map<string, RecordsOutage>()
   const outageOf = (sessionId: string): RecordsOutage => {
     let outage = outages.get(sessionId)
@@ -3732,6 +3759,7 @@ function installRecordRestore(
         if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
+      ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
     })
     vars.recorded = active
@@ -3760,12 +3788,30 @@ function installRecordRestore(
       bridgeQueue,
       ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
       stderr: sessionStderr,
-      stopping: () => vars.shuttingDown,
+      stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
+      runningCommands,
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
     await restoreTurns()
+    const { cleared } = vars
+    vars.cleared = undefined
+    if (cleared !== undefined) {
+      const { recordDelivery } = vars
+      const moving = moveOwedCards(cleared.records, active)
+        .catch((error: unknown) =>
+          sessionStderr(
+            `envoy-channel: could not take the open cards of the cleared session along; they show when it is resumed - ${messageFor(error)}\n`,
+          ),
+        )
+        .finally(cleared.moved)
+      const isLate = await Promise.race([
+        moving.then(() => false),
+        delay(CLEARED_CARDS_MS, true, { ref: false }),
+      ])
+      if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
+    }
     const replay = claudeRecordReplay(opened.view)
     vars.stateWriter = claudeRecordStateWriter(active, replay)
     return replay
@@ -3878,6 +3924,8 @@ function installDeliveryOpening(
       vars.isForkUnsaved = false
     }
     if (options.hostRecords !== undefined) await adoptRegisteredInterests()
+    if (vars.shuttingDown) return
+    await vars.recordDelivery?.showOwed()
     if (vars.shuttingDown) return
     openRelay(
       delivery,
@@ -4107,6 +4155,16 @@ function installSessionAdoption(
       vars.tellUntold = undefined
       vars.stateWriter = undefined
     }
+    const moved = Promise.withResolvers<void>()
+    const isCleared = vars.sessionEnd === "clear"
+    if (!isCleared) {
+      vars.cleared?.moved()
+      vars.cleared = undefined
+    }
+    if (isCleared && leaving !== undefined) {
+      vars.cleared = { records: leaving, moved: moved.resolve }
+    } else moved.resolve()
+    vars.sessionEnd = undefined
     identity.set(next)
     noteRoleTransfer({ vars, previous })
     vars.shortRegistryKeys = undefined
@@ -4116,6 +4174,7 @@ function installSessionAdoption(
     if (leaving !== undefined) {
       void Promise.resolve(closingRelays.get(previous)?.closed)
         .then(() => leavingState?.idle())
+        .then(() => moved.promise)
         .then(() => retireRecords(leaving))
         .catch(() => retireRecords(leaving))
     }
@@ -4213,11 +4272,13 @@ function rememberRegainHook(context: RoleRegainContext): void {
 }
 
 interface TurnEventContext extends TurnRoutingContext {
+  readonly vars: Pick<ChannelSessionState, "recordRouting" | "routing" | "sessionEnd">
   readonly event: ModEvent
 }
 
 function observeTurnEvent(context: TurnEventContext): void {
   const { vars, event } = context
+  if (event.kind === "session-end") vars.sessionEnd = event.reason
   const routing = vars.recordRouting ?? vars.routing
   routing?.router.observe(event)
 }
@@ -4955,9 +5016,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     capabilities: { tools: {} },
     instructions: CHANNEL_INSTRUCTIONS,
   })
+  const serverClock = new ServerClock(() => Date.now())
   const client = createEnvoyClient({
     baseUrl: envoy.url,
-    fetch: globalThis.fetch,
+    fetch: serverClock.observing(globalThis.fetch),
     credential: envoy.credential,
     noCredential: envoy.noCredential,
     withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
@@ -5089,14 +5151,38 @@ export async function runEnvoyChannelServer(): Promise<void> {
     ENVOY_SESSION_ID: overrideSessionId,
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   }
-  const notifier = claudeSessionNotifier({
-    claude,
+  const offered =
+    inbox === undefined
+      ? undefined
+      : await withTimeout(inbox.capabilities(), BRIDGE_OFFER_MS, "the Legion bridge's offer").catch(
+          () => undefined,
+        )
+  if (offered !== undefined && !canConfirm(offered)) {
+    serverStderr(
+      "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
+    )
+  }
+  const hostRecords = sessionHostRecords({
+    served: identity.id,
+    transcript: claudeRuntimeId,
     configDir,
-    environment,
-    pane: paneCards,
-    sessionId: () => identity.id,
-    signal: booting.signal,
+    requiresKeeper:
+      pane?.launcherSaves === true ||
+      configuredValue(process.env[CLAUDE_SAVE_SOCKET]) !== undefined,
+    bridge: inbox,
+    offered,
   })
+  const notifier =
+    hostRecords === undefined
+      ? claudeSessionNotifier({
+          claude,
+          configDir,
+          environment,
+          pane: paneCards,
+          sessionId: () => identity.id,
+          signal: booting.signal,
+        })
+      : claudeNotifier(claude, undefined, undefined, paneCards)
   const servedSources = claudeTranscriptSources(configDir)
   const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
     servedSources(
@@ -5136,11 +5222,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: claudeRuntimeId,
     env: process.env,
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-    attribute: (row) =>
-      attributeModRow(row, {
-        attribute: (arrived) => claude.attributeRow(arrived),
-        warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      }),
+    attribute: (row) => claude.attributeRow(row),
   }).then(
     (link) => {
       modLink = link
@@ -5274,6 +5356,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity,
           connection,
           notifier,
+          ...(hostRecords === undefined ? {} : { hostRecords }),
+          clockOffset: () => serverClock.offset(),
           claudeStop: {
             inboxSocket,
             stopSocket,
