@@ -66,7 +66,7 @@ func (r *BranchRulesReader) read(ctx context.Context, repo windowRepo, branch st
 	if !held || scope == "" || scope != cached.scope {
 		cached = branchRulesAnswer{}
 	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(clk), func() {
+	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, "", pageRetry(clk), func() {
 		r.forget(key)
 	})
 	if err != nil {
