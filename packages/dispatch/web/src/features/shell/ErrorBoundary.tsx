@@ -73,11 +73,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
     return (
       <section
-        className={`rounded-xl border p-4 ${calloutDangerBorder}`}
+        className={`rounded-lg border p-4 ${calloutDangerBorder}`}
         data-testid="error-boundary"
         role="alert"
       >
-        <h2 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
           Something went wrong in {this.props.region}.
         </h2>
         <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>

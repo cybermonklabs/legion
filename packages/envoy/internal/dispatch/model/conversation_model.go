@@ -2,8 +2,9 @@ package model
 
 // NodeChangedEventType is the event one write of an issue's requirement and check nodes appends on
 // the issue, in the write's own transaction: a batch of POST /api/v2/issues/{key}/node-operations,
-// and a write of the v1 settle and state routes on a node of these two kinds. A write that changes
-// no node appends none.
+// which also names each ask and each comment its moves gave a new place in the issue's tree, and a
+// write of the v1 settle and state routes on a node of these two kinds. A write that changes no node
+// appends none.
 const NodeChangedEventType = "node.changed"
 
 // The acts a node.changed names for a node. proposed is a node an agent wrote, or one a person's
@@ -38,20 +39,30 @@ type NodeChangedEventPayload struct {
 // node it stands under, its state before the write (null for a node the write created) and after
 // it, what the write did to it, and its author, who wrote the node first. The session that wrote
 // it is the author's own (Actor.ActingSession) and has no member of its own: the listener's cut
-// hides a session only where the author names it.
+// hides a session only where the author names it. An ask or a comment is named for a move alone
+// (MovesPost), with the words its own read shows, the state its graph node holds, and the issue
+// itself as what it stands under at the top of the tree; the move takes only a post every reader
+// of the issue sees, so its words are no more private than the event.
 type ChangedNode struct {
 	Address     string            `json:"address"`
-	Kind        string            `json:"kind" enum:"requirement,check"`
+	Kind        string            `json:"kind" enum:"requirement,check,ask,comment"`
 	Text        string            `json:"text"`
 	TextCut     bool              `json:"text_cut"`
 	Under       string            `json:"under"`
-	StateBefore *string           `json:"state_before" enum:"proposed,settled,gone"`
-	StateAfter  string            `json:"state_after" enum:"proposed,settled,gone"`
+	StateBefore *string           `json:"state_before" enum:"proposed,settled,gone,live,overtaken"`
+	StateAfter  string            `json:"state_after" enum:"proposed,settled,gone,live,overtaken"`
 	Act         string            `json:"act" enum:"proposed,accepted,edited,rejected,withdrawn,restored,moved"`
 	Author      Actor             `json:"author"`
 	Fields      map[string]string `json:"fields,omitempty"`
 	FieldsCut   bool              `json:"fields_cut,omitempty"`
 	Serves      []string          `json:"serves,omitempty"`
+}
+
+// MovesPost reports whether n is an ask or a comment a write moved, the one act a write does to a
+// post: a move of a question or a post wakes nobody, so an event of such moves alone is quiet, and
+// the author of the post hears nothing of it.
+func (n ChangedNode) MovesPost() bool {
+	return (n.Kind == "ask" || n.Kind == "comment") && n.Act == NodeActMoved
 }
 
 // ActingSession is the session that wrote as a: a session's own id, or the session a person's

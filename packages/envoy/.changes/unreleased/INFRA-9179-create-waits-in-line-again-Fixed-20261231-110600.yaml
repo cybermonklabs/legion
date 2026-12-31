@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Issue creates no longer hang behind board moves of the same project. In release 71.0.0 a create let go of all its locks when a board move held the project's rank lock, and started again behind the next move: with eight creates and eight moves at once, no create was answered within a minute. A create now waits in line for the rank lock again, before it takes the project's owner lock, and a board move waits for the owner locks, as in release 70.0.0.
+
+  An issue create of release 59.7.2 or earlier can deadlock again with a create or a board move of this release while both serve one database, and PostgreSQL then ends one of the two writes, which answers `500`. An update from such a release goes through a short time in which that can happen; the write can be sent again.
+time: 2026-12-31T11:06:00Z
+custom:
+  Issue: INFRA-9179

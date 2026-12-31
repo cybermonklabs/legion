@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Window enqueue restores incoming block membership when text returns to an existing vector or remains queued, without rewriting unchanged vectors or resetting unchanged retries. A separate permanent upkeep-switch record tracks historical and later activation without changing the legacy compatibility probe. Manual schema rollback refuses to erase an activation record.
+time: 2026-12-29T10:58:00Z
+custom:
+  Issue: INFRA-7301
