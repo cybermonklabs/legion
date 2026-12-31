@@ -246,6 +246,9 @@ func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, o
 }
 
 func (r *Reader) failed(what string, err error) {
+	if store.EndedByClient(r.ctx, err) {
+		return
+	}
 	slog.Error("dispatch: could not "+what+"; it is indexed as it is written",
 		"kind", r.kind, "id", r.id, "error", err)
 }
