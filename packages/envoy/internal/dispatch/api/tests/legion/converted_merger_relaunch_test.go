@@ -28,17 +28,20 @@ import (
 // launch 1 in an imported worktree on acme/widgets#73 at HeadCommit. The daemon ends launch 1 at a
 // handoff, and the pull request's head moves to LifecycleNextHead. Launch 2 at the old head or on
 // another pull request is refused. Launch 2 at the present head is placed there, in launch 1's
-// worktree, when the converted plan's implementer reported that head on the pull request. With no
-// implementer's report on the pull request, nothing approved that head, and launch 2 there is
-// refused too.
+// worktree, when the converted plan's implementer reported that head on the pull request. That
+// holds also when the import recorded launch 1's worktree at a place of the older workflow (a
+// legacy place), whose worktree an ordinary task keeps whole. With no implementer's report on the
+// pull request, nothing approved that head, and launch 2 there is refused too.
 func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		producer bool
-		want     int
+		name        string
+		producer    bool
+		legacyPlace int
+		want        int
 	}{
 		{name: "the implementer reported the present head", producer: true, want: http.StatusOK},
+		{name: "the implementer reported the present head, after a launch 1 at a legacy place", producer: true, legacyPlace: 1, want: http.StatusOK},
 		{name: "no implementer reported on the pull request", want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,9 +72,13 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			tasks = append(tasks, map[string]any{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull})
 			worktree := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + ".default", Repository: repo,
 				PullRequest: pull, Revision: apitest.HeadCommit}
-			attempts = append(attempts, map[string]any{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
+			merger := map[string]any{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
-					"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}})
+					"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}}
+			if tc.legacyPlace > 0 {
+				merger["legacy_place"] = tc.legacyPlace
+			}
+			attempts = append(attempts, merger)
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team,
 				"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
