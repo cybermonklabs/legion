@@ -73,7 +73,8 @@ The `dispatch: merge window repository repair` line's `left` field lists what a 
 The window uses a conflict result only at the pull request’s current head and base commit.
 An `UNKNOWN` answer leaves that pull request’s conflict result unread.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`.
-A row only it wrote (`read_owed` false) owes this release no read and makes no pull request unread; this release leaves the row to the release before, and deletes it once its pull request closes.
+The repair pass and the snapshot take a row where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over), so the only rows they leave out are rows only the release before wrote whose reason is `mergeable`: those owe this release no read and make no pull request unread, and this release leaves them to the release before and deletes them once their pull request closes.
+A row only the release before wrote with another reason stays owed from its own time.
 Its write over a repair this release owes leaves that repair owed from the repair's time, and a repair this release owes over its row is owed from the new repair's time.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
