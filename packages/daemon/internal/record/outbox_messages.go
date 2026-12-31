@@ -73,6 +73,8 @@ func SendKey(row OutboxRow, payload OutboxPayload, project string, legacyCopy bo
 			return OutboxKey(payload.ResendOf), nil
 		}
 		key = payload.PublishKey(row)
+	case RoleMessage:
+		key = OutboxKey(row.ID)
 	case UpdateAsk:
 		token, err := payload.ClaimOf(project, row.Issue)
 		if err != nil {
