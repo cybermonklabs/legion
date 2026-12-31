@@ -490,11 +490,11 @@ const RETIRED_FLAGS: readonly {
   },
 ];
 
-// The words before the first flag of `dispatch search` are its --query. A lone "-" or a short flag
-// such as -h ends them, so it is refused and never searched for.
+const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
+
 function leadingSearchWords(tool: string, given: readonly string[]): readonly string[] {
   if (tool !== "dispatch_search") return [];
-  const end = given.findIndex((token) => token.startsWith("--") || /^-[a-z]?$/i.test(token));
+  const end = given.findIndex((token) => token.startsWith("--") || DASH_OR_SHORT_FLAG.test(token));
   return end === -1 ? given : given.slice(0, end);
 }
 
