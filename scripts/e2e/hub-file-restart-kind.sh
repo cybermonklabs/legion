@@ -65,7 +65,7 @@ fetch_pinned pulumi-kubernetes "$work/plugin.tar.gz"
 tar -xzf "$work/plugin.tar.gz" -C "$work/plugin"
 export PATH="$work/pulumi:$PATH"
 note "kind $("$kind_bin" version), pulumi $(pulumi version), kubectl $(kubectl version --client -o yaml | sed -n 's/^ *gitVersion: //p')"
-(cd "$root/packages/envoy/infra" && GOWORK=off CGO_ENABLED=0 go test -c -tags gcpautomation,hubkind -o "$work/hub.test" ./gcp)
+(cd "$root/packages/envoy/infra" && GOWORK=off CGO_ENABLED=0 go test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags gcpautomation,hubkind -o "$work/hub.test" ./gcp)
 pass
 
 begin cluster
