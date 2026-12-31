@@ -828,9 +828,14 @@ describe("dispatchToolSpecs", () => {
       "/api/v2/session-moves%2Fconsume",
       "/api/v2/%73ession-moves",
       "/api/v2/%73ession-moves/assign?actor=other",
+      "/api/v2//session-moves",
+      "/api/v2//session-moves/consume",
+      "/api/v2%2F/session-moves",
+      "/api/v2/session-moves/%ff",
+      "/api/v2/session-moves/consume%",
       "/api/v2/other/../session-moves",
     ]) {
-      expect(schema.safeParse({ path: other, method: "POST" }).success).toBe(false);
+      expect(schema.safeParse({ path: other, method: "POST" }).success, other).toBe(false);
     }
   });
 

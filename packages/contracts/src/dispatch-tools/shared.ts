@@ -1263,12 +1263,9 @@ export function isSessionMoveAPIPath(path: string): boolean {
 }
 
 export function isSessionMoveRoute(route: string): boolean {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(route);
-  } catch {
-    return false;
-  }
+  const decoded = route
+    .replace(/%[0-9a-f]{2}/gi, (octet) => String.fromCharCode(Number.parseInt(octet.slice(1), 16)))
+    .replace(/\/+/g, "/");
   return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
 }
 
