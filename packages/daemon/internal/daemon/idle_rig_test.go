@@ -231,6 +231,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
+		rig.pods.workspaceOf = func(pod string) (string, bool) {
+			live, ok := rig.work.running(pod)
+			return live.dir, ok
+		}
 		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
 			for _, seeded := range rig.issues {
 				if seeded.key == pod {
