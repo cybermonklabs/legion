@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,9 +31,9 @@ import (
 // an error, and then the close meets something else that would answer it: another writer changed the
 // issue since the sequence that the close names, or the daemon at FENCEA/3 closed the issue. It
 // answers 409 STALE_EPOCH, not 409 ISSUE_CHANGED and not 200, and keeps no answer under its key.
-// Where the document is at its item limit, the settlement has no room, and the transaction that the
-// fence refuses is the one that stores how long the document waits. A status change settles the
-// documents of each issue it closes in one place of its own.
+// Where the document is at its item limit, the settlement has no room and its own transaction
+// commits, and the raise overtakes the next one alone, which stores how long the document waits. A
+// status change settles the documents of each issue it closes in one place of its own.
 func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
 	patch := func(issue string, sequence int) (string, string, map[string]any) {
@@ -72,13 +74,23 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			reached := make(chan struct{})
 			released, release := apitest.HeldUntilReleased(t)
 			otherDone := make(chan struct{})
-			if row.closed {
+			switch {
+			case row.closed:
 				rig.watched.Store(&notes)
 				rig.Served.AfterCloseSettlement = func(context.Context, string) { <-otherDone }
-			} else {
-				if row.full {
-					rig.documents.LimitRoomItemsForTest(1)
-				}
+			case row.full:
+				rig.documents.LimitRoomItemsForTest(1)
+				release = holdTriggerLock(t, rig.Database, 2)
+				apitest.SeedExec(t, rig.Database, "hold the transaction that stores a full document's wait", `
+					create function hold_full_document_wait() returns trigger language plpgsql as $$
+					begin
+						perform pg_advisory_xact_lock(7307, 2);
+						return new;
+					end $$`)
+				apitest.SeedExec(t, rig.Database, "arm the hold", `
+					create trigger hold_full_document_wait before update of tried_at on doc_settlements_pending
+					for each row execute function hold_full_document_wait()`)
+			default:
 				var hold atomic.Bool
 				rig.documents.BeforeSettleStartForTest(func(room string) {
 					if room == notes && hold.CompareAndSwap(false, true) {
@@ -95,10 +107,16 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			request := rig.daemonWrite(t, method, path, 2, body)
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			answered := rig.sent(request)
-			if row.closed {
+			switch {
+			case row.closed:
 				testwait.Receive(t, "the close's settlement to queue its version", rig.atVersion)
-			} else {
+			case row.full:
+				apitest.WaitForLockWait(t, rig.Database, "%set tried_at = now() + make_interval(secs%", answered)
+			default:
 				testwait.Receive(t, "the close to start its settlement", reached)
+			}
+			if refused := rig.checkCounts(t)["transaction/stale_epoch"] - checks["transaction/stale_epoch"]; refused != 0 {
+				t.Fatalf("the fence refused %d transactions of the close before the raise, want none", refused)
 			}
 			requireFenceAnswer(t, "the raise to 3 while the settlement is held", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			if row.closed {
@@ -351,8 +369,8 @@ func (rig *fenceRig) requireDone(t *testing.T, issue string, want bool) {
 // refusal it is given, naming the fence, and leaves out the headers that belong to that refusal.
 // The refusal that the write keeps is the first one, also where a later one comes from work that
 // runs beside it. A write whose transactions the fence let through, a write whose outcome stood
-// before the fence refused a record that follows it, and a request that no fence let through answer
-// the refusal they are given.
+// before the fence refused a record that follows it, a write whose credential was then found to have
+// ended, and a request that no fence let through answer the refusal they are given.
 func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 	t.Parallel()
 	first := &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}
@@ -366,11 +384,19 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 		later.Wait()
 		return ctx
 	}
+	endedAfter := func(ctx context.Context) context.Context {
+		core.ForgetEndedCaller(ctx, http.Header{}, core.Errorf(apicode.BrokerTokenNotActive, "the token has ended"))
+		core.KeepFenceRefusal(ctx, first)
+		return ctx
+	}
 	unfenced := context.Background()
 	core.KeepFenceRefusal(unfenced, first)
 	stale := apicode.StaleEpoch.V1Name()
 	contended := core.Errorf(apicode.ParentContended, "read the issue and retry")
 	contended.RetryAfter = 1
+	kept := core.Errorf(apicode.AnswerNotKept, "the first answer is not kept")
+	kept.StatusOverride = http.StatusCreated
+	changes := &issues.Server{Server: &core.Server{}}
 	writers := []struct {
 		name  string
 		write func(w http.ResponseWriter, r *http.Request)
@@ -383,6 +409,8 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 		{"a body", func(w http.ResponseWriter, r *http.Request) {
 			core.WriteBody(w, r, apicode.IssueChanged, 0, func(name string) any { return core.ErrorBody{Code: name, Error: "it changed"} })
 		}, apicode.IssueChanged.V1Name()},
+		{"an error at the first answer's status", func(w http.ResponseWriter, r *http.Request) { (&core.Server{}).WriteHandlerError(w, r, kept) }, apicode.AnswerNotKept.V1Name()},
+		{"a status change's refusal", func(w http.ResponseWriter, r *http.Request) { changes.WriteStatusChangeRefusal(w, r, contended, nil) }, apicode.ParentContended.V1Name()},
 	}
 	for _, test := range []struct {
 		name  string
@@ -397,6 +425,8 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 			core.KeepFenceRefusal(ctx, first)
 			return decided
 		}, false},
+		{"the credential ended after the fence refused a transaction", func() context.Context { return endedAfter(overtaken()) }, false},
+		{"the credential ended before the outcome stood", func() context.Context { return core.WithFenceRefusalSoFar(endedAfter(overtaken())) }, false},
 		{"the fence let each transaction through", func() context.Context { return core.WithFencedWrite(context.Background(), "FENCEA", 1) }, false},
 		{"no fence let it through", func() context.Context { return unfenced }, false},
 	} {
@@ -417,6 +447,52 @@ func TestEachRefusalOfAWriteIsTheFencesOnceItRefusedATransaction(t *testing.T) {
 				}
 				if wait := recorder.Header().Get("Retry-After"); wait != "" {
 					t.Errorf("the refusal carries Retry-After %q, want none", wait)
+				}
+			})
+		}
+	}
+}
+
+// TestAnEndedCredentialsRefusalStandsOverTheFences: a write whose transaction the fence refused, and
+// whose credential is then found to have ended, answers what the credential's next request gets. It
+// names no project and no fence. An outage of the broker ends no credential, so the fence's refusal
+// answers in its place.
+func TestAnEndedCredentialsRefusalStandsOverTheFences(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []struct {
+		name  string
+		write func(w http.ResponseWriter, r *http.Request, err error)
+	}{
+		{"a write", (&core.Server{}).WriteHandlerError},
+		{"a status change", func(w http.ResponseWriter, r *http.Request, err error) {
+			(&issues.Server{Server: &core.Server{}}).WriteStatusChangeRefusal(w, r, err, nil)
+		}},
+	} {
+		for _, late := range []struct {
+			name    string
+			refusal *apicode.Refused
+			stale   bool
+		}{
+			{"the token has ended", core.Errorf(apicode.BrokerTokenNotActive, "the token has ended"), false},
+			{"the broker is unavailable", core.Errorf(apicode.BrokerUnavailable, "the broker did not answer"), true},
+		} {
+			t.Run(writer.name+", "+late.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := core.WithFencedWrite(context.Background(), "FENCEA", 1)
+				core.KeepFenceRefusal(ctx, &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2})
+				recorder := httptest.NewRecorder()
+				refusal := core.RefuseWrite(ctx, &core.WriteCredential{Header: recorder.Header()}, late.refusal)
+				writer.write(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/issues/ELSE-1/status-change", nil), refusal)
+				answer := apitest.DecodeBody[core.ErrorBody](t, recorder)
+				if late.stale {
+					if recorder.Code != http.StatusConflict || answer.Code != apicode.StaleEpoch.V1Name() {
+						t.Errorf("answered %d %s, want 409 %s", recorder.Code, recorder.Body, apicode.StaleEpoch.V1Name())
+					}
+					return
+				}
+				if recorder.Code != http.StatusUnauthorized || answer.Code != late.refusal.Code.V1Name() || answer.Error != late.refusal.Message ||
+					strings.Contains(recorder.Body.String(), "FENCEA") {
+					t.Errorf("answered %d %s, want 401 %s: %s, with no project", recorder.Code, recorder.Body, late.refusal.Code.V1Name(), late.refusal.Message)
 				}
 			})
 		}

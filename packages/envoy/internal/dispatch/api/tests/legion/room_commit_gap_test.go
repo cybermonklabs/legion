@@ -464,22 +464,28 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 	}
 }
 
-func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uint32) func() {
+func holdTriggerLock(t *testing.T, database *store.Store, number int) func() {
 	t.Helper()
 	holder, err := database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	const namespace = 7307
-	if _, err := holder.Exec(context.Background(), `select pg_advisory_lock($1, 1)`, namespace); err != nil {
+	if _, err := holder.Exec(context.Background(), `select pg_advisory_lock($1, $2)`, namespace, number); err != nil {
 		holder.Release()
 		t.Fatal(err)
 	}
 	release := sync.OnceFunc(func() {
-		_, _ = holder.Exec(context.Background(), `select pg_advisory_unlock($1, 1)`, namespace)
+		_, _ = holder.Exec(context.Background(), `select pg_advisory_unlock($1, $2)`, namespace, number)
 		holder.Release()
 	})
 	testcleanup.Add(t, release)
+	return release
+}
+
+func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uint32) func() {
+	t.Helper()
+	release := holdTriggerLock(t, database, 1)
 	apitest.SeedExec(t, database, "install the insert hold", `
 		create function hold_gap_insert() returns trigger language plpgsql as $$
 		begin

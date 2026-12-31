@@ -48,9 +48,10 @@ func DaemonWriteProject(actor model.Actor) (string, bool) {
 type fencedWriteKey struct{}
 
 type fencedWrite struct {
-	project string
-	epoch   int64
-	refused atomic.Pointer[legion.StaleEpochError]
+	project     string
+	epoch       int64
+	refused     atomic.Pointer[legion.StaleEpochError]
+	callerEnded atomic.Bool
 }
 
 type staleEpochAnsweredKey struct{}
@@ -80,9 +81,10 @@ func KeepFenceRefusal(ctx context.Context, refused *legion.StaleEpochError) {
 // marked as, and nil where it refused none. A fence only rises, so the write commits nothing more
 // after it. The code that opened the transaction may drop the error: no refusal but this one
 // answers the write (WriteError), and a step that can end a write with nothing committed asks for
-// it first.
+// it first. It is nil too from the moment that the write's credential is found to have ended
+// (ForgetEndedCaller): that refusal then answers the write, and says nothing of a project's fence.
 func FenceRefusal(ctx context.Context) error {
-	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok && !write.callerEnded.Load() {
 		if refused := write.refused.Load(); refused != nil {
 			return refused
 		}
@@ -101,7 +103,14 @@ func WithFenceRefusalSoFar(ctx context.Context) context.Context {
 	}
 	decided := &fencedWrite{project: write.project, epoch: write.epoch}
 	decided.refused.Store(write.refused.Load())
+	decided.callerEnded.Store(write.callerEnded.Load())
 	return context.WithValue(ctx, fencedWriteKey{}, decided)
+}
+
+func forgetFenceRefusal(ctx context.Context) {
+	if write, ok := ctx.Value(fencedWriteKey{}).(*fencedWrite); ok {
+		write.callerEnded.Store(true)
+	}
 }
 
 func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
