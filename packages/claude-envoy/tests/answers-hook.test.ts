@@ -11,7 +11,11 @@ import {
 } from "@legion/envoy-client/session-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { createClaudeHostRecords } from "../src/claude-host-records"
+import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
+import { createCodexHostRecords } from "../src/codex/codex-host-records"
 import { createChannelDelivery } from "../src/envoy-channel-server"
+import { hostFileSteps } from "../src/host-file-records"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
@@ -47,6 +51,7 @@ import {
   test,
 } from "./answers-hook-fixture"
 import { openDelivery, shellQuote } from "./channel-session-harness"
+import { writeRollout } from "./codex-record-fixture"
 import { personPostFrame } from "./dispatch-frames"
 
 answersHookFixture()
@@ -868,12 +873,102 @@ for (const host of ["claude", "codex"] as const) {
   })
 }
 
-test("unreadable or unset take state excludes only targeted items, and old servers keep their entire list", async () => {
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers admit a message that only the session's records show it got, and none once they are lost`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state, config } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      CLAUDE_CONFIG_DIR: config,
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const answered = targetedMessage("answered")
+    const accepted = targetedMessage("accepted")
+    const untargeted = targetedMessage("untargeted", { targeted: false })
+    const items = [answered, accepted, untargeted]
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+
+    const binding = { sessionId: SESSION, journalId: SESSION }
+    const transcriptPath = join(config, `${SESSION}.jsonl`)
+    await writeFile(transcriptPath, "")
+    writeRollout(home, { thread: SESSION, made: 1 })
+    const file =
+      host === "claude"
+        ? join(config, `envoy-host-records-${SESSION}.ndjson`)
+        : join(pluginData, "codex-host-records", `${SESSION}.jsonl`)
+    const runtime = createClaudeRecordRuntime({
+      binding,
+      records:
+        host === "claude"
+          ? createClaudeHostRecords({ binding, configDir: config, transcriptPath })
+          : createCodexHostRecords({
+              binding,
+              codexHome: home,
+              stateDirectory: pluginData,
+              steps: hostFileSteps(),
+            }),
+    })
+    const person = (id: string) => ({
+      sessionId: SESSION,
+      source: "dispatch",
+      eventId: `evt-${id}`,
+      person: {
+        resource: "message" as const,
+        id,
+        attempt: 1,
+        mode: "btw" as const,
+        target: `session:${SESSION}`,
+      },
+    })
+    try {
+      await runtime.append([
+        runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
+        runtime.record("acceptance-attempt", { identity: person("accepted"), acceptedAt: 1 }),
+      ])
+      await runtime.complete(person("answered"), {
+        kind: "answered-side-question",
+        shown: true,
+        answer: {
+          kind: "dispatch-answer",
+          resource: "message",
+          id: "answered",
+          attempt: 1,
+          confirmedAt: 1,
+        },
+      })
+    } finally {
+      await runtime.close()
+    }
+
+    const run = await runHook(env, sessionStart("resume", home), { host })
+    expect(
+      allowedOutcome(contextOf(run, "SessionStart"), [answered, untargeted], READ_MISSED),
+    ).not.toBe("failure")
+    expect(run.stderr).not.toContain("could not read message takes")
+    expectWithinDeadline(run)
+
+    await rm(file)
+    const lost = await runHook(env, sessionStart("resume", home), { host })
+    expect(allowedOutcome(contextOf(lost, "SessionStart"), [untargeted], READ_MISSED)).not.toBe(
+      "failure",
+    )
+    expect(lost.stderr).toContain("could not read message takes")
+  })
+}
+
+test("unreadable or unset take state excludes only targeted items, a damaged file hides no other take, and old servers keep their entire list", async () => {
   const dispatch = standinDispatch()
   const { home, state } = await scratch()
   const pluginData = join(home, "plugin-data")
   const unrelated = targetedMessage("unrelated", { targeted: false })
-  const items = [targetedMessage("targeted"), unrelated]
+  const taken = targetedMessage("taken")
+  const items = [targetedMessage("targeted"), taken, unrelated]
   dispatch.route = { kind: "list", items }
   await answersRead(state, dispatch.base, items)
   const env = { HOME: home, DISPATCH_STATE_DIR: state, DISPATCH_URL: dispatch.base, DISPATCH_TOKEN }
@@ -882,19 +977,18 @@ test("unreadable or unset take state excludes only targeted items, and old serve
     "failure",
   )
   expect(unset.stderr).toContain("could not read message takes")
-  await mkdir(join(pluginData, "turns"), { recursive: true })
+  await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: taken.id })
   await writeFile(userTurnStateFile(pluginData, SESSION), "not JSON")
   const malformed = await runHook(
     { ...env, CLAUDE_PLUGIN_DATA: pluginData },
     sessionStart("resume", home),
   )
-  expect(allowedOutcome(contextOf(malformed, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
-    "failure",
-  )
-  expect(malformed.stderr).toContain("could not read message takes")
+  expect(
+    allowedOutcome(contextOf(malformed, "SessionStart"), [taken, unrelated], READ_MISSED),
+  ).not.toBe("failure")
+  expect(malformed.stderr).toContain(userTurnStateFile(pluginData, SESSION))
   await writeFile(userTurnStateFile(pluginData, SESSION), JSON.stringify({ rows: [] }))
   const markers = takenMessagesDirectory(pluginData, SESSION)
-  await mkdir(markers)
   await writeFile(join(markers, "unrelated-history.taken"), "never read")
   await writeFile(join(markers, "targeted.taken"), "malformed")
   const brokenMarker = await runHook(
@@ -902,9 +996,9 @@ test("unreadable or unset take state excludes only targeted items, and old serve
     sessionStart("resume", home),
   )
   expect(
-    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [unrelated], READ_MISSED),
+    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [taken, unrelated], READ_MISSED),
   ).not.toBe("failure")
-  expect(brokenMarker.stderr).toContain("could not read message takes")
+  expect(brokenMarker.stderr).toContain(join(markers, "targeted.taken"))
   const notDirectory = join(home, "not-a-directory")
   await writeFile(notDirectory, "")
   const unreadable = await runHook(
