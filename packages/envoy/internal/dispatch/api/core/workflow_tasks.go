@@ -264,7 +264,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if liveSubmission && !historical {
 			head = workflow.CompletionHead(placement, facts.Commit)
 		}
-		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head, historical)
+		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
 		if facts.Verdict != "" {
 			result.Notice = testerVerdictNotice
 		}

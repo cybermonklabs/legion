@@ -804,24 +804,30 @@ func TestTaskTesterPassWithoutACommitStandsOnTheTestedCommit(t *testing.T) {
 	}
 }
 
-// R7 and v-testing-all-applicable: a failure names every applicable non-CI check that did not pass at
-// the tested commit, and no other check. Control: name only the first failed check, or include the
-// passing or CI check, and the names differ.
+// R7 and v-testing-all-applicable: while an applicable check has no decisive state the task stays in
+// testing, even though other checks failed; once the states decide, the failure names every applicable
+// non-CI check that did not pass at the tested commit, and no other check. Control: fail at the first
+// failed check, or name only it, or include the passing or CI check.
 func TestTaskTesterFailureNamesEveryApplicableCheckThatDidNotPass(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil,
+	states := []apiMoveDelivery.CheckStateAtForTest{
 		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "a-proof", State: "no", Reason: "fail", Version: 1}),
 		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "b-proof", State: "yes", Version: 1}),
 		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "c-proof", State: "no", Reason: "fail", Version: 1}),
 		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "d-proof", State: "no", Reason: "no_result", Version: 1}),
-		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
+		*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}),
+	}
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
 	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	(*apiMoveDelivery.CheckStateAtStateForTest(&states[3])), (*apiMoveDelivery.CheckStateAtReasonForTest(&states[3])) = "yes", ""
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, states...)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
-	if got := testerAttemptView(t, f, attempt).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "c-proof", "d-proof"}) {
-		t.Fatalf("the failure names checks %v, want a-proof, c-proof and d-proof", got)
+	if got := testerAttemptView(t, f, attempt).ChecksNotPassed; !slices.Equal(got, []string{"a-proof", "c-proof"}) {
+		t.Fatalf("the failure names checks %v, want a-proof and c-proof", got)
 	}
 }
 

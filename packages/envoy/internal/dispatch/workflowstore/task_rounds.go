@@ -115,7 +115,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 		if _, single := TaskFailureTargets(w, a, nil); single {
 			continue
 		}
-		decision, _, tested := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement), false)
+		decision, _, tested := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement))
 		if decision == report.TaskFail && !tested.Traced {
 			failures = append(failures, UntracedTestFailure{Attempt: a, Head: tested.Head, Checks: tested.NotPassed})
 		}
@@ -129,7 +129,7 @@ func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
 	if !PlanTask(a.Definition).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
 		return TaskFailureTargets(w, a, a.Report.FailedTasks)
 	}
-	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement), false)
+	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))
 	return TestingFailureTargets(w, a, a.Report.FailedTasks, tested)
 }
 
