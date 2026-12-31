@@ -115,12 +115,14 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	if staging.RequireCurrentGroup {
+		// The group must be the current judgment's, and the starting bot must hold that judgment:
+		// it compared the rules of the judgment it holds with the rules GitHub applies now.
 		var current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
 			join merge_bot_judgements j on j.repo=d.repo
-			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
