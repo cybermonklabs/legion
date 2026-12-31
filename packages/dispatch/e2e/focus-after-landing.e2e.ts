@@ -30,6 +30,7 @@ import {
   holdRequests,
   untilRoutesSeeRequests,
 } from "./held-press";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   askCard,
   askControls,
@@ -450,6 +451,44 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       }
     });
   }
+}
+
+for (const verdict of ["Approve", "Request changes"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page and the approval's write held then let go.
+  test(`${verdict} chosen on an approval in the Inbox drawer at 1440 px and Answer pressed from the keyboard hands the focus to the next card's Select box once its write lands`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, {}, asSession())
+    );
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card
+      .getByRole("radio", { name: verdict === "Approve" ? /^Approve/ : /^Request changes/ })
+      .check();
+    if (verdict === "Request changes") {
+      await card.getByLabel("Reason (required)").fill("Name the rollback step.");
+    }
+    await pressAndRelease(
+      card.getByRole("button", { exact: true, name: "Answer" }),
+      "POST",
+      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+    );
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
 }
 
 async function expectInboxLanding(

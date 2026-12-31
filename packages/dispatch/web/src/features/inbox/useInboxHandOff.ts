@@ -33,6 +33,7 @@ import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxListRow } from "./list-row";
+import { landAmongRows } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
 import type { InboxDismissRow } from "./useInboxDismiss";
@@ -266,6 +267,13 @@ export function useInboxHandOff({
     const press = pressOfWrite();
     if (press === null || !(causedByReader(place.element) || pressMadeIn(place.container))) {
       return false;
+    }
+    if (place.kind === "row" && mode === "cards" && answerRecorded(itemId)) {
+      const landed = landAmongRows(rows(), place.index, "controls");
+      if (landed !== null) {
+        keepFocusThroughRedraw(press, landed);
+        return true;
+      }
     }
     const target = replacementOf(place);
     if (target === null) return false;

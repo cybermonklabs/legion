@@ -446,16 +446,11 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
   return list === null || row === null ? -1 : [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
 }
 
-export function landWhereRowStood(
-  list: HTMLElement,
+export function landAmongRows(
+  remaining: readonly HTMLElement[],
   ordinal: number,
   stops: "controls" | "rows"
-): void {
-  if (ordinal < 0) {
-    focusOwnStop(list);
-    return;
-  }
-  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+): HTMLElement | null {
   const next = remaining[ordinal];
   const earlier = remaining.slice(0, ordinal).reverse();
   const walk = next === undefined ? earlier : [next, ...earlier];
@@ -466,7 +461,20 @@ export function landWhereRowStood(
           const controls = focusableIn(candidate).filter((control) => !takesText(control));
           return candidate === next ? controls : controls.reverse();
         });
-  if (!landFirstInSight(candidates)) focusOwnStop(list);
+  return landFirstInSight(candidates);
+}
+
+export function landWhereRowStood(
+  list: HTMLElement,
+  ordinal: number,
+  stops: "controls" | "rows"
+): void {
+  if (ordinal < 0) {
+    focusOwnStop(list);
+    return;
+  }
+  const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+  if (landAmongRows(remaining, ordinal, stops) === null) focusOwnStop(list);
 }
 
 export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
