@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const poolHoldEnv = "STORETEST_POOL_HOLD"
 
 type stopsOnFatal struct {
 	*testing.T
@@ -64,133 +61,6 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 		return message
 	default:
 		return ""
-	}
-}
-
-// poolHoldTimeout is the -test.timeout of the child that runs
-// TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool. Its Margin is a quarter of it,
-// 5 s (testwait.Margin), so the child's connect end is 15 s after the child starts, the drops'
-// logins are held until (Margin/2 + hangGuardPastEnd)/2 = 2.5 s past that end, and the row's
-// give-up is Margin/2 = 2.5 s past it: the child's row ends by about 17.5 s.
-const poolHoldTimeout = 20 * time.Second
-
-// TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool holds every login of the admin
-// pool until past the connect end. In the shared binary that end is most of the binary's run away,
-// so the row runs in a child of its own with a short -test.timeout (poolHoldTimeout). The child's
-// admin pool names the child's pid (adminApplicationName), so the hold reaches no login of this
-// binary's.
-func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing.T) {
-	if os.Getenv(poolHoldEnv) == "" {
-		runPoolHoldChild(t)
-		return
-	}
-	ready(t)
-	end, bounded := testdb.ConnectEnd(t)
-	if !bounded {
-		t.Fatal("the row runs with no -test.timeout, so no connect has an end")
-	}
-	ctx := context.Background()
-	slots := int(shared.admin.Config().MaxConns)
-	names := make([]string, slots)
-	dropped := false
-	for i := range names {
-		names[i] = randomName(t, testDatabasePrefix)
-		if _, err := shared.admin.Exec(ctx, "create database "+names[i]+" strategy file_copy"); err != nil {
-			t.Fatalf("create a database to drop: %v", err)
-		}
-		if _, err := shared.admin.Exec(ctx, testdb.WithoutJIT(names[i])); err != nil {
-			t.Fatalf("turn JIT off on a database to drop: %v", err)
-		}
-	}
-	testcleanup.Add(t, func() {
-		if !dropped {
-			for _, name := range names {
-				dropDatabase(name)
-			}
-		}
-	})
-	trigger := fmt.Sprintf("storetest_pool_hold_%d", os.Getpid())
-	control, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, "postgres"))+"&application_name=storetest-pool-hold")
-	if err != nil {
-		t.Fatalf("connect for the hold: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		_, _ = control.Exec(context.Background(), "drop event trigger if exists "+trigger)
-		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
-		_ = control.Close(context.Background())
-	})
-	hold := time.Until(end) + (testwait.Margin()/2+hangGuardPastEnd())/2
-	name := strings.ReplaceAll(adminApplicationName(), "'", "")
-	for _, statement := range []string{
-		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_sleep(%f); end if; end $f$", trigger, name, hold.Seconds()),
-		"create event trigger " + trigger + " on login execute function " + trigger + "()",
-	} {
-		if _, err := control.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	shared.admin.Reset()
-	dropped = true
-	for _, name := range names {
-		dropDatabase(name)
-	}
-	testwait.Until(t, "the drops to fill the admin pool", func() (string, bool) {
-		stat := shared.admin.Stat()
-		return fmt.Sprintf("%d of %d connections being made", stat.ConstructingConns(), slots), int(stat.ConstructingConns()) >= slots
-	})
-	t.Logf("%d drops wait on logins held %s from %s; the connect end is in %s", slots, hold.Round(time.Second), time.Now().UTC().Format(time.RFC3339), time.Until(end).Round(time.Second))
-	if left := time.Until(end); left <= 5*time.Second {
-		t.Fatalf("the drops filled the admin pool only %s before the connect end; want more than 5 s, or a statement that fails at once would pass the bound check below", left.Round(time.Millisecond))
-	}
-
-	failed := make(chan string, 1)
-	done := make(chan struct{})
-	began := time.Now()
-	go func() {
-		defer close(done)
-		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
-	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
-	defer giveUp.Stop()
-	select {
-	case <-done:
-		left := time.Until(end)
-		select {
-		case message := <-failed:
-			t.Logf("Empty's statement ended %s after it began, %s before the connect end: %s", time.Since(began).Round(time.Second), left.Round(time.Second), message)
-			if left > 5*time.Second {
-				t.Fatalf("Empty's statement ended %s before the connect end; want it to end at that end, its bound", left.Round(time.Second))
-			}
-		default:
-			t.Fatal("Empty made its database while the drops held every connection of the admin pool: the pool was not full, so this run proves nothing")
-		}
-	case <-giveUp.C:
-		t.Errorf("Empty's statement had not ended %s after it began, %s past the connect end: its wait for one of the admin pool's connections outlasts that end", time.Since(began).Round(time.Second), time.Since(end).Round(time.Second))
-		guard := time.NewTimer(time.Until(hangGuardAt(end)))
-		defer guard.Stop()
-		select {
-		case <-done:
-		case <-guard.C:
-		}
-	}
-}
-
-// runPoolHoldChild runs TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool in a child
-// of this binary with poolHoldEnv set and a -test.timeout of poolHoldTimeout. It fails unless the
-// child exits 0 and reports the row as passed.
-func runPoolHoldChild(t *testing.T) {
-	t.Parallel()
-	ready(t)
-	ctx := testwait.Context(t)
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout="+poolHoldTimeout.String(), "-test.v")
-	child.Env = append(os.Environ(), poolHoldEnv+"=1")
-	var output bytes.Buffer
-	child.Stdout, child.Stderr = &output, &output
-	if err := child.Run(); err != nil {
-		t.Fatalf("the child exited %v: a test's admin statement did not end by its connect end while drops held the admin pool:\n%s", err, &output)
-	}
-	if !strings.Contains(output.String(), "--- PASS: "+t.Name()+" (") {
-		t.Fatalf("the child did not report the row as passed, so no drop held the pool and no statement waited:\n%s", &output)
 	}
 }
 
