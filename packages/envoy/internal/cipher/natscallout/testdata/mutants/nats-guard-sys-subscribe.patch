@@ -11,6 +11,6 @@
 +	judged := d.Grant
 +	judged.Subscribe = slices.DeleteFunc(slices.Clone(judged.Subscribe), func(entry string) bool { return strings.HasPrefix(entry, "$SYS.") })
 +	census, system := natsgrant.IsHoldCensus(judged), account == natslayout.SystemAccount
- 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
- 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
  	}

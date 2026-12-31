@@ -1,0 +1,18 @@
+# nats-closer-tells-of-every-dial: each dial that lands on a server that the closer already has is told of too, so a server that is away fills the log.
+# package: ./internal/cipher/closer/
+# must fail: TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -153,11 +153,10 @@
+ 		c.held[name] = conn
+ 	}
+ 	c.mu.Unlock()
++	c.o.SignedIn(name)
+ 	if !wanted {
+ 		conn.Close()
+-		return
+ 	}
+-	c.o.SignedIn(name)
+ }
+ 
+ func (c *Closer) drop(conn *nats.Conn) {

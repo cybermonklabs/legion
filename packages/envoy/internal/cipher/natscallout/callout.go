@@ -486,19 +486,25 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
+const unreadEndLife = time.Minute
+
 // loginEnd is when a login ends, written on the hub's clock: the hub's own time of its request,
 // plus what the decision leaves it, measured from the moment the service took the request and
 // rounded up to a whole second, and never more than userLife. A request that names no time is
 // given the service's time of the receipt, less a reserve, and is refused where the reserve
-// takes all that is left. draw takes a part of what is left then, and is nil for a login that gets
-// all of it.
-func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
-	left := min(userLife, expires.Sub(received))
+// takes all that is left. A login admitted while nobody could read whether its pod or account has
+// ended lasts unreadEndLife at most. draw takes a part of what is left then, and is nil for a login
+// that gets all of it.
+func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
+	left := min(userLife, decision.Expires.Sub(received))
 	if issued.IsZero() {
 		if left <= unnamedTimeReserve {
 			return time.Time{}, false
 		}
 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	if decision.EndUnread {
+		left = min(left, unreadEndLife)
 	}
 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
@@ -527,7 +533,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if !decision.Drawn {
 		draw = nil
 	}
-	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision, draw)
 	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}

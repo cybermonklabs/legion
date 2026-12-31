@@ -1281,17 +1281,31 @@ func operatorHeld() []string {
 	return append(publish, operatorHeldRows()...)
 }
 
+// Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
+// outside the three, as while the hold row cannot be read, gets the released grant without the
+// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
+	case OperatorPhaseReleased:
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
 		publish = operatorReleased()
 	}
 	return operatorGrant(phase, publish)
+}
+
+// HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
+// row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
+// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
+// move reads: under a hold, the operator user of the account that holds the store has the deletes
+// (OperatorHeldIn).
+func HeldClientsOperator() Permissions {
+	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
