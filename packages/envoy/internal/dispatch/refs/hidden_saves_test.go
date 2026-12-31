@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -21,21 +20,6 @@ func asOwnerInSave(t *testing.T, ctx context.Context, tx pgx.Tx, do func(q pgx.T
 	if err := store.AsOwner(ctx, tx, store.OwnerWritesTextReferences, do); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func hideLinksToUnseenIssues(t *testing.T, ctx context.Context, tx pgx.Tx) {
-	t.Helper()
-	if storetest.PolicyOn(t, tx, "refs") {
-		return
-	}
-	asOwnerInSave(t, ctx, tx, func(q pgx.Tx) error {
-		if _, err := q.Exec(ctx, `alter table refs enable row level security`); err != nil {
-			return err
-		}
-		_, err := q.Exec(ctx, `create policy links_to_seen_issues on refs to `+store.RequestRole+` using (
-			to_kind <> 'issue' or split_part(to_id, '-', 1) = any(string_to_array(current_setting('dispatch.viewer_sees', true), ',')))`)
-		return err
-	})
 }
 
 func storeSavedVersion(t *testing.T, ctx context.Context, tx pgx.Tx, number int, markdown string) {
@@ -48,8 +32,7 @@ func storeSavedVersion(t *testing.T, ctx context.Context, tx pgx.Tx, number int,
 
 // TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee: a document of PUB cites an issue of PRIV and one of PUB, and its
 // second version moves the text at both. What the save moves, what it stores and what its event names are the same for a
-// writer who misses PRIV as for one who sees it. Where the build has no row policy on refs yet, the test makes one for its
-// own transaction, so that the writer's own role misses the link.
+// writer who misses PRIV as for one who sees it.
 //
 // Control: read in ExcerptsMoved, or write in ExcerptRecord or ClearExcerpts, on the request's own role.
 func TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee(t *testing.T) {
@@ -83,7 +66,6 @@ func TestASaveWritesTheExcerptsOfLinksThatItsWriterMayNotSee(t *testing.T) {
 		sees int
 	}{{"a writer who misses PRIV", outsider, 0}, {"a writer who sees PRIV", insider, 1}} {
 		inHiddenTargetsWrite(t, writer.ctx, requests, func(tx pgx.Tx) {
-			hideLinksToUnseenIssues(t, writer.ctx, tx)
 			stored := func() (links []string) {
 				t.Helper()
 				asOwnerInSave(t, writer.ctx, tx, func(q pgx.Tx) error {
