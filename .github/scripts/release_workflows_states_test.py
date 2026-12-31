@@ -20,10 +20,20 @@ from release_workflows_test import (
     ReleaseWorkflowTestCase,
     WorkflowRun,
     cli_attestation,
-    cli_npm,
     oci_bytes,
     packed,
 )
+
+
+def listed_binaries(notes):
+    """The program names a Binaries section lists, one `- `name`` bullet each."""
+    return re.findall(r"^- `([^`]+)`$", notes, re.MULTILINE)
+
+
+def built_packages(assets):
+    """The npm package names in the manifests of the build's packed tarballs."""
+    return [json.loads(tarfile.open(fileobj=io.BytesIO(data)).extractfile("package/package.json").read())["name"]
+            for name, data in assets.items() if name.endswith(".tgz")]
 
 
 class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
@@ -102,8 +112,8 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                 ] if plugins is not None else [])
                 self.assertEqual(run.ledger("cli-notes"), [("cli-notes", "assets")] if plugins is not None else [])
                 if plugins is not None:
-                    self.assertTrue((run.root / "events.legion-cli-v88.9.10.md").read_text().endswith("### Binaries\n\n- `fixture-cli`\n"))
                     notes = json.loads(run.results["legion_cli_build"]["outputs"]["notes"])
+                    self.assertEqual(listed_binaries(notes), ["envoy"])
                     self.assertEqual(notes, (run.root / "legion_cli_build__build.summary").read_text())
                     self.assertTrue((run.root / "events.legion-cli-v88.9.10.md").read_text().endswith(notes))
                 if plugins:
@@ -113,7 +123,7 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                         if package.rsplit("/", 1)[-1] in ENVOY_PLUGINS:
                             self.assertGreater(next(i for i, row in enumerate(rows) if row[:2] == ("npm", package)), released)
                     self.assertCountEqual([row[1] for row in rows[:released] if row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-")],
-                                          cli_npm())
+                                          built_packages(run.artifacts["legion-cli-assets"]))
 
     def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
@@ -315,8 +325,8 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                 self.assertFalse([step for step in ship_steps if re.search(r"(^|\s)go\s", step.get("run", ""))])
                 if name == "listed":
                     self.assertEqual(run.results["ship_check"]["result"], "success")
-                    notes = "### Binaries\n\n- `fixture-cli`\n"
-                    self.assertEqual(json.loads(run.results["build"]["outputs"].get("notes") or "null"), notes)
+                    notes = json.loads(run.results["build"]["outputs"].get("notes") or "null")
+                    self.assertEqual(listed_binaries(notes), ["envoy"])
                     self.assertEqual((run.root / "build.summary").read_text(), notes)
                     self.assertEqual(run.ledger("cli-notes"), [("cli-notes", "assets")])
 

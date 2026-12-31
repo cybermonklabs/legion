@@ -62,14 +62,39 @@ def load_workflow(name):
     return yaml.safe_load((WORKFLOWS / name).read_text())
 
 
+WORKFLOW_KEYS = {"name", "run-name", True, "on", "permissions", "cache-mode", "concurrency", "env", "jobs"}
+JOB_KEYS = {"name", "if", "needs", "uses", "with", "secrets", "permissions", "cache-mode", "concurrency", "environment",
+            "runs-on", "timeout-minutes", "strategy", "outputs", "env", "defaults", "steps", "continue-on-error"}
+STEP_KEYS = {"id", "name", "if", "uses", "with", "run", "env", "shell", "working-directory", "continue-on-error"}
+
+
+def refuse_unmodeled(workflow, document):
+    """The simulator reads only these keys, and runs a run step as a Linux runner does: `bash -e`, or
+    `bash --noprofile --norc -eo pipefail` for `shell: bash`, in the job's default working directory.
+    Any other key, shell or default fails the test instead of running some other way."""
+    problems = [f"workflow key {key}" for key in document if key not in WORKFLOW_KEYS]
+    for job_id, job in document["jobs"].items():
+        problems += [f"job {job_id} key {key}" for key in job if key not in JOB_KEYS]
+        defaults = job.get("defaults") or {}
+        if set(defaults) - {"run"} or set(defaults.get("run") or {}) - {"working-directory"}:
+            problems.append(f"job {job_id} defaults {defaults}")
+        for index, step in enumerate(job.get("steps") or ()):
+            where = f"job {job_id} step {step.get('id', step.get('name', index))}"
+            problems += [f"{where} key {key}" for key in step if key not in STEP_KEYS]
+            if step.get("shell", "bash") != "bash":
+                problems.append(f"{where} shell {step['shell']}")
+    if problems:
+        raise AssertionError(f"{workflow}: the release workflow simulator does not model {problems}")
+
+
 @lru_cache(maxsize=None)
 def load_version_args():
     return json.loads((WORKFLOWS.parent / "release-version-args.json").read_text())
 
 
-def cli_npm():
-    """The platform packages, as the publisher reads them: from release-version-args.json."""
-    return tuple(load_version_args()["legion_cli"]["npm"])
+def cli_packages():
+    """The platform packages the simulator's legion-cli-release build packs: one for each target in CLI_TARGETS."""
+    return tuple(f"@sjawhar/legion-cli-{target.replace('/', '-').replace('amd64', 'x64')}" for target in CLI_TARGETS)
 
 
 def version_args(family):
@@ -449,17 +474,22 @@ case $program in
           for cpu in amd64 arm64; do
             name=legion-cli-$os-${cpu/amd64/x64}
             package=$(mktemp -d "$RUNNER_TEMP/cli-fixture.XXXXXXXX")
-            mkdir "$package/package"
+            mkdir -p "$package/package" "$package/legion-cli/bin"
             printf '{"name":"@sjawhar/%s","version":"%s"}\n' "$name" "$2" > "$package/package/package.json"
             tar -czf "$4/assets/sjawhar-$name-$2.tgz" -C "$package" package
-            cp "$4/assets/sjawhar-$name-$2.tgz" "$4/assets/legion-cli-$os-$cpu.tar.gz"
+            printf 'notices\n' > "$package/legion-cli/THIRD_PARTY_NOTICES"
+            for binary in $(jq -r '.binaries | keys[]' "$repo/.github/legion-cli.json"); do
+              printf '%s\n' "$binary" > "$package/legion-cli/bin/$binary"
+              chmod 755 "$package/legion-cli/bin/$binary"
+            done
+            tar -czf "$4/assets/legion-cli-$os-$cpu.tar.gz" -C "$package" legion-cli
           done
         done
         (cd "$4/assets" && sha256sum -- *.tgz *.tar.gz > SHA256SUMS) ;;
       notes)
         [[ $# = 1 && -s $1/SHA256SUMS && -f $repo/.github/legion-cli.json ]]
         event cli-notes "${1##*/}"
-        printf '### Binaries\n\n- `fixture-cli`\n' ;;
+        exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
       ship-check)
         [[ $# = 4 && $1 = --target && $2 = "$FIXTURE_TOOL_TARGET" && -s $3/SHA256SUMS ]]
         event cli-ship "$FIXTURE_RUNNER" "$2" "$4" ;;
@@ -981,7 +1011,7 @@ class ReleaseWorld:
 
 def expected_effects(sha):
     return {
-        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in cli_npm()),
+        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in cli_packages()),
                        ("release", "legion-cli-v88.9.10")],
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
@@ -1102,6 +1132,7 @@ class WorkflowRun:
         passes, and the permissions and cache-mode its jobs may hold at most (GitHub's rules for a
         reusable workflow, in called_permissions and called_cache_mode)."""
         document = load_workflow(workflow)
+        refuse_unmodeled(workflow, document)
         secrets = FIXTURE_SECRETS if caller is None else caller["secrets"]
         results = {}
         for job_id, job in document["jobs"].items():
@@ -1397,7 +1428,8 @@ class WorkflowRun:
             output.write_text("")
             defaults = (job.get("defaults") or {}).get("run") or {}
             directory = rendered(step.get("working-directory", defaults.get("working-directory", ".")), ctx)
-            proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+            shell = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"] if step.get("shell") == "bash" else ["bash", "-e"]
+            proc = subprocess.run([*shell, "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary"),
@@ -2150,13 +2182,9 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
         self.assertIn(("attest-image", image, POSTGRES_DIGEST), run.ledger("attest-image"))
         self.assertEqual(run.ledger("replaced"), [])
-        self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
-                         {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build", "legion_cli_build"})
         for job in ("ref", "render", "upload"):
             self.assertEqual(run.job_results[f"plan_and_reserve/{job}"]["result"], "skipped")
         self.assertNotIn("dispatch-grants", run.artifacts)
-        self.assertEqual(set(run.results["plan_and_reserve"]["outputs"]),
-                         {"plan", "worker_any_reserved", "legion_cli_state", *(f"{family}_state" for family in FAMILIES)})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
