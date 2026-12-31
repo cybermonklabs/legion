@@ -104,10 +104,6 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	if !listingReadmits(*recorded, listed) {
 		return change, todoProof{history: listed.TaskRootHistory}, nil
 	}
-	if w.taskIssues == nil && !recorded.Readmittable() && admit.NativeOrdinaryRootAdmission(*recorded, listed) &&
-		(change == nil || change.Seq <= recorded.LastDispatchSeq) {
-		return change, todoProof{history: listed.TaskRootHistory}, nil
-	}
 	if change == nil && (!read || recorded.DispatchStatus == "todo") {
 		after := recorded.LastDispatchSeq
 		if recorded.DispatchStatus == "todo" {
