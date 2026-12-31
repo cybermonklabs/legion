@@ -262,9 +262,18 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.mu.Lock()
-	status, answer := h.githubAnswer(w, r, body)
-	h.mu.Unlock()
+	next := func() (int, []byte) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.githubAnswer(w, r, body)
+	}
+	var status int
+	var answer []byte
+	if h.scenario.GitHub != nil {
+		status, answer = h.scenario.GitHub(h, r, body, next)
+	} else {
+		status, answer = next()
+	}
 	record := runtimeHTTP{At: time.Now().UTC(), Method: r.Method, URL: r.URL.RequestURI(), Bearer: r.Header.Get("Authorization"), Body: string(body), Status: status}
 	if utf8.Valid(answer) {
 		record.Answer = string(answer)

@@ -157,6 +157,11 @@ type runtimeScenario struct {
 	Overflowed                []int
 	NoRecordRow               []int
 	CompletedReadAgo          time.Duration
+	// GitHub, when set, answers each GitHub request in place of the stand-in. It gets the
+	// request, its body and next, which gives the stand-in's own answer, and it returns the
+	// status and body that Dispatch receives. The rehearsals plant GitHub's faults here (an
+	// UNKNOWN mergeable, a 405, a lost reply). It runs outside the harness's lock; next takes it.
+	GitHub func(h *mergeBotRuntime, r *http.Request, body []byte, next func() (int, []byte)) (int, []byte)
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
