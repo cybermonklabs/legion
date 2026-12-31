@@ -188,11 +188,13 @@ export const checkinChangeSchema = z.strictObject({
  * The production card: the merges of the check-in by how far they have reached the running
  * builds, each reason some of them are not known, and the newest deploy of the repositories
  * those merges are in. A merge that is not known is never counted as waiting for a deploy.
+ * Under a partial claim each count is a lower bound, so a 0 proves nothing: the live, partly
+ * live and waiting counts are then null, and the claim states why.
  */
 export const productionSchema = z.strictObject({
-  inProduction: z.int().nonnegative(),
-  partly: z.int().nonnegative(),
-  waiting: z.int().nonnegative(),
+  inProduction: z.int().nonnegative().nullable(),
+  partly: z.int().nonnegative().nullable(),
+  waiting: z.int().nonnegative().nullable(),
   notKnown: z.int().nonnegative(),
   /** Each reason, the commonest first, with the merges it covers. */
   reasons: z.array(z.strictObject({ reason: z.string().min(1), merges: z.int().positive() })),

@@ -221,7 +221,9 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
       {rest.length > 0 && (
         <details data-row-more={issue.key}>
           {/* The row's meta line already gives the whole count, so this names the rest only. */}
-          <summary>{`Show ${formatCount(rest.length)} more`}</summary>
+          <summary data-count-claim={claims.merged.state}>
+            {`Show ${formatCount(rest.length)} more${recorded(claims.merged) ? " recorded" : ""}`}
+          </summary>
           <ul className="overview-list">
             {rest.map((pull) => (
               <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
@@ -501,9 +503,21 @@ export function ProductionFigure({
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
             {({ inProduction, partly, waiting }) => {
-              // Each count is a lower bound under a partial claim, so each reads "recorded".
+              // Each count is a lower bound under a partial claim, so each reads "recorded", and a
+              // 0 there proves nothing, so the server leaves it null: that count reads unknown,
+              // and the card states the claim's reason.
               const as = recorded(checkin.claims.production) ? " recorded as" : "";
-              return `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${as} live, ${formatCount(partly)}${as} partly${as ? " live" : ""}, ${formatCount(waiting)}${as} waiting for a deploy`;
+              return [
+                inProduction === null
+                  ? "Merges live unknown"
+                  : `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${as} live`,
+                partly === null
+                  ? "partly live unknown"
+                  : `${formatCount(partly)}${as} partly${as ? " live" : ""}`,
+                waiting === null
+                  ? "waiting for a deploy unknown"
+                  : `${formatCount(waiting)}${as} waiting for a deploy`,
+              ].join(", ");
             }}
           </Claimed>
         ) : pending ? (
@@ -533,13 +547,19 @@ export function ProductionFigure({
                     </>
                   )}
                   {notKnown > 0 && (
-                    <p data-production-not-known={notKnown}>
+                    <p
+                      data-production-not-known={notKnown}
+                      data-count-claim={checkin.claims.production.state}
+                    >
                       Not known for {formatCount(notKnown)}
                       {recorded(checkin.claims.production) &&
                         ` recorded ${notKnown === 1 ? "merge" : "merges"}`}
                       :{" "}
                       {reasons
-                        .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
+                        .map(
+                          ({ reason, merges }) =>
+                            `${reason} (${formatCount(merges)}${recorded(checkin.claims.production) ? " recorded" : ""})`
+                        )
                         .join("; ")}
                       .
                     </p>
@@ -733,6 +753,13 @@ export function IssueRows({
   const { claims } = checkin;
   const hoursGap = unsaidGaps(claims.agentHours, said);
   const { rows } = listReader(receipt, since, observedAt, reload);
+  // The rows are the issues done or merged since the checkpoint, so they are every such issue only
+  // when both counts are complete: under a count that is not, the rows are what the records hold.
+  const bound = [claims.finished, claims.merged].find(({ state }) => state !== "complete");
+  const rowsClaim: Coverage =
+    claims.doneThrough.state === "complete" && bound
+      ? { ...claims.doneThrough, state: "partial", detail: bound.detail }
+      : claims.doneThrough;
   return (
     <Card id="issue-rows" title="What the agents worked on since the checkpoint">
       <p className="overview-muted">
@@ -749,18 +776,12 @@ export function IssueRows({
           )}
         </Claimed>
       </p>
-      <Claimed
-        block
-        quiet
-        figure="issueRows"
-        claim={claims.doneThrough}
-        value={checkin.doneByIssue}
-      >
+      <Claimed block quiet figure="issueRows" claim={rowsClaim} value={checkin.doneByIssue}>
         {(done) => (
           <PagedRows
-            {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
+            {...rows("doneByIssue", { rows: done.rows, next: done.next }, rowsClaim)}
             empty="No merge or issue done recorded after this checkpoint"
-            more={`Show all ${formatCount(done.total)}${recorded(claims.doneThrough) ? " recorded" : ""} ${done.total === 1 ? "issue" : "issues"}`}
+            more={`Show all ${formatCount(done.total)}${recorded(rowsClaim) ? " recorded" : ""} ${done.total === 1 ? "issue" : "issues"}`}
             render={(issue) => <DoneIssueRow key={issue.key} issue={issue} claims={claims} />}
           />
         )}

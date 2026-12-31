@@ -328,6 +328,96 @@ test("a loop that one unread move makes on incremental refresh is partial until 
   }
 });
 
+const chainOf = (count: number) =>
+  `${count} issues in the read model have parents that cannot be followed to a top-level issue, because the snapshot of an issue among them names one of its own descendants as its ancestor. Their ancestors are unknown.`;
+
+test("a kept chain that names the issue's own descendant is partial on every refresh that keeps it", async () => {
+  const model = openModel(":memory:");
+  let step = 0;
+  const input = sources(() => {
+    switch (step) {
+      case 0:
+        // TREE-2's parent OUT-1 is not in the read model, so TREE-2 keeps its own chain.
+        return [
+          issue("TREE-1", [], 1),
+          issue("TREE-2", ["OUT-1", "TREE-3", "TREE-1"], 2),
+          issue("TREE-3", ["TREE-1"], 3),
+          issue("TREE-5", ["TREE-1"], 5),
+        ];
+      case 1:
+        // OUT-1 moved out from under TREE-3, which no read shows, then TREE-3 moved under
+        // TREE-2 and TREE-4 was made under TREE-3.
+        return [
+          issue("TREE-3", ["TREE-2", "OUT-1"], 110),
+          issue("TREE-4", ["TREE-3", "TREE-2", "OUT-1"], 111),
+        ];
+      case 2:
+        // A newer event of TREE-2 with no snapshot, so the read model keeps TREE-2's snapshot.
+        return [
+          {
+            ...issue("TREE-2", [], 2),
+            ancestors: null,
+            order: { newest: at(120, 120), snapshot: at(2, 2) },
+          },
+        ];
+      case 3:
+        return [];
+      default:
+        // TREE-2's own move: it is under TREE-1 now.
+        return [issue("TREE-2", ["TREE-1"], 130)];
+    }
+  });
+  const cut = (i: number) => ({ from: 20 * i, to: 100 + 20 * i, observedAt: 200 + 100 * i });
+  try {
+    await model.refresh(input, cut(0), signal());
+    expect(tree(model).receipt).toEqual(complete);
+    for (step = 1; step <= 3; step++) {
+      await model.refresh(input, cut(step), signal());
+      // TREE-2 and TREE-3 are each other's ancestors, and TREE-4 is below them: no record places
+      // the three under a top-level issue, also when TREE-2's chain is kept with its snapshot
+      // (step 2) or with no record of it at all (step 3).
+      expect([step, tree(model).receipt]).toEqual([step, looped(chainOf(3))]);
+      expect([step, tree(model).ancestors]).toEqual([step, ["TREE-5 < TREE-1"]]);
+    }
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, 200, 300, 400]);
+    await model.refresh(input, cut(4), signal());
+    expect(tree(model)).toMatchObject({
+      ancestors: [
+        "TREE-2 < TREE-1",
+        "TREE-3 < TREE-1",
+        "TREE-3 < TREE-2",
+        "TREE-4 < TREE-1",
+        "TREE-4 < TREE-2",
+        "TREE-4 < TREE-3",
+        "TREE-5 < TREE-1",
+      ],
+      receipt: complete,
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("the walk's receipt states a loop of parents and a looping kept chain together", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", ["TREE-2"], 2),
+        issue("TREE-6", ["OUT-1", "TREE-7"], 6),
+        issue("TREE-7", ["TREE-6", "OUT-1"], 7),
+      ]),
+      first,
+      signal()
+    );
+    expect(tree(model).receipt).toEqual(looped(`${loopOf(1)} ${chainOf(2)}`));
+    expect(tree(model).ancestors).toEqual([]);
+  } finally {
+    model.close();
+  }
+});
+
 test("the receipts state both an issue with no snapshot and a loop of parents", async () => {
   const model = openModel(":memory:");
   try {

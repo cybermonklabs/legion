@@ -4,6 +4,14 @@ const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
   JOIN stage_issue_tree_nodes p ON p.issue_key = n.parent
   WHERE n.parent_known = 1 AND p.parent_known = 1`;
 
+/** The issues that the walk in `stageIssueTree` cannot place under a top-level issue. */
+export type Unplaced = {
+  /** Issues whose walk over the parents never ends. */
+  loop: number;
+  /** Issues on, or below, a chain that names an issue's own descendant among its ancestors. */
+  chain: number;
+};
+
 /**
  * Stages `issue_ancestors` as the walk over each issue's parent in `stage_issue_tree_nodes`, and
  * returns how many issues that walk cannot place.
@@ -11,17 +19,20 @@ const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
  * Each issue's own snapshot names its parent when the issue last changed, but the ancestor chain
  * in that snapshot is as old as the snapshot: Dispatch does not write a new event for an issue
  * when an issue above it moves. So an issue's ancestors are its parent and its parent's
- * ancestors. Only an issue whose parent is not in the read model, or has no snapshot, keeps the
- * chain its own snapshot names (`stage_issue_chains`), as no record says more about it.
+ * ancestors. Only an issue whose parent the read model holds no snapshot of keeps the chain its
+ * own snapshot names (`stage_issue_chains`), as no record says more about it.
  *
  * A walk ends at an issue with no parent, or at one that keeps its own chain. A walk that never
  * ends goes round a loop of parents: an issue that names itself as its parent, or names one of
- * its own descendants, as when one move of an issue is not yet read. No record places the issues
- * in that loop, or the issues below it, under a top-level issue, so the count is of those issues.
- * Going round the loop names ancestors that a parent not yet read may no longer have, so those
- * issues keep no ancestor links: a tree that holds one of them counts only what it surely holds.
+ * its own descendants, as when one move of an issue is not yet read. A kept chain can loop too:
+ * it can name, among the issue's ancestors, an issue that is now below it. Then two issues are
+ * each other's ancestors. No record places the issues in either loop, or the issues below it,
+ * under a top-level issue, so the counts are of those issues. Going round a loop names ancestors
+ * that an issue may no longer have, so those issues keep no ancestor links: a tree that holds one
+ * of them counts only what it surely holds. The chains stay as they are, so each refresh that
+ * keeps them finds the loop again until a newer snapshot reads differently.
  */
-export function stageIssueTree(db: Database): number {
+export function stageIssueTree(db: Database): Unplaced {
   db.run(`WITH RECURSIVE
     walkable(issue_key, parent) AS (${walkable}),
     lineage(ancestor, issue_key) AS (
@@ -38,38 +49,63 @@ export function stageIssueTree(db: Database): number {
     SELECT ancestor, issue_key FROM lineage WHERE ancestor <> issue_key`);
   // A walk that ends names the issue it ends at, which is not walkable, among the ancestors. The
   // walkable issues with no such ancestor are the ones whose walk never ends.
-  const unplaced = db
+  const loop = db
     .query<{ issue_key: string }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
       SELECT issue_key FROM walkable WHERE issue_key NOT IN (
         SELECT issue_key FROM stage_issue_ancestors
         WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
     .all()
     .map(({ issue_key }) => issue_key);
+  // Every other issue that is an ancestor of one of its own ancestors, and every issue below it.
+  const chain = db
+    .query<{ issue_key: string }, [string]>(`WITH
+      loop(issue_key) AS (SELECT value FROM json_each(?)),
+      paired(issue_key) AS (
+        SELECT a.issue_key FROM stage_issue_ancestors a JOIN stage_issue_ancestors b
+          ON b.ancestor = a.issue_key AND b.issue_key = a.ancestor
+        WHERE a.issue_key NOT IN (SELECT issue_key FROM loop)
+      )
+      SELECT issue_key FROM paired
+      UNION SELECT issue_key FROM stage_issue_ancestors
+        WHERE ancestor IN (SELECT issue_key FROM paired)
+          AND issue_key NOT IN (SELECT issue_key FROM loop)`)
+    .all(JSON.stringify(loop))
+    .map(({ issue_key }) => issue_key);
+  const unplaced = [...loop, ...chain];
   if (unplaced.length > 0)
     db.run(
       "DELETE FROM stage_issue_ancestors WHERE issue_key IN (SELECT value FROM json_each(?))",
       [JSON.stringify(unplaced)]
     );
-  return unplaced.length;
+  return { loop: loop.length, chain: chain.length };
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
  * The receipt source the refresh writes for the walk over the parents: partial, with
- * `unplacedIssuesDetail`, when parents loop. An issue-tree selection depends on the walk for
- * every figure, so it takes this receipt into its `issue snapshots` receipt. A project or all
- * projects picks its issues by project and leaves it out of its receipt, but the agent hours of
- * each issue's tree read the walk's ancestor links, so its read keeps the reason for them
- * (`SelectionRead.walkGap`).
+ * `unplacedIssuesDetail`, when parents or a kept chain loop. An issue-tree selection depends on
+ * the walk for every figure, so it takes this receipt into its `issue snapshots` receipt. A
+ * project or all projects picks its issues by project and leaves it out of its receipt, but the
+ * agent hours of each issue's tree, and Ask's issues under a named issue, read the walk's
+ * ancestor links, so its read keeps the reason for them (`SelectionRead.walkGap`).
  */
 export const issueTreeSource = "issue tree";
 
-/** Why the walk places `unplaced` issues under no top-level issue. */
-export function unplacedIssuesDetail(unplaced: number): string {
-  return unplaced === 1
-    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
-    : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
+/** Why the walk places the `unplaced` issues under no top-level issue. */
+export function unplacedIssuesDetail({ loop, chain }: Unplaced): string {
+  return [
+    loop === 1 &&
+      "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown.",
+    loop > 1 &&
+      `${loop} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`,
+    chain === 1 &&
+      "1 issue in the read model has parents that cannot be followed to a top-level issue, because the snapshot of an issue among them names one of its own descendants as its ancestor. Its ancestors are unknown.",
+    chain > 1 &&
+      `${chain} issues in the read model have parents that cannot be followed to a top-level issue, because the snapshot of an issue among them names one of its own descendants as its ancestor. Their ancestors are unknown.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Why the walk's ancestor links are unproved when the read model holds no `issue tree` receipt. */

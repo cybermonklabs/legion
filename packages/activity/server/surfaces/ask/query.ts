@@ -10,7 +10,7 @@ import { timeIsUnknown, unknownTimeLabel, workCoverageLabel } from "../../../sha
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { StaleSessionSpansError } from "../../model/session-spans";
-import { readHostCoverage, type SelectionRead, withSelection } from "../../selection";
+import { readHostCoverage, type SelectionRead, withIssueGap, withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type Coverage,
@@ -513,12 +513,19 @@ export function createQuery({
     text: string,
     parts: readonly Evidence[]
   ): AskResult {
+    // A named issue's descendants come from the walk's ancestor links, which a project or all
+    // projects leaves out of its receipt, so an answer about named issues takes the walk's reason
+    // into its issue-snapshot receipt, as an issue tree's receipt does.
+    const walkGap = run.focus.length > 0 ? read.walkGap : undefined;
     return {
       kind,
       text,
       receipt: {
         ...read.receipt,
-        coverage: [...read.receipt.coverage, ...parts.flatMap((part) => part.coverage ?? [])],
+        coverage: [
+          ...read.receipt.coverage.map((row) => withIssueGap(row, walkGap)),
+          ...parts.flatMap((part) => part.coverage ?? []),
+        ],
       },
       focus: run.focus.length ? { named: run.focus, issues: count } : null,
       queries: parts.flatMap(({ query }) => (query ? [query] : [])),

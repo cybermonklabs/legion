@@ -62,6 +62,21 @@ function coverageAt(
   };
 }
 
+/**
+ * `row` with `gap` added to it when it is the `issue snapshots` receipt: a complete receipt turns
+ * partial, as `gap` says it cannot prove which issues a selection holds. Every other row stays.
+ */
+export function withIssueGap(row: Coverage, gap: string | undefined): Coverage {
+  if (gap === undefined || row.source !== issueSnapshotsSource || row.host !== null) return row;
+  const complete = row.state === "complete";
+  return {
+    ...row,
+    state: complete ? "partial" : row.state,
+    through: complete ? null : row.through,
+    detail: [row.detail, gap].filter(Boolean).join(" "),
+  };
+}
+
 // The causes in `uncounted_work`. "Unmeasured" waits for no classifier result: the result is
 // certified, but the refresh read no intervals of that revision, because the result changed
 // during the read or no interval was read.
@@ -561,8 +576,9 @@ export type SelectionRead = {
    * receipt's detail), or that the read model holds no such receipt yet (`noWalkDetail`), for a
    * project or all projects. Their receipt leaves it out because they
    * pick their issues by project, but a figure that reads an issue's descendants, such as the
-   * agent hours of an issue's tree, still depends on the walk. An issue-tree selection states it
-   * in its `issue snapshots` receipt instead, and an experiment selection reads no issues.
+   * agent hours of an issue's tree or Ask's answer about a named issue, still depends on the walk.
+   * An issue-tree selection states it in its `issue snapshots` receipt instead, and an experiment
+   * selection reads no issues.
    */
   walkGap?: string;
 };
@@ -641,11 +657,11 @@ function resolveSelection(
   // those parents to place every issue (the refresh's `issue tree` receipt) and the read model's
   // ancestor links to agree with the parents, which this read checks. A project or all projects
   // picks its issues by project, so its counts depend on neither, but the agent hours of each
-  // issue's tree read the walk's ancestor links, so the read keeps the walk's reason for them.
-  // An experiment selection reads no `issue tree` row. An issue tree checks the links against the
-  // parents itself (`issueTreeGap`), but a project or all projects without the row (a read model
-  // no refresh has written since the walk's receipt came in) cannot say whether the walk placed
-  // every issue, so its tree hours take that reason.
+  // issue's tree, and Ask's answer about a named issue, read the walk's ancestor links, so the read
+  // keeps the walk's reason for them. An experiment selection reads no `issue tree` row. An issue
+  // tree checks the links against the parents itself (`issueTreeGap`), but a project or all
+  // projects without the row (a read model no refresh has written since the walk's receipt came
+  // in) cannot say whether the walk placed every issue, so its tree hours take that reason.
   const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
   const walkDetail = (walk?.state === "complete" ? null : walk?.detail) || undefined;
   const walkGap =
@@ -655,18 +671,9 @@ function resolveSelection(
       ? [walkDetail, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined
       : undefined;
   const kept = rows.filter((row) => row.source !== issueTreeSource);
-  const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) => {
-    const read = coverageAt(row, to);
-    if (treeGap === undefined || read.source !== issueSnapshotsSource || read.host !== null)
-      return read;
-    const complete = read.state === "complete";
-    return {
-      ...read,
-      state: complete ? ("partial" as const) : read.state,
-      through: complete ? null : read.through,
-      detail: [read.detail, treeGap].filter(Boolean).join(" "),
-    };
-  });
+  const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) =>
+    withIssueGap(coverageAt(row, to), treeGap)
+  );
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({

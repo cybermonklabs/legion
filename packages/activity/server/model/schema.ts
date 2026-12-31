@@ -87,6 +87,13 @@ export const tables = {
    */
   issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
     parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
+  /**
+   * The ancestor chain each issue's own newest snapshot names. The walk over `issue_tree_nodes`
+   * reads it only for an issue whose parent the read model holds no snapshot of, but a refresh
+   * that keeps an issue keeps its chain from here, so a chain that the walk proves wrong is still
+   * there for the next refresh to find.
+   */
+  issue_chains: `ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -110,6 +117,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
   issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
+  issue_chains: "ancestor, issue_key",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -584,6 +592,15 @@ const issueTree: Migration = {
   ALTER TABLE generation ADD COLUMN issue_tree_generation_id TEXT;`,
 };
 
+// The chain each issue's snapshot names, kept apart from the walk's links. A writer from before
+// this table, or an older writer after it, leaves the stamp behind, so the next refresh reads
+// every issue again.
+const issueChains: Migration = {
+  id: "core.issue-chains.001",
+  sql: `CREATE TABLE issue_chains (${tables.issue_chains}) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN issue_chains_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -629,6 +646,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
     issueTree,
+    issueChains,
     ...migrations,
   ];
   const ids = new Set<string>();

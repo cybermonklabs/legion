@@ -516,7 +516,8 @@ function CompletionsChart({
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
         <CompletionsPlot
           points={points}
-          label={`Recorded issue states across the window, ending with ${pointText(latest)}.`}
+          lowerBound={lowerBound}
+          label={`Recorded issue states across the window, ending with ${pointText(latest, lowerBound)}.`}
         />
       </Suspense>
       {/* The chart breaks its line at each such point, so the reason stands in view beside it. */}
