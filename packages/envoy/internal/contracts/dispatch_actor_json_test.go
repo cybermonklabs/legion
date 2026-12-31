@@ -212,6 +212,7 @@ func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
 	for _, row := range []struct{ name, stored, want string }{
 		{"every actor of an answer", `{"author":` + hidden + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + hidden + `,` + shown + `]}`,
 			`{"author":` + bare + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + bare + `,` + shown + `]}`},
+		{"an agent in an object of the payload", `{"source":{"name":"quay","created_by":` + hidden + `}}`, `{"source":{"name":"quay","created_by":` + bare + `}}`},
 		{"a project alone", `{"kind":"session","id":"private-writer","project":"PRIV"}`, `{"kind":"session","id":"private-writer"}`},
 		{"an actor that holds another", `{"kind":"session","id":"private-writer","origin":{"cwd":"/private"},"for":` + hidden + `}`,
 			`{"kind":"session","id":"private-writer","for":` + bare + `}`},
