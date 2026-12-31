@@ -638,5 +638,5 @@ func moveLandedUnderTheFormerKey(ctx context.Context, client *dispatch.HTTPClien
 	if err != nil || firstEvent == nil || !firstEvent.DaemonActor || firstEvent.Status != "in_progress" {
 		return 0, err
 	}
-	return firstEvent.Seq, nil
+	return 0, nil
 }
