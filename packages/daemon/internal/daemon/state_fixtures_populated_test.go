@@ -438,7 +438,9 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
-			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor,
+			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.owed220, 10), Task: populatedTask, Phase: phase.Implementing,
+				QueuedAt: at(22, 9, 17, 21), Generation: 1, Entry: 1}},
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateQueued, Session: "ses_tester_212"},
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
@@ -480,8 +482,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 const populatedTask = "Implement the plan's default task."
 
 type populatedRows struct {
-	started211, running208 int64
-	runningLease           string
+	started211, running208, owed220 int64
+	runningLease                    string
 }
 
 func populatedOutbox(s *seeding) populatedRows {
@@ -519,7 +521,15 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
-	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
+	// LEGION-220's implementer runs on an older plugin contract and owes this task, which its
+	// process has not taken, so the stale-plugin lane still has that claim to refresh.
+	owed := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 9, 17, 20))
+	sent := s.lease(owed, at(22, 9, 17, 21), time.Minute)
+	s.in("the finish of LEGION-220's implementer start", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.FinishOutbox(ctx, tx, sent.ID, sent.LeaseToken)
+	})
+	return populatedRows{started211: started, running208: running, owed220: owed, runningLease: lease.LeaseToken}
 }
 
 func populatedDeployment(s *seeding) composition {
