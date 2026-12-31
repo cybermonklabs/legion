@@ -100,7 +100,7 @@ func (s *Server) rankOrdersUnder(ctx context.Context, tx pgx.Tx, seeds, also []s
 			_ = attempt.Rollback(ctx)
 			return rankOrders{}, err
 		}
-		if slices.Equal(projects, held) {
+		if slices.Equal(projects, held) || len(held) > 0 {
 			if err := attempt.Commit(ctx); err != nil {
 				return rankOrders{}, err
 			}
