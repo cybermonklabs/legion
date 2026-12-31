@@ -1,6 +1,7 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
@@ -118,6 +119,13 @@ export function ThreadList({
     [expandedThreadKey, resolvedThreads, threads]
   );
   const replyIn = useListedReplies(expandedThread, useMarginHeldReplyIds());
+  const list = useRef<HTMLDivElement>(null);
+  const replyBoxMoved = useFocusHandOff((left) => {
+    const post = left.firstElementChild?.getAttribute("data-thread-reply-editor") ?? "";
+    return list.current?.querySelector<HTMLElement>(
+      `[data-thread-reply-editor="${CSS.escape(post)}"] textarea`
+    );
+  });
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -160,6 +168,7 @@ export function ThreadList({
         selected={selectedItemId === thread.key}
         pendingAction={pendingActionIds.has(thread.key)}
         reply={reply}
+        replyBoxRef={replyBoxMoved}
         thread={thread}
         viewerLogin={viewerLogin}
       />
@@ -167,7 +176,7 @@ export function ThreadList({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"

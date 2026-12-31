@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
@@ -91,6 +91,7 @@ export interface ThreadCardProps {
   renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   reply?: MarginReply;
+  replyBoxRef?: RefCallback<HTMLElement>;
   replyMutationKey?: MutationKey;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
@@ -383,6 +384,7 @@ export function ThreadCard({
   renderDeliveries,
   reopenControl,
   reply,
+  replyBoxRef,
   replyMutationKey: callerReplyKey,
   thread,
   viewerLogin,
@@ -543,7 +545,7 @@ export function ThreadCard({
     replyClosed.current = byReader;
     onToggle();
   };
-  const replyComposer = showsReplyComposer ? (
+  const replyBox = showsReplyComposer ? (
     <div
       className="contents"
       data-thread-reply-editor={replyParent.id}
@@ -578,6 +580,12 @@ export function ThreadCard({
       </div>
     </div>
   ) : null;
+  const replyComposer =
+    replyBox === null ? null : (
+      <div className="contents" ref={replyBoxRef}>
+        {replyBox}
+      </div>
+    );
   const keptReply =
     replyDeleted === null &&
     (!expanded || !replyOpen) &&

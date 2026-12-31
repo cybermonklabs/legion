@@ -2564,6 +2564,41 @@ test.describe("Spec refused reply recovery", () => {
     });
   });
 
+  // SLOW(>=2s): opens the signed Spec editor with Details and waits for a sent reply to move its thread.
+  test("a reply that reopens a resolved thread leaves the reader in its reply box", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text } }) => {
+      const { artifact, path } = await specForText(key, text);
+      await resolveComment(text, { login: "bob" });
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openSpecFromFiles(page, path);
+      await openDetails(page);
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      const drawer = marginShell(page);
+      await drawer.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+      const card = marginCard(drawer, text);
+      await card.getByRole("button", { expanded: false }).click();
+      const field = commentForm(card).getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "The tie needs one more look.";
+      await page.keyboard.type(words);
+      await page.keyboard.press("Control+Enter");
+
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      await expect(marginCard(anchored, text).getByText(words, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      await expect(field).toBeEditable();
+      await nextFrames(page);
+      await expect(field).toBeFocused();
+      await page.keyboard.type("next words");
+      await expect(field).toHaveValue("next words");
+    });
+  });
+
   // SLOW(>=2s): recovers a refused reply through the Files link and selects another card in the real list.
   test("selecting another Spec thread leaves the Details list open", async ({ browser }) => {
     await phase(browser, seedThreads, async (page, seed) => {

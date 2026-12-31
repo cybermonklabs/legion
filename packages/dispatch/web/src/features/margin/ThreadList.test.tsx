@@ -380,6 +380,47 @@ test("a thread that leaves Resolved while its reply lands keeps the post it answ
   }
 });
 
+for (const sender of ["the reader", "another person"] as const) {
+  test(`a reply by ${sender} that reopens a resolved thread leaves the reader in its reply box`, async () => {
+    const user = userEvent.setup();
+    const reply: Comment = {
+      ...comment("reply", "It is not settled yet"),
+      anchor: null,
+      author: { id: sender === "the reader" ? "alice" : "bob", kind: "user" },
+      reply_to: "held",
+    };
+    const createComment = spyOn(api, "createComment").mockResolvedValue(reply);
+    const queryClient = listClient();
+    const page = (overrides: Partial<ComponentProps<typeof ThreadList>>) =>
+      list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient);
+    const view = render(page({ resolvedThreads: [thread("held", true)], threads: [] }));
+    const box = (section: string) =>
+      within(screen.getByRole("region", { name: section })).getByRole("textbox", { name: "Reply" });
+    try {
+      const left = box("Resolved");
+      await user.click(left);
+      await user.keyboard("It is not ");
+      if (sender === "the reader") {
+        await user.keyboard("settled yet{Control>}{Enter}{/Control}");
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(left).toHaveValue(""));
+      }
+
+      const reopened = { ...thread("held"), lastReplyAt: reply.created_at, replies: [reply] };
+      view.rerender(page({ resolvedThreads: [], threads: [reopened] }));
+      expect(left).not.toBeInTheDocument();
+      expect(box("Anchored comments")).toHaveFocus();
+      await user.keyboard("over");
+      expect(box("Anchored comments")).toHaveValue(
+        sender === "the reader" ? "over" : "It is not over"
+      );
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  });
+}
+
 test("pressing a folded thread's toggle opens its reply with the focus in it", async () => {
   const user = userEvent.setup();
   let expanded: string | undefined;
