@@ -54,6 +54,11 @@ Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
 `409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
 Read the issue and retry; with an `Idempotency-Key`, keep the same key.
+`503 WRITE_CONFLICT` means that other writes changed the parents or the dependencies that the close reads at every attempt, or that the database ended the close because it and another write waited for each other.
+Wait for the seconds of `Retry-After` and send the same request again.
+A close of one issue wrote nothing.
+A status change with `include_children` goes issue by issue: the changes that its answer lists stand, and the same request goes on after them.
+If that request has an `expected_sequence` and no `Idempotency-Key`, read the issue first and send its new `last_seq`.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
