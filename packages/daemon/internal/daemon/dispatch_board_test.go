@@ -82,6 +82,7 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	refusesListing    bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -743,6 +744,10 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refusesListing {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	listed := make([]map[string]any, 0, len(b.issues))
 	statuses := req.URL.Query()["status"]
 	for key, issue := range b.issues {
@@ -1708,6 +1713,12 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 		b.refusesWorkflow = map[string]bool{}
 	}
 	b.refusesWorkflow[key] = refuse
+}
+
+func (b *liveDispatch) refuseListings(refuse bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusesListing = refuse
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT

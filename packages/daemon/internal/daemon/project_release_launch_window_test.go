@@ -72,9 +72,13 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 			if _, err := st.PutClaim(ctx, claims[0]); err != nil {
 				t.Fatalf("store the released architect: %v", err)
 			}
+			window.settle = func(ctx context.Context) error {
+				return releaseWindowBootPass(ctx, r)
+			}
 			window.commitStop = func() error {
 				stops.arm(seed.key)
 				r.board.refuseWorkflowReads(seed.key, true)
+				r.board.refuseListings(true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
 					commits <- stop
@@ -126,6 +130,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		first, found = stops.first()
 		return found
 	})
+	rig.board.refuseListings(false)
 	if first.held != stop.seq || !first.delivered(stop.id) {
 		t.Fatalf("the transaction that first marked %s stopped held its stop at revision %d, marked %q processed and ran through %s: want the delivered notification's application of %s at revision %d, through (*taskIssueQueue).applyLifecycle",
 			issue.key, first.held, first.marked, strings.Join(first.route, " < "), stop.id, stop.seq)
@@ -192,11 +197,26 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 type releaseStartWindow struct {
 	token      claim.Token
 	once       sync.Once
+	settle     func(context.Context) error
 	commitStop func() error
 	commitErr  error
 	launched   chan time.Time
 	launches   atomic.Int32
 	runtime    *sandbox.Runtime
+}
+
+func releaseWindowBootPass(ctx context.Context, rig *idleWakeRig) error {
+	bound := time.After(time.Minute)
+	for rig.logged(bootPassLine, nil) == 0 {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the launch ended before the daemon logged %q: %w", bootPassLine, ctx.Err())
+		case <-bound:
+			return fmt.Errorf("the daemon did not log %q within a minute of the architect's launch", bootPassLine)
+		case <-time.After(idleRigPoll):
+		}
+	}
+	return nil
 }
 
 type releaseWindowRuntime struct {
@@ -232,6 +252,9 @@ func (r *releaseWindowRuntime) orderStop(spec runtime.SpawnSpec) runtime.SpawnSp
 	spec.OrderProcessStart = func(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
 		if !checked || order == nil {
 			return nil, fmt.Errorf("the released architect of %s reached the launcher without process authorization", issue)
+		}
+		if err := r.window.settle(ctx); err != nil {
+			return nil, err
 		}
 		finish, err := order(ctx, issue, revoke)
 		if err != nil {
