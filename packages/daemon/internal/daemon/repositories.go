@@ -1605,7 +1605,7 @@ func (w *workflowRuntime) readTaskBinding(ctx context.Context, issue intake.Disp
 		return issue, fmt.Errorf("Dispatch workflow of %s at revision %d does not cover the root %s at revision %d",
 			snapshot.Issue, snapshot.Revision, issue.Key, issue.Seq)
 	}
-	issue.TaskBound = snapshot.Parent != nil
+	issue.TaskBound = false
 	if issue.Delivered != nil {
 		event := *issue.Delivered
 		event.TaskBound = issue.TaskBound
