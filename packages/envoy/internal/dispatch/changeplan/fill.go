@@ -122,9 +122,7 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 
 func (f *filler) fill() error {
 	f.byOps()
-	if err := f.bySuggestion(); err != nil {
-		return err
-	}
+	suggestible := f.suggestible()
 	maps.Copy(f.body, f.operation.Picks)
 	fields := f.fillable(f.fields())
 	slots := f.pathSlots()
@@ -145,9 +143,15 @@ func (f *filler) fill() error {
 	for _, field := range fields {
 		maps.Copy(questions, f.fieldQuestions(field))
 	}
+	if suggestible >= 0 {
+		questions[editSuggests] = noul("%s%s", askedOn, suggestsQuestion)
+	}
 	found, err := f.decide(questions)
 	if err != nil {
 		return err
+	}
+	if suggestible >= 0 && found.yes(editSuggests) {
+		return f.bySuggestion(suggestible)
 	}
 	touched := func(field field) bool { return field.required || found.yes("touch:"+field.key()) }
 	for at := range slots {
