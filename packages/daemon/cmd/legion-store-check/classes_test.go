@@ -321,6 +321,7 @@ func TestAStartThatAMigrationOwesIsReviewedAndASecondOneIsNot(t *testing.T) {
 const heldForItsChildren = `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, hold_reason, held_from, repo, github_repo, default_branch)
 	values ('FIX-8', 'FIX-8', 'FIX', 'held at a step', 'held', 1, 'in_progress', 'g', 17, 'admitted', 'children', 'testing', 'acme/widgets', 'acme/widgets', 'main');
+insert into tree_lifecycles (project, tree, epoch, authority) values ('fix', 'FIX-8', 1, 'workflow');
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values ('FIX-8', 1, 1, 'default', 'a-FIX-8', 'seed', now());
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state, hold_reason, running_kind, position, steps_by_default)
 	values ('FIX-8', 1, 'default', 1, 'test it', 'held', 'children', 'step', 2, true);
@@ -343,6 +344,30 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'FIX-8', '{"op":"start","tree":"FIX-8","generation":1,"entry":3,"planTask":"default","task":"Do it."}'::jsonb || '` + payload + `', 0, now(), '');`
 	}
+	stood := queued(`{"role":"tester","phase":"testing","resumeTask":true}`)
+	const stored = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ('legion-fix-fix-8-tester', 'fix', 'FIX-8', 'FIX-8', 'tester', 1, 'session-9', 'file-9', 'suspended', 0, 0, 0, 0, 'daemon');`
+	claimed := func(columns string) string {
+		return `update claims set ` + columns + ` where token = 'legion-fix-fix-8-tester';`
+	}
+	planner := func(columns string) string {
+		return `update claims set ` + columns + ` where token = 'legion-fix-fix-1-planner';`
+	}
+	unread := func(entry string) string {
+		return stored + `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase, generation, entry, plan_task)
+			values ('legion-fix-fix-8-tester', 'delivery-1', 'Test it.', now(), 'testing', 1, ` + entry + `, 'default');`
+	}
+	alsoRuns := func(task, entry string) string {
+		return `insert into step_starts (issue, task, kind, attempt, claim, started_at, run, generation, entry, branch, role, entry_task)
+			values ('FIX-8', '` + task + `', 'step', row(1, 1)::retained_attempt, 'legion-fix-fix-8-tester', now() + interval '1 hour', 'open', 1, ` + entry + `, 'legion/FIX-8', 'tester', 'Test it.');`
+	}
+	const merges = `update issues set held_from = 'merging' where key = 'FIX-8';
+		update plan_tasks set running_kind = 'merge', position = 0 where issue = 'FIX-8';
+		update step_starts set kind = 'merge', place = 0, role = 'merger', claim = 'legion-fix-fix-8-merger' where issue = 'FIX-8';`
+	const looksBack = `update issues set held_from = 'retro' where key = 'FIX-8';
+		update plan_tasks set running_kind = 'retro', position = 0 where issue = 'FIX-8';
+		update step_starts set kind = 'retro', place = 0, role = 'implementer', claim = 'legion-fix-fix-8-implementer' where issue = 'FIX-8';
+		insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ('FIX-8', 1, 'FIX-8', now(), false);`
 	const owed, named = "outbox.start-owed", "outbox.start-named"
 	for name, c := range map[string]struct {
 		before, after, entry string
@@ -356,11 +381,11 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 			queued(`{"role":"tester","claim":"legion-fix-fix-8-tester-2","phase":"testing","agent":"key:second","resumeTask":true}`), entry: named},
 		"an agent of a role of the plan": {before: member(`role = 'critic', type = 'review', agent = 'critic'`, "critic", "critic") + `
 			insert into plan_roles (issue, generation, role, plan_version, type, prompt) values ('FIX-8', 1, 'critic', 1, 'review', 'Judge it.');`, entry: owed},
-		"the merger, whose place in the plan is not the one of its attempt": {before: `update issues set held_from = 'merging' where key = 'FIX-8';
-			update plan_tasks set running_kind = 'merge', position = 0 where issue = 'FIX-8';
-			update step_starts set kind = 'merge', place = 0, role = 'merger', claim = 'legion-fix-fix-8-merger' where issue = 'FIX-8';`, entry: owed},
-		"another agent of the issue, by name": {after: said(`{"claim":"legion-fix-fix-8-reviewer"}`), entry: owed, holds: true},
-		"another agent of the issue, by role": {after: said(`{"role":"reviewer"}`), entry: owed, holds: true},
+		"the merger, whose place in the plan is not the one of its attempt": {before: merges, entry: owed},
+		"the implementer, for the retro":                                    {before: looksBack, entry: owed},
+		"its agent, which holds that entry's task unread":                   {before: unread("3"), entry: owed},
+		"another agent of the issue, by name":                               {after: said(`{"claim":"legion-fix-fix-8-reviewer"}`), entry: owed, holds: true},
+		"another agent of the issue, by role":                               {after: said(`{"role":"reviewer"}`), entry: owed, holds: true},
 		"another agent of the issue, in a start that stood before": {before: queued(`{"role":"reviewer","phase":"reviewing"}`), after: `
 			update outbox set payload = outbox.payload || jsonb_build_object('resendEntry', true, 'owedEffect', owed.payload->'owedEffect',
 				'obligation', owed.payload->'obligation', 'obligationGeneration', owed.payload->'obligationGeneration')
@@ -373,12 +398,52 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 		"a role that no agent can have": {after: said(`{"role":"No Role"}`), entry: owed, holds: true},
 		"a key that is no issue key": {after: `update core_live_obligations set issue = 'FIX' where issue = 'FIX-8'; update outbox set issue = 'FIX' ` + starts + `;`,
 			entry: owed, holds: true, issue: "(no issue key)"},
+		"an entry that its agent has left":                                  {after: said(`{"entry":2}`), entry: owed, holds: true},
+		"an entry that its agent has left, in a start that stood before":    {before: stood, after: said(`{"entry":2}`), entry: named, holds: true},
+		"an entry that its agent began later":                               {after: alsoRuns("default", "4") + said(`{"entry":4}`), entry: owed, holds: true},
+		"an entry that its agent began later, in a start that stood before": {before: stood, after: alsoRuns("default", "4") + said(`{"entry":4}`), entry: named, holds: true},
+		"its agent, in another role":                                        {after: said(`{"role":"reviewer","claim":"legion-fix-fix-8-tester"}`), entry: owed, holds: true},
+		"its agent, to go on without its work":                              {after: said(`{"resumeTask":true}`), entry: owed, holds: true},
+		"its agent, by a rule that sends no work again":                     {after: said(`{"ruleResume":true}`), entry: owed, holds: true},
+		"a field that the new daemon does not know":                         {after: said(`{"exitWake":true}`), entry: owed, holds: true},
+		"another run of the issue":                                          {after: said(`{"generation":2}`), entry: owed, holds: true},
+		"another run of the issue, in a start that stood before":            {before: stood, after: said(`{"generation":2}`), entry: named, holds: true},
+		"another tree":            {after: said(`{"tree":"FIX-1"}`), entry: owed, holds: true},
+		"another phase":           {after: said(`{"phase":"reviewing"}`), entry: owed, holds: true},
+		"a wait that can be over": {after: said(`{"waitId":"wait-1"}`), entry: owed, holds: true},
+		"the merger, after a sign-off that can be over":                 {before: merges, after: said(`{"afterSignOff":true}`), entry: owed, holds: true},
+		"the implementer, for a retro that another agent has":           {before: looksBack, after: strings.NewReplacer("FIX-1", "FIX-8", "fix-1-implementer", "fix-8-reviewer").Replace(openRetro), entry: owed, holds: true},
+		"a task that is stopped":                                        {after: `update plan_tasks set state = 'stopped' where issue = 'FIX-8';`, entry: owed, holds: true},
+		"an issue that left the workflow":                               {after: `update issues set status = 'backlog' where key = 'FIX-8';`, entry: owed, holds: true},
+		"a tree that is about to close":                                 {after: `update issues set linger_until = now() + interval '1 hour' where key = 'FIX-8';`, entry: owed, holds: true},
+		"a tree whose cleanup has begun":                                {after: `update tree_lifecycles set cleanup_started = true where tree = 'FIX-8';`, entry: owed, holds: true},
+		"a tree that nobody opened":                                     {after: `delete from tree_lifecycles where tree = 'FIX-8';`, entry: owed, holds: true},
+		"an issue without a repository":                                 {after: `update issues set repo = '' where key = 'FIX-8';`, entry: owed, holds: true},
+		"its agent, whose session belongs to another":                   {before: stored + `insert into claim_sessions (project, kind, name, claim) values ('fix', 'session', 'session-9', 'legion-fix-fix-1-planner');`, entry: owed, holds: true},
+		"its agent, whose session another agent records too":            {before: stored + planner(`session = 'session-9'`), entry: owed, holds: true},
+		"its agent, whose session another agent left":                   {before: stored + planner(`abandoned_session = '{"session":"session-9","sessionFile":""}'`), entry: owed, holds: true},
+		"its agent, whose session has the name of another agent's file": {before: stored + planner(`session_file = '/sessions/2026_session-9.jsonl'`), after: claimed(`session_file = ''`), entry: owed, holds: true},
+		"its agent, whose session file has no clean path":               {before: stored, after: claimed(`session_file = '/sessions//file-9'`), entry: owed, holds: true},
+		"its agent, which holds as many session names as an agent may": {before: stored + `insert into claim_sessions (project, kind, name, claim)
+			select 'fix', 'session', 'left-' || n, 'legion-fix-fix-8-tester' from generate_series(1, 2046) n;`, entry: owed, holds: true},
+		"its agent, which was stopped after the start": {before: stored, after: claimed(`stopped_start_row = 9000`), entry: owed, holds: true},
+		"its agent, which took the start before":       {before: stored, after: claimed(`delivered_rows = array(select id from outbox ` + starts + `)`), entry: owed, holds: true},
+		"another agent in the claim of its agent, which started later": {before: stored, after: said(`{"agent":"key:second"}`) + claimed(`session_agent = 'step:2:default', last_start_row = 9000`),
+			entry: owed, holds: true},
+		"its agent, which holds the task of an earlier entry unread":              {before: unread("2"), entry: owed, holds: true},
+		"its agent, which began a later entry":                                    {after: alsoRuns("default", "4"), entry: owed, holds: true},
+		"its agent, which began another task later":                               {after: alsoRuns("another", "3"), entry: owed, holds: true},
+		"its agent, which began another task later, in a start that stood before": {before: stood, after: alsoRuns("another", "3"), entry: named, holds: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, heldForItsChildren+c.before)
-			o := rehearse(t, store, losingAtTheEnd(t, c.after), "read")
+			last := word("read")
+			if c.holds {
+				last = "diff"
+			}
+			o := rehearse(t, store, losingAtTheEnd(t, c.after), last)
 			issue := cmp.Or(c.issue, "FIX-8")
 			if !c.holds {
 				requireOK(t, o)
@@ -391,6 +456,20 @@ func TestAStartThatSettlesAnObligationCountsOnlyWhereItNamesTheAgentThatOwesIt(t
 			}
 			requireRefused(t, o, "diff", "kind=supervise op=start", "1 row(s) ("+issue+")", "hold ("+c.entry+"): The rows do not prove what this entry says")
 		})
+	}
+}
+
+func TestAStartThatNamesTheAgentOfAnotherIssueIsNoSecondStartOfThatAgent(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	alter(t, store, heldForItsChildren+`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"tester","claim":"legion-fix-fix-8-tester","generation":1}', 0, now(), '');`)
+	o := rehearse(t, store, options{}, "diff")
+	requireOK(t, o)
+	if !slices.ContainsFunc(o.groups(t), func(g reportedGroup) bool {
+		return slices.Contains(g.Issues, "FIX-8") && g.reviewed("outbox.start-owed", string(verdictKept))
+	}) {
+		t.Error("the start of FIX-8 does not rest on its entry")
 	}
 }
 

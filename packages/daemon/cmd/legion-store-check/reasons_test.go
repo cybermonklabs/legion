@@ -20,6 +20,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	('FIX-6', 'FIX-6', 'FIX', 'joining', 'testing', 1, 'in_progress', 'f', 16, 'admitted', null, null, 'acme/widgets', 'acme/widgets', 'main'),
 	('FIX-8', 'FIX-8', 'FIX', 'held at a step', 'held', 1, 'in_progress', 'g', 17, 'admitted', null, 'testing', 'acme/widgets', 'acme/widgets', 'main'),
 	('FIX-9', 'FIX-9', 'FIX', 'held before a step', 'held', 1, 'in_progress', 'h', 18, 'admitted', null, 'testing', 'acme/widgets', 'acme/widgets', 'main');
+insert into tree_lifecycles (project, tree, epoch, authority) select 'fix', key, 1, 'workflow' from issues where key in ('FIX-6', 'FIX-8', 'FIX-9');
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) select key, 1, 1, 'default', 'a-' || key, 'seed', now() from issues where key in ('FIX-6', 'FIX-8', 'FIX-9');
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch, passed_head) values ('FIX-6', 1, 'prior', 1, 'built', 'passed', 'legion/FIX-6-prior', repeat('3', 40));
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch, running_kind, position, needs, step_wait, step_wait_since, join_attempt)

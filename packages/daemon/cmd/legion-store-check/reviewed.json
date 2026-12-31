@@ -909,9 +909,9 @@
         "kind": "supervise",
         "op": "start"
       },
-      "after": "new#>'{payload,resendEntry}' = 'true' and not new->'payload' ?| array['resumeTask', 'ruleResume'] and new#>'{payload,owedEffect}' = new#>'{payload,obligation,episode}' and exists (select from retained_tasks t where t.issue = new->>'issue' and t.generation::text = new#>>'{payload,obligationGeneration}' and t.task = new#>>'{payload,planTask}') and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.generation::text = new#>>'{payload,obligationGeneration}' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and exists (select from agents_after a join step_starts s on s.claim = a.agent where a.source = 'outbox' and a.id = new->>'id' and s.issue = new->>'issue' and s.generation::text = new#>>'{payload,obligationGeneration}' and s.task = new#>>'{payload,planTask}' and s.run = 'open' and s.role = split_part(new#>>'{payload,obligation,subject}', '/', 4) and s.entry::text = split_part(new#>>'{payload,obligation,subject}', '/', 5))",
+      "after": "new#>'{payload,resendEntry}' = 'true' and not new->'payload' ?| array['resumeTask', 'ruleResume'] and new#>'{payload,owedEffect}' = new#>'{payload,obligation,episode}' and exists (select from retained_tasks t where t.issue = new->>'issue' and t.generation::text = new#>>'{payload,obligationGeneration}' and t.task = new#>>'{payload,planTask}') and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.generation::text = new#>>'{payload,obligationGeneration}' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and exists (select from agents_after a join step_starts s on s.claim = a.agent where a.source = 'outbox' and a.id = new->>'id' and s.issue = new->>'issue' and s.generation::text = new#>>'{payload,obligationGeneration}' and s.task = new#>>'{payload,planTask}' and s.run = 'open' and s.role = split_part(new#>>'{payload,obligation,subject}', '/', 4) and s.entry::text = split_part(new#>>'{payload,obligation,subject}', '/', 5) and s.entry::text = new#>>'{payload,entry}') and new->>'id' in (select id from runnable_after)",
       "migration": "obsolete_holds",
-      "reason": "The start stays queued. It now names the obligation that it settles, so that it is sent again with the entry of the held step. Its agent is the one whose open attempt owes that entry.",
+      "reason": "The start stays queued. It now names the obligation that it settles, so that it is sent again with the entry of the held step. Its agent is the one whose open attempt owes that entry, it carries that entry, and the new daemon runs it.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -1181,9 +1181,9 @@
       "match": {
         "kind": "supervise"
       },
-      "after": "old->'payload' ?| array['releaseResume'] and not new->'payload' ?| array['releaseResume']",
+      "after": "old->'payload' ?| array['releaseResume'] and not new->'payload' ?| array['releaseResume'] and new->>'id' in (select id from runnable_after)",
       "migration": "idle_release_removed",
-      "reason": "The start stays queued and loses only the mark that it came from a cancelled release.",
+      "reason": "The start stays queued and loses only the mark that it came from a cancelled release. The new daemon runs it without that mark.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -1197,9 +1197,9 @@
       "match": {
         "kind": "supervise"
       },
-      "after": "old->'payload' ?| array['exitWake'] and not new->'payload' ?| array['exitWake']",
+      "after": "old->'payload' ?| array['exitWake'] and not new->'payload' ?| array['exitWake'] and new->>'id' in (select id from runnable_after)",
       "migration": "claim_suspension_removed",
-      "reason": "The start stays queued and loses only the mark that it wakes an agent which its own exit had stopped.",
+      "reason": "The start stays queued and loses only the mark that it wakes an agent which its own exit had stopped. The new daemon runs it without that mark.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -1214,9 +1214,9 @@
         "kind": "supervise",
         "op": "suspend"
       },
-      "after": "old#>>'{payload,op}' = 'suspend' and new#>>'{payload,op}' = 'end_session'",
+      "after": "old#>>'{payload,op}' = 'suspend' and new#>>'{payload,op}' = 'end_session' and new->>'id' in (select id from runnable_after)",
       "migration": "claim_suspension_removed",
-      "reason": "The queued stop of a session keeps its meaning under the new name end_session.",
+      "reason": "The queued stop of a session keeps its meaning under the new name end_session, and the new daemon runs it.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -2193,9 +2193,9 @@
         "kind": "supervise",
         "op": "start"
       },
-      "after": "new#>'{payload,resendEntry}' = 'true' and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and exists (select from agents_after a join step_starts s on s.claim = a.agent where a.source = 'outbox' and a.id = new->>'id' and s.issue = new->>'issue' and s.generation::text = new#>>'{payload,obligationGeneration}' and s.task = new#>>'{payload,planTask}' and s.run = 'open' and s.role = split_part(new#>>'{payload,obligation,subject}', '/', 4) and s.entry::text = split_part(new#>>'{payload,obligation,subject}', '/', 5)) and 1 = (select count(*) from agents_after a join agents_after q using (source, agent) where a.source = 'outbox' and a.id = new->>'id')",
+      "after": "new#>'{payload,resendEntry}' = 'true' and not new->'payload' ?| array['resumeTask', 'ruleResume'] and exists (select from core_live_obligations o where o.core = 'workflow' and o.issue = new->>'issue' and o.kind = new#>>'{payload,obligation,kind}' and o.subject = new#>>'{payload,obligation,subject}' and o.episode::text = new#>>'{payload,obligation,episode}') and exists (select from agents_after a join step_starts s on s.claim = a.agent where a.source = 'outbox' and a.id = new->>'id' and s.issue = new->>'issue' and s.generation::text = new#>>'{payload,obligationGeneration}' and s.task = new#>>'{payload,planTask}' and s.run = 'open' and s.role = split_part(new#>>'{payload,obligation,subject}', '/', 4) and s.entry::text = split_part(new#>>'{payload,obligation,subject}', '/', 5) and s.entry::text = new#>>'{payload,entry}') and new->>'id' in (select id from runnable_after) and not exists (select from agents_after a join agents_after q on q.source = 'outbox' and q.agent = a.agent and q.id <> a.id where a.source = 'outbox' and a.id = new->>'id')",
       "migration": "obsolete_holds",
-      "reason": "The hold of a step ended, so the migration queues the start of its agent. It names the obligation that it settles, its agent is the one whose open attempt owes that entry, and no other start of that agent is queued.",
+      "reason": "The hold of a step ended, so the migration queues the start of its agent. It names the obligation that it settles, its agent is the one whose open attempt owes that entry, it carries that entry, the new daemon runs it, and no other start of that agent is queued.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },
@@ -2208,9 +2208,9 @@
         "op": "start"
       },
       "before": "exists (select from claims c where c.token = (select a.agent from agents_after a where a.source = 'outbox' and a.id = new->>'id') and c.issue = new->>'issue' and c.state = 'suspended' and c.suspended_by = 'released')",
-      "after": "1 = (select count(*) from agents_after a join agents_after q using (source, agent) where a.source = 'outbox' and a.id = new->>'id')",
+      "after": "new->>'id' in (select id from runnable_after) and not exists (select from agents_after a join agents_after q on q.source = 'outbox' and q.agent = a.agent and q.id <> a.id where a.source = 'outbox' and a.id = new->>'id')",
       "migration": "idle_release_removed",
-      "reason": "The release of a pod had suspended this agent. The new daemon has no such suspension, so the migration queues its start. No other start of that agent is queued.",
+      "reason": "The release of a pod had suspended this agent. The new daemon has no such suspension, so the migration queues its start. The new daemon runs it, and no other start of that agent is queued.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },

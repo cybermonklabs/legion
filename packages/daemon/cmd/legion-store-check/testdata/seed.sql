@@ -8,6 +8,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent, labels, rank)
   select key, project, status, '{}', last_dispatch_seq, '', '{legion}', rank from issues;
 insert into slots (issue, index, admitted_at) values ('FIX-1', 0, '2026-12-20 00:00:00+00');
+insert into tree_lifecycles (project, tree, epoch, authority) select 'fix', key, 1, 'workflow' from issues;
 
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
   select key, 1, 1, 'default', 'a-' || key, 'seed', '2026-12-20 00:00:00+00' from issues where key <> 'FIX-3';

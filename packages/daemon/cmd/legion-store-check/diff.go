@@ -27,6 +27,7 @@ type comparison struct {
 	isRow     *pgx.Conn
 	before    *agents
 	after     *agents
+	runnable  []string
 	everyLoss func(*judgedTable, []loss) error
 }
 
@@ -90,6 +91,9 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 			return nil, err
 		}
 		if c.after, err = readAgents(ctx, c.is); err != nil {
+			return nil, err
+		}
+		if c.runnable, err = readRunnable(ctx, c.is); err != nil {
 			return nil, err
 		}
 	}
@@ -551,9 +555,10 @@ func (c *comparison) hold(ctx context.Context, entry *change, losses []loss, at 
 		for i, n := range at {
 			old[i], now[i] = losses[n].old, losses[n].now
 		}
-		rows, err := read.conn.Query(ctx, "with "+agentsAs("agents_before", 3)+", "+agentsAs("agents_after", 6)+` select given.place::int from unnest($1::text[], $2::text[]) with ordinality as given(o, n, place),
+		rows, err := read.conn.Query(ctx, "with "+agentsAs("agents_before", 3)+", "+agentsAs("agents_after", 6)+`, runnable_after as (select unnest($9::text[]) as id)
+			select given.place::int from unnest($1::text[], $2::text[]) with ordinality as given(o, n, place),
 			lateral (select nullif(given.o, '')::jsonb as old, nullif(given.n, '')::jsonb as new) as pair where (`+read.condition+`) order by 1`,
-			slices.Concat([]any{old, now}, c.before.arguments(), c.after.arguments())...)
+			slices.Concat([]any{old, now}, c.before.arguments(), c.after.arguments(), []any{c.runnable})...)
 		if err != nil {
 			return nil, err
 		}
