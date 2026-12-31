@@ -81,7 +81,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		changeRunner     bool
 		advanceBase      bool
 		pendingTester    bool
-		relaunchMerger   bool
+		relaunch         string
 		stalePlan        bool
 		promotedMerge    bool
 		group            joinedCases
@@ -110,7 +110,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
-		{name: "forward_merge_relaunches_its_merger", joinRunner: true, group: mergesOfMain, headChange: "ours", relaunchMerger: true, wantCarries: 5},
+		{name: "forward_merge_relaunches_its_merger", joinRunner: true, group: mergesOfMain, headChange: "ours", relaunch: "merger", wantCarries: 5},
+		{name: "forward_merge_relaunches_its_retro", joinRunner: true, group: mergesOfMain, headChange: "ours", relaunch: "retro", wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
@@ -1292,33 +1293,33 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				originalReports := reports()
 				wantForward := tc.headChange != "ordinary commit"
-				var merger workflowstore.TaskSlot
-				var mergerAttempt string
-				launchMerger := func(number, pull int, head string, want int) {
+				var relaunched workflowstore.TaskSlot
+				var relaunchedAttempt string
+				launchAgain := func(number, pull int, head string, want int) {
 					t.Helper()
-					worker := f.Worker(t, fmt.Sprintf("session-joined-merger-%d-%d-%s", number, pull, head[:12]))
-					response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the merger on #%d at %s", number, pull, head),
-						f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", mergerAttempt, number)+apitest.DurableReportBind, f.Daemon, report.Binding{
+					worker := f.Worker(t, fmt.Sprintf("session-joined-%s-%d-%d-%s", tc.relaunch, number, pull, head[:12]))
+					response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the %s on #%d at %s", number, tc.relaunch, pull, head),
+						f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", relaunchedAttempt, number)+apitest.DurableReportBind, f.Daemon, report.Binding{
 							TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
-							Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.LaunchRevision(t, mergerAttempt),
+							Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.LaunchRevision(t, relaunchedAttempt),
 						}), want)
 					if want != http.StatusOK {
 						return
 					}
 					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
-						t.Fatalf("the merger's launch %d has placement %+v, want #%d at %s", number, confirmed.Placement, pull, head)
+						t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", tc.relaunch, number, confirmed.Placement, pull, head)
 					}
 				}
-				if tc.relaunchMerger {
+				if tc.relaunch != "" {
 					slots := f.Workflow(t).Tasks
-					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
+					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == tc.relaunch && slot.Ready })
 					if at < 0 {
-						t.Fatalf("the joined sink at %s has no ready merger: %+v", joinHead, slots)
+						t.Fatalf("the joined sink at %s has no ready %s: %+v", joinHead, tc.relaunch, slots)
 					}
-					merger = slots[at]
-					mergerAttempt = testserver.TakeGeneratedRolesTask(t, f, merger)
-					launchMerger(1, joinPull, joinHead, http.StatusOK)
+					relaunched = slots[at]
+					relaunchedAttempt = testserver.TakeGeneratedRolesTask(t, f, relaunched)
+					launchAgain(1, joinPull, joinHead, http.StatusOK)
 				}
 				var next string
 				if wantForward {
@@ -1368,20 +1369,20 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						assertMergers("at the forward merge before its checks are published", 0)
 						settle("publish the checks of the forward merge")
 					}
-					if tc.relaunchMerger {
-						settle("publish the checks of the forward merge for the merger")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
-							t.Fatalf("the merger cannot launch at the forward merge %s on the joined approval", next)
+					if tc.relaunch != "" {
+						settle("publish the checks of the forward merge for the " + tc.relaunch)
+						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
+							t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", tc.relaunch, next)
 						}
-						apitest.WantStatus(t, "the daemon retires the merger's launch 1 at a handoff", f.Call(t, http.MethodDelete,
-							"/runs/"+mergerAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
-						settle("retire the merger's launch 1")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
-							t.Fatalf("the merger cannot launch at the forward merge %s after its launch 1 retired", next)
+						apitest.WantStatus(t, "the daemon retires the "+tc.relaunch+"'s launch 1 at a handoff", f.Call(t, http.MethodDelete,
+							"/runs/"+relaunchedAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
+						settle("retire the " + tc.relaunch + "'s launch 1")
+						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
+							t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", tc.relaunch, next)
 						}
-						launchMerger(2, joinPull, joinHead, http.StatusConflict)
-						launchMerger(2, apiPull, apiHead, http.StatusConflict)
-						launchMerger(2, joinPull, next, http.StatusOK)
+						launchAgain(2, joinPull, joinHead, http.StatusConflict)
+						launchAgain(2, apiPull, apiHead, http.StatusConflict)
+						launchAgain(2, joinPull, next, http.StatusOK)
 						return
 					}
 					assertMergers("after verifying the forward merge", 1)
