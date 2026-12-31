@@ -3,6 +3,244 @@ create or replace function public.ask_block_refs_row_security_stamp() returns tr
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.ask_block_refs%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.to_kind = 'session') and (t.to_id is not null)) or (('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null));
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.asks p where (p.id = t.ask_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.asks p where (p.id = t.ask_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'ask_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -252,6 +490,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.ask_block_refs_row_security_stamp() from public;
@@ -259,6 +498,274 @@ create or replace function public.block_refs_row_security_stamp() returns trigge
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.block_refs%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.to_kind = 'session') and (t.to_id is not null)) or ((not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null));
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null into source_project, source_plain from public.artifacts p where (p.id = t.artifact_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')))) then
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.owner := null;
+  new.parties := null;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -510,6 +1017,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.block_refs_row_security_stamp() from public;
@@ -1486,6 +1994,244 @@ create or replace function public.comment_block_refs_row_security_stamp() return
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.comment_block_refs%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.to_kind = 'session') and (t.to_id is not null)) or (('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null));
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.comments p where (p.id = t.comment_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.comments p where (p.id = t.comment_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'comment_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -1735,6 +2481,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.comment_block_refs_row_security_stamp() from public;
@@ -2999,6 +3746,301 @@ create or replace function public.graph_nodes_row_security_stamp() returns trigg
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.graph_nodes%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.kind = 'session') and (t.id is not null));
+  if ((t.kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.project_key);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  if ((t.kind = 'role')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})\.[^.]+$'));
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'role')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'role')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-[a-z0-9]+-([a-z][a-z0-9]{1,9})-[0-9]+-(?!controller$)[a-z][a-z0-9-]{0,31}$'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'artifact')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})(?:-[0-9]+)?/'));
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'role')) then
+  select p.key, p.key <> '' and count(*) over () = 1 into source_project, source_plain from public.projects p where (p.key in (substring(t.id from '^([A-Z][A-Z0-9]{1,9})\.[^.]+$'), translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'), translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-[a-z0-9]+-([a-z][a-z0-9]{1,9})-[0-9]+-(?!controller$)[a-z][a-z0-9-]{0,31}$'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')));
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind in ('artifact', 'document'))) then
+  if strpos(t.id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.id) order by p.id for key share;
+  end if;
+  if strpos(t.id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'interaction')) then
+  perform 1 from public.going_requests p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.going_requests p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.kind = 'interaction')) then
+  perform 1 from public.going_runs p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.going_runs p where (p.id::text = t.id) and (p.id = (case when (t.id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_nodes' and fill.started_at is not null) then
+      new.subject_project := null;
+      new.owner := null;
+      new.subject_parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true;
+  end if;
+  exit plain when own_project is null;
+  new.subject_project := own_project;
+  new.owner := null;
+  new.subject_parties := null;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -3281,6 +4323,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.graph_nodes_row_security_stamp() from public;
@@ -3288,6 +4331,299 @@ create or replace function public.graph_tuples_row_security_stamp() returns trig
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.graph_tuples%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.to_kind <> 'value') and (t.from_kind = 'session') and (t.from_id is not null)) or ((t.to_kind = 'session') and (t.to_id is not null)) or ((t.to_kind <> 'value') and ('session' = t.from_kind) and (t.from_id is not null)) or ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null)) or ((t.from_kind = 'interaction') and (t.to_kind = 'value') and ('session' = t.from_kind) and (t.from_id is not null));
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.asserted) and (t.to_kind = 'session') and (t.kind in ('answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')) and (t.who ->> 'id' = t.to_id)) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.who ->> 'project');
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind <> 'value') and (t.from_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.from_id) and (not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.from_id) and (not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = t.from_kind) and (p.id = t.from_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = t.from_kind) and (p.id = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true;
+  if ((t.to_kind <> 'value')) or ((t.to_kind = 'value')) then
+  exit plain when source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')))) then
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'graph_tuples' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.owner := null;
+  new.parties := null;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -3642,6 +4978,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.graph_tuples_row_security_stamp() from public;
@@ -5324,6 +6661,272 @@ create or replace function public.message_block_refs_row_security_stamp() return
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.message_block_refs%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.to_kind = 'session') and (t.to_id is not null)) or (('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null));
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.messages p where (p.id = t.message_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id = t.message_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'message_block_refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.owner := null;
+  new.parties := null;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -5579,6 +7182,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.message_block_refs_row_security_stamp() from public;
@@ -6645,6 +8249,484 @@ create or replace function public.refs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
   t public.refs%rowtype;
+begin
+<<plain>>
+declare
+  own_project text;
+  target_project text;
+  source_project text;
+  source_plain boolean;
+begin
+  exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
+  t := new;
+  exit plain when ((t.from_kind = 'session') and (t.from_id is not null)) or ((t.to_kind = 'session') and (t.to_id is not null)) or (('session' = case t.from_kind when 'lens_block' then 'block' else t.from_kind end) and (t.from_id is not null)) or (('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null));
+  if ((t.from_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.from_id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'project')) then
+  select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.from_id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'issue')) then
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.issues p where (p.key = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.from_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'session')) then
+  perform 1 from public.agent_sessions p where (p.id = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and p.owner is null into source_project, source_plain from public.agent_sessions p where (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind in ('artifact', 'document'))) then
+  if strpos(t.from_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.from_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.from_id) order by p.id for key share;
+  end if;
+  if strpos(t.from_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.from_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.from_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.from_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.from_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind in ('artifact', 'document'))) then
+  if strpos(t.to_id, '/') > 0 then
+  perform 1 from public.artifacts p where (p.ref_key = t.to_id) order by p.id for key share;
+  else
+  perform 1 from public.artifacts p where (p.id::text = t.to_id) order by p.id for key share;
+  end if;
+  if strpos(t.to_id, '/') > 0 then
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = t.to_id);
+  else
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.id::text = t.to_id);
+  end if;
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) then
+  perform 1 from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1)) order by p.id for key share;
+  select p.subject_project, p.subject_project <> '' and count(*) over () = 1 and p.owner is null into source_project, source_plain from public.artifacts p where (p.ref_key = split_part(t.to_id, '#', 1));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.from_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.from_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'ask')) then
+  perform 1 from public.asks p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) then
+  perform 1 from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.asks p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.from_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.from_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'comment')) then
+  perform 1 from public.comments p where (p.id::text = t.to_id) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'comment/%')) then
+  perform 1 from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.comments p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.from_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'result')) then
+  perform 1 from public.check_results p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.check_results p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.from_id);
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'component')) then
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 into source_project, source_plain from public.components p where (p.project_key || '/' || p.id = t.to_id);
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.from_id) and (p.id = (case when (t.from_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.from_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.from_id) and (p.id = (case when (t.from_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.from_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'handoff')) then
+  perform 1 from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end)) order by p.id for key share;
+  select p.project_key, p.project_key <> '' into source_project, source_plain from public.handoffs p where (p.id::text = t.to_id) and (p.id = (case when (t.to_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.to_id)::uuid end));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.from_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.from_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.from_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  if ((t.to_kind = 'message')) then
+  perform 1 from public.messages p where (p.id::text = t.to_id) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  if ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) then
+  perform 1 from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) order by p.created_at, p.id for key share;
+  select p.project_key, p.project_key <> '' and count(*) over () = 1 and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required into source_project, source_plain from public.messages p where (p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2));
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end) and (p.id = t.from_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end) and (p.id = t.from_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.from_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(own_project, source_project);
+  own_project := source_project;
+  end if;
+  perform 1 from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id) order by p.kind, p.id for key share;
+  select p.subject_project, p.subject_project <> '' and p.owner is null and p.target_project_keys = '{}' and not p.target_owner_required and p.state <> 'gone' and p.visibility = 'project' into source_project, source_plain from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (p.id = t.to_id);
+  if found and source_project is null and source_plain is null then
+    if not exists (select from public.key_fills fill where fill.table_name = 'refs' and fill.started_at is not null) then
+      new.project_key := null;
+      new.owner := null;
+      new.parties := null;
+      new.target_project_keys := null;
+      new.target_owner_required := null;
+      new.target_parties := null;
+      return new;
+    end if;
+  end if;
+  if found or (((t.to_kind in ('artifact', 'document')))) is not true then
+  exit plain when source_plain is not true or source_project <> coalesce(target_project, source_project);
+  target_project := source_project;
+  end if;
+  exit plain when own_project is null;
+  new.project_key := own_project;
+  new.owner := null;
+  new.parties := null;
+  new.target_project_keys := case when target_project is null then '{}'::text[] else array[target_project] end;
+  new.target_owner_required := false;
+  new.target_parties := '{}'::text[];
+  new.copied_project_keys := '{}'::text[];
+  new.copied_owner_required := false;
+  new.copied_parties := '{}'::text[];
+  return new;
+end plain;
+declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -7079,6 +9161,7 @@ new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 return new;
+end;
 end
 $$;
 revoke all on function public.refs_row_security_stamp() from public;

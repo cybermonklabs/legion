@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var itemClaimTablesOfTheCatalog = []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
+
 type oldCatalog struct {
 	database *Store
 	tables   []string
@@ -29,6 +31,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
+	storedByAnEarlierRelease(t, catalog.database, itemClaimsRead(true))
 	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +49,14 @@ func openOldCatalog(t *testing.T) oldCatalog {
 		}
 	}
 	return catalog
+}
+
+func itemClaimsRead(read bool) string {
+	var updates strings.Builder
+	for _, table := range itemClaimTablesOfTheCatalog {
+		fmt.Fprintf(&updates, `update public.%s set item_claim_issue_keys = '{}', item_own_claimed = false, item_claims_unread = %t, item_words_unread = %[2]t; `, table, !read)
+	}
+	return updates.String()
 }
 
 func (c oldCatalog) sources(name string) []string {
@@ -129,7 +140,8 @@ func (c oldCatalog) rolledBack(t *testing.T, step func(tx pgx.Tx) error) error {
 }
 
 // TestNoRowIsClosedWhileItsSourceIsThere takes every key from the catalog, as every row was stored before the release, and
-// then fills or saves the rows of one table before their sources have a key.
+// then fills or saves the rows of one table before their sources have a key. The pull request of the catalog has its claims
+// read. While they are unread its rows ask for every project, and the fill counts them.
 func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
@@ -185,6 +197,20 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}
 	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || len(counted) != 0 {
 		t.Errorf("the fill counts %q without their source (%v), want none", counted, err)
+	}
+
+	unread := itemClaimsRead(false) + `delete from public.key_fills; `
+	var want []string
+	for _, table := range itemClaimTablesOfTheCatalog {
+		unread += catalog.unkey[table] + `; `
+		want = append(want, "1 rows of "+table)
+	}
+	storedByAnEarlierRelease(t, catalog.database, unread)
+	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || !slices.Equal(counted, want) {
+		t.Errorf("with a pull request whose claims are unread the fill counts %q without their source (%v), want %q", counted, err, want)
 	}
 }
 
