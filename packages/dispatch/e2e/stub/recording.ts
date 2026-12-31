@@ -147,8 +147,8 @@ export function capturedReads(quietMs = QUIET_MS): CapturedReads {
       await sleep(Math.min(SETTLE_READ_MS, end - now));
     }
   };
-  const capture = (page: Pick<Page, "route">) =>
-    page.route(REPLAYED_ROUTES, async (route) => {
+  const capture = async (page: Pick<Page, "route">) => {
+    await page.route(REPLAYED_ROUTES, async (route) => {
       const request = route.request();
       if (!capturable(request.method(), request.url())) {
         return route.continue().catch(() => undefined);
@@ -181,6 +181,7 @@ export function capturedReads(quietMs = QUIET_MS): CapturedReads {
         count(-1);
       }
     });
+  };
   return { har, capture, settled };
 }
 
