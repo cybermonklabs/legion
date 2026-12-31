@@ -970,6 +970,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
+	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
+		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
+		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
+		return refuse(err)
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -1535,6 +1540,15 @@ func (m *manager) endScopeUntilSeen(generation uint64) {
 
 func generationDir(private string, generation uint64) string {
 	return filepath.Join(private, shimwire.GenerationDir(generation))
+}
+
+// roleGenerationDir is where the role's own processes see the files of a generation's start: role-init
+// binds the launcher's copy there in a namespaced role.
+func (m *manager) roleGenerationDir(generation uint64) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return generationDir(m.private, generation)
 }
 
 func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
