@@ -80,6 +80,10 @@ import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./tw
 import { signIn } from "./users";
 import { testTone } from "./wav-fixture";
 
+const terminalWebRoll =
+  process.env.DISPATCH_E2E_SUPERVISED_STACK === "web" &&
+  process.env.DISPATCH_E2E_TERMINAL_WEB_ROLL === "1";
+
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
 interface GivenPair {
@@ -102,6 +106,9 @@ test.beforeAll(() => {
     b: readDist(webDists.b),
   };
   const verdict = pairVerdict(dists.a, dists.b);
+  if (terminalWebRoll) {
+    expect(verdict.lacking, "the declared web pair has witnesses in both directions").toEqual([]);
+  }
   const line =
     verdict.verdict === "one build"
       ? "one build: B's web dist equals A's"
@@ -1731,7 +1738,7 @@ async function roll(
                 for (const locator of shows) if (!(await locator.isVisible())) return false;
                 return true;
               },
-              { intervals: [20, 50, 100] }
+              { intervals: [10, 25, 40] }
             )
             .toBe(true);
           if (refused.length === before.refused) await visit.after?.(page);
@@ -1781,40 +1788,6 @@ async function roll(
   }
 }
 
-// SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "a",
-      given.verdict.aToB
-    );
-  } finally {
-    await startProcess("a");
-  }
-});
-
-// SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "b",
-      given.verdict.bToA
-    );
-  } finally {
-    await startProcess("b");
-  }
-});
-
 test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
   page,
 }) => {
@@ -1836,6 +1809,40 @@ test("a missing asset answers 404 with a JSON body from each build's process, ne
       .map((request) => request.upstream),
     "each process answered the request pinned to it"
   ).toEqual(["a", "b"]);
+});
+
+// SLOW(>=2s): every lazy file of a build fetched and the surviving tab visits every route.
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
+  browser,
+}) => {
+  test.setTimeout(walkTimeout);
+  try {
+    await roll(
+      browser,
+      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+      "a",
+      given.verdict.aToB
+    );
+  } finally {
+    if (!terminalWebRoll) await startProcess("a");
+  }
+});
+
+// SLOW(>=2s): every lazy file of a build fetched and the surviving tab visits every route.
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
+  browser,
+}) => {
+  test.setTimeout(walkTimeout);
+  try {
+    await roll(
+      browser,
+      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+      "b",
+      given.verdict.bToA
+    );
+  } finally {
+    if (!terminalWebRoll) await startProcess("b");
+  }
 });
 
 const retentionBuildVariable = "DISPATCH_E2E_RETENTION_BUILD";
@@ -1911,6 +1918,8 @@ interface RetentionPair {
 }
 
 test.describe(() => {
+  test.skip(terminalWebRoll, "the declared web pair already has witnesses in both directions");
+
   let retention: RetentionPair | { readonly unknown: string } | undefined;
   let out: string | undefined;
 

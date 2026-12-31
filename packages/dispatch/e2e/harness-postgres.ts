@@ -173,7 +173,7 @@ async function restorePreviousPostgres(
       throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
     }
     mkdirSync(data);
-    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    await untar("-xzf", archive.path, data, signal);
     if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
       throw new Error("the previous Dispatch PostgreSQL archive key does not match");
     }
@@ -204,6 +204,7 @@ async function restorePreviousPostgres(
 }
 
 async function untar(
+  mode: "-xf" | "-xzf",
   archive: string,
   data: string,
   signal?: AbortSignal
@@ -213,7 +214,7 @@ async function untar(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   try {
-    await extract.run(["tar", "-xf", archive, "-C", data], process.cwd());
+    await extract.run(["tar", mode, archive, "-C", data], process.cwd());
   } finally {
     signal?.removeEventListener("abort", abort);
     await extract.stop(2_000);
@@ -698,17 +699,23 @@ async function startCluster(
   }
 }
 
+const privateClusters = {
+  restored: { database: databaseName, what: "the restored Postgres" },
+  prebuilt: { database: databaseName, what: "the prebuilt Postgres" },
+  fresh: { database: "postgres", what: "the fresh Postgres" },
+} as const;
+
 async function startPrivateCluster(
+  kind: keyof typeof privateClusters,
   bin: string,
   data: string,
   dir: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-  database = databaseName
+  signal?: AbortSignal
 ): Promise<StackDatabase> {
+  const { database, what } = privateClusters[kind];
   const url = socketUrl("postgres", database, dir);
-  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
   // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
@@ -819,7 +826,7 @@ function binariesProvider(
     signal?: AbortSignal
   ): Promise<void> => {
     const [extracted, built] = await Promise.allSettled([
-      untar(archive, data, signal),
+      untar("-xf", archive, data, signal),
       stall?.built(),
     ]);
     if (extracted.status === "rejected") throw extracted.reason;
@@ -893,7 +900,11 @@ function binariesProvider(
             stopReaping(key);
           };
           const privateData = join(scratch, "pgdata");
-          const databaseSource = previousArchive ? "restored earlier-B" : "fresh web";
+          const databaseSource = previousArchive
+            ? "restored earlier-B"
+            : templateArchive === undefined
+              ? "fresh web"
+              : "prebuilt web";
           console.error(
             `e2e/harness-postgres.ts: ${databaseSource} PostgreSQL data in ${privateData}`
           );
@@ -903,7 +914,33 @@ function binariesProvider(
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
               await stall?.built();
-              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
+              db = await startPrivateCluster(
+                "restored",
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal
+              );
+            } else if (templateArchive !== undefined) {
+              mkdirSync(privateData);
+              await extractWithStall(templateArchive, privateData, signal);
+              db = await startPrivateCluster(
+                "prebuilt",
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal
+              );
+              await rebaseArchiveClock(
+                templateArchive,
+                privateData,
+                withDatabase(db.url, "postgres"),
+                signal
+              );
             } else {
               await stall?.built();
               const initialize = new Supervisor();
@@ -924,13 +961,13 @@ function binariesProvider(
                 await initialize.stop(2_000);
               }
               db = await startPrivateCluster(
+                "fresh",
                 bin,
                 privateData,
                 stackDir,
                 env,
                 server,
-                signal,
-                "postgres"
+                signal
               );
               await seed(db.url, url, signal);
             }
