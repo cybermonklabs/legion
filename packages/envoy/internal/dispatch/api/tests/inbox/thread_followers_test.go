@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -467,12 +468,12 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 		t.Fatalf("%s follows the thread: status=%d body=%s", apitest.AnswersOther, followed.Code, followed.Body.String())
 	}
 
-	want := []api.CommentThreadFollowerForTest{
+	want := []conversations.CommentThreadFollowerForTest{
 		{SessionID: apitest.AnswersSession, Title: "The writer", How: threadreach.HowWriter},
 		{SessionID: editor, Title: "The editor", How: threadreach.HowDocument},
 		{SessionID: apitest.AnswersOther, Title: "The follower", How: threadreach.HowExplicit},
 	}
-	if follower := apitest.DecodeBody[api.CommentThreadFollowerForTest](t, followed); follower != want[2] {
+	if follower := apitest.DecodeBody[conversations.CommentThreadFollowerForTest](t, followed); follower != want[2] {
 		t.Fatalf("the follow answers %+v, want %+v", follower, want[2])
 	}
 	versions := []string{"/api/v1", "/api/v2"}
@@ -548,12 +549,12 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	reply := f.Comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
 
-	listed := []api.CommentThreadFollowerForTest{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
+	listed := []conversations.CommentThreadFollowerForTest{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
 	for _, comment := range []string{root, reply} {
 		f.RequireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
 	}
 	f.FollowThread(t, "/api/v1", http.MethodDelete, root, specSession)
-	f.RequireThreadFollowers(t, reply, "after "+specSession+" left the thread", []api.CommentThreadFollowerForTest{})
+	f.RequireThreadFollowers(t, reply, "after "+specSession+" left the thread", []conversations.CommentThreadFollowerForTest{})
 }
 
 func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *testing.T) {
@@ -561,7 +562,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 	f := testserver.NewAnswersFixture(t)
 	f.Credit(t, apitest.ClaimActorBody(specSession, "The spec writer"))
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-	f.RequireThreadFollowers(t, root, "before the claim", []api.CommentThreadFollowerForTest{
+	f.RequireThreadFollowers(t, root, "before the claim", []conversations.CommentThreadFollowerForTest{
 		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
 	})
 
@@ -577,7 +578,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 	`, f.Issue).Scan(&routed); err != nil || routed {
 		t.Fatalf("after the claim, %s has a route (%v, %v): want none, so the claim alone decides", f.Issue, routed, err)
 	}
-	f.RequireThreadFollowers(t, root, "once "+apitest.AnswersOther+" claims the issue", []api.CommentThreadFollowerForTest{})
+	f.RequireThreadFollowers(t, root, "once "+apitest.AnswersOther+" claims the issue", []conversations.CommentThreadFollowerForTest{})
 }
 
 func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
@@ -585,12 +586,12 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	f := testserver.NewAnswersFixture(t)
 	f.Credit(t, apitest.ClaimActorBody(specSession, "The spec writer"))
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-	f.RequireThreadFollowers(t, root, "before the route", []api.CommentThreadFollowerForTest{
+	f.RequireThreadFollowers(t, root, "before the route", []conversations.CommentThreadFollowerForTest{
 		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
 	})
 
 	f.Route(t, "role:reviewer")
-	f.RequireThreadFollowers(t, root, "once the issue is routed to role:reviewer", []api.CommentThreadFollowerForTest{})
+	f.RequireThreadFollowers(t, root, "once the issue is routed to role:reviewer", []conversations.CommentThreadFollowerForTest{})
 }
 
 func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *testing.T) {
@@ -606,7 +607,7 @@ func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *te
 		t.Fatalf("%s replies in the thread: status=%d body=%s", apitest.AnswersSession, replied.Code, replied.Body.String())
 	}
 
-	f.RequireThreadFollowers(t, root, "with a writer the spec credits too", []api.CommentThreadFollowerForTest{
+	f.RequireThreadFollowers(t, root, "with a writer the spec credits too", []conversations.CommentThreadFollowerForTest{
 		{SessionID: apitest.AnswersSession, Title: "The writer", How: threadreach.HowWriter},
 		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
 	})

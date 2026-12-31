@@ -59,11 +59,11 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 }
 
 // An entry whose roles include worker counts the background index builds' pool in its shared
-// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens 107
-// connections. The control is a demand that keeps a set size as set, 113.
+// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens 108
+// connections. The control is a demand that keeps a set size as set, 114.
 func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 107, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
+	require.Equal(t, 108, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {

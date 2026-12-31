@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -27,9 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
-		IDs: v2CommentIDs(),
+		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

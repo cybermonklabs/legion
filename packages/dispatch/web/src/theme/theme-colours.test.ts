@@ -488,11 +488,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-ink/slate-100",
     "text=page-paper/slate-950",
   ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
+  "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",
     "aria-pressed:text=page-ink/slate-100",

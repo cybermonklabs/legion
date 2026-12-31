@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -21,7 +22,7 @@ func (f *AnswersFixture) FollowThread(t *testing.T, version, method, commentID, 
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s %s: status=%d body=%s, want 200", method, target, response.Code, response.Body.String())
 		}
-		follower := apitest.DecodeBody[api.CommentThreadFollowerForTest](t, response)
+		follower := apitest.DecodeBody[conversations.CommentThreadFollowerForTest](t, response)
 		if listed := f.ThreadFollowersOf(t, version, commentID); follower.SessionID != session || !slices.Contains(listed, follower) {
 			t.Fatalf("%s %s answers %+v, want the follower as the thread's list has it: %+v", method, target, follower, listed)
 		}
@@ -37,17 +38,17 @@ func (f *AnswersFixture) Reaches(t *testing.T, commentID, session string) bool {
 	return slices.Contains(f.Destinations(t, "comment.created", commentID), contracts.LegacyAgentSubject(session))
 }
 
-func (f *AnswersFixture) ThreadFollowersOf(t *testing.T, version, commentID string) []api.CommentThreadFollowerForTest {
+func (f *AnswersFixture) ThreadFollowersOf(t *testing.T, version, commentID string) []conversations.CommentThreadFollowerForTest {
 	t.Helper()
 	response := apitest.DispatchRequestBearer(t, f.Handler, version+"/comments/"+commentID+"/followers")
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"followers":[`) {
 		t.Fatalf("GET %s/comments/%s/followers under the shared token: status=%d body=%s, want 200 and a list of followers",
 			version, commentID, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.CommentThreadFollowersForTest](t, response).Followers
+	return apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, response).Followers
 }
 
-func (f *AnswersFixture) RequireThreadFollowers(t *testing.T, commentID, when string, want []api.CommentThreadFollowerForTest) {
+func (f *AnswersFixture) RequireThreadFollowers(t *testing.T, commentID, when string, want []conversations.CommentThreadFollowerForTest) {
 	t.Helper()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		if got := f.ThreadFollowersOf(t, version, commentID); !slices.Equal(got, want) {
