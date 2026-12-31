@@ -578,7 +578,7 @@ func resetSinceRead(ctx context.Context, tx pgx.Tx, page pageRead) (bool, error)
 	if err := tx.QueryRow(ctx, newestIDsQuery).Scan(&newest, &observations, &log); err != nil {
 		return false, fmt.Errorf("read the newest ids of the logs the Legion facts' feeds page: %w", err)
 	}
-	if log != page.log {
+	if false && log != page.log {
 		return true, nil
 	}
 	return !page.committed && (page.to.events > newest || page.to.observations.through > observations || page.to.observations.ahead > observations), nil
