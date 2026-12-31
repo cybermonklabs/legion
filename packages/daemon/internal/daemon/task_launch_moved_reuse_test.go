@@ -22,9 +22,11 @@ import (
 
 // A child's task worker comes back in the tree the child moves to while the task launches. The worker may
 // be one that an earlier task of the child left ready, which the launch keeps, or a new one. When the child
-// moves before the launch or while Dispatch confirms it, the launch can start or keep the worker in the
-// tree the child left. The move ends that worker there (outbox.stopElsewhere), and the next passes of the
-// launch record its end, retire its launch in Dispatch and start the task's next launch in the child's tree.
+// moved before the launch, the launch ends the kept worker in the tree the child left before it confirms
+// anything, and its next pass starts the task's first launch in the child's tree. When the child moves while
+// Dispatch confirms the launch, the launch starts nothing and gives the kept worker nothing in the tree the
+// child left, and it charges no failed launch. The move ends a worker still there (outbox.stopElsewhere), and
+// the next passes start the task in the child's tree: for the kept worker, after Dispatch retired its launch.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -33,11 +35,12 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		kept   bool
 		before bool
 		moveAt int
+		launch uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
-		{name: "a kept worker, the child moved before the launch", kept: true, before: true},
-		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1},
-		{name: "a new worker, the child moved at the last confirmation", moveAt: 2},
+		{name: "a kept worker, the child moved before the launch", kept: true, before: true, launch: 1},
+		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
+		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,6 +108,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			prompts, earlier := len(conn.Prompts()), movedTaskMark(r.rt)
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
+			testwait.Returns(t, "the first launch to settle", m.Wait)
 			first := movedTaskStarts(r.rt, earlier)
 			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
 				err, client.count(), movedTaskTrees(first), len(conn.Prompts())-prompts)
@@ -115,6 +119,17 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 						err, got, movedTaskTrees(first), m.Claim().Tree, custodyTestIssue)
 				}
 				return
+			}
+			if row.before && (len(first) != 0 || len(conn.Prompts()) != prompts || len(r.rt.CallsOf("Stop")) != 1) {
+				t.Errorf("with the child moved before the launch the first launch started workers in trees %v, gave the kept worker %d prompts and stopped %d processes, want no start, no prompt and the kept worker stopped",
+					movedTaskTrees(first), len(conn.Prompts())-prompts, len(r.rt.CallsOf("Stop")))
+			}
+			if row.kept && row.moveAt == 1 && len(conn.Prompts()) != prompts {
+				t.Errorf("with the child moved during the confirmation the kept worker got %d prompts in the tree the child left, want none", len(conn.Prompts())-prompts)
+			}
+			if row.moveAt == 2 && (len(first) != 0 || m.Claim().Budgets.LaunchFailures != 0) {
+				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
+					movedTaskTrees(first), m.Claim().Budgets.LaunchFailures)
 			}
 			if len(first) > 0 {
 				r.sayReady(worker, m)
@@ -146,8 +161,12 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					t.Errorf("after the move workers started in trees %v and the claim is in tree %s, stored in tree %s, want each in the tree %s that the child moved to",
 						trees, m.Claim().Tree, stored, moved)
 				}
-				if launches := client.launches(agent, nil); readErr != nil || saved.Launch != 2 || len(launches) != 2 || !launches[0].Retired || launches[1].Retired {
-					t.Errorf("the worker started for launch %d (%v) with Dispatch's launches %+v, want launch 2 after Dispatch retired launch 1", saved.Launch, readErr, launches)
+				if launches := client.launches(agent, nil); readErr != nil || saved.Launch != row.launch || uint64(len(launches)) != row.launch ||
+					launches[0].Retired != (row.launch == 2) || launches[len(launches)-1].Retired {
+					t.Errorf("the worker started for launch %d (%v) with Dispatch's launches %+v, want launch %d, with launch 1 retired only when launch 2 starts", saved.Launch, readErr, launches, row.launch)
+				}
+				if m.Claim().Budgets.LaunchFailures != 0 {
+					t.Errorf("the claim has %d launch failures, want none", m.Claim().Budgets.LaunchFailures)
 				}
 				return
 			}
