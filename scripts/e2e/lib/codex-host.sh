@@ -42,9 +42,6 @@ codex_pack() {
   fi
   echo "   codex-envoy $codex_plugin_version packed; its manifest names NATS_AUTH among env_vars: $codex_names_nats_auth"
   [ "$hosts" = plugins ] || return 0
-  jq '.mcpServers.envoy.env_vars += ["BUN_OPTIONS"]' \
-    "$codex_manifest" >"$work/codex-manifest.json"
-  mv "$work/codex-manifest.json" "$codex_manifest"
   (cd "$root" && bun build --compile "$drivers/codex-client.ts" --outfile "$work/codex-bin/codex") \
     >"$work/logs/build-codex-client.log" 2>&1 ||
     refuse "the stand-in codex did not build; see $work/logs/build-codex-client.log"

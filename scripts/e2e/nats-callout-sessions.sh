@@ -431,6 +431,9 @@ if [ "$hosts" = plugins ]; then
   printf '%s\n' 'globalThis[Symbol.for("legion.test.nats-broker-redial-wait")] = () => 250;' \
     >"$stack_tmp/client-redial.js"
   broker_env+=(BUN_OPTIONS="--preload=$stack_tmp/client-redial.js")
+  jq '.mcpServers.envoy.env_vars += ["BUN_OPTIONS"]' \
+    "$codex_manifest" >"$work/codex-manifest.json"
+  mv "$work/codex-manifest.json" "$codex_manifest"
 fi
 over_wss=()
 for label in omp claude "${codex_labels[@]}"; do
