@@ -1077,7 +1077,7 @@ _PACK_CONTENT_DATA = [
     "//plugins/codex-cipher:tree",
     "//plugins/pi-cipher:tree",
     "//plugins/pi-dispatch:tree",
-    "//scripts:tree",
+    "//scripts:all_files",
     "//skills:tree",
 ]
 
