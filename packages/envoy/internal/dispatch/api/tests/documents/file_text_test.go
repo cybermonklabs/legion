@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -474,7 +473,7 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 
 func TestAFileTextLaneThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
 	t.Parallel()
-	unreachable := storetest.Reopened(t, storetest.Open(t), func(*pgxpool.Config) {})
+	unreachable := storetest.SecondProcess(t, storetest.Open(t))
 	unreachable.Pool.Close()
 	fake := clocktest.New(fileTextClockStart)
 	lane := documents.FileTextExtractorFreshForTest(documents.NewFileTextExtractorForTest(unreachable, "", fake), nil)

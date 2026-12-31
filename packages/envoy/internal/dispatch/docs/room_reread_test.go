@@ -472,12 +472,12 @@ func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 	go func() {
 		defer close(done)
 		finished <- service.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
-			var milliseconds int64
-			if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
+			wait, err := lockTimeout(ctx, tx)
+			if err != nil {
 				return err
 			}
 			select {
-			case waits <- time.Duration(milliseconds) * time.Millisecond:
+			case waits <- wait:
 			case <-ctx.Done():
 				return ctx.Err()
 			}

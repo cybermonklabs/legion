@@ -345,7 +345,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 
 func TestASearchItemsWorkerThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
 	t.Parallel()
-	unreachable := storetest.Reopened(t, storetest.Open(t), func(*pgxpool.Config) {})
+	unreachable := storetest.SecondProcess(t, storetest.Open(t))
 	unreachable.Pool.Close()
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	worker := search.SearchItemsWorkerForTest(unreachable, nil, fake)

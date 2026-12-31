@@ -106,6 +106,7 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 func TestASmallBuildEndsWithItsCaller(t *testing.T) {
 	t.Parallel()
 	store, _ := openStepTestStore(t)
+	letSitIdle(t, store)
 	store.budget = time.Hour
 	set := fstest.MapFS{"migrations/0001_tables.up.sql": {Data: []byte("create table t1 (k integer)")}}
 	if err := store.migrate(t.Context(), set); err != nil {
