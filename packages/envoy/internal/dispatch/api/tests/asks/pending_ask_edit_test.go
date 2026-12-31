@@ -49,18 +49,18 @@ func (s *pendingPatchStore) AppendRoomFlush(ctx context.Context, room string, fl
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && s.appended == nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
-	first, count, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
+	first, stored, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 	if err == nil && s.appended != nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		s.appended <- count
-		return first, count, docs.ErrIssueClosed
+		s.appended <- len(stored)
+		return first, stored, docs.ErrIssueClosed
 	}
-	return first, count, err
+	return first, stored, err
 }
 
 func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {

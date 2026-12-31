@@ -205,11 +205,11 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 		}
 		return s.askCatchUpOn(flush.room, err, ErrRoomBehindHead)
 	}
-	if stored < len(updates) {
+	if len(stored) < len(updates) {
 		return fmt.Errorf("%w: room %s's document belongs to a closed issue, which refused %d of the %d updates this transaction flushed",
-			ErrIssueClosed, flush.room, len(updates)-stored, len(updates))
+			ErrIssueClosed, flush.room, len(updates)-len(stored), len(updates))
 	}
-	flush.appendedRun(taking, updates, first)
+	flush.appendedRun(taking, stored, first)
 	return nil
 }
 
@@ -235,7 +235,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			landed:           class.landed,
 			admission:        class.admission,
 			instance:         class.instance,
-			othersMeasured:   class.othersMeasured,
+			othersMeasured:   stored[index].othersMeasured,
 			unmeasuredCredit: cmp.Or(class.credit, class.roomCredit),
 		}
 	}
@@ -381,9 +381,10 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 	if repair == nil {
 		return 0, false, errUnclassifiedRepair
 	}
-	changed := repair.contentChanged
+	changed, othersMeasured := repair.contentChanged, repair.othersMeasured
 	if window.shadow != nil && window.provisional(cursor, repair.seq) {
 		changed = window.shadow.measure(room, repair, window.repairs)
+		othersMeasured = min(othersMeasured, window.shadow.othersMeasured)
 	}
-	return repair.seq, changed || cursor.tookOthersAfter(repair.othersMeasured), nil
+	return repair.seq, changed || cursor.tookOthersAfter(othersMeasured), nil
 }

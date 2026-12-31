@@ -183,9 +183,6 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransacti
 		}
 		updates = updates[:admitted]
 	}
-	if kind == appendBrowser {
-		countUnmeasured(updates, cursor, latest > through)
-	}
 	switch {
 	case historyReplaced(stand, read.latest, read.generation, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
@@ -206,13 +203,16 @@ func gateAppend(ctx context.Context, logger *slog.Logger, tx store.OpenTransacti
 	return latest, admitted, false, nil
 }
 
-func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, behind bool) {
-	for index := range updates {
-		update := &updates[index]
+func countUnmeasured(updates []BrowserUpdate, cursor documentCursor, head int64) []BrowserUpdate {
+	behind := head > standOf(cursor).through
+	counted := slices.Clone(updates)
+	for index := range counted {
+		update := &counted[index]
 		if !update.ContentChanged && (behind || cursor.tookOthersAfter(update.othersMeasured)) {
 			update.ContentChanged, update.Credit = true, update.unmeasuredCredit
 		}
 	}
+	return counted
 }
 
 func replacedHistoryHolds(ctx context.Context, logger *slog.Logger, tx store.OpenTransaction, room string, head int64, updates []BrowserUpdate, maxPending int) (holds bool, err error) {

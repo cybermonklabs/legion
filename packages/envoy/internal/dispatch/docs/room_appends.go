@@ -271,6 +271,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if gating != nil {
+		updates = countUnmeasured(updates, gating, head)
+	}
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, err
 	}

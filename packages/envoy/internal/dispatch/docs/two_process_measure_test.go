@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,12 +24,15 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		measuredBefore   = "the page's process measures the edit, takes in the agent's, then stores its own"
 		settled          = "the page's process measures the edit, takes in the agent's, then a settlement stores its own"
 		measuredAfter    = "the page's process takes in the agent's edit before it measures its own"
+		onItsOwnWrite    = "the page's process takes in the agent's edit and stores its own while a write of its own waits to be published"
 		retyped, awaited = "Second.", ""
+		takenBack        = "Second, agent. back to Second."
 	)
 	for _, c := range []struct {
 		name          string
 		order         string
 		agentReplaces string
+		agentDeletes  bool
 		pageRetypes   string
 		changed       bool
 		version       bool
@@ -36,9 +40,15 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "the text that the agent replaces is typed again", order: behind, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
 		{name: "the text that the agent replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
 		{name: "the text that the agent replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
+		{name: "the text that the agent replaces is typed again", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: retyped, changed: true, version: true},
+		{name: "the agent's words are taken out", order: onItsOwnWrite, agentReplaces: "Second.", pageRetypes: takenBack, changed: true, version: true},
 		{name: "a text beside the agent's is typed again", order: behind, agentReplaces: "First.", pageRetypes: retyped, changed: true},
 		{name: "a text beside the agent's is typed again", order: measuredBefore, agentReplaces: "First.", pageRetypes: retyped, changed: true},
 		{name: "a text beside the agent's is typed again", order: measuredAfter, agentReplaces: "First.", pageRetypes: retyped},
+		{name: "the text that the agent deletes is typed again", order: measuredBefore, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
+		{name: "the text that the agent deletes is typed again", order: settled, agentReplaces: "Second.", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
+		{name: "a text of which the agent deletes a part is typed again", order: measuredBefore, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
+		{name: "a text of which the agent deletes a part is typed again", order: settled, agentReplaces: "ond", agentDeletes: true, pageRetypes: retyped, changed: true, version: true},
 		{name: "a text typed into the agent's waits for it", order: behind, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true},
 		{name: "a text typed into the agent's waits for it", order: measuredBefore, agentReplaces: "Second.", pageRetypes: awaited, changed: true, version: true},
 	} {
@@ -65,6 +75,9 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			var update []byte
 			var stored int64
 			agentsText := strings.TrimSuffix(c.agentReplaces, ".") + ", agent."
+			if c.agentDeletes {
+				agentsText = ""
+			}
 			agentWrites := func() {
 				t.Helper()
 				if _, err := joinedApplyOps(agent, document, []model.EditOp{{Op: "replace", Find: c.agentReplaces, With: agentsText}}, agentVersionActor, nil); err != nil {
@@ -77,6 +90,9 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			pageTypes := func() {
 				t.Helper()
+				if c.pageRetypes == takenBack {
+					_, update = peerEdit(t, room, replaceRun(agentsText, "Second."))
+				}
 				if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 					t.Fatalf("the page's edit: %v", err)
 				}
@@ -100,13 +116,14 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 					t.Fatalf("the page's process takes in the agent's edit: outcome %v (%v), want it applied", outcome, err)
 				}
 			}
-			if c.pageRetypes == awaited {
+			switch c.pageRetypes {
+			case awaited:
 				agentWrites()
 				if err := agent.warmLiveDocument(ctx, document); err != nil {
 					t.Fatalf("open the agent's room: %v", err)
 				}
 				_, update = peerEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
-			} else {
+			case retyped:
 				update = retypeRunAsPeer(t, room, c.pageRetypes)
 			}
 			gated.hold()
@@ -133,6 +150,19 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 				pageTakesIn()
 				pageTypes()
 				pageStores()
+			case onItsOwnWrite:
+				var once sync.Once
+				page.beforePublish = func(*liveWrite) {
+					once.Do(func() {
+						agentWrites()
+						pageTakesIn()
+						pageTypes()
+						pageStores()
+					})
+				}
+				if _, err := joinedApplyOps(page, document, []model.EditOp{{Op: "replace", Find: "First.", With: "First, own."}}, agentVersionActor, nil); err != nil {
+					t.Fatalf("the write of the page's process: %v", err)
+				}
 			}
 			before := latestVersionNumber(t, page, document)
 			settleNow(page, document)
@@ -145,6 +175,18 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			if changed != c.changed {
 				t.Errorf("the page's edit is stored with content_changed = %v, want %v", changed, c.changed)
+			}
+			if c.agentDeletes {
+				if err := crdt.ApplyUpdateV1(room, retypeRunAsPeer(t, room, "First."), "peer"); err != nil {
+					t.Fatalf("the page's next edit: %v", err)
+				}
+				waitForLandedAppends(t, page, document)
+				if err := database.Pool.QueryRow(ctx, `select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1`, document).Scan(&changed); err != nil {
+					t.Fatalf("read the page's next edit: %v", err)
+				}
+				if changed {
+					t.Error("the page's next edit, measured after the agent's deletion was taken in, is stored as a change, want none")
+				}
 			}
 			for _, service := range []*Service{page, agent} {
 				if err := service.Evict(ctx, document); err != nil {
@@ -179,15 +221,19 @@ func TestARepairMeasuredBeforeAnotherProcessesEditCountsAsAChange(t *testing.T) 
 		t.Fatalf("open the document's room: %v", err)
 	}
 	cursor := &roomCursor{}
-	update := []byte{1}
-	service.queueUpdateClass(room, update, documentUpdateClass{seq: 1, cursor: cursor, othersMeasured: 4}, true)
-	for _, c := range []struct {
-		taken   int64
-		changed bool
-	}{{taken: 4}, {taken: 5, changed: true}} {
-		cursor.othersTaken.Store(c.taken)
-		if _, changed, err := service.repairClass(room, cursor, update); err != nil || changed != c.changed {
-			t.Errorf("a repair measured on another process's update 4, with update %d taken in since, counts as a change: %v (%v), want %v", c.taken, changed, err, c.changed)
+	service.queueUpdateClass(room, emptyUpdateV1, documentUpdateClass{seq: 1, cursor: cursor, othersMeasured: 4}, true)
+	repair := func(measured, taken int64, want bool) {
+		t.Helper()
+		cursor.othersTaken.Store(taken)
+		if _, changed, err := service.repairClass(room, cursor, emptyUpdateV1); err != nil || changed != want {
+			t.Errorf("a repair measured on another process's update %d, with update %d taken in since, counts as a change: %v (%v), want %v", measured, taken, changed, err, want)
 		}
 	}
+	repair(4, 4, false)
+	repair(4, 5, true)
+	state := service.lockState(room)
+	state.shadow = &roomShadow{doc: crdt.New(), cursor: cursor, othersMeasured: 3}
+	service.unlockState(room, state)
+	repair(3, 4, true)
+	repair(3, 3, false)
 }

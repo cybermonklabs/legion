@@ -256,8 +256,11 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.failRoom(room, err)
 		return 0, err
 	}
-	if applied != nil {
-		instance.cursor.othersTaken.Store(slices.Max(versions))
+	taken := slices.Max(versions)
+	instance.cursor.othersTaken.Store(taken)
+	if applied == nil {
+		s.observeRoomDoc(room, live)
+		instance.cursor.othersMeasured.Store(taken)
 	}
 	for _, version := range versions {
 		instance.hold.add(version)
