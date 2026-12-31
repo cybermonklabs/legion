@@ -661,7 +661,9 @@ The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_A
 While the writer hold is held the auth service refuses each new login of this kind.
 A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
 After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
-The brokers sign in again within a few seconds after the release, also where they had no connection left.
+A broker that has no connection left signs in again within a few seconds after the release.
+One that still has a connection can take up to half a minute until it signs in at a server that it lacks.
+Until then it cuts there over the connections that it has.
 
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
