@@ -126,7 +126,7 @@ func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 	rig := newTimedSocketRig(t)
 	var holding atomic.Bool
 	reading, release := make(chan struct{}, 1), make(chan struct{})
-	(*core.EventStreamRelayAroundReadForTest(*api.ServerEventRelayForTest(rig.Served))) = func() func() {
+	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
 		if holding.Load() {
 			select {
 			case reading <- struct{}{}:
@@ -135,7 +135,7 @@ func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 			<-release
 		}
 		return nil
-	}
+	})
 	open := func(since *int64) *testserver.SocketClient {
 		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
 		testserver.SubscribeEvents(t, client, "feed", since)

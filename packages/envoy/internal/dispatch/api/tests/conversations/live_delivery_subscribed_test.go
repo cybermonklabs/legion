@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -90,7 +89,7 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 			other := testserver.CreatePlainIssue(t, rig.Handler, "LATE")
 			var holding atomic.Bool
 			reading, release := make(chan struct{}, 1), make(chan struct{})
-			(*core.EventStreamRelayAroundReadForTest(*api.ServerEventRelayForTest(rig.Served))) = func() func() {
+			(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
 				if holding.Load() {
 					select {
 					case reading <- struct{}{}:
@@ -99,7 +98,7 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 					<-release
 				}
 				return nil
-			}
+			})
 			open := func() *testserver.SocketClient {
 				client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
 				testserver.SubscribeEvents(t, client, "feed", nil)
@@ -178,7 +177,7 @@ func TestAFrameWrittenMoreThanAMinuteAfterItsCommitIsTimed(t *testing.T) {
 	}
 	var holding atomic.Bool
 	reading, release := make(chan struct{}, 1), make(chan struct{})
-	(*core.EventStreamRelayAroundReadForTest(*api.ServerEventRelayForTest(rig.Served))) = func() func() {
+	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
 		if holding.Load() {
 			select {
 			case reading <- struct{}{}:
@@ -187,7 +186,7 @@ func TestAFrameWrittenMoreThanAMinuteAfterItsCommitIsTimed(t *testing.T) {
 			<-release
 		}
 		return nil
-	}
+	})
 	letGo := sync.OnceFunc(func() {
 		holding.Store(false)
 		close(release)
