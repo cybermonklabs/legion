@@ -180,12 +180,6 @@ func (s *Store) SearchRanking(ctx context.Context, q Queryer) (SearchRanking, er
 	return readSearchRanking(ctx, q, nil)
 }
 
-// ReadSearchRanking reads on q how keyword search ranks on the database's state, and creates nothing:
-// for a process that decided no ranking, such as a load test's.
-func ReadSearchRanking(ctx context.Context, q Queryer) (SearchRanking, error) {
-	return readSearchRanking(ctx, q, nil)
-}
-
 // SearchRead is how a search of the present finds its keyword candidates now.
 type SearchRead struct {
 	Builtin bool           // the built-in read answers, not the BM25 read

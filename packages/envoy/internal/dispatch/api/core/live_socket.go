@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -61,7 +60,6 @@ type LiveSocket struct {
 	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
 	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
 	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
-	Delivery     *events.LiveDelivery                       `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -286,16 +284,11 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 	case QueuedLiveEvent:
 		select {
 		case <-frame.Epoch:
-			frame.Live = false
 			queued.from.progress.Dropped = append(queued.from.progress.Dropped, frame)
 			return true
 		default:
 		}
-		var wire any = frame.Wire
-		if frame.Live {
-			wire = liveDeliveredFrame{frame: frame.Wire, event: frame.Position, created: frame.CreatedAt}
-		}
-		if !socket.writeFrame(ctx, wire) {
+		if !socket.writeFrame(ctx, frame.Wire) {
 			return false
 		}
 		queued.from.progress.Written = frame.Position
@@ -320,11 +313,6 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.closeForCaller(ctx)
 		return false
 	}
-	var delivered int64
-	var created time.Time
-	if fresh, ok := frame.(liveDeliveredFrame); ok {
-		frame, delivered, created = fresh.frame, fresh.event, fresh.created
-	}
 	var relayMillis int64
 	var measured bool
 	if agent, ok := frame.(LiveAgentFrame); ok && agent.Timing.Closing != 0 {
@@ -341,9 +329,6 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 	if err := socket.Conn.WriteMessage(gws.TextMessage, data); err != nil {
 		socket.EndReads(0)
 		return false
-	}
-	if delivered != 0 {
-		socket.Delivery.Delivered(events.DeliveredSocket, delivered, created, socket.Delivery.Now())
 	}
 	if measured && socket.RelayLatency != nil {
 		socket.RelayLatency.Observe(float64(relayMillis) / 1000)

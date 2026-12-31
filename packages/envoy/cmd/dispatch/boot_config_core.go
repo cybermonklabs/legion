@@ -43,9 +43,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 	}
 	boot = resolveBootIssuesCore(env, boot)
-	finalLog, err := finalMetricsLog(env)
-	problems.invalid("DISPATCH_FINAL_METRICS_LOG", err)
-	boot.FinalMetricsLog = finalLog
 	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
 	if err != nil {
 		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))

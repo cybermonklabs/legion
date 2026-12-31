@@ -888,7 +888,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				unansweredProbes = append(unansweredProbes, batch.unansweredProbe)
 			}
 			if batch.sent > 0 {
-				slog.Info(sentBatchMessage, sentBatchAttrs(o.instance, batch)...)
+				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
+					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
 			}
 			// A batch this scan ended, or the process's stop ended, reports that end and not
 			// a failure of its own.
@@ -924,13 +925,6 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			}
 		}
 	}
-}
-
-const sentBatchMessage = "dispatch outbox: sent batch"
-
-func sentBatchAttrs(instance uuid.UUID, batch batchResult) []any {
-	return append([]any{"instance", instance, "sent", batch.sent, "published", batch.published,
-		"first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started}, batch.commitToAck.logAttrs()...)
 }
 
 type ranBatch struct {

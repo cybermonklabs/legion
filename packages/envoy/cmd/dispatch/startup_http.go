@@ -386,8 +386,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines,
-		finalMetricsStep(boot.FinalMetricsLog, state.liveDelivery, met, slog.Default()))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

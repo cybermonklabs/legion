@@ -141,21 +141,13 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
 }
 
-// ParentHeadDue is the predicate of a pull_request_heads row the reconcile's parent pull requests
-// step reads (ReadParentPullRequests): a row with a read_via, open and unread or last read at or
-// before readBefore, or merged and unread or, below rule, last read by then. readBefore is the SQL of
-// the time its read period before the pass. Its statement opens with HeadsAwaitingRepositoryID.
-func ParentHeadDue(readBefore, rule string) string {
-	return `read_via is not null
-	  and ((state = 'open' and (checked_at is null or checked_at <= ` + readBefore + `))
-	    or (state = 'merged' and (checked_at is null
-	        or (checked_at <= ` + readBefore + ` and attribution_rule < ` + rule + ` and not ` + headAwaitsRepositoryID + `))))`
-}
-
 var dueParentPullRequestsQuery = `
-	` + HeadsAwaitingRepositoryID + `
+	with recursive ` + issuesAwaitingRepositoryID + `
 	select repo, number, head_sha, state, checked_at from pull_request_heads
-	where ` + ParentHeadDue("$1", "$3") + `
+	where read_via is not null
+	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
+	    or (state = 'merged' and (checked_at is null
+	        or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
 	order by checked_at nulls first, repo, number
 	limit $2`
 

@@ -517,7 +517,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// here, the hold covering the window it opened; whether those answers may still be
 	// scheduled is the record's own check, on the database's clock (recordBatch).
 	settleAndRecord := func(owned []*batchEvent, releaseUnacknowledged bool) (settlement, error) {
-		acked := deps.Broker.Delivery().Now()
 		deps.prior.note(owned)
 		// Written even when ctx has ended: a process stopping mid-batch records what NATS already
 		// accepted and releases the rest.
@@ -567,9 +566,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					deps.prior.recorded(result.id)
 				}
 			}
-		}
-		if err == nil && holds {
-			result.commitToAck.add(observeBusDeliveries(deps, settled, acked))
 		}
 		return done, err
 	}
@@ -780,7 +776,6 @@ type batchResult struct {
 	natsLost, noWake          bool
 	excluded                  bool
 	unansweredProbe           *lateProbe
-	commitToAck               commitToAck
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of

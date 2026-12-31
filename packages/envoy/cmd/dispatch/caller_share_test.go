@@ -160,7 +160,7 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 			stopped := make(chan error, 1)
 			go func() {
 				_, err := serveUntilStopped(ctx, signal, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil, nil)
+					func(time.Time) {}, func() {}, waitIntakes, deregister, nil, nil, quickHTTPDrain, shutdownProbes(0), nil)
 				stopped <- err
 			}()
 			spend()

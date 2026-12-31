@@ -719,8 +719,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		if !ciReadSettles(err) {
-			slog.Warn("dispatch: read the CI record of a head whose check states are owed; the issue is settled again later",
-				"issue", issue, "repo", subject.Repo, "head", subject.Head, "error", err)
 			computed.retry = true
 			if computed.ciReadErr == nil {
 				computed.ciReadErr = err

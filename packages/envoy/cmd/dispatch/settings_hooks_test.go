@@ -29,9 +29,6 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_TEST_ROUTE_DELAY": TestTheRouteDelayHookDelaysOnlyItsRoute,
-	"DISPATCH_TEST_PLANT_ITEM":  TestThePlantHookAddsTheItemToOnlyItsRoute,
-	backfillSpacingSetting:      TestTheBackfillSpacesEachInstallationsCallsAsTheSpacingSettingSays,
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT": func(t *testing.T) {
 		const name = "DISPATCH_TEST_STORE_DELIVERY_LIMIT"
 		for raw, want := range map[string]time.Duration{"": 0, "90s": 90 * time.Second} {

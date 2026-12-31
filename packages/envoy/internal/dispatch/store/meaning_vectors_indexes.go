@@ -68,13 +68,8 @@ const meaningVectorPartitionTakesNoGraph = `exists (select from public.projects 
 	where public.meaning_vectors_partition_name(p.key) = $1 and (` + HiddenProjectSQL + ` or not ` + meaningVectorProjectHasPartition + `))`
 
 func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
-	return ReadMeaningVectorWorkSettled(ctx, s.Pool)
-}
-
-// ReadMeaningVectorWorkSettled is MeaningVectorWorkSettled read on q, such as a load test's session.
-func ReadMeaningVectorWorkSettled(ctx context.Context, q Queryer) (bool, error) {
 	var settled bool
-	if err := q.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
+	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
 		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
 		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {

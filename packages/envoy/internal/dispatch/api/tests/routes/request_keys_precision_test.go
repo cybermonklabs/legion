@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -176,35 +175,6 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 		held := rig.Send(t, "a", nil, "alice", "located")
 		if got, want := held.Result().Header, again.Result().Header; !apitest.Replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
 			t.Fatalf("the replay sent %v, want %v; field names are case-insensitive", got, want)
-		}
-	})
-	t.Run("receiver identity is not replayed", func(t *testing.T) {
-		process := "first-process"
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set(docs.ProcessHeader, process)
-			rig.Handler.ServeHTTP(w, r)
-		})
-		first := apitest.KeyedRequest(t, handler, http.MethodPost, "/test/a/writes", nil, "alice", "receiver")
-		process = "second-process"
-		again := apitest.KeyedRequest(t, handler, http.MethodPost, "/test/a/writes", nil, "alice", "receiver")
-		if !apitest.Replayed(again) || again.Body.String() != first.Body.String() || again.Header().Get(docs.ProcessHeader) != "second-process" {
-			t.Fatalf("replayed answer changed its body or named a stale receiver: status %d, headers %v, body %s", again.Code, again.Header(), again.Body.String())
-		}
-		var stored http.Header
-		if err := rig.Database.Pool.QueryRow(t.Context(),
-			`select headers from request_keys where login = 'alice' and idempotency_key = 'receiver'`).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		if stored.Get(docs.ProcessHeader) != "" {
-			t.Errorf("request-key storage retained the original receiving process: %v", stored)
-		}
-		if _, err := rig.Database.Pool.Exec(t.Context(), `update request_keys set headers = headers || $1::jsonb
-			where login = 'alice' and idempotency_key = 'receiver'`, http.Header{docs.ProcessHeader: {"stale-stored-process"}}); err != nil {
-			t.Fatal(err)
-		}
-		old := apitest.KeyedRequest(t, handler, http.MethodPost, "/test/a/writes", nil, "alice", "receiver")
-		if !apitest.Replayed(old) || old.Header().Get(docs.ProcessHeader) != "second-process" || old.Body.String() != first.Body.String() {
-			t.Fatalf("an older stored answer replaced its current receiver identity: headers %v, body %s", old.Header(), old.Body.String())
 		}
 	})
 }

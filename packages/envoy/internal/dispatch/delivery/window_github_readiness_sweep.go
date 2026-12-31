@@ -44,7 +44,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 			}
 			next := r.clock.Now().Add(windowReadinessSweepInterval)
 			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
-				if err := r.SweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
+				if err := r.sweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
 			})
@@ -53,14 +53,7 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 	})
 }
 
-// SweepGitHubReadiness runs one readiness sweep of each repository WithGitHubReadiness names, one
-// after another, each within windowReadinessSweepTimeout: it reads every open pull request of the
-// repository, records the GitHub readiness of each, and records the repository's coverage
-// (merge_window_repositories.github_readiness_complete_at) only when it read and recorded all of
-// them. It logs each repository's census and answers every repository's failure joined, an
-// incomplete read as errReadinessIncomplete. Run's sweep loop calls it under the sweep lease every
-// windowReadinessSweepInterval; a caller that runs no Run, a test harness, may call it directly.
-func (r *WindowReconcile) SweepGitHubReadiness(ctx context.Context) error {
+func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	var errs []error
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)

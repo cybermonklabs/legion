@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -32,8 +31,6 @@ func documentTestHooks(bootConfig, *docs.Deps) {}
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
 func testHookModels(*routes.AppContextOptions, writingSettings, *modelpace.Pacer) error { return nil }
-
-func readBackfillSpacing(settingValues, *time.Duration) error { return nil }
 
 func recordRequestStarts(handler http.Handler) http.Handler { return handler }
 

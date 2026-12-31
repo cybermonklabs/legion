@@ -145,7 +145,7 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				if !delivery.sendLive(ctx, after, event) {
+				if !delivery.sendPage(ctx, after, []events.RelayedEvent{event}) {
 					return
 				}
 				after = event.Event.ID
@@ -190,15 +190,7 @@ type socketEventDelivery struct {
 	toldHidings []int64
 }
 
-func (d *socketEventDelivery) sendLive(ctx context.Context, after int64, event events.RelayedEvent) bool {
-	return d.sendEach(ctx, after, []events.RelayedEvent{event}, true)
-}
-
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []events.RelayedEvent) bool {
-	return d.sendEach(ctx, after, events, false)
-}
-
-func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events []events.RelayedEvent, live bool) bool {
 	var hidden []int64
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
@@ -245,9 +237,7 @@ func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events 
 				}
 			}
 		}
-		frame := liveEventFrameAt(d.sub, event, d.epoch)
-		frame.Live = live
-		if d.stream.SendWait(ctx, frame) != nil {
+		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
 			return false
 		}
 		after = event.Event.ID

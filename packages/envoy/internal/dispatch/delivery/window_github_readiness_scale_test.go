@@ -150,7 +150,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	clear(ruleReads)
 	ruleMu.Unlock()
 	start = clock.Now()
-	err = r.SweepGitHubReadiness(ctx)
+	err = r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
 	if err != nil || elapsed >= windowReadinessSweepTimeout ||
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
@@ -230,7 +230,7 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 			t.Errorf("the census read rules on %q, want %q", ref, branch)
 		}
 	}
-	if err := r.SweepGitHubReadiness(ctx); err != nil {
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var ref, head, merge, movedHead, movedRules *string

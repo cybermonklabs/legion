@@ -13,13 +13,11 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
-	RelayListenerApplicationName        = "dispatch-event-relay"
-	DeliveryHubListenerApplicationName  = "dispatch-delivery-hub"
-	OutboxListenerApplicationName       = "dispatch-outbox-listen"
-	CommitStampsListenerApplicationName = "dispatch-commit-stamps-listen"
-	CommitStampsSenderApplicationName   = "dispatch-commit-stamps"
-	ListenerApplicationPrefix           = "dispatch-listener "
-	RoomSyncSenderApplicationPrefix     = "dispatch-sender "
+	RelayListenerApplicationName       = "dispatch-event-relay"
+	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
+	OutboxListenerApplicationName      = "dispatch-outbox-listen"
+	ListenerApplicationPrefix          = "dispatch-listener "
+	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )
 
 type PoolRow struct {
@@ -61,8 +59,6 @@ const (
 	relayListener
 	deliveryHubListener
 	outboxListener
-	commitStampsListener
-	commitStampsSender
 	poolKindCount
 )
 
@@ -89,8 +85,6 @@ var poolTable = [poolKindCount]PoolRow{
 	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
 	deliveryHubListener:       {Name: "listener: delivery hub", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: DeliveryHubListenerApplicationName},
 	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},
-	commitStampsListener:      {Name: "listener: commit stamps", Roles: roles.All, Default: 1, Field: "listen", applicationName: CommitStampsListenerApplicationName},
-	commitStampsSender:        {Name: "listener: commit stamps sender", Roles: roles.All, Default: 1, Field: "listen", applicationName: CommitStampsSenderApplicationName},
 }
 
 func PoolTable() []PoolRow { return slices.Clone(poolTable[:]) }
@@ -290,10 +284,6 @@ func listenerKind(name string) (poolKind, bool) {
 		return deliveryHubListener, true
 	case name == OutboxListenerApplicationName:
 		return outboxListener, true
-	case name == CommitStampsListenerApplicationName:
-		return commitStampsListener, true
-	case name == CommitStampsSenderApplicationName:
-		return commitStampsSender, true
 	default:
 		return 0, false
 	}

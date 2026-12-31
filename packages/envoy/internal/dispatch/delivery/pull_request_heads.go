@@ -1919,7 +1919,9 @@ const PullRequestHeadBatch = 200
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where `+StaleHeadUnread+`
+		where read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))
 		order by repo, number
 		limit $1
 	`, limit)
@@ -1933,7 +1935,12 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	rejudged, err := listStaleHeads(ctx, pool, `
 		with recursive `+issuesAwaitingRepositoryID+`
 		select repo, number from pull_request_heads
-		where `+StaleHeadBelowRule("$1")+`
+		where read_via is null
+		  and checked_at is not null
+		  and ((state in ('open', 'merged') and attribution_rule < $1 and not `+headAwaitsRepositoryID+`)
+		    or (state = 'open' and attribution_complete and
+		        ((attribution_rule = $1 and read_inputs_digest is null)
+		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
@@ -1942,29 +1949,6 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	}
 	return append(heads, rejudged...), nil
 }
-
-// StaleHeadUnread is the predicate of a pull_request_heads row the reconcile reads because no read
-// has reached it since its last write (ListStalePullRequestHeads): an open or merged row with no
-// read_via and no checked_at.
-const StaleHeadUnread = `read_via is null
-		  and ((state = 'open' and checked_at is null)
-		    or (state = 'merged' and checked_at is null))`
-
-// StaleHeadBelowRule is the predicate of a read pull_request_heads row the reconcile offers again:
-// attributed below rule while its repository's id is known, or an open row whose attribution misses
-// its read inputs or its base. Its statement opens with HeadsAwaitingRepositoryID.
-func StaleHeadBelowRule(rule string) string {
-	return `read_via is null
-		  and checked_at is not null
-		  and ((state in ('open', 'merged') and attribution_rule < ` + rule + ` and not ` + headAwaitsRepositoryID + `)
-		    or (state = 'open' and attribution_complete and
-		        ((attribution_rule = ` + rule + ` and read_inputs_digest is null)
-		         or (issue_key is not null and (base_sha_head is null or base_sha_unordered)))))`
-}
-
-// HeadsAwaitingRepositoryID is the WITH clause that StaleHeadBelowRule and ParentHeadDue read the
-// issues of heads whose repository's id is not recorded yet from.
-var HeadsAwaitingRepositoryID = `with recursive ` + issuesAwaitingRepositoryID
 
 // RejudgedHeadsPerPass bounds reads for older attribution, missing inputs and missing or ambiguous base observations.
 // The rest of the batch is available for unread rows.
