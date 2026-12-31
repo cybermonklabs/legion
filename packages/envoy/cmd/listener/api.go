@@ -3550,7 +3550,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 						slog.String("session_id", body.SessionID), slog.Bool("own_token", brokerToken),
 						slog.String("error", err.Error()), slog.String("authority_error", authorityErr.Error()))
 					if !brokerToken {
-						privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
+						privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 						return
 					}
 				}
