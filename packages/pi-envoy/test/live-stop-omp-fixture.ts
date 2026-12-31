@@ -195,6 +195,7 @@ async function openSession<H>(
   extensions: readonly string[],
   launch: HostLaunch<H>
 ) {
+  const began = performance.now();
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
   const modelTurns: ModelTurn[] = [];
@@ -285,7 +286,9 @@ async function openSession<H>(
   cleanup.push(async () => {
     for (const release of releaseModel) release();
   });
+  const profileBegan = performance.now();
   await writeStandinProfile(home, base, launch.profile);
+  const profileReady = performance.now();
 
   const closed: { error?: unknown } = {};
   const host = launch.start(
@@ -306,6 +309,7 @@ async function openSession<H>(
       closed.error = error;
     }
   );
+  const hostLaunched = performance.now();
   function observe<T>(what: string, probe: () => T | Promise<T>) {
     return until(what, () => {
       if (closed.error !== undefined) throw closed.error;
@@ -317,6 +321,7 @@ async function openSession<H>(
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
+  const registered = performance.now();
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
@@ -345,9 +350,11 @@ async function openSession<H>(
     },
   });
   await connection.flush();
+  const replayBegan = performance.now();
   await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), {
     timeout: Math.floor(timeLeft()),
   });
+  const replayAcknowledged = performance.now();
   const ping = setInterval(() => {
     connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
@@ -381,6 +388,18 @@ async function openSession<H>(
     sentAt,
     sessions,
     sid,
+    hostStartupBounds: {
+      hostLaunchedAt: performance.timeOrigin + hostLaunched,
+      registeredAt: performance.timeOrigin + registered,
+    },
+    startup: {
+      fixtureMs: profileBegan - began,
+      profileMs: profileReady - profileBegan,
+      launchMs: hostLaunched - profileReady,
+      registrationMs: registered - hostLaunched,
+      subscriberMs: replayBegan - registered,
+      replayMs: replayAcknowledged - replayBegan,
+    },
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
     },

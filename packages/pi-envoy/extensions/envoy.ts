@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -492,6 +493,18 @@ import {
 } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+const stopStartupReport = process.env.LEGION_TEST_STOP_STARTUP_REPORT;
+const stopStartupMarks = new Set<string>();
+
+function markStopStartup(phase: string): void {
+  if (stopStartupReport === undefined || stopStartupMarks.has(phase)) return;
+  stopStartupMarks.add(phase);
+  appendFileSync(
+    stopStartupReport,
+    `${JSON.stringify({ phase, at: performance.timeOrigin + performance.now(), pid: process.pid })}\n`
+  );
+}
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -1242,6 +1255,7 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
 }
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+  markStopStartup("extensionEntered");
   const pi = scrubbedHost(hostApi);
   const vars = newEnvoyExtensionState();
   const logger = gatedLogger(() => vars.shuttingDown, scrubbedHostLogger);
@@ -1487,6 +1501,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     vars,
     later
   );
+  markStopStartup("extensionReady");
 }
 
 function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
@@ -7824,6 +7839,7 @@ function installRegistration(
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
+        markStopStartup("interestRequest");
         return send({
           sessionID: registeringFor,
           directory: vars.sessionDirectory,
@@ -8598,6 +8614,7 @@ function installReconcile(
     handle: TaskHandle
   ): Promise<boolean> => {
     if (vars.shuttingDown) return false;
+    markStopStartup("passStarted");
     const host = context.sessionManager.getSessionId();
     noteMove(host);
     if (vars.sessionID !== host) restoreLocalSessionState(context);
@@ -8645,6 +8662,7 @@ function installReconcile(
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
     }
+    markStopStartup("recordsReady");
     sessionBack(host);
     let inboundFailure: unknown;
     const visit = registrations.visit();
@@ -8679,6 +8697,7 @@ function installReconcile(
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
       failureText === undefined ? undefined : { sessionID: host, text: failureText };
+    markStopStartup("registrationPrepared");
     const registration = await registrations
       .register({
         send: (sent) => sendRegistration(handle.register, sent, failureText),
@@ -9610,6 +9629,7 @@ function installSessionLifecycle(
     stopAgentStreamWork,
   } = scope;
   pi.on("session_start", async (_event, context) => {
+    markStopStartup("sessionStarted");
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
       vars.subagentContext = context;
@@ -9628,6 +9648,7 @@ function installSessionLifecycle(
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    markStopStartup("transcriptRestored");
     transcriptSources.began(context.sessionManager);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
