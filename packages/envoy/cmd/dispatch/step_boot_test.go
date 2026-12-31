@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -339,7 +340,6 @@ func awaitNoReleaseWork(t *testing.T, p *dispatchProcess) {
 func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	unlock := holdServingRegistry(t, db)
-	env["DISPATCH_PPROF_PORT"] = "0"
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	if len(releaseWork(t, p)) == 0 {
@@ -347,17 +347,18 @@ func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[stri
 	}
 	unlock()
 	waitReadyz(t, p)
-	awaitNoReleaseWork(t, p)
 	return p
 }
 
 func awaitReadinessChecks(t *testing.T, db *store.Store, checks int) {
 	t.Helper()
-	var last int64
-	seen := -1
+	scans := func() int64 {
+		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]
+	}
+	seen, last := 0, scans()
 	testwait.Until(t, fmt.Sprintf("%d more readiness checks of the recorded migrations", checks), func() (string, bool) {
-		if scans := postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]; scans != last || seen < 0 {
-			last = scans
+		if now := scans(); now != last {
+			last = now
 			seen++
 		}
 		return fmt.Sprintf("%d of them, the last at %d scans", seen, last), seen >= checks
@@ -454,7 +455,9 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	nameServerConnections(t, env)
+	env["DISPATCH_PPROF_PORT"] = "0"
 	p := stepProcessThatPolledUntilReady(t, db, env)
+	awaitNoReleaseWork(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
 	requireReadyz(t, p.url(""), time.Second)
 	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
@@ -466,14 +469,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
 
-	gate, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("hold a release pass at its receipt: %v", err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
-		t.Fatalf("hold a release pass at its receipt: %v", err)
-	}
+	coverageHold(t, db, "release_pass_receipts")
 	env["DISPATCH_MIGRATE_STEP"] = "off"
 	passing := stepProcess(t, db, env)
 	testwait.Until(t, "the goroutines of a server that runs its release passes at boot to name one, as the same read of the ready server looked for", func() (fmt.Stringer, bool) {
@@ -778,6 +774,7 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 //nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
+	facts.LetRowsDiffer(t, db.Pool)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)

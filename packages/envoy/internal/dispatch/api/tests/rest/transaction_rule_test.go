@@ -172,10 +172,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 					write.name, response.Code, response.Body.String())
 			}
 			begun := transactionStart(t, database, callPID)
-			late := time.NewTimer(time.Until(begun.Add(lateLockWaitStart)))
-			defer late.Stop()
+			testwait.Span(t, time.Until(begun.Add(lateLockWaitStart)), "the second lock wait starts late in the transaction's bound, which PostgreSQL counts in real time")
 			select {
-			case <-late.C:
+			default:
 			case response := <-answered:
 				t.Fatalf("%s answered while the issue's owner lock was held, before %s of its bound: status=%d body=%s",
 					write.name, lateLockWaitStart, response.Code, response.Body.String())
@@ -488,11 +487,7 @@ func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
 		close(proxy.stopped)
-		proxy.mu.Lock()
-		for _, conn := range proxy.open {
-			_ = conn.Close()
-		}
-		proxy.mu.Unlock()
+		proxy.cut()
 		testwait.Returns(t, "every connection of the proxy to Postgres to end", proxy.served.Wait)
 	})
 	return proxy
@@ -518,6 +513,19 @@ func (p *postgresProxy) holdMessageAfterStatement(text string) {
 func (p *postgresProxy) holdReadyAfterErrorOf(text string) {
 	p.readyText = []byte(text)
 	p.readyArmed.Store(true)
+}
+
+func (p *postgresProxy) dialPostgres(ctx context.Context, _, _ string) (net.Conn, error) {
+	conn, _, err := p.postgres.Dial(ctx)
+	return conn, err
+}
+
+func (p *postgresProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, conn := range p.open {
+		_ = conn.Close()
+	}
 }
 
 func (p *postgresProxy) accept() {

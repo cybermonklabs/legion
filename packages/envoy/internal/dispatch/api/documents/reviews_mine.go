@@ -33,16 +33,17 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	response, err := readMyReviews(r.Context(), s.Deps.Store.Pool, caller, *model.ServerViewer, filters, limit, offset)
+	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	for index := range response.Rows {
-		response.Rows[index].Shape(reader)
+	response, err := readMyReviews(r.Context(), s.Deps.Store.Pool, caller, viewer, filters, limit, offset)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	reader.Resolve()
+	s.shapeMyReviews(r.Context(), r, response.Rows)
 	core.WriteJSON(w, http.StatusOK, response)
 }
 
@@ -76,14 +77,20 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.shapeMyReviews(ctx, r, reviews.Rows)
+	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
+}
+
+// shapeMyReviews makes rows what the viewer that ctx holds may see of them.
+func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []core.MyReviewRead) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	for index := range reviews.Rows {
-		row := &reviews.Rows[index]
+	for index := range rows {
+		row := &rows[index]
 		row.Actor = core.VisibleActor(ctx, row.Document.Project, row.Actor)
+		row.ParentIssueKey = core.ShownIssueKey(ctx, row.ParentIssueKey)
 		row.Shape(reader)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
 }
 
 func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) (core.MyReviewsRead, error) {
