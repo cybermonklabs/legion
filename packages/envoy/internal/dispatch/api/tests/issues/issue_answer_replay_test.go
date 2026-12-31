@@ -744,17 +744,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				}
 				checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
 					t.Helper()
-					apitest.RequireTaken(t, "parent status conflict", response, http.StatusConflict)
-					answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-					if answer.Code != tc.code || len(answer.Issues) != len(keys) {
-						t.Errorf("wrong conflict shape: %s", response.Body)
-					}
-					for _, key := range keys {
-						if !slices.ContainsFunc(answer.Issues, func(issue core.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
-							!strings.Contains(answer.Error, key) {
-							t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
-						}
-					}
+					requireConflict(t, "the conflict", response, tc.code, keys...)
 					if kept.v2 {
 						requireConflictProblem(t, "the conflict", response)
 					}
@@ -805,23 +795,10 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 	end := func(key string) *httptest.ResponseRecorder {
 		return send(key, map[string]any{"action": "end", "item": 1, "effect": 2})
 	}
-	requireConflict := func(what string, response *httptest.ResponseRecorder, keys ...string) {
+	checkConflict := func(what string, response *httptest.ResponseRecorder, keys ...string) {
 		t.Helper()
-		apitest.RequireTaken(t, what, response, http.StatusConflict)
+		requireConflict(t, what, response, "PARENT_STATUS_CONFLICT", keys...)
 		requireConflictProblem(t, what, response)
-		answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-		named := make([]string, 0, len(answer.Issues))
-		for _, issue := range answer.Issues {
-			named = append(named, issue.Key)
-			if !strings.Contains(answer.Error, issue.Key) {
-				t.Errorf("%s does not name %s in its text: %s", what, issue.Key, response.Body)
-			}
-		}
-		slices.Sort(named)
-		slices.Sort(keys)
-		if answer.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(named, keys) {
-			t.Errorf("%s = %s over %q, want PARENT_STATUS_CONFLICT over %q", what, answer.Code, named, keys)
-		}
 	}
 
 	opened := send("join", apitest.OutageJoin(1, 1, "dispatch", "start failed"))
@@ -833,54 +810,77 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 	closed := rig.Issue(t, apitest.PrivateTestProject, "Closed child whose project closes", map[string]any{"parent": outage})
 	below := rig.Issue(t, apitest.BrokerTestProject, "Visible issue below the closed child", map[string]any{"parent": closed})
 	apitest.SetIssueStatus(t, rig.Handler, closed, "done")
-	requireConflict("the refused end", end("end"), visible, hidden, below)
+	checkConflict("the refused end", end("end"), visible, hidden, below)
 
 	rig.MakePrivate(t)
-	requireConflict("a new end", end("new-end"), visible, below)
+	checkConflict("a new end", end("new-end"), visible, below)
 	repeat := end("end")
 	if repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("the end did not replay its kept refusal: %s", repeat.Body)
 	}
-	requireConflict("the repeat", repeat, visible, below)
+	checkConflict("the repeat", repeat, visible, below)
 	requireNoneOf(t, repeat, hidden, hiddenTitle, closed)
 }
 
-func TestEachKeptRefusalThatListsIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
+func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
-	kept := []byte(`{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`)
-	listsIssues := func(body any) bool {
+	kept := map[string]string{
+		"issues":  `{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`,
+		"changed": `{"code":"ISSUE_CHANGED","error":"The issue changed.","changed":[{"key":"` + hidden + `","status":"todo","parent":null,"previous_last_seq":1}]}`,
+	}
+	namesIssuesIn := func(body any, member string) bool {
 		declared := reflect.TypeOf(body)
 		if declared == nil || declared.Kind() != reflect.Struct {
 			return false
 		}
 		return slices.ContainsFunc(reflect.VisibleFields(declared), func(field reflect.StructField) bool {
-			return field.Tag.Get("json") == "issues"
+			return field.Tag.Get("json") == member
 		})
 	}
-	checked := 0
+	checked := map[string]int{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.NoRequestKey || route.Method == http.MethodGet {
+		if !core.KeyedMethodForTest(route) {
 			continue
 		}
 		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
 		ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, mounted),
 			model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
 		for _, refusal := range slices.Concat(route.Shape.Refusals, route.Shape.Also) {
-			if refusal.Status < http.StatusBadRequest || !listsIssues(refusal.Body) {
-				continue
-			}
-			checked++
-			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, kept, apirefusal.V2)
-			if err != nil || strings.Contains(string(got), hidden) {
-				t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+			for member, body := range kept {
+				if refusal.Status < http.StatusBadRequest || !namesIssuesIn(refusal.Body, member) {
+					continue
+				}
+				checked[member]++
+				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), apirefusal.V2)
+				if err != nil || strings.Contains(string(got), hidden) {
+					t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+				}
 			}
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no route declares a refusal that lists issues")
+	if len(checked) != len(kept) {
+		t.Fatalf("the refusals that name issues, by member: %v, want some for each of %d members", checked, len(kept))
+	}
+}
+
+func requireConflict(t *testing.T, what string, response *httptest.ResponseRecorder, code string, keys ...string) {
+	t.Helper()
+	apitest.RequireTaken(t, what, response, http.StatusConflict)
+	answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
+	named := make([]string, 0, len(answer.Issues))
+	for _, issue := range answer.Issues {
+		named = append(named, issue.Key)
+		if !strings.Contains(answer.Error, issue.Key) {
+			t.Errorf("%s does not name %s in its text: %s", what, issue.Key, response.Body)
+		}
+	}
+	slices.Sort(named)
+	slices.Sort(keys)
+	if answer.Code != code || !slices.Equal(named, keys) {
+		t.Errorf("%s = %s over %q, want %s over %q", what, answer.Code, named, code, keys)
 	}
 }
 
