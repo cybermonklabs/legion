@@ -99,7 +99,7 @@ class Check:
 
     def run(self, what, reads, true, why=""):
         """The run after `what` has to do this with both units, and has to say `why` it runs the first one."""
-        code, text = self.start("run", "--watch", "--give", "WORD", "--store", "store", "--root", "project", "--", "python3", self.plugin)
+        code, text = self.start("run", "--watch", "--give", "WORD", "--store", "store", "--root", "project", "--", os.path.realpath(sys.executable), self.plugin)
         print(f"-- {what}: ended with {code}")
         print("".join(f"      {line[:330]}\n" for line in text.splitlines()), end="")
         for unit, wanted in (("reads", reads), ("true", true)):

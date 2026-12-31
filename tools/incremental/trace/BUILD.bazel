@@ -8,8 +8,12 @@ genrule(
         "reads.py",
     ],
     outs = ["trace.txt"],
-    cmd = "python3 -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py) > $@ 2>&1",
-    tools = ["//tools/incremental:engine"],
+    cmd = "$(execpath @trace_python//:python) -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py) > $@ 2>&1",
+    tools = [
+        "//tools/incremental:engine",
+        "@trace_python//:files",
+        "@trace_python//:python",
+    ],
 )
 
 all_files()

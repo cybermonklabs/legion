@@ -637,3 +637,15 @@ workspace_packages_repository(name = "legion_workspace_packages")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+# Scratch: a Python for the one action that asks what the recorder reads (tools/incremental/trace). The worker's image has none.
+trace_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+trace_archive(
+    name = "trace_python",
+    build_file_content = """filegroup(name = "files", srcs = glob(["python/bin/python3.13", "python/lib/python3.13/**"], exclude = ["**/test/**", "**/idlelib/**", "**/ensurepip/**", "**/config-*/**", "**/*.pyc", "**/* *"]), visibility = ["//visibility:public"])
+filegroup(name = "python", srcs = ["python/bin/python3.13"], visibility = ["//visibility:public"])
+""",
+    sha256 = "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+    url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+)
