@@ -836,6 +836,32 @@ func (s *server) architectOwns(w http.ResponseWriter, r *http.Request, grant cre
 	return owns
 }
 
+func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) bool {
+	var owner string
+	var architect claim.Token
+	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, recorded.Tree)
+		if err != nil {
+			return err
+		}
+		owner = walk.Owner(recorded, false)
+		architect, err = walk.Architect(recorded, false)
+		return err
+	})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the architect that owns the issue's plan", "issue", recorded.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the architect that owns the plan of %s", recorded.Key))
+		return false
+	}
+	if architect != grant.Claim {
+		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf(
+			"%s of %s belongs to the architect of %s, not the architect of %s, so %s changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
+			op, recorded.Key, owner, grant.Issue, op))
+		return false
+	}
+	return true
+}
+
 func (s *server) owns(ctx context.Context, grant credential.Grant, recorded record.Issue) (bool, error) {
 	if s.pool == nil || s.records == nil {
 		return false, errors.New("record dependencies are unavailable")

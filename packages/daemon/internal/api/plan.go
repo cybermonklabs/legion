@@ -214,6 +214,9 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		return 0, false
 	}
 	if recorded != nil {
+		if !s.ownsPlanOf(w, r, grant, *recorded, "register_plan") {
+			return 0, false
+		}
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -272,7 +275,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok {
+	if !ok || !s.ownsPlanOf(w, r, grant, recorded, "stop_task") {
 		return
 	}
 	unlock := s.issueLocks.Lock(req.Issue)

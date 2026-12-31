@@ -1710,7 +1710,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 
 func seedMember(t *testing.T, h *harness, key, tree string) {
 	t.Helper()
-	parent := tree
+	seedMemberUnder(t, h, key, tree, tree)
+}
+
+func seedMemberUnder(t *testing.T, h *harness, key, tree, parent string) {
+	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree, Project: testProject, Title: key,
@@ -1725,8 +1729,8 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)
-	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
+	seedMemberUnder(t, h, "LEGION-209", "LEGION-208", "LEGION-211")
 	sub := newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect)
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for version := 1; version <= 3; version++ {
