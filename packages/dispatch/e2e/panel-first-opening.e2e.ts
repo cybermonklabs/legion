@@ -21,6 +21,7 @@ import {
 } from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { expect, test } from "./test";
@@ -377,6 +378,58 @@ test("Back after Enter in Search before its script has come closes it, and nothi
     await page.keyboard.type("infr");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL((url) => url.pathname.startsWith("/projects/INFRA"));
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a comment is typed while the script is refused, and then Search is opened with it.
+test("a refused script of Search leaves the page and the comment that a person types as they are, and the next press asks for it again @webkit @firefox", async ({
+  browser,
+}) => {
+  const issue = await createIssue({ project: "CORE", title: "A comment in the making" });
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    let loads = 0;
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1;
+    });
+    await page.addInitScript(() => {
+      window.addEventListener("vite:preloadError", () => {
+        document.documentElement.setAttribute("data-reload-asked", "true");
+      });
+    });
+    const asked = Promise.withResolvers<void>();
+    const refused = Promise.withResolvers<void>();
+    await page.route(DIALOGS, async (route) => {
+      asked.resolve();
+      await refused.promise;
+      await route.fulfill({ status: 404 });
+    });
+    await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
+    await issueRead(page, `/issues/${issue.key}/conversation`);
+    const comment = composerField(page);
+    await comment.click();
+    await page.keyboard.type("A comment that ");
+    await asked.promise;
+    const came = page.waitForResponse(DIALOGS);
+    refused.resolve();
+    await (await came).finished();
+    await page.keyboard.type("no script takes away");
+    await nextFrames(page);
+    await expect(comment).toBeFocused();
+    await expect(page.locator("html")).not.toHaveAttribute("data-reload-asked");
+
+    await page.unroute(DIALOGS);
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
+    await expect(barField(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(comment).toBeFocused();
+    await expect(comment).toHaveValue("A comment that no script takes away");
+    expect(loads, "the page loaded itself again").toBe(1);
   } finally {
     await context.close();
   }
