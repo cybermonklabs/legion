@@ -2404,6 +2404,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
   reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
   writePersonWait: "api",
 };
 
