@@ -99,10 +99,10 @@ internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
-internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
+internal/dispatch/docs.(*settlement).run
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch
