@@ -116,7 +116,8 @@ func capOutcomes(e mergewindow.Evaluation, out map[int]capOutcome) map[int]capOu
 func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answers) mergewindow.Evaluation {
 	clear(answers)
 	conflictFiles := []string{"s.txt"}
-	for _, q := range mergewindow.Needed(s) {
+	w := mergewindow.NewPassWindow(s)
+	for _, q := range w.Needed() {
 		verdict, files := conflicts.VerdictClean, []string{}
 		if slices.Contains(edges, edge{q.Head, q.Protected}) {
 			verdict, files = conflicts.VerdictConflict, conflictFiles
@@ -124,7 +125,8 @@ func capEvaluate(s mergewindow.Snapshot, edges []edge, answers mergewindow.Answe
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] =
 			conflicts.Answer{Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
-	return mergewindow.Evaluate(s, answers)
+	e := w.Evaluate(answers)
+	return e
 }
 
 type capOracle struct {

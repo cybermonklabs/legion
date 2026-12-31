@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"cmp"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -246,6 +247,12 @@ type window struct {
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
 	running       []runningHold
+	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
+	// read by refreshRanks once the window's facts are set.
+	peer []bool
+	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
+	// so a world reads its own.
+	index *completionIndex
 }
 
 type runningHold struct {
@@ -276,7 +283,7 @@ func newWindow(s Snapshot) *window {
 	}
 	for i, p := range prs {
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
+		if s.BotHeadChecks && !queuedAndRead(&p) && w.readiness[i].Ready {
 			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				if QueuePlaceUnread(p) {
 					w.strictQueueUnread[i] = true
@@ -329,6 +336,11 @@ func (w *window) refreshRanks() {
 			}
 		}
 	}
+	w.peer = make([]bool, len(w.prs))
+	for q := range w.prs {
+		w.peer[q] = w.mayBeAsked(q)
+	}
+	w.index = nil
 }
 
 func runningHoldOf(s Snapshot, p PullRequest, required []string) runningHold {
@@ -451,12 +463,12 @@ func (w *window) stackRun(u int) []int {
 	return run
 }
 
-func stackReadNow(p PullRequest) bool {
+func stackReadNow(p *PullRequest) bool {
 	return p.StackKnown && !slices.Contains(p.Unread, UnreadStack)
 }
 
 func (w *window) nativeStack(i int) (StackPlace, bool) {
-	p := w.prs[i]
+	p := &w.prs[i]
 	if p.Stack == nil || !stackReadNow(p) {
 		return StackPlace{}, false
 	}
@@ -464,7 +476,7 @@ func (w *window) nativeStack(i int) (StackPlace, bool) {
 }
 
 func trunkOf(p PullRequest, defaultBranch string) (string, bool) {
-	if stackReadNow(p) {
+	if stackReadNow(&p) {
 		if p.Stack != nil {
 			return p.Stack.Trunk, true
 		}
@@ -522,8 +534,8 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 }
 
 func (w *window) subject(i int) bool {
-	p := w.prs[i]
-	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
+	p := &w.prs[i]
+	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(*p)) {
 		return false
 	}
 	return w.mayLandOnDefault(i)
@@ -542,7 +554,7 @@ func (w *window) mayLandOnDefault(i int) bool {
 }
 
 func (w *window) queued(i int) bool {
-	return queuedAndRead(w.prs[i])
+	return queuedAndRead(&w.prs[i])
 }
 
 func (w *window) readyOnDefault(i int) bool {
@@ -606,14 +618,14 @@ func (w *window) sharesHead(i int) bool {
 }
 
 func (w *window) unread(i int) bool {
-	p := w.prs[i]
+	p := &w.prs[i]
 	switch {
-	case w.priority[i] == rankExcluded, !w.mayLandOnDefault(i) && !QueuePlaceUnread(p):
+	case w.priority[i] == rankExcluded, !w.mayLandOnDefault(i) && !queuePlaceUnread(p):
 		return false
 	case w.priority[i] == rankCarryUnread:
 		return true
 	}
-	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
+	maybe := p.Queued || w.approvalEvidence(*p) || queuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
@@ -623,8 +635,7 @@ func (w *window) queueHolder(i int) bool {
 }
 
 func (w *window) queueUnread(i int) bool {
-	p := w.prs[i]
-	return w.mayLandOnDefault(i) && (QueuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return w.mayLandOnDefault(i) && (queuePlaceUnread(&w.prs[i]) || w.queued(i) && !w.trunkKnown[i])
 }
 
 func (w *window) queueEntry(q int) bool {
@@ -642,8 +653,8 @@ func (w *window) mayHold(i int) bool {
 }
 
 func (w *window) ruledOut(i int) bool {
-	p := w.prs[i]
-	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
+	p := &w.prs[i]
+	if p.Queued || queuePlaceUnread(p) || w.flying[i] {
 		return false
 	}
 	return w.refusedOutsideQueue(i)
@@ -734,13 +745,13 @@ type question struct {
 }
 
 func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
-	p := w.prs[q]
+	p := &w.prs[q]
 	switch {
 	case q == i:
 		return false, false
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		return false, false
-	case !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q):
+	case !w.peer[q]:
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		return false, false
@@ -749,43 +760,64 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
+// mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
+// (holder), holds by its running checks (runningHolder), may hold on a fact not read
+// (holderUnread), or is in a merge group (inFlight). None of the four reads the run or the layer
+// that asks, so refreshRanks reads them once for each window, into peer, and ask and
+// completionIndex read peer for each run and layer.
+func (w *window) mayBeAsked(q int) bool {
+	return w.holder(q) || w.runningHolder(q) || w.holderUnread(q) || w.inFlight(q)
+}
+
 func (w *window) askQueueHead(i, x, q int) bool {
-	p := w.prs[q]
+	p := &w.prs[q]
 	return w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head
 }
 
 func (w *window) questions(i int) []question {
-	if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
-		return nil
-	}
-	var asked []question
-	below := ""
-	for _, x := range w.chain[i] {
-		ranks := w.layerRanks(x, w.runSources[i])
-		for q := range w.prs {
-			byRank, ok := w.ask(i, x, q, ranks)
-			if !ok {
-				continue
-			}
-			p := w.prs[q]
-			if p.Head == "" {
-				asked = append(asked, question{x: x, q: q, noHead: true})
-				continue
-			}
-			asked = append(asked, question{
-				x: x, q: q, byRank: byRank,
-				key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.Head},
-			})
-			if w.askQueueHead(i, x, q) {
-				asked = append(asked, question{
+	return slices.Collect(w.eachQuestion(i))
+}
+
+// eachQuestion yields the conflict questions of pull request i's run in questions' order: for
+// each layer of its chain, each pull request the layer asks about (ask), with a second question
+// for one whose queue place is at another head (askQueueHead). judgeRun reads them once, so it
+// ranges over them and builds no list.
+func (w *window) eachQuestion(i int) iter.Seq[question] {
+	return func(yield func(question) bool) {
+		if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
+			return
+		}
+		below := ""
+		for _, x := range w.chain[i] {
+			ranks := w.layerRanks(x, w.runSources[i])
+			for q := range w.prs {
+				byRank, ok := w.ask(i, x, q, ranks)
+				if !ok {
+					continue
+				}
+				p := &w.prs[q]
+				if p.Head == "" {
+					if !yield(question{x: x, q: q, noHead: true}) {
+						return
+					}
+					continue
+				}
+				if !yield(question{
+					x: x, q: q, byRank: byRank,
+					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.Head},
+				}) {
+					return
+				}
+				if w.askQueueHead(i, x, q) && !yield(question{
 					x: x, q: q, queueHead: true,
 					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.QueueHead},
-				})
+				}) {
+					return
+				}
 			}
+			below = w.prs[x].Head
 		}
-		below = w.prs[x].Head
 	}
-	return asked
 }
 
 func (w *window) layerRanks(x int, runRanks []int) []int {
@@ -1243,7 +1275,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if runUnread {
 		unread.add(w.unreadLayer[i].Unread, w.unreadLayer[i].Cause, p.Number)
 	}
-	asked := w.questions(i)
 	var mayHold map[string]int
 	var holders []Holder
 	baseConflict := false
@@ -1265,7 +1296,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			below = head
 		}
 	}
-	for _, q := range asked {
+	for q := range w.eachQuestion(i) {
 		x, other := w.prs[q.x], w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&

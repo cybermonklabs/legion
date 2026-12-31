@@ -696,6 +696,51 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	}
 }
 
+func TestWindowReconcilePreservesTheCauseOfAReviewWriteFailure(t *testing.T) {
+	t.Parallel()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	const reviewer = "alice"
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("record the first approval: %v", err)
+	}
+	if !windowWriterApproved(t, r, repo, 7, reviewer) {
+		t.Fatal("the first pass did not record the approval")
+	}
+	if _, err := r.pool.Exec(ctx, `
+		create function reject_review_insert() returns trigger language plpgsql as $$
+		begin
+			if exists (select from pull_request_reviews
+				where repo = new.repo and number = new.number and reviewer = new.reviewer) then
+				raise exception 'the previous pull request review was not deleted';
+			end if;
+			raise exception 'refuse to insert pull request review';
+		end;
+		$$;
+		create trigger reject_review_insert before insert on pull_request_reviews
+		for each row execute function reject_review_insert()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pass(ctx); err == nil {
+		t.Fatal("the pass succeeded after PostgreSQL refused the replacement review")
+	}
+	var cause string
+	if err := r.pool.QueryRow(ctx, `
+		select coalesce(unread_causes ->> $3, '')
+		from pull_request_window_facts where repo = $1 and number = $2`,
+		repo, 7, mergewindow.UnreadReviews).Scan(&cause); err != nil {
+		t.Fatal(err)
+	}
+	const want = "ERROR: refuse to insert pull request review (SQLSTATE P0001)"
+	if cause != want {
+		t.Fatalf("the persisted cause was %q, want %q", cause, want)
+	}
+	if !windowWriterApproved(t, r, repo, 7, reviewer) {
+		t.Fatal("the failed read lost the previous approval")
+	}
+}
+
 // A head's failed checks come from Dispatch's CI record, never from GitHub: a record of 150 runs
 // whose ci-ok, a check the repository requires (seedWindowRepository, as an earlier complete pass
 // leaves it), failed writes ci-ok at the head, and Ready finds #7 not ready with nothing unread. A

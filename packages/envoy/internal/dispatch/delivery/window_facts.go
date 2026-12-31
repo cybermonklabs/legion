@@ -610,16 +610,21 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, b
 	return wrote, err
 }
 
-func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writeAccess bool) error {
-	_, err := tx.Exec(ctx, `
+const writeWindowReviewSQL = `
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (repo, number, reviewer) do update
 		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at,
 			write_access = excluded.write_access
 		where (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
-			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`,
-		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess)
+			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`
+
+func windowReviewWriteArgs(r PullRequestReview, writeAccess bool) []any {
+	return []any{r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, writeAccess}
+}
+
+func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writeAccess bool) error {
+	_, err := tx.Exec(ctx, writeWindowReviewSQL, windowReviewWriteArgs(r, writeAccess)...)
 	return err
 }
 

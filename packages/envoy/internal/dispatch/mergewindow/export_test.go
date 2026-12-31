@@ -49,6 +49,19 @@ func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
 	return slices.Clone(v.confirmed)
 }
 
+// PassWindow is one snapshot's window, built once, which a test asks (Needed) and then evaluates
+// (Evaluate) as an evaluator pass asks and evaluates one window (Evaluator.ask, window.evaluate),
+// so a table that asks and evaluates each of its inputs builds one window for each, not two.
+type PassWindow struct{ w *window }
+
+func NewPassWindow(s Snapshot) PassWindow { return PassWindow{newWindow(s)} }
+
+// Needed is Needed of the window's snapshot.
+func (p PassWindow) Needed() []conflicts.Question { return p.w.needed() }
+
+// Evaluate is Evaluate of the window's snapshot with a.
+func (p PassWindow) Evaluate(a Answers) Evaluation { return p.w.evaluate(a) }
+
 // JournalVerdicts is the verdict the decision journal records for each pull request of e
 // (decisionsOf), by pull request number, for those tests.
 func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {

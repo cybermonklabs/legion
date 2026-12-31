@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
@@ -1681,24 +1682,29 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, `
+	var reads store.WriteBatch
+	var inserted bool
+	reads.Queue("", `
 		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head)
-	if err != nil {
-		return false, err
-	}
+		on conflict do nothing`, repo.full, p.Number, p.Head).Exec(func(tag pgconn.CommandTag) error {
+		inserted = tag.RowsAffected() == 1
+		return nil
+	})
 	var older, queueBaseChanged, headApart, factsHeadChanged bool
-	if err := tx.QueryRow(ctx, `
+	reads.Queue("", `
 		select updated_at < $3,
 			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4,
 			not exists (select from pull_request_heads h
 				where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $5),
 			head_sha <> $5
 		from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started, p.BaseRef, p.Head).Scan(&older, &queueBaseChanged, &headApart, &factsHeadChanged); err != nil {
+		repo.full, p.Number, started, p.BaseRef, p.Head).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&older, &queueBaseChanged, &headApart, &factsHeadChanged)
+	})
+	if err := reads.Send(ctx, tx); err != nil {
 		return false, err
 	}
-	if !older && inserted.RowsAffected() == 0 {
+	if !older && !inserted {
 		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
 			return false, err
 		}
@@ -1710,21 +1716,19 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, tx.Commit(ctx)
 	}
 	reviewsRead := !open || !p.ReviewsUnread
+	var writes store.WriteBatch
 	if reviewsRead {
-		if _, err := tx.Exec(ctx, `
-			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
-			return false, err
-		}
+		writes.Queue("", `
+			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number)
 	}
 	if open && reviewsRead {
 		for _, review := range p.Reviews.Nodes {
 			if !review.opinion() {
 				continue
 			}
-			if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
-				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}, true); err != nil {
-				return false, err
-			}
+			observation := PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
+				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}
+			writes.Queue("", writeWindowReviewSQL, windowReviewWriteArgs(observation, true)...)
 		}
 	}
 	var number *int
@@ -1778,7 +1782,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	if factsHeadChanged {
 		resetCounts = "changed_files = null, additions = null, deletions = null,"
 	}
-	if _, err := tx.Exec(ctx, `
+	writes.Queue("", `
 		with stamp as materialized (select clock_timestamp() as written_at)
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
@@ -1808,16 +1812,13 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			`+unreadSet("$11", "$12", "$23")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()); err != nil {
-		return false, err
-	}
-	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
-		return false, err
-	}
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names())
+	writes.Queue("", writeWindowMergeableReadSQL, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started)
 	if refreshQueue {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); err != nil {
-			return false, err
-		}
+		writes.Queue("", `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full)
+	}
+	if err := writes.Send(ctx, tx); err != nil {
+		return false, err
 	}
 	return true, tx.Commit(ctx)
 }
