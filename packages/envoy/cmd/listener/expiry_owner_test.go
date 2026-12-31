@@ -14,8 +14,8 @@ import (
 
 func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	t.Parallel()
-	first := newExpiryRig(t)
-	first.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
+	first := expiryRigOn(t, expiryRelay(t))
+	first.joinAs(t, expirySession, expiryReturn{confirms: true})
 	second := expiryRigOn(t, expiryRelay(t))
 	second.sessionID, second.resume = first.sessionID, first.resume
 	lost, next := first.store(t, first.inbox()), first.store(t, first.inbox())
@@ -46,8 +46,7 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 		t.Helper()
 		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
 	}
-	rig.join(t, privIntruder)
-	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
+	rig.joinAs(t, privIntruder, expiryReturn{confirms: true})
 	held := rig.storeProjectMail(t, "PRIV")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it is held back", held)
