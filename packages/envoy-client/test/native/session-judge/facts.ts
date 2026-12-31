@@ -1,10 +1,12 @@
 import type { SessionList, SessionMailPage, SessionPlace } from "@legion/contracts/envoy-native";
+import type { Confirming } from "./confirming";
 import type { Deferred } from "./deferral";
 import type { Dropped, ObservedCopy } from "./dropped";
 import type { Elsewhere } from "./elsewhere";
 import type { Ending } from "./ending";
 import type { ListEvidence, ListLoss, ListStores } from "./list-loss";
 import type { Overtaken } from "./overtaken";
+import type { Lacking } from "./projects";
 import type { Receipts } from "./receipts";
 import type { Refusals } from "./refusals";
 import type { Expected, Moment, Removals } from "./removals";
@@ -146,6 +148,14 @@ export interface Facts {
     | undefined;
   readonly firstList: { readonly rights: number; readonly list: SessionList } | undefined;
   readonly noList: number | undefined;
+  /** @internal What the last `no_list` said that a whole list has to answer, and whether the host has named its topics for that stay. */
+  readonly lost:
+    | {
+        readonly lastWrite: string | null;
+        readonly cameBy: bigint | undefined;
+        readonly isNamed: boolean;
+      }
+    | undefined;
   readonly logHeard: string | undefined;
   /** @internal A list was taken in, and no other log has been named since. */
   readonly holdsList: boolean;
@@ -167,6 +177,8 @@ export interface Facts {
   readonly forgottenThrough: number;
   /** @internal The gaps that the host has saved, and whether a receipt of each has been confirmed since a page last named it. */
   readonly gaps: ReadonlyMap<string, boolean>;
+  /** @internal The gaps that a page of a full record has brought and that no answered receipt has named. */
+  readonly fullGaps: ReadonlySet<string>;
   readonly sent: ReadonlyMap<string, Sent>;
   /** @internal The read that has gone out last, whatever has become of it. */
   readonly newestRead: number;
@@ -183,7 +195,7 @@ export interface Facts {
   readonly waitingList: WaitingList | undefined;
   readonly expected: readonly Expected[];
   readonly broughtGaps: ReadonlySet<string>;
-  readonly ownList: Pick<SessionList, "log_id" | "list_seq" | "topics"> | null;
+  readonly ownList: Pick<SessionList, "log_id" | "list_seq" | "topics" | "write"> | null;
   readonly mayAsk: boolean;
   readonly hasToAsk: boolean;
   readonly question: "open" | "answered" | undefined;
@@ -245,6 +257,10 @@ export interface Facts {
   readonly toldOn: ReadonlySet<string>;
   readonly deferred: Deferred;
   readonly tooLarge: readonly TooLarge[];
+  readonly confirming: Confirming;
+  /** @internal The newest call when a heartbeat named another list than the last one taken in. */
+  readonly otherNamedAt: number | undefined;
+  readonly lacking: Lacking;
   /** @internal The places that a page has ended with, or that a copy has. */
   readonly spots: ReadonlySet<string>;
 }

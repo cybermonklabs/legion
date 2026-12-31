@@ -64,13 +64,25 @@ export function heartbeatFacts(
  * the session for good none begins a sign-in. */
 function heardOfList(
   facts: Facts,
-  { log_id, list_seq, replaces_wanted, taken_off }: Extract<HeartbeatMail, { state: "known" }>,
+  {
+    log_id,
+    list_seq,
+    list_write,
+    replaces_wanted,
+    taken_off,
+  }: Extract<HeartbeatMail, { state: "known" }>,
   sent: Moment
 ): Facts {
   const isOver = facts.ending?.isStop === false;
   const next = isOver ? facts : namesLog(facts, log_id, "heartbeat");
+  const { ownList } = facts;
+  const isOther =
+    ownList !== null &&
+    ownList.log_id === log_id &&
+    (ownList.list_seq !== list_seq || ownList.write !== list_write);
   return {
     ...next,
+    otherNamedAt: isOther ? facts.newest : facts.otherNamedAt,
     startNeededAfter:
       replaces_wanted && !isOver && !needsStart(next) ? facts.newest : next.startNeededAfter,
     removals: hears(facts.removals, {

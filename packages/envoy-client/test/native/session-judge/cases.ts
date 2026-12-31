@@ -15,6 +15,7 @@ export const ID = (n: number): string => n.toString(16).padStart(64, "0");
 export const list: SessionList = {
   log_id: "log-1",
   list_seq: 1n,
+  write: "1".padStart(32, "0"),
   list_id: "list-1",
   topics: [],
   leaves_out: [],

@@ -69,6 +69,9 @@ export function known(world: World, isHealing: boolean): string {
         handled: [...host.handled].filter(matters).sort(),
         refused: [...host.refused].filter(matters).sort(),
         gaps: [...host.gaps].filter(isGapOpen).sort(),
+        gapStores: [...host.gapStores].sort(),
+        hasProjects: host.projectRecord !== undefined,
+        pathChangeSaved: host.pathChangeSaved,
         wish: [...host.wish].sort(),
         isAsked: host.isAsked,
         knowsNoList: host.knowsNoList,
@@ -112,13 +115,15 @@ function heardRefusal(
 
 function gapsAbout(world: World): readonly string[] {
   const gaps = world.own.plain.records.sessions.get(SESSION)?.gaps ?? [];
-  const { row, mailbox, attempts } = world.state;
+  const { state } = world;
+  const { row, mailbox, attempts } = state;
   return [
     ...gaps,
     ...mailbox.savedGaps,
     ...mailbox.confirmedGaps,
     ...attempts.flatMap((one) => (one.kind === "receipt" ? one.request.gaps : [])),
     ...row.entries.flatMap(({ item }) => ("gap" in item ? [item.gap] : [])),
+    ...state.follows.news.flatMap(({ news }) => news.gap ?? []),
   ].map(gapName);
 }
 
@@ -206,6 +211,7 @@ function serviceOf(
     connectionSerial: _connectionSerial,
     noticeSerial: _noticeSerial,
     writeSerial: _writeSerial,
+    gapSerial: _gapSerial,
     order: _order,
     log: { last: log_last, lists, entries: logEntries, ...log },
     records: { sessions, lists: saved, ...records },

@@ -52,13 +52,15 @@ export function startsAnew(world: World): void {
   world.leftStores = new Set();
   world.refusalLinks = new Map();
   world.judge.startsAnew(world.host);
-  const { at, topics, changes, isAsked } = host;
+  const { at, topics, changes, isAsked, pathChangeSaved, projectRecord } = host;
   const options = {
     changes,
     isNew: at === undefined && !isAsked && changes.every((word) => !word.wasFollowed),
     listConfirmedAt: world.now,
     listWasAsked: isAsked,
     ...(at === undefined ? {} : { savedList: { at, topics } }),
+    ...(pathChangeSaved === undefined ? {} : { pathChangeSaved }),
+    ...(projectRecord === undefined ? {} : { projectRecord }),
   };
   const fresh = newSession({ session: SESSION, options, limits: { hostCalls: HOST_CALLS } });
   world.state = { ...fresh, calls: world.state.calls };
