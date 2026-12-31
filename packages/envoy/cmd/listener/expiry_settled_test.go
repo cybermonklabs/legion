@@ -492,6 +492,7 @@ func TestAnAnswerThatTheListenerHasNoRoomToRememberIsNotOwedAgain(t *testing.T) 
 				standIn.reply(frame, bus.RelayReplyDone)
 			}
 			awaitAcked(t, rig.consumers, rig.sessionID, second)
+			rig.awaitAnswersJudged(t)
 			rig.requireOwed(t, "once the session has answered both messages")
 			if rig.relays.answeredExpiry(rig.sessionID, rig.streamID(t))(session.ExpiryCandidate{Sequence: second}) {
 				t.Fatalf("UNKNOWN: with room for one range the listener remembers the answer to the message at %d too", second)
