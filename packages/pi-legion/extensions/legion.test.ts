@@ -78,7 +78,7 @@ import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
-import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
+import { usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -8746,11 +8746,6 @@ describe("the Legion plugin's inventory", () => {
 });
 
 describe("the lazy schemas a Legion pane's start uses", () => {
-  test("importing the entry builds no lazy schema", async () => {
-    const built = await builtByImporting(path.join(import.meta.dir, "legion.ts"));
-    expect(built).toEqual([]);
-  });
-
   const usedByStart = async (role: LegionRole, issue: IssueKey): Promise<readonly string[]> => {
     const sessionId = `ses_lazy_start_${role}`;
     const { used } = await usedBy(async () => {

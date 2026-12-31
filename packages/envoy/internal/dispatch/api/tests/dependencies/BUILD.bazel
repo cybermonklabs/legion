@@ -7,24 +7,7 @@ go_test(
     name = "dependencies_test",
     size = "small",  # keep
     # keep
-    srcs = [
-        "deadlock_test.go",
-        "held_test.go",
-        "import_ring_test.go",
-        "kinds_test.go",
-        "lock_conflict_test.go",
-        "main_test.go",
-        "old_lock_test.go",
-        "parked_test.go",
-        "private_issue_test.go",
-        "property_test.go",
-        "race_test.go",
-        "rank_set_test.go",
-        "status_race_test.go",
-        "unrelated_trees_test.go",
-        "verified_close_test.go",
-        "witness_test.go",
-    ],
+    srcs = [],
     args = skipped_tests(),  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(

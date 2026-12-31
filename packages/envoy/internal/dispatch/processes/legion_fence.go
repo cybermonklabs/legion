@@ -52,11 +52,3 @@ func EarlierFenceBuilds(ctx context.Context, db store.Queryer) ([]EarlierFenceBu
 	}
 	return earlier, nil
 }
-
-// Prune is one pass of RunPrune (pruneStatement), on the shared pool, or a connection or
-// transaction its caller holds, and answers how many processes it pruned. A test of another package
-// calls it to prune at a moment of its own beside a registration's heartbeat, in a transaction it
-// holds open as a barrier where it needs one (api's fence tests of a checking build's registration).
-func Prune(ctx context.Context, db store.Queryer) (int64, error) {
-	return prune(ctx, db)
-}

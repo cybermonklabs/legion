@@ -206,25 +206,13 @@ type Intake struct {
 	log *slog.Logger
 	// stateOptions are the options of the Client a whole read calls its daemon with (fetchWhole):
 	// none in a program, so every read shares the default transport and its production
-	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
-	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
+	// RequestTimeout.
 	stateOptions []Option
 	// stateReaders is what a whole read presents to each project's daemon (fetchWhole): the
 	// read-only bearers of DISPATCH_LEGION_STATE_TOKEN_DIR, each only to the daemon URL
 	// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to; the zero value presents none.
 	stateReaders StateReaders
-	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
-	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
-	// outside tests: takenOver then runs its body itself.
-	takeOverHook func(body func())
-	// callQueued, when set, runs each time callRead has queued a project's starting point on the
-	// project's runner and the durable took it, with the project, so a test counts the calls
-	// queued. Nil outside tests.
-	callQueued func(project string)
-	// wakeHandled, when set, runs each time Run's wake loop has handled a signal of settingsWake,
-	// once SettingsChanged has returned, so each configured project's starting point is queued by
-	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
-	wakeHandled func()
+	intakeHooks
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -262,8 +250,7 @@ func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.Durable
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
 // presenting the read-only bearers readers holds (the zero value for none), with every field
 // NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and every map.
-// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
-// runner of a durable.
+// NewIntake completes it with the durable.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
@@ -337,9 +324,7 @@ func (in *Intake) Run(ctx context.Context) {
 					return
 				case <-in.settingsWake:
 					in.SettingsChanged(ctx)
-					if in.wakeHandled != nil {
-						in.wakeHandled()
-					}
+					in.intakeHooks.afterWakeHandled()
 				}
 			}
 		})
@@ -389,15 +374,9 @@ func (in *Intake) subscribing() {
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. Where a test set takeOverHook, takenOver hands it that body
-// to run instead of running it.
+// settings read and does not make it.
 func (in *Intake) takenOver() {
-	body := func() { in.durable.Queue(settingsKey, in.SettingsChanged) }
-	if in.takeOverHook != nil {
-		in.takeOverHook(body)
-		return
-	}
-	body()
+	in.intakeHooks.runAfterTakeOver(func() { in.durable.Queue(settingsKey, in.SettingsChanged) })
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point

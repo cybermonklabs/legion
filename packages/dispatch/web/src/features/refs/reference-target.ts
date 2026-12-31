@@ -29,8 +29,9 @@ import {
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import {
+  heldIssueQuery,
   issueCollaboratorsQuery,
-  issueQuery,
+  issueQueryToFetch,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
@@ -643,10 +644,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     case "check":
       return;
     default: {
-      const query = issueQuery(route.key);
-      void queryClient
-        .prefetchQuery(query)
-        .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));
+      const held = heldIssueQuery(queryClient, route.key);
+      warmText(primarySpec(queryClient.getQueryData(held.queryKey)), undefined);
+      void queryClient.prefetchQuery(issueQueryToFetch(queryClient, route.key)).then(() => {
+        const latest = heldIssueQuery(queryClient, route.key);
+        warmText(primarySpec(queryClient.getQueryData(latest.queryKey)), undefined);
+      });
     }
   }
 }
