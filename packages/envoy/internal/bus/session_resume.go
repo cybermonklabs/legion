@@ -230,7 +230,7 @@ func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamI
 	return record.Floor, true, nil
 }
 
-func (s *SessionConsumers) restartMarkedFloor(ctx context.Context, sessionID string, stream *streamRead) (uint64, bool, error) {
+func (s *SessionConsumers) restartMarkedFloor(ctx context.Context, sessionID string, stream func(context.Context) (sessionStreamState, error)) (uint64, bool, error) {
 	last := s.client.LastStoredMessage
 	s.pendingMu.Lock()
 	fault := s.recordReadFault
@@ -247,7 +247,7 @@ func (s *SessionConsumers) restartMarkedFloor(ctx context.Context, sessionID str
 	if err != nil || !found || record.Restart == "" {
 		return 0, false, err
 	}
-	state, err := stream.wait(ctx)
+	state, err := stream(ctx)
 	if err != nil {
 		return 0, false, err
 	}

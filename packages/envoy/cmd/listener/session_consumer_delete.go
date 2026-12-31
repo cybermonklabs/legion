@@ -170,9 +170,10 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(con
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
 // is gone, so nothing moves that floor again, and the consumer that comes back comes back where
 // the session's own resume record says it stopped. A delete that recorded nothing - a session
-// id that names no consumer, a consumer the stream no longer held with no pending start behind
-// it - answers 0, and the repair then starts at the start the session's record names alone,
-// which is that session's own answer and never above its floor (registeredTarget).
+// id that names no consumer, a consumer the stream no longer held with neither a pending start
+// nor a restart's mark behind it - answers 0, and the repair then starts at the start the
+// session's record names alone, which is that session's own answer and never above its floor
+// (registeredTarget).
 //
 // A delete that went through reads the session's record again from the bucket and gives the
 // consumer back to a session whose record is there (repairRegistered), at that floor. Every

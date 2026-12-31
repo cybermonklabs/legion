@@ -715,7 +715,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	case errors.Is(err, ErrSessionConsumerNotFound):
 		pending, ok := s.pendingStart(name)
 		if !ok {
-			floor, marked, readErr := s.restartMarkedFloor(ctx, sessionID, stream)
+			floor, marked, readErr := s.restartMarkedFloor(ctx, sessionID, stream.wait)
 			if readErr != nil {
 				return SessionConsumerStart{}, readErr
 			}
@@ -850,14 +850,17 @@ type SessionConsumerDelete struct {
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
 // meanwhile creates it at the sequence after this floor (cmd/listener repairRegistered). It is the
-// consumer's ack floor (ackFloor) for a consumer this call deleted, and the sequence before the
-// pending start for a missing consumer whose start this call dropped (recordDroppedStart); and
-// where that floor is past the stream's end, which a consumer an earlier build created there holds
-// and one a one-copy stream's whole loss left unreconciled holds too, it is recorded and answered
-// as the sequence before the stream's first instead (recordResumeFloorAt), which is the stream's
-// first sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still
-// 1, and the stream's last sequence for a stream that age or a purge has emptied, whose first
-// sequence is then its last plus one. The messages the stream holds at the sequences
+// consumer's ack floor (ackFloor) for a consumer this call deleted, the sequence before the
+// pending start for a missing consumer whose start this call dropped (recordDroppedStart), and the
+// floor of a record that a restart marked for this stream for a missing consumer with no pending
+// start, which this call writes again as its own so that no restart makes the consumer from the
+// mark (RestartAtFloor); and where that floor is past the stream's end, which a consumer an earlier
+// build created there holds and one a one-copy stream's whole loss left unreconciled holds too, it
+// is recorded and answered as the sequence before the stream's first instead
+// (recordResumeFloorAt), which is the stream's first sequence minus one: 0 for a stream that has
+// stored nothing or whose first sequence is still 1, and the stream's last sequence for a stream
+// that age or a purge has emptied, whose first sequence is then its last plus one. The messages
+// the stream holds at the sequences
 // up to its last were stored after that consumer's start was fixed and were never handed to it, so
 // the next create of the session starts at the stream's first sequence, as create's reset of a
 // start past the end and the relay's restart do, and skips none of them. The session is then handed
@@ -867,15 +870,17 @@ type SessionConsumerDelete struct {
 // (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts).
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
-// consumer; a consumer the stream no longer holds with no pending start behind it; a floor of 0
-// recorded for a consumer that had acked nothing; and the 0 a floor past the end records for a
-// stream that has stored nothing, or for one whose first sequence is 1, as a stream that has aged
-// nothing out has. Each of those is the same 0 to the caller and means the same thing to it, since
+// consumer; a consumer the stream no longer holds with neither a pending start nor a record that a
+// restart marked for this stream behind it; a floor of 0 recorded for a consumer that had acked
+// nothing; and the 0 a floor past the end records for a stream that has stored nothing, or for one
+// whose first sequence is 1, as a stream that has aged nothing out has. Each of those is the same
+// 0 to the caller and means the same thing to it, since
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
-// with it. A delete whose resume record could not be published answers a floor of 0 with its error
-// and deletes nothing: the listener tries the delete again by the consumer's name at its next sweep
-// interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// with it. A delete whose resume record could not be read or published answers a floor of 0 with
+// its error and deletes nothing: the listener tries the delete again by the consumer's name at its
+// next sweep interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its
+// position
 // unrecorded. A delete whose record landed and whose own call then failed answers that recorded
 // floor with its error.
 //
@@ -945,7 +950,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
 	pending, ok := s.pendingStart(name)
 	if !ok {
-		return 0, nil
+		return s.recordOverRestartMark(ctx, sessionID, name)
 	}
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name))
 	if err != nil {
@@ -954,6 +959,19 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 	s.setPendingStart(name, 0)
 	s.forgetRestartRecord(name)
 	return floor, nil
+}
+
+func (s *SessionConsumers) recordOverRestartMark(ctx context.Context, sessionID, name string) (uint64, error) {
+	floor, marked, err := s.restartMarkedFloor(ctx, sessionID, s.streamState)
+	if err != nil || !marked {
+		return 0, err
+	}
+	recorded, err := s.recordDeregisteredFloor(ctx, sessionID, floor, false)
+	if err != nil {
+		return 0, err
+	}
+	s.forgetRestartRecord(name)
+	return recorded, nil
 }
 
 func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {

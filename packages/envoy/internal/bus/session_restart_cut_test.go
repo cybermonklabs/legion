@@ -361,6 +361,46 @@ func TestADeregistrationAfterAFailedRestartForgetsTheRestartsRecord(t *testing.T
 	}
 }
 
+func lastResumeRecord(t *testing.T, owner *Client, session string) SessionResumeRecord {
+	t.Helper()
+	stored, err := owner.LastStoredMessage(testwait.Context(t), SessionResumeSubject(session))
+	if err != nil {
+		t.Fatalf("read the resume record of %s: %v", session, err)
+	}
+	var record SessionResumeRecord
+	if err := json.Unmarshal(stored.Data, &record); err != nil {
+		t.Fatalf("decode the resume record of %s: %v", session, err)
+	}
+	return record
+}
+
+func TestADeregistrationThatFindsTheConsumerGoneWritesItsOwnRecordOverACutRestartsMark(t *testing.T) {
+	t.Parallel()
+	const session = "ses_deregistered_after_a_cut_restart"
+	owner, cut, filters, _ := heldRestartSession(t, session)
+	restartWhoseCreateFails(t, cut, session, filters)
+	ctx := testwait.Context(t)
+	mark := lastResumeRecord(t, owner, session)
+	if mark.Restart == "" || mark.Floor == 0 {
+		t.Fatalf("control: the cut restart left the record %+v; want a restart's mark above floor 0", mark)
+	}
+	deleted, err := anotherListener(t).Delete(ctx, session, nil)
+	if err != nil {
+		t.Fatalf("the deregistration at another listener: %v", err)
+	}
+	next := anotherListener(t)
+	start, restarted := next.RestartAtFloor(ctx, session, filters)
+	if !errors.Is(restarted, ErrSessionConsumerNotFound) {
+		t.Fatalf("the restart at a third listener after the deregistration = %+v, %v; want %v, which makes no consumer for the gone session", start, restarted, ErrSessionConsumerNotFound)
+	}
+	if _, err := next.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("the consumer of the gone session %s reads %v after that restart, want none", session, err)
+	}
+	if record := lastResumeRecord(t, owner, session); record.Restart != "" || record.Floor != mark.Floor || record.StreamID != mark.StreamID || deleted.Floor != mark.Floor || deleted.Deleted {
+		t.Fatalf("the deregistration = %+v over the mark %+v, leaving the record %+v; want nothing deleted and its own record at the mark's floor, answered", deleted, mark, record)
+	}
+}
+
 func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testing.T) {
 	t.Parallel()
 	for i, row := range []struct {
