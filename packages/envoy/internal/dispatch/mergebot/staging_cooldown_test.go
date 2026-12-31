@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,5 +113,36 @@ func TestStagingThreeCancelsUseCooldownAtTheSameBase(t *testing.T) {
 	r.step(t)
 	if len(r.builder.sent) != 4 || stagingCount(t, r) != 2 || stagingForTimeout(t, r).Verdict != mergebot.StagingPassed {
 		t.Fatal("three external cancels permanently held the same healthy group")
+	}
+}
+func TestStagingAMembersSecondInfrastructureEndingWaitsAnHourInAnotherGroup(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.group.Members = r.group.Members[:2]
+	r.recordGroup(t)
+	for _, run := range []int64{100, 200, 300, 400, 500, 600} {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	}
+	for range 3 {
+		r.step(t)
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	r.group.Members = []mergebot.Member{r.group.Members[0], {Number: 3, Head: "head-3"}}
+	r.recordGroup(t)
+	for range 3 {
+		r.step(t)
+	}
+	if all := r.all(t); len(all) != 2 || !slices.Equal(stagedNumbers(all[0]), []int{1, 2}) || !slices.Equal(stagedNumbers(all[1]), []int{1, 3}) || all[1].Verdict != mergebot.StagingCancelledThrice {
+		t.Fatalf("control: #1 did not end after three cancels in two groups: %+v", all)
+	}
+	ageStagingEndings(t, r, 31*time.Minute)
+	r.step(t)
+	if all := r.all(t); len(all) != 3 || !slices.Equal(stagedNumbers(all[2]), []int{3}) || all[2].Verdict != mergebot.StagingPassed {
+		t.Fatalf("31 minutes after #1's second such ending the group staged %+v; want #3 alone while #1 waits an hour", all)
+	}
+	ageStagingEndings(t, r, 30*time.Minute)
+	r.step(t)
+	if all := r.all(t); len(all) != 4 || !slices.Contains(stagedNumbers(all[3]), 1) || all[3].Verdict != mergebot.StagingPassed {
+		t.Fatalf("an hour after its second such ending #1 did not stage again: %+v", all)
 	}
 }

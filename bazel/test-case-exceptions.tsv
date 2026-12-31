@@ -20850,7 +20850,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingMissingBoundRunGraceIsTheBotsInterval"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingMissingBoundRunGraceIsTheBotsInterval"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingNewerJudgementAtTheSameInputKeepsItsVerdict"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingNonHoldReadinessIsJudgedAtConclusion"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingNonHoldReadinessIsJudgedAtConclusion"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingObservedTimeoutSurvivesAnAnnotationReadFailure"]	300	-
