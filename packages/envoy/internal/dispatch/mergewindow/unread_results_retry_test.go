@@ -231,8 +231,8 @@ func TestMergeWindowJudgesPastAKnownRefusalWhileMergeabilityIsUnread(t *testing.
 				r.requireFree(t, "with GitHub's conflict result for #1 unread", 2)
 				return
 			}
-			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
-				t.Fatalf("#2's verdict is %+v (judged %t), want not judged while #1 may hold it", v, ok)
+			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged || v.Asked["GitHub's conflict result for #1"] != 1 {
+				t.Fatalf("#2's verdict is %+v (judged %t), want not judged, with #1 named as the one that may hold it", v, ok)
 			}
 		})
 	}
