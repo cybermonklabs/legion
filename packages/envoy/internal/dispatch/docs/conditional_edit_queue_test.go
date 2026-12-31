@@ -3,12 +3,15 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,7 +32,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	pair := newProcessPair(t)
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
-	first, err := taskA.AcquireConditionalEdit(context.Background(), artifactID)
+	_, first, err := taskA.LoadBeforeLock(context.Background(), artifactID, true)
 	if err != nil {
 		t.Fatalf("acquire the first conditional edit on task A: %v", err)
 	}
@@ -46,7 +49,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 			service = taskB
 		}
 		go func() {
-			release, err := service.AcquireConditionalEdit(ctx, artifactID)
+			_, release, err := service.LoadBeforeLock(ctx, artifactID, true)
 			results <- acquired{release: release, err: err}
 		}()
 	}
@@ -67,7 +70,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 		t.Fatalf("the queue holds %d edits in %d rows, want %d in one row per process", queued, rows, maxQueuedConditionalEdits)
 	}
 	for name, service := range map[string]*Service{"task A": taskA, "task B": taskB} {
-		if _, err := service.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
+		if _, _, err := service.LoadBeforeLock(context.Background(), artifactID, true); !errors.Is(err, ErrPreconditionBusy) {
 			t.Fatalf("the 33rd conditional edit, on %s = %v, want ErrPreconditionBusy", name, err)
 		}
 	}
@@ -89,8 +92,8 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)
 	}
 	for name, service := range map[string]*Service{"task A": taskA, "task B": taskB} {
-		if _, exists := service.conditionalGates.Load(artifactID); exists {
-			t.Fatalf("%s kept the document's idle conditional edit gate", name)
+		if _, exists := service.editGates.Load(artifactID); exists {
+			t.Fatalf("%s kept the document's idle edit gate", name)
 		}
 	}
 }
@@ -106,7 +109,7 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	`, artifactID, gone, maxQueuedConditionalEdits, taskB.ProcessID(), maxQueuedConditionalEdits-1); err != nil {
 		t.Fatalf("write the queue rows: %v", err)
 	}
-	release, err := taskA.AcquireConditionalEdit(context.Background(), artifactID)
+	_, release, err := taskA.LoadBeforeLock(context.Background(), artifactID, true)
 	if err != nil {
 		t.Fatalf("a conditional edit beside a dead process's full queue and 31 of task B's = %v, want it admitted", err)
 	}
@@ -119,7 +122,7 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	if left != 0 {
 		t.Fatal("the admission left the dead process's row in place")
 	}
-	if _, err := taskA.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
+	if _, _, err := taskA.LoadBeforeLock(context.Background(), artifactID, true); !errors.Is(err, ErrPreconditionBusy) {
 		t.Fatalf("a conditional edit with task B's 31 and task A's 1 queued = %v, want ErrPreconditionBusy", err)
 	}
 	release()
@@ -139,7 +142,8 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		t.Fatalf("begin the queue lock's holder: %v", err)
 	}
 	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(context.Background(), conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	queueLock, queueArgs := advisorystore.LockConditionalEditQueue(artifactID).SQL()
+	if _, err := holder.Exec(context.Background(), queueLock, queueArgs...); err != nil {
 		t.Fatalf("hold the document's conditional edit queue lock: %v", err)
 	}
 
@@ -199,14 +203,14 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
+			_, release, err := service.LoadBeforeLock(context.Background(), artifactID, true)
 			results <- acquired{release: release, err: err}
 		}()
 	}
 	storetest.WaitForLockWaiters(t, holder, 1)
-	testwait.Until(t, "every admission of the storm to join the document's conditional edit gate", func() (int, bool) {
-		value, _ := service.conditionalGates.Load(artifactID)
-		gate, _ := value.(*conditionalEditGate)
+	testwait.Until(t, "every admission of the storm to join the document's edit gate", func() (int, bool) {
+		value, _ := service.editGates.Load(artifactID)
+		gate, _ := value.(*editGate)
 		if gate == nil {
 			return 0, false
 		}
@@ -231,7 +235,7 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		release, err := service.AcquireConditionalEdit(leaving, artifactID)
+		_, release, err := service.LoadBeforeLock(leaving, artifactID, true)
 		left <- acquired{release: release, err: err}
 	}()
 	leave()
@@ -257,4 +261,71 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)
 	}
+}
+
+func TestABurstOfEditsWithoutAPreconditionIsNeverRefusedAsBusy(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	ctx := context.Background()
+	_, first, err := service.LoadBeforeLock(ctx, artifactID, false)
+	if err != nil {
+		t.Fatalf("take the first turn: %v", err)
+	}
+	held := sync.OnceFunc(first)
+	testcleanup.Add(t, held)
+	const burst = maxQueuedConditionalEdits + 8
+	answers := make(chan error, burst+1)
+	var answered atomic.Int64
+	take := func(conditional bool) {
+		_, release, err := service.LoadBeforeLock(ctx, artifactID, conditional)
+		if err == nil {
+			release()
+		}
+		answered.Add(1)
+		answers <- err
+	}
+	for range burst {
+		go take(false)
+	}
+	waitForEditGateUsers(t, service, artifactID, &answered, burst+1)
+	if queued := queuedConditionalEdits(service, artifactID); queued != 0 {
+		t.Fatalf("%d edits without a precondition hold %d places in the conditional edit queue, want none", burst+1, queued)
+	}
+	go take(true)
+	waitForEditGateUsers(t, service, artifactID, &answered, burst+2)
+	testwait.Until(t, "the conditional edit's place in the queue", func() (int, bool) {
+		queued := queuedConditionalEdits(service, artifactID)
+		return queued, queued == 1 || answered.Load() > 0
+	})
+	held()
+	for range burst + 1 {
+		if err := testwait.Receive(t, "an edit's turn", answers); err != nil {
+			t.Fatalf("an edit beside %d edits without a precondition = %v, want its turn: an edit without one holds no place in the conditional edit queue", burst, err)
+		}
+	}
+}
+
+func waitForEditGateUsers(t *testing.T, service *Service, artifactID string, answered *atomic.Int64, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d edits to wait at the document's gate or answer", want), func() (int, bool) {
+		users := int(answered.Load())
+		if value, ok := service.editGates.Load(artifactID); ok {
+			gate := value.(*editGate)
+			gate.mu.Lock()
+			users += gate.users
+			gate.mu.Unlock()
+		}
+		return users, users == want
+	})
+}
+
+func queuedConditionalEdits(service *Service, artifactID string) int {
+	value, ok := service.editGates.Load(artifactID)
+	if !ok {
+		return 0
+	}
+	gate := value.(*editGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
 }

@@ -29,7 +29,7 @@ import (
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
 	routing.PageQuery
-	State         string                      `query:"state" enum:"open,answered,resolved,all"`
+	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
@@ -58,7 +58,7 @@ type AskReadV2Query struct {
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
 	routing.PageQuery
-	State   string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 
@@ -225,8 +225,9 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	return source, err
 }
 
-// GetV2 reads an ask on /api/v2.
-func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query) {
+// GetV2 reads an ask on /api/v2. The answer names the document the ask is on only where namesDocument
+// is set.
+func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query, namesDocument bool) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -252,6 +253,9 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
+	}
+	if !namesDocument {
+		found.Asks[0].Document = nil
 	}
 	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {

@@ -49,6 +49,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",

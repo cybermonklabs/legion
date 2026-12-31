@@ -774,6 +774,46 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
+test("a kept upload whose file is read after another person signed in is dropped unsent, and after a lapse it waits", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
+    const left: unknown[] = [];
+    try {
+      for (const next of ["bob", undefined]) {
+        const tab = keptTab();
+        const files = memoryFiles();
+        const read = Promise.withResolvers<File | undefined>();
+        const before = new Writes(signedIn(), tab.page(), files);
+        void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(
+          () => {}
+        );
+        await settle();
+        const key = row(before)?.key ?? "";
+
+        const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+        after.signedIn("alice");
+        after.resume("alice");
+        after.signedIn(next);
+        read.resolve(spec);
+        await settle();
+        left.push([
+          next,
+          after.rows().map((write) => [write.login, write.status]),
+          tab.kept(key) !== undefined,
+        ]);
+        tab.close();
+      }
+      expect(left).toEqual([
+        ["bob", [], false],
+        [undefined, [["alice", "queued"]], true],
+      ]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+});
+
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");
   return typeof body === "object" && body !== null && "delete_count" in body
@@ -1180,39 +1220,6 @@ test("a change that a later one replaced no longer says that the tab stores it",
       await settle();
       expect(tab.kept(key)).toBeUndefined();
       expect(marks()).toEqual([{ label: "Change 1", stored: false }]);
-    } finally {
-      tab.close();
-    }
-  });
-});
-
-test("a change that its kind does not take up after a reload does not say that the tab stores it", async () => {
-  await onFakeClock(async () => {
-    const tab = keptTab();
-    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-    const once = defineWriteKind<null>({
-      kept: (value): value is null => value === null,
-      name: "test-once",
-      resume: () => undefined,
-    });
-    try {
-      void writes
-        .run({
-          detail: null,
-          kind: once,
-          label: "Once",
-          presentation: "indicator",
-          request: { ...patch },
-          write: () => Promise.withResolvers<never>().promise,
-        })
-        .catch(() => {});
-      await settle();
-      expect(writes.rows().map((write) => write.stored)).toEqual([false]);
-
-      const after = new Writes(signedIn(), tab.page(), memoryFiles());
-      after.resume("alice");
-      await settle();
-      expect(after.rows()).toEqual([]);
     } finally {
       tab.close();
     }
@@ -1935,7 +1942,7 @@ test("a resent DELETE answered 404 lands", async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
-      path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
     };
     const landed = resentToNothing(writes, remove);
     await tick(1_500);

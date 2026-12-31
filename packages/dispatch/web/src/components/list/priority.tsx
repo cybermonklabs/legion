@@ -1,6 +1,7 @@
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { IssuePriority } from "../../api/types";
 import {
@@ -18,6 +19,7 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
+import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
 import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
@@ -25,9 +27,15 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+  dsPageGhostTrigger,
+} from "../design-controls";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
+import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
 
 const UNSET = "";
@@ -89,6 +97,7 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
+  const errorTarget = useContext(RefusalHost);
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
@@ -121,6 +130,19 @@ export function PriorityEditor({
         ]
           .filter((words) => words !== null)
           .join(". ");
+  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
+  const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
+    <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
+  ) : (
+    <KeptWriteNotice
+      alert
+      compact
+      message={message}
+      onDiscard={write.discard}
+      onRetry={write.retry}
+      retrying={write.pending}
+    />
+  );
   return (
     <>
       <span
@@ -149,7 +171,9 @@ export function PriorityEditor({
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? dsGhostTrigger
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null
@@ -171,8 +195,7 @@ export function PriorityEditor({
             />
           ) : variant === "header" ? (
             <span
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -199,13 +222,7 @@ export function PriorityEditor({
           </span>
         )}
       </span>
-      {write.failed ? (
-        <QueryError
-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
-      ) : null}
+      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
     </>
   );
 }
@@ -235,13 +252,15 @@ function DesignPriorityFace({
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+        <span className={compact ? "hidden" : undefined} {...page?.pageChrome}>
           No priority
         </span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {chevron ? <ChevronDownIcon className={compact ? "max-md:hidden" : undefined} /> : null}
+      {chevron ? (
+        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
+      ) : null}
     </span>
   );
 }

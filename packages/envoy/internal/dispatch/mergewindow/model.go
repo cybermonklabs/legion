@@ -37,7 +37,7 @@ const GitHubCaller = "merge_window"
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read. Run's other wake is the
-// commit of any event (api.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
+// commit of any event (events.EventsChannel, which migration 0107's trigger notifies; cmd/dispatch
 // passes both): every write that can move an issue's delivery rank, a move of its board rank, a
 // status change to or from done, or a blocked_by link added or removed, appends its event in its
 // own transaction, and each pass reads every rank anew, a moved one changing the snapshot's
@@ -58,9 +58,8 @@ const (
 )
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
-// require a code owner's review and the code owners of the pull request's change were not read:
-// the base's CODEOWNERS file or the pull request's changed files at its head and base. No facts
-// row stores it.
+// require a code owner's review and the base's CODEOWNERS data or the pull request's changed
+// files at its head and base are missing or unread. No pull request facts row stores it.
 const UnreadCodeOwners = "code_owners"
 
 // UnreadReviewRules is a PullRequest.Unread entry the snapshot derives while no complete read of
@@ -204,7 +203,8 @@ type PullRequest struct {
 	RunningChecks                     []string
 	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	CheckRuns                         []CheckRun     `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -221,7 +221,13 @@ type PullRequest struct {
 	ReviewDecision                    string
 	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
-	CrossRepository                   bool `json:",omitempty"`
+	CrossRepository                   bool      `json:",omitempty"`
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
+}
+
+type CommitStatus struct {
+	Context, State string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -234,6 +240,7 @@ type CheckRun struct {
 	Name, Conclusion string
 	App              int64
 	Failed           bool
+	Running          bool `json:",omitempty"`
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
@@ -264,7 +271,8 @@ type Readiness struct {
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
 // MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
 // in the queue against a held verdict: the window's check posted at Head
-// was a failure when a read of the queue first found it there.
+// was a failure when a read of the queue first found it there. Titles that say the window
+// could not judge leave AgainstHeld clear.
 type QueueEntry struct {
 	Number, Position   int
 	Head, Group, State string

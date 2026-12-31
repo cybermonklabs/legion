@@ -3,15 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -19,8 +22,8 @@ import (
 
 const conversationView = "conversation"
 
-func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) {
-	answer, err := s.issueConversationPage(r, tx, who, key, source, query)
+func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) {
+	answer, err := s.issueConversationPage(r, tx, key, source, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -28,10 +31,10 @@ func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, 
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	var after *displaymodel.IssueTreeEnd
-	if c := query.cursor; c != nil {
+	if c := query.Cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
 			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
@@ -44,10 +47,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	if !page.Found {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
 	}
-	if after != nil && query.cursor.Placement != page.Placement {
+	if after != nil && query.Cursor.Placement != page.Placement {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
 	}
-	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, who, key)
+	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, key)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -63,11 +66,11 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	answer := displaymodel.IssueTreeRead{
 		Issue: key, View: conversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
-		AgentThreads: &page.AgentThreads, MayWrite: &mayWrite, MaySettle: &maySettle,
+		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
-		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+		return (apiissues.TreeCursor{Issue: key, View: conversationView, Reader: query.Reader, Placement: page.Placement,
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode()
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {
@@ -105,43 +108,30 @@ func conversationProjection(ctx context.Context) issuetree.ConversationProjectio
 	}
 }
 
-func conversationWriteRoute() core.ApiRoute {
-	return core.ApiRoute{RouteRow: core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-	}}
-}
+var conversationSettle = []byte(`{"ops":[{"op":"` + conversationnodes.OpSettle + `"}]}`)
 
-func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, who model.Actor, key string) (bool, bool, error) {
-	_, open, err := core.IssueStatus(r.Context(), key, core.PooledOwnerRead(tx))
+func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (bool, bool, error) {
+	ctx := r.Context()
+	_, open, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(tx))
 	if err != nil || !open {
 		return false, false, err
 	}
-	admitted, err := s.conversationWriteAdmitted(r, tx)
-	if err != nil || !admitted {
-		return false, false, err
-	}
-	return true, who.Credential.Holds(model.ScopeApprove), nil
-}
-
-func (s *server) conversationWriteAdmitted(r *http.Request, q core.Queryer) (bool, error) {
-	route := conversationWriteRoute()
 	caller, err := s.callerOf(r)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	refusal := core.LimitedCallerRefusal(caller.Actor, core.LimitedTokenFactsOf(&route), s.LimitedTokenMessages(), route.Method, r)
-	if refusal == nil {
-		refusal = core.SignInRefusal(caller.Actor, caller.Broker)
+	if caller, err = caller.WithViewer(ctx, tx); err != nil {
+		return false, false, err
 	}
-	if refusal == nil {
-		refusal = s.projectScopeRefusal(r.Context(), q, caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
-			return s.RequestViewer(core.RequestWithViewer(r, caller.Actor).Context())
-		}, &route, r)
+	step := plannedStep{
+		route:  routeMountedAt(s.CapabilityRoutes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
+		path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
+		values: core.StepPath{"key": key},
+		body:   conversationSettle,
 	}
-	var refused *apicode.Refused
-	if errors.As(refusal, &refused) {
-		return false, nil
+	verdict, err := s.judgeStep(ctx, tx, r, caller, step, judgesNoRuleOfItsOwn)
+	if err != nil || verdict.Verdict != verdictAllowed {
+		return false, false, err
 	}
-	return refusal == nil, refusal
+	return true, graphstore.MaySettleConversationNode(caller.Actor), nil
 }

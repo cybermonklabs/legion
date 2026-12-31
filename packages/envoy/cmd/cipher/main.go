@@ -210,8 +210,8 @@ func runWithSessionAncestors(args []string, stdout, stderr io.Writer, ancestorOw
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
-	if cipherclient.ProxiedLocalhost(brokerBaseURL().Raw()) {
-		fmt.Fprintf(stderr, "agent-secrets: %s %v\n", brokerURLVar, cipherclient.ErrProxiedLocalhost)
+	if err := brokerBaseURL().RefuseProxiedLocalhost(brokerURLVar); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
 		return exitUsageError
 	}
 	switch args[0] {
@@ -1251,6 +1251,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	reportLeftOut(stderr, values.GitHubLeftOut)
+	reportValueExpiry(stderr, values.ValueExpiresAt)
 
 	var files airlockFiles
 	if values.Airlock != nil {
@@ -1378,6 +1379,12 @@ func reportLeftOut(stderr io.Writer, leftOut map[string]map[string][]string) {
 			fmt.Fprintf(stderr, "agent-secrets: the profile %s left out %s for %s, since the installation there does not hold them\n",
 				redact.OneLine(name), redact.OneLine(strings.Join(leftOut[name][account], ", ")), redact.OneLine(account))
 		}
+	}
+}
+
+func reportValueExpiry(stderr io.Writer, expiresAt map[string]time.Time) {
+	for _, name := range slices.Sorted(maps.Keys(expiresAt)) {
+		fmt.Fprintf(stderr, "agent-secrets: the value of %s expires at %s\n", redact.OneLine(name), expiresAt[name].UTC().Format(time.RFC3339))
 	}
 }
 

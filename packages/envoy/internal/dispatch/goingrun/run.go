@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -23,8 +24,6 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
-	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
 	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
@@ -39,7 +38,8 @@ var (
 )
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
-	return store.ExecLockWait(ctx, tx, personLock, login)
+	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
+	return err
 }
 
 // Context is the page and optional item named on the command bar when the person asked.
@@ -107,8 +107,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int
-	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {
-		return Run{}, fmt.Errorf("count the person's queued runs: %w", err)
+	var followed bool
+	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
+	// this also holds if two start transactions began in a different order than they locked.
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid)
+		`, run.Login, run.Continues).Scan(&queued, &followed)
+	}); err != nil {
+		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
 	if queued >= queuedPerPerson {
 		return Run{}, ErrQueueFull
@@ -117,18 +125,13 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	conversation := run.ID
 	if run.Continues != nil {
 		var state string
-		var latest bool
-		// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-		// this also holds if two start transactions began in a different order than they locked.
-		err := tx.QueryRow(ctx, `
-			select coalesce(r.conversation_id, r.id)::text, r.state,
-			  not exists (select 1 from going_runs n where n.continues = r.id)
-			from going_runs r where `+visibleRun,
-			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest)
+		// Read with the person's own rights: a run that they no longer see is not found.
+		err := tx.QueryRow(ctx, `select coalesce(r.conversation_id, r.id)::text, r.state from going_runs r where `+visibleRun,
+			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state)
 		if err != nil {
 			return Run{}, err
 		}
-		if !latest {
+		if followed {
 			return Run{}, ErrNotLatest
 		}
 		if !Ended(state) {

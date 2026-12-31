@@ -42,9 +42,12 @@ func (s *Service) roomHeld(room string) bool {
 	return s.srv.GetDoc(room) != nil || slices.Contains(s.srv.Rooms(), room)
 }
 
-const publishedLossTimeout = 10 * time.Second
+const (
+	publishedLossTimeout     = 10 * time.Second
+	publishedLossRoomTimeout = publishedLossTimeout / 2
+)
 
-func (s *Service) recordPublishedLoss(write *liveWrite) {
+func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true
 		return
@@ -56,7 +59,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
 		return
 	}
-	lost, err := s.lostAtStoredHead(ctx, rooms, write)
+	lost, err := s.lostAtStoredHead(ctx, rooms, write, written)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
@@ -64,12 +67,20 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
+		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)
+		outcome, err := s.catchUpRoomFromPool(roomCtx, rooms, room, live)
+		cancel()
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			s.log().Warn("dispatch: catch a room up to judge a published write's text, which is read from the stored document instead", "room", room, "error", LoggedError(err))
 		}
 		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {
@@ -81,6 +92,15 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, wri
 				return nil, fmt.Errorf("read the room: %w", err)
 			}
 			return lost, lossErr
+		}
+	}
+	if written != nil && len(write.versions) > 0 {
+		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
+		if err != nil {
+			return nil, err
+		}
+		if stored.head == int64(write.versions[len(write.versions)-1]) && stored.generation == write.generation && deletes == write.deletes {
+			return write.loss.lost(written)
 		}
 	}
 	loaded, err := s.persistence.Load(ctx, room)

@@ -187,8 +187,8 @@ func serve(cfg config) error {
 	if strings.TrimSpace(cfg.URL.Raw()) == "" {
 		return errors.New("AGENT_SECRETS_URL is required (the secrets broker, e.g. https://secrets.internal.example)")
 	}
-	if cipherclient.ProxiedLocalhost(cfg.URL.Raw()) {
-		return fmt.Errorf("%s %w", cipherclient.BrokerURLVar, cipherclient.ErrProxiedLocalhost)
+	if err := cfg.URL.RefuseProxiedLocalhost(cipherclient.BrokerURLVar); err != nil {
+		return err
 	}
 	hostname, err := os.Hostname()
 	if err != nil {

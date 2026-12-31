@@ -125,8 +125,8 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 	if !isSessionHTTPURL(raw) {
 		return nil, fmt.Errorf("%s is not an http or https URL", BrokerURLVar)
 	}
-	if ProxiedLocalhost(raw) {
-		return nil, fmt.Errorf("%s %w", BrokerURLVar, ErrProxiedLocalhost)
+	if err := cipheraddr.New(raw).RefuseProxiedLocalhost(BrokerURLVar); err != nil {
+		return nil, err
 	}
 	cfg := Config{
 		BrokerURL: cipheraddr.New(raw), Subject: machine, Session: TradeSession(getenv, own),
