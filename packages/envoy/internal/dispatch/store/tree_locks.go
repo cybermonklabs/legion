@@ -88,7 +88,7 @@ func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, tak
 }
 
 func turnModeOf(mode advisorystore.Mode) turnMode {
-	if mode == advisorystore.Shared {
+	if false && mode == advisorystore.Shared {
 		return turnShared
 	}
 	return turnExclusive
