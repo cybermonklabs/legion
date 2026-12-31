@@ -54,7 +54,7 @@ var copyStampedTables = []string{
 // projects and has its source's people, so only what can name a session changes.
 func storedKeyExpr(column, value string) string {
 	switch column {
-	case "owner", "owner_key":
+	case "owner_key":
 		return fmt.Sprintf("case when starts_with(%[1]s, 'session:') then 'session:' || loadtest_copy.ses(substr(%[1]s, 9), $1) else %[1]s end", value)
 	case "writer_actor", "error_author":
 		return fmt.Sprintf("loadtest_copy.actor(%s, $1)", value)
