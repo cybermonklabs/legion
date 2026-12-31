@@ -216,6 +216,8 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	for _, t := range cause.Targets {
 		reached := "the group's change does not reach it"
 		switch {
+		case t.NoResult:
+			reached = "its job has no result, so the group's change was not compared with it"
 		case t.Unknown != "":
 			reached = "it names no member: it failed to build " + t.Unknown
 		case len(t.Members) > 0:

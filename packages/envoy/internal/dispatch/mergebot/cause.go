@@ -77,7 +77,7 @@ func (f *FailedTargetsFile) noResult() bool {
 
 func (f *FailedTargetsFile) buildServiceMark() bool {
 	return !f.TargetsOnly && f.Infrastructure != "" && f.InfrastructureExit == 0 && slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
-		return slices.Contains(FailedStatuses, t.Status) && t.buildServiceFailure() && t.BuildFailureMark() == f.Infrastructure
+		return slices.Contains(FailedStatuses, t.Status) && t.BuildServiceFailure() && t.BuildFailureMark() == f.Infrastructure
 	})
 }
 
@@ -157,12 +157,14 @@ const (
 )
 
 type CauseTarget struct {
-	Label   string
-	Status  string
-	Members []int
-	Keys    []string
-	Log     string
-	Unknown string
+	Label        string
+	Status       string
+	Members      []int
+	Keys         []string
+	Log          string
+	Unknown      string
+	BuildService bool
+	NoResult     bool
 }
 
 // Cause is why a run failed. UnknownNamesOnlyMembers is whether Unknown is the bot's own words,
@@ -244,7 +246,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			c.NoResult = append(c.NoResult, job.Name)
 			for _, t := range f.Targets {
 				if slices.Contains(FailedStatuses, t.Status) {
-					c.Targets = append(c.Targets, CauseTarget{Label: t.Label, Status: t.Status, Log: t.Log, Unknown: t.UnknownBuildFailure()})
+					c.Targets = append(c.Targets, CauseTarget{Label: t.Label, Status: t.Status, Log: t.Log, Unknown: t.UnknownBuildFailure(), NoResult: true})
 				}
 			}
 			continue
@@ -260,7 +262,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
 		fileComplete := f.Complete && f.Version == FailedTargetsVersion
 		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
-		omitted := false
+		omitted, service := false, false
 		var comparison map[string][]baseFailure
 		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.buildServiceMark()) && len(base) > 0 {
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
@@ -282,6 +284,12 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 					continue
 				}
 			}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
+			if t.BuildServiceFailure() {
+				ct.BuildService, service = true, true
+				c.Targets = append(c.Targets, ct)
+				continue
+			}
 			if len(t.Defects) > 0 {
 				remainingComplete = false
 			}
@@ -290,11 +298,8 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				// inputs the writer could not read: it cannot show that no member reaches it.
 				fileComplete, remainingComplete = false, false
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
 			if ct.Unknown != "" {
-				if !t.buildServiceFailure() {
-					c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown), false
-				}
+				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown), false
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
@@ -327,6 +332,8 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		if omitted {
 			fileComplete = remainingComplete
+		} else if service && f.Version == FailedTargetsVersion {
+			fileComplete = fileComplete || remainingComplete
 		}
 		c.Complete = c.Complete && fileComplete
 	}
@@ -343,13 +350,11 @@ func InfrastructureBuildFailureClass(class string) bool {
 	return class != "" && class != ownBuildFailureClass
 }
 
-var buildServiceClasses = []string{
-	"spawn.REMOTE_CACHE_EVICTED", "spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_LOST", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
-	"actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "worker.NO_RESPONSE", "worker.BORROW_FAILURE", "worker.PREPARE_FAILURE",
-	"worker.PREFETCH_FAILURE", "sandbox.DOCKER_COMMAND_FAILURE",
-}
+var buildServiceClasses = []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"}
 
-func (t FailedTarget) buildServiceFailure() bool {
+// BuildServiceFailure is whether the target failed to build for a fault of the remote cache, which
+// no member's change causes: Bazel gives these classes only for a blob or input the cache lost.
+func (t FailedTarget) BuildServiceFailure() bool {
 	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(buildServiceClasses, t.Class)
 }
 

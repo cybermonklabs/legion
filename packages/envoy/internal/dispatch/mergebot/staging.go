@@ -588,17 +588,14 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
+	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return true, nil
 	}
-	for _, count := range counts {
-		if count < CancelLimit {
-			continue
-		}
+	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
 			numbers[i] = m.Number
@@ -606,6 +603,15 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+}
+func noResultRuns(s Staging, n int) int {
+	runs := 1
+	for _, p := range s.Pushes {
+		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) {
+			runs++
+		}
+	}
+	return runs
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

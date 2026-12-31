@@ -449,23 +449,26 @@ rule.
 - `lands` requires complete evidence that no member reaches any failure left in the verdict
   after comparison with the base, and no cancellation.
 - `runs_again` applies to cancellation, or to a failed job that has no result, when no member is
-  uniquely named and no shared failure requires a split. Each such job counts toward the limit of
-  three runs, after which the staging ends as `cancelled_three_times`.
+  uniquely named and no shared failure requires a split. Each run with no result counts toward the
+  limit of three runs, whichever jobs gave no result, after which the staging ends as
+  `cancelled_three_times`.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
 step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
 `spawn.NON_ZERO_EXIT`, can identify a member when its inputs and diagnostic are known.
-A build failure that only the build service causes names no member and is not an unknown cause:
-`spawn.REMOTE_CACHE_EVICTED`, `spawn.EXEC_IO_EXCEPTION`, `execution.ACTION_INPUT_LOST`,
-`execution.ACTION_INPUT_READ_IO_EXCEPTION`, `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`,
-`worker.NO_RESPONSE`, `worker.BORROW_FAILURE`, `worker.PREPARE_FAILURE`,
-`worker.PREFETCH_FAILURE` and `sandbox.DOCKER_COMMAND_FAILURE`. A group with no other failure
-lands, and a member that another failed target names alone leaves. Every other infrastructure
-class, such as `spawn.TIMEOUT` or `spawn.OUT_OF_MEMORY`, and a signal failure of a build leave the
-cause unknown, since an action's own work can cause them. Where a build failure coincided with a
-rise in the recorded machine or job-cgroup out-of-memory kill count, the reader treats the file as
-infrastructure evidence, and the cause is unknown. Where the writer marks the file for a Bazel exit
+A build failure that only a fault of the remote cache causes names no member and is not an unknown
+cause: `spawn.REMOTE_CACHE_EVICTED`, `execution.ACTION_INPUT_LOST` and
+`actionRewinding.LOST_INPUT_TOO_MANY_TIMES`. Bazel 8.9.0 gives these only for a blob or an input
+that the cache lost. A group with no other failure lands, and a member that another failed target
+names alone leaves. Such a target's rule may read a state that no input shows, such as the network;
+as its failure is no result of that rule, the file stays complete for its other targets. Every
+other infrastructure class, such as `spawn.TIMEOUT`, `spawn.OUT_OF_MEMORY`,
+`spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or `worker.BORROW_FAILURE` (an undeclared
+flagfile), and a signal failure of a build leave the cause unknown, since an action's own work can
+cause them. Where a build failure coincided with a rise in the recorded machine or job-cgroup
+out-of-memory kill count, the reader treats the file as infrastructure evidence, and the cause is
+unknown. Where the writer marks the file for a Bazel exit
 none of 0, 1 and 3, it records the exit as `infrastructure_exit`. Exit 2, a bad option, and exit 4,
 no test target, leave the cause unknown, since a member's options or targets can cause them. Any
 other such exit means the job has no result: its failed targets name no member, and the group runs
@@ -563,11 +566,12 @@ check-run ID or unreadable annotations leave the job cancelled and produce a fal
 Ordinary queue reads keep their existing classification.
 
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
-once for that push; counts survive new runs, attempts and process restarts. The **third**
-observation for any work ends `cancelled_three_times` and records the affected work names for all
-members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
-If no matching run appears more than **10 database-time minutes** after a sent push, the same
-counter is advanced for the work `start`. A selected run that disappears from a successfully
+once for that push; the records survive new runs, attempts and process restarts. The **third** run
+with no result, counted from the staging's pushes whichever jobs it names, ends
+`cancelled_three_times` and records the affected work names for all members. This does not create
+an own-failure exclusion, but it starts an infrastructure cooldown.
+If no matching run appears more than **10 database-time minutes** after a sent push, that run has
+no result and is recorded for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.

@@ -295,11 +295,14 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !goalFileComplete(file) || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
 			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 			continue
 		}
 		for _, target := range file.Targets {
+			if target.BuildServiceFailure() {
+				continue
+			}
 			if why := target.UnknownBuildFailure(); why != "" {
 				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
 				continue
@@ -307,6 +310,10 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			goalCheckFailureKeys(record, land.Commit, who, j.Name, target.Label, target.FailedInputKeys, out)
 		}
 	}
+}
+
+func goalFileComplete(file *mergebot.FailedTargetsFile) bool {
+	return file.Complete || mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: file}}}, nil).Complete
 }
 
 func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []mergebot.BaseRun, out *result) {
@@ -333,6 +340,9 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 			continue
 		}
 		for _, target := range leg.cause.Targets {
+			if target.BuildService {
+				continue
+			}
 			switch {
 			case leg.mismatch[target.Label] && !leg.cause.Complete:
 				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)
