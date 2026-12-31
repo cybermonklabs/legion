@@ -140,6 +140,7 @@ def report_errors(problems):
             fields.write(b"\0" + message.encode() + b"\0")
 
 
+_probe_t0 = time.monotonic()
 try:
     graph = RuleGraph.load(sys.argv[2])
 except QueryFailed as error:
@@ -148,9 +149,16 @@ except QueryFailed as error:
           "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+# Experiment only, do not merge: keep the rule graph and profile go_name_lists.py.
+_probe_dir = Path(os.environ["RUNNER_TEMP"]) / "bazel-bep"
+_probe_dir.mkdir(parents=True, exist_ok=True)
+print(f"probe: rule graph loaded in {time.monotonic() - _probe_t0:.1f} s", file=sys.stderr)
+import shutil  # noqa: E402
+shutil.copyfile(sys.argv[2], _probe_dir / "inventory-rules.jsonl")
 names_started = time.monotonic()
 with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
-    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
+    go_names = subprocess.Popen([sys.executable, "-m", "cProfile", "-o", str(_probe_dir / "go_name_lists.prof"),
+                                 "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
                                  "--findings", str(scratch / "go-name-records")],
                                 stdout=names_out, stderr=names_err)
 tests = graph.tests()
