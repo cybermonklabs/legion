@@ -454,7 +454,7 @@ func (s *Server) authorizeStoredMarkTargets(w http.ResponseWriter, r *http.Reque
 		}
 		replies, err := parseReadReplies(mark.ReadReplies)
 		if err == nil {
-			err = requireMarkableAgent(r.Context(), s.Database(), write.id, replies)
+			err = requireMarkableAgent(r.Context(), s.Database(), write.id, replies[:0])
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
