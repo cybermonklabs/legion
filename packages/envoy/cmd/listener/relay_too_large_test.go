@@ -49,6 +49,7 @@ func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size in
 		size -= bus.MessageBytes(msg)
 	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
+	item.Payload = ""
 	for _, apply := range change {
 		apply(&item)
 	}

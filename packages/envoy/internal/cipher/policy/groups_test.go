@@ -178,8 +178,8 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 		t.Errorf("a member of a stale group, agent tier: Evaluate = %+v, want an approval request to %s", got, approversOwner)
 	}
 	for _, r := range []policy.Requester{member, outsider} {
-		if got := evaluate("LISTED_KEY", r); got.Outcome != policy.Deny || got.Reason != policy.ReasonRequesterGroupUnread {
-			t.Errorf("%s, listed by a stale group: Evaluate = %+v, want %s", r.Operator, got, policy.ReasonRequesterGroupUnread)
+		if got := evaluate("LISTED_KEY", r); got.Outcome != policy.Deny || got.Reason != policy.ReasonRequesterGroupUnread || got.UnreadGroups != approversGroup {
+			t.Errorf("%s, listed by a stale group: Evaluate = %+v, want %s naming %s", r.Operator, got, policy.ReasonRequesterGroupUnread, approversGroup)
 		}
 	}
 	if got := evaluate("LISTED_KEY", policy.Requester{Service: "legion-daemon"}); got.Reason != policy.ReasonRequesterNotListed {
@@ -209,7 +209,8 @@ func (d *turningDirectory) Want([]string)                 {}
 // TestARequestersGroupIsReadInOneLook: Evaluate reads a requesters group once, so a read landing
 // between two looks cannot pair the first look's stale group with the second's fresh one and deny a
 // member as not on the list, which ends a grant for good: the one look finds the group stale, and
-// the member is denied as the group unread, which pauses a grant.
+// the member is denied as the group unread, which pauses a grant. The decision names the group that
+// look found unread (Decision.UnreadGroups), which a second look would find fresh and leave out.
 func TestARequestersGroupIsReadInOneLook(t *testing.T) {
 	loaded := loadOnly(t, memory.New(
 		policytest.ListedSecret("LISTED_KEY", policy.OwnerShared, policy.TierAgent, approversOwner, "v"),
@@ -221,6 +222,9 @@ func TestARequestersGroupIsReadInOneLook(t *testing.T) {
 	}
 	if turning.looks != 1 {
 		t.Fatalf("Evaluate looked at the group %d times, want once", turning.looks)
+	}
+	if got.UnreadGroups != approversGroup {
+		t.Fatalf("Evaluate as the group turns fresh between looks named the unread groups %q; want %q, from the one look that decided it", got.UnreadGroups, approversGroup)
 	}
 }
 

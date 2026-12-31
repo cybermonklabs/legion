@@ -296,8 +296,8 @@ An unread error returned while recording a CI observation makes the delivery ans
 and publishes no envelope, but its CI copy is stored.
 Other readable records of the commit still take the observation.
 This read error takes precedence over a record-bound refusal, regardless of their order.
-A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
-size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a
+storage-size refusal answers retryable `503`.
 A new record is not created while its pending attempts are listed but unread.
 Existing records still take updates without that creation-time read.
 The precheck and post-create application of pending attempts are separate.
@@ -780,10 +780,12 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that is known to have stored nothing returns the same refusal, except in the cases below.
-For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
-live session holds the role. When it cannot read them, or they name a live holder that it had not
-seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
-can send the message again. A sender that may not see the holder still gets the `404`.
+A role of a Legion project whose daemon takes handoffs has one more check, unless the request says
+`handoff: false`. Before the listener hands a `keep: false` message to that daemon, it confirms with
+the leaders of the role and session buckets that no live session holds the role. When it cannot read
+them, or they name a live holder that it had not seen, it hands nothing over and returns `503` with
+`Retry-After: 1`, and the sender can send the message again. A sender that may not see the holder
+still gets the `404`. For every other role the `404` comes with no such check.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.

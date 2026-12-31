@@ -275,13 +275,12 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 
 // TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
 // that parent end the same way in either order, with the rule on. Neither holds a row lock or an
-// owner lock of the other's issues: both take the deployment dependency lock first
-// (lockIssueDependencyWrite), the create because it names a parent and the close because its
-// project is one the rule holds in, so one waits for the other and the second reads what the
-// first committed. Each order is made by a transaction of the test's own that holds that lock and
-// does the first write's work. Each wait is on the backend of the write under test
+// owner lock of the other's issues: both lock the parent's issue tree, so one waits for the other
+// and the second reads what the first committed. Each order is made by a transaction of the test's
+// own that does the first write's work and holds the deployment's dependency lock, which each of
+// the two writes takes before the tree. Each wait is on the backend of the write under test
 // (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
-// (storetest.QueuedBehind): the dependency lock is a blocking advisory lock, so its waiter queues.
+// (storetest.QueuedBehind).
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
