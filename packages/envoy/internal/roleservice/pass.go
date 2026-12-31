@@ -41,12 +41,13 @@ func (e *Engine) Run(ctx context.Context) {
 // cleans up once an hour. An error at one role stops nothing at another, and is returned at the end: the pass
 // was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
-	if err := e.passGroups(ctx); err != nil {
+	groups, err := e.passGroups(ctx)
+	if err != nil {
 		return err
 	}
 	mailErr := e.passMail(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, heldErr, e.passGaps(ctx, held))
+	err = errors.Join(mailErr, heldErr, e.passGaps(ctx, groups, held))
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -57,23 +58,23 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passGroups(ctx context.Context) error {
+func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
 		before = e.now()
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > clockLimit {
-		return errClock
+		return Groups{}, errClock
 	}
-	return nil
+	return answer, nil
 }
 
 type mailSight struct {
@@ -171,10 +172,10 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
 }
 
-func (e *Engine) passGaps(ctx context.Context, held []rolelease.Lease) error {
+func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
 	now := e.now()
 	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
-		return l.Holder == nil || !rolelease.Facts{Lease: l, Now: now}.HasNewGap()
+		return l.Holder == nil || !rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, Now: now}.HasNewGap()
 	})
 	return e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role

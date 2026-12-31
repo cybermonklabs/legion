@@ -47,6 +47,39 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
+func TestAPassTellsEachHolderOfARestore(t *testing.T) {
+	s := newPassScene(t)
+	s.claims("reviewer", sessionA, native.RoleClaimModeSoft)
+	s.world.Pass(10 * time.Minute)
+	s.world.Seen(sessionA, "p")
+	s.pass()
+	if early := s.world.Pushes(); len(early) != 0 {
+		t.Fatalf("a holder without mail and without a gap is told %+v", early)
+	}
+	other := roleservice.Group{Side: roleservice.SideService}
+	mine := roleservice.Group{Side: roleservice.SideService, RestoredAt: s.world.Now()}
+	for _, row := range []struct {
+		what   string
+		groups roleservice.Groups
+		after  time.Duration
+		pushes int
+	}{
+		{"the other group was restored", roleservice.Groups{Small: mine, Rest: other, InSmall: map[string]bool{"ACME.architect": true}}, 0, 0},
+		{"the minute of the restore", roleservice.Groups{Small: other, Rest: mine}, time.Minute, 1},
+		{"four minutes and 59 seconds after it", roleservice.Groups{Small: other, Rest: mine}, 4*time.Minute - time.Second, 2},
+		{"five minutes after it", roleservice.Groups{Small: other, Rest: mine}, time.Second, 2},
+	} {
+		s.world.Pass(row.after)
+		s.world.Seen(sessionA, "p")
+		s.world.Serve(row.groups)
+		s.engine = s.on(s.world.Stores())
+		s.pass()
+		if got := len(s.world.Pushes()); got != row.pushes {
+			t.Errorf("%s: %d pushes so far, want %d", row.what, got, row.pushes)
+		}
+	}
+}
+
 // Every daemon reads the two public subjects, so none of them may name the role of a private project.
 func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.wake"
