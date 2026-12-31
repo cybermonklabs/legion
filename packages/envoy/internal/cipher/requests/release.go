@@ -820,7 +820,7 @@ var errPolicyHeadBusy = errors.New("a policy writer holds the policy head")
 
 const (
 	releaseFactAge    = 10 * time.Second
-	releaseCheckTries = 3
+	releaseCheckTries = 4
 )
 
 // ReleaseLateMessage is logged, at ERROR, once for each release whose grant.used row committed but
