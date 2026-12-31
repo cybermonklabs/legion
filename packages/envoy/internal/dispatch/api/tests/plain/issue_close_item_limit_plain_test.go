@@ -333,24 +333,33 @@ var sharedCloseFiller = sync.OnceValues(func() (checkedCloseFiller, error) {
 
 	encoded := encoding.NewEncoder()
 	writeFillerHeader(encoded, full, client)
-	start := len(encoded.Bytes())
+	if !bytes.HasPrefix(want, encoded.Bytes()) {
+		return checkedCloseFiller{}, fmt.Errorf("the shared filler header differs from the live %d-item transaction", full)
+	}
+	body := want[len(encoded.Bytes()):]
+	key := append(make([]byte, 0, 32), "stored"...)
 	ends := make([]int, full+1)
 	for item := range full {
 		const namedParentWithKeyAndAny, namedRoot = 0x28, 1
+		encoded.Reset()
 		encoded.WriteUint8(namedParentWithKeyAndAny)
 		encoded.WriteUint8(namedRoot)
 		encoded.WriteVarString("item-limit-filler")
-		encoded.WriteVarString("stored" + strconv.Itoa(item))
+		encoded.WriteVarBytes(strconv.AppendInt(key, int64(item), 10))
 		encoded.WriteVarUint(1)
 		encoded.WriteAny(true)
-		ends[item+1] = len(encoded.Bytes()) - start
+		if !bytes.HasPrefix(body[ends[item]:], encoded.Bytes()) {
+			return checkedCloseFiller{}, fmt.Errorf("the shared filler item %d differs from the live %d-item transaction", item, full)
+		}
+		ends[item+1] = ends[item] + len(encoded.Bytes())
 	}
-	end := len(encoded.Bytes())
+	items := body[:ends[full]]
+	encoded.Reset()
 	encoded.WriteVarUint(0)
-	if !bytes.Equal(want, encoded.Bytes()) {
-		return checkedCloseFiller{}, fmt.Errorf("the shared filler differs from the live %d-item transaction", full)
+	if !bytes.Equal(body[len(items):], encoded.Bytes()) {
+		return checkedCloseFiller{}, fmt.Errorf("the shared filler delete set differs from the live %d-item transaction", full)
 	}
-	return checkedCloseFiller{items: want[start:end], ends: ends}, nil
+	return checkedCloseFiller{items: items, ends: ends}, nil
 })
 
 func writeFillerHeader(enc *encoding.Encoder, items int, client crdt.ClientID) {
@@ -369,9 +378,7 @@ func (f checkedCloseFiller) updateFor(doc *crdt.Doc, items int) ([]byte, error) 
 	if len(delta) == 0 || delta[0] != 0 {
 		return nil, fmt.Errorf("the document's existing state has an unsettled update")
 	}
-	return encoding.EncodeBytes(func(enc *encoding.Encoder) {
-		writeFillerHeader(enc, items, doc.ClientID())
-		enc.WriteRaw(f.items[:f.ends[items]])
-		enc.WriteRaw(delta[1:])
-	}), nil
+	header := encoding.NewEncoder()
+	writeFillerHeader(header, items, doc.ClientID())
+	return bytes.Join([][]byte{header.Bytes(), f.items[:f.ends[items]], delta[1:]}, nil), nil
 }
