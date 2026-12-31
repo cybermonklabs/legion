@@ -63,7 +63,8 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	ofSession := kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` and ` + ownSession
 	ofPerson := access.ViewerFlag(viewerParam, "own_sign_in") + ` and ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `, ` +
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
-	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
+	ofActingSession := alias + `.acting_session_digest = (select ` + searchorigin.SessionDigestSQL(`(`+viewerParam+`::jsonb->>'session')`) + `)`
+	own := `coalesce(` + ofSession + ` or ` + ofActingSession + ` or ` + ofPerson + `, false)`
 	noFilter := open
 	if ofItsMaker != "" {
 		own = `(` + own + ` or (` + ofItsMaker + `))`

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A search's record holds the session that searched as a 22-character digest of its whole id, and
+  the rule on who reads a record compares it with the same digest of the reader's session. The
+  record cut the id to 256 bytes before, so a session whose id was the first 256 bytes of a longer
+  id could read the searches of every project that the longer id's session made, and the largest
+  record could take more than 9,000 bytes. An id of more than 252 bytes, or one that a column cannot
+  store unchanged, is held as no session. A record that an earlier release stored holds the id
+  itself and is now no session's own; its person still finds it at their own sign-in.
+time: 2026-12-31T22:21:05Z
+custom:
+  Issue: INFRA-5536

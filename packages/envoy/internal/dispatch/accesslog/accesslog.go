@@ -827,13 +827,13 @@ func ActingSession(ctx context.Context) string {
 	return ""
 }
 
-// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (ClipID):
-// the session a broker token proved, whether or not the request names it, or for a delegated token
-// the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
-// KindSession named. It is "" for a line charged to no session, and for a context no request made.
-// A search's record stores it beside its caller, which for a broker token is the person or the
-// service that many sessions share (Caller), except for a delegated token, whose search the
-// record holds to the session the token proved (ProvedSession).
+// ChargedSession is the whole id of the session the request's line is charged to, which the line
+// cuts (ClipID): the session a broker token proved, whether or not the request names it, or for a
+// delegated token the session that acts for it, the one a token acts for (NoteActingSession), or the
+// one a Note of KindSession named. It is "" for a line charged to no session, and for a context no
+// request made. A search's record stores its digest (searchorigin) beside its caller, which for a
+// broker token is the person or the service that many sessions share (Caller), except for a
+// delegated token, whose search the record holds to the session the token proved (ProvedSession).
 func ChargedSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -845,11 +845,11 @@ func ChargedSession(ctx context.Context) string {
 	if kind != KindSession {
 		return ""
 	}
-	return ClipID(id)
+	return id
 }
 
-// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as Shares
-// cuts it (ClipID). For a delegated token it is the session the token acts for, where ChargedSession
+// ProvedSession is the whole id of the session a broker token proved (ciphertoken.Caller.Session).
+// For a delegated token it is the session the token acts for, where ChargedSession
 // is the session that sends the request. It is "" for any other caller, also once a later Note
 // replaces the broker token.
 func ProvedSession(ctx context.Context) string {
@@ -862,7 +862,7 @@ func ProvedSession(ctx context.Context) string {
 	if rec.caller.kind != KindBrokerToken {
 		return ""
 	}
-	return ClipID(rec.caller.provedSession)
+	return rec.caller.provedSession
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
@@ -2123,12 +2123,12 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
-// callers apart takes it: the share a request is charged to, and a search's record, whose caller id
-// and session say whose search it is. It masks nothing, since a mask gives two ids that hold a
-// credential's form one text. The record keeps the id byte for byte for text a database column can
-// store, and with each run of bytes that are not UTF-8, and each U+0000, replaced before the cut
-// (searchorigin).
+// ClipID cuts an id that a caller wrote to its first fieldBytes, dropping from them each byte that is
+// not UTF-8, such as a rune the cut splits. Whatever tells callers apart takes it: the share a request
+// is charged to, and a search's record, whose caller id says whose search it is. It masks nothing,
+// since a mask gives two ids that hold a credential's form one text. The record keeps the caller id
+// byte for byte for text a database column can store, and with each run of bytes that are not UTF-8,
+// and each U+0000, replaced before the cut (searchorigin).
 func ClipID(id string) string {
 	if len(id) <= fieldBytes {
 		return id

@@ -52,7 +52,7 @@ type StoredSearchRecord struct {
 func SearchRecordsWhere(t *testing.T, database *store.Store, where string, args ...any) []StoredSearchRecord {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id::text, searched_at, source, caller_kind, caller_id, coalesce(acting_session, ''), client, words, filters, keywords_only,
+		select id::text, searched_at, source, caller_kind, caller_id, coalesce(acting_session_digest, ''), client, words, filters, keywords_only,
 		       page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, fallback_reason,
 		       embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version, words_cut
 		  from search_records where `+where+` order by searched_at, id`, args...)

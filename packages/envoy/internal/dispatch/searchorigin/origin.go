@@ -2,13 +2,36 @@ package searchorigin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const AnswererSource = "answerer"
+
+const sessionDigestChars = 22
+
+// SessionDigest is how a search's record holds the session that searched: the first 22 characters of
+// the URL-safe base64 of the SHA-256 of its whole id, 132 bits. SessionDigestSQL computes the same in
+// SQL for the reader's session. Every digest takes 22 bytes whatever the id, and two ids that begin
+// alike are two sessions.
+func SessionDigest(session string) string {
+	sum := sha256.Sum256([]byte(session))
+	return base64.RawURLEncoding.EncodeToString(sum[:])[:sessionDigestChars]
+}
+
+// SessionDigestSQL is SessionDigest of the text that the SQL expression session gives, and null for
+// an empty or a null text.
+func SessionDigestSQL(session string) string {
+	return `left(translate(encode(sha256(convert_to(nullif(` + session + `, ''), 'UTF8')), 'base64'), '+/', '-_'), ` +
+		strconv.Itoa(sessionDigestChars) + `)`
+}
 
 type Route struct{ path string }
 
@@ -48,7 +71,7 @@ func ForStoredRun(callerKind, callerID, client string) Origin {
 func of(r *http.Request, source string) Origin {
 	kind, id := Caller(r.Context())
 	return Origin{source: source, callerKind: kind, callerID: id,
-		actingSession: keepID(makerSession(r.Context())), client: accesslog.ClipShown(text.StorableReplacement(r.UserAgent()))}
+		actingSession: keepSession(makerSession(r.Context())), client: accesslog.ClipShown(text.StorableReplacement(r.UserAgent()))}
 }
 
 func makerSession(ctx context.Context) string {
@@ -65,6 +88,13 @@ func Caller(ctx context.Context) (kind, id string) {
 
 func keepID(id string) string {
 	return accesslog.ClipID(text.StorableReplacement(id))
+}
+
+func keepSession(session string) string {
+	if session == "" || text.StorableReplacement(session) != session || strings.ContainsRune(session, utf8.RuneError) {
+		return ""
+	}
+	return SessionDigest(session)
 }
 
 func WithAnswerer(ctx context.Context, origin Origin) context.Context {

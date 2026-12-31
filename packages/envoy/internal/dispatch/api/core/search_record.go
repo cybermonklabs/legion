@@ -515,7 +515,7 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut, degraded, degraded_cause, acting_session)
+		words_cut, degraded, degraded_cause, acting_session_digest)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28, nullif($29, ''))`
 

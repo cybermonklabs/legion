@@ -19,8 +19,6 @@ const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFF
 
 var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
 
-var keptLongSession = strings.Repeat("a", 254) + "b"
-
 func request(method, path, agent string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
 	if agent != "" {
@@ -72,13 +70,13 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 			fields{"/api/v1/search", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", searchorigin.V2SearchResults, "/api/v2/search-results",
 			accesslog.KindSession, long, long,
-			fields{"/api/v2/search-results", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
+			fields{"/api/v2/search-results", "session", accesslog.ClipID(long), searchorigin.SessionDigest(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", searchorigin.V1Search, "/api/v1/search",
 			accesslog.KindUser, latin1, latin1,
 			fields{"/api/v1/search", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", searchorigin.V1SearchResults, "/api/v1/search/results",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
+			fields{"/api/v1/search/results", "session", keptLongLatin1, "", keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.route.String(); got != row.path {
@@ -99,7 +97,7 @@ func TestAnOriginMasksItsClientAndNeverWhoTheCallerIs(t *testing.T) {
 	token := credentialformtest.Planteds(t)[0].Text
 	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
 		origin := served(request(http.MethodGet, "/api/v2/search-results", "client/1 "+token), accesslog.KindSession, id, fromRoute(searchorigin.V2SearchResults))
-		if got, want := fieldsOf(origin), (fields{"/api/v2/search-results", "session", id, id, "client/1 " + credentialform.Mark}); got != want {
+		if got, want := fieldsOf(origin), (fields{"/api/v2/search-results", "session", id, searchorigin.SessionDigest(id), "client/1 " + credentialform.Mark}); got != want {
 			t.Errorf("the search of %s has the origin %+v, want %+v", id, got, want)
 		}
 	}
@@ -137,19 +135,19 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 			fields{"answerer", "user", "ada@example.com", "", "Mozilla/5.0 (X11; Linux x86_64)"}},
 		{"an agent session through POST /api/v2/going-requests", "/api/v2/going-requests",
 			accesslog.KindSession, "session-0123456789abcdef", "pi-envoy/1.4.0",
-			fields{"answerer", "session", "session-0123456789abcdef", "session-0123456789abcdef", "pi-envoy/1.4.0"}},
+			fields{"answerer", "session", "session-0123456789abcdef", searchorigin.SessionDigest("session-0123456789abcdef"), "pi-envoy/1.4.0"}},
 		{"a caller nothing noted, with no User-Agent", "/api/v2/going-requests",
 			"", "", "",
 			fields{"answerer", "anonymous", "", "", ""}},
 		{"a caller id and a User-Agent of 300 bytes", "/api/v2/going-requests",
 			accesslog.KindSession, long, long,
-			fields{"answerer", "session", accesslog.ClipID(long), accesslog.ClipID(long), accesslog.ClipID(long)}},
+			fields{"answerer", "session", accesslog.ClipID(long), searchorigin.SessionDigest(long), accesslog.ClipID(long)}},
 		{"a caller id and a User-Agent that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindUser, latin1, latin1,
 			fields{"answerer", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"answerer", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
+			fields{"answerer", "session", keptLongLatin1, "", keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			origin := served(request(http.MethodPost, row.path, row.agent), row.kind, row.id, searchorigin.ForAnswerRun)
@@ -174,7 +172,7 @@ func TestAnOriginNamesTheSessionOfABrokerTokenBesideItsPerson(t *testing.T) {
 		accesslog.NoteBrokerToken(r.Context(), "ada@example.com", "ses_b1c2d3e4f5a6", "ses_b1c2d3e4f5a6")
 		return searchorigin.FromRoute(r, searchorigin.V1Search)
 	})
-	if got, want := fieldsOf(origin), (fields{"/api/v1/search", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "pi-envoy/1.4.0"}); got != want {
+	if got, want := fieldsOf(origin), (fields{"/api/v1/search", "broker-token", "ada@example.com", searchorigin.SessionDigest("ses_b1c2d3e4f5a6"), "pi-envoy/1.4.0"}); got != want {
 		t.Errorf("a broker token's search has the origin %+v, want %+v", got, want)
 	}
 	var charged string
@@ -183,7 +181,7 @@ func TestAnOriginNamesTheSessionOfABrokerTokenBesideItsPerson(t *testing.T) {
 		charged = accesslog.ChargedSession(r.Context())
 		return searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	})
-	if got, want := fieldsOf(delegated), (fields{"/api/v2/search-results", "broker-token", "ada@example.com", "ses_b1c2d3e4f5a6", "legion-daemon/1.4.0"}); got != want {
+	if got, want := fieldsOf(delegated), (fields{"/api/v2/search-results", "broker-token", "ada@example.com", searchorigin.SessionDigest("ses_b1c2d3e4f5a6"), "legion-daemon/1.4.0"}); got != want {
 		t.Errorf("a delegated token's search has the origin %+v, want %+v: the session the token proved, not the daemon's", got, want)
 	}
 	if charged != "legion-daemon:ACME" {
@@ -192,6 +190,51 @@ func TestAnOriginNamesTheSessionOfABrokerTokenBesideItsPerson(t *testing.T) {
 	stored := searchorigin.ForStoredRun(accesslog.KindBrokerToken, "ada@example.com", "pi-envoy/1.4.0")
 	if got, want := fieldsOf(stored), (fields{"answerer", "broker-token", "ada@example.com", "", "pi-envoy/1.4.0"}); got != want {
 		t.Errorf("a stored run's search has the origin %+v, want %+v", got, want)
+	}
+}
+
+// A search's origin keeps the session that searched as a digest of its whole id, so two ids that
+// begin alike are two sessions, also where one is the first 256 bytes of the other, which is what
+// the access log keeps of it. An id that a column cannot store as it is, or that holds U+FFFD, which
+// a reader's session in JSON can stand for, is kept as no session, however few of its bytes are
+// UTF-8.
+func TestAnOriginKeepsASessionAsADigestOfItsWholeID(t *testing.T) {
+	longest := "ses_" + strings.Repeat("k", 295) + "1"
+	beginning := longest[:256]
+	for _, row := range []struct {
+		name, session string
+		kept          bool
+	}{
+		{"an id of 300 bytes", longest, true},
+		{"its first 256 bytes, which the access log keeps of it", beginning, true},
+		{"another id that differs from it only in its last byte", longest[:299] + "2", true},
+		{"an id of 2,000 bytes", "ses_" + strings.Repeat("k", 1996), true},
+		{"an id that is not UTF-8", "ses_caf\xe9", false},
+		{"an id whose bytes past its first 200 are not UTF-8 but its last", longest[:200] + strings.Repeat("\xff", 56) + "y", false},
+		{"an id of 256 bytes that are UTF-8 and then bytes that are not", beginning + strings.Repeat("\xff", 300), false},
+		{"an id that holds U+0000", "ses_a\x00b", false},
+		{"an id that holds U+FFFD", "ses_caf\uFFFD", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			origin := served(request(http.MethodGet, "/api/v1/search", "pi-envoy/1.4.0"), "", "", func(r *http.Request) searchorigin.Origin {
+				accesslog.NoteBrokerToken(r.Context(), "ada@example.com", row.session, row.session)
+				return searchorigin.FromRoute(r, searchorigin.V1Search)
+			})
+			want := ""
+			if row.kept {
+				want = searchorigin.SessionDigest(row.session)
+			}
+			if got := origin.ActingSession(); got != want || (row.kept && len(got) != 22) {
+				t.Errorf("a broker token that proved a session of %d bytes has the acting session %q, want %q", len(row.session), got, want)
+			}
+		})
+	}
+	digests := map[string]string{}
+	for _, session := range []string{longest, beginning, longest[:299] + "2", longest[:200], beginning[:252]} {
+		if other, held := digests[searchorigin.SessionDigest(session)]; held {
+			t.Errorf("the ids of %d and %d bytes that begin alike have one digest", len(other), len(session))
+		}
+		digests[searchorigin.SessionDigest(session)] = session
 	}
 }
 

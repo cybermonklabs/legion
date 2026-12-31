@@ -53,6 +53,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
 	"search_records.acting_session",
+	"search_records.acting_session_digest",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
@@ -93,7 +94,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "search_records.acting_session_digest", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -480,7 +481,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session", "search_records.acting_session_digest"})
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {

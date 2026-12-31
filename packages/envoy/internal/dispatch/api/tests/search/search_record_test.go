@@ -134,7 +134,7 @@ func requireSearchRecordFields(t *testing.T, what string, got, want testserver.S
 		wrong("caller_id", got.CallerID, kept)
 	}
 	if got.ActingSession != want.ActingSession {
-		wrong("acting_session", got.ActingSession, want.ActingSession)
+		wrong("acting_session_digest", got.ActingSession, want.ActingSession)
 	}
 	if kept := accesslog.ClipShown(want.Client); got.Client != kept {
 		wrong("client", got.Client, kept)
@@ -363,7 +363,8 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // words of exactly 1,000 random three-byte characters and no space, stored through the record's
 // own insert as runSearch stores a search it took and answered (newSearchTrace, take, settle,
 // storeSearchRecord), with no statement run; an origin of GET /api/v2/search-results whose client
-// is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
+// is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id that
+// proved a session, which the record holds as its digest (searchorigin.SessionDigest); the
 // first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
 // uuid id, a long title and a long snippet; and every other column at the largest value it takes
 // (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
@@ -470,10 +471,11 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
 	var origin searchorigin.Origin
+	session := uuid.NewString()
 	sent := httptest.NewRequest(http.MethodGet, searchorigin.V2SearchResults.String(), nil)
 	sent.Header.Set("User-Agent", agent)
 	accesslog.HandlerFunc(searchorigin.V2SearchResults.String(), func(_ http.ResponseWriter, r *http.Request) {
-		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
+		accesslog.NoteBrokerToken(r.Context(), searcher, session, session)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
 	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment", "message"})
@@ -582,6 +584,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if exactRecord.CallerID != accesslog.ClipID(searcher) || len(exactRecord.CallerID) > 256 {
 		t.Errorf("the exact worst case's caller id is stored as %d bytes %q, want the 300 bytes sent cut to %d as the access log cuts them",
 			len(exactRecord.CallerID), exactRecord.CallerID, len(accesslog.ClipID(searcher)))
+	}
+	if want := searchorigin.SessionDigest(session); exactRecord.ActingSession != want {
+		t.Errorf("the exact worst case's session is stored as %q, want the digest %q of the session the token proved", exactRecord.ActingSession, want)
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
@@ -702,7 +707,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			send: func(t *testing.T, target string) *http.Request {
 				return caller.Presenting(t, http.MethodGet, target, brokerToken, nil)
 			},
-			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: apitest.BrokerTestSession, Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
+			want: testserver.StoredSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: apitest.BrokerTestPerson, ActingSession: searchorigin.SessionDigest(apitest.BrokerTestSession), Words: "lighthouse", Limit: core.SearchDefaultLimitForTest}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}}.Encode(),
 			want: testserver.StoredSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: core.SearchDefaultLimitForTest,
 				Filters: core.SearchRecordFiltersForTest{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},

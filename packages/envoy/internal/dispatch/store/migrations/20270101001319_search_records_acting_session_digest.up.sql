@@ -1,0 +1,37 @@
+-- 20270101001319_search_records_acting_session_digest.up.sql
+--
+-- A search record names the session that searched in a column of its own:
+--   acting_session_digest  the first 22 characters of the URL-safe base64 of the SHA-256 of the whole
+--                          id of the session the search was charged to (searchorigin.SessionDigest):
+--                          the session a broker token proved, or the one a personal, service-account
+--                          or shared token's request says it acts for. Null for a search charged to
+--                          no session, and for an id that a column cannot store as it is or that
+--                          holds U+FFFD.
+-- acting_session (20261231034029) holds the id cut to 256 bytes, so a session whose id is the first
+-- 256 bytes of a longer id would read that session's records as its own. A digest in that column
+-- would not tell a record of this release from one of the release before, since an id there can be
+-- any text, also 22 characters that are the digest of another session's id. So this release writes
+-- the digest here alone and neither reads nor writes acting_session: the rule on who reads a record
+-- (api/search's searchRecordSeenWhereSQL) compares this column with the digest of the reader's
+-- session. A record that holds acting_session alone is no agent's own, unless its caller is that
+-- agent's session, and its person still finds it at their own sign-in. No answer of the API holds
+-- either column, and dispatch_reader is granted neither (dispatch_reader_test.go,
+-- dispatchReaderNeverRead).
+--
+-- Rollout: this release stops reading and writing acting_session at once. While the release before
+-- still serves, or after a rollback to it, each build finds by its session only the records that it
+-- wrote itself, and a person finds every record at their own sign-in. Writing both columns would
+-- keep the cut id beside the digest, and the largest record would pass its 9,000 bytes. A later
+-- migration can drop acting_session once no build that writes it serves (internal/dispatch/store/
+-- README.md, "Rolling releases").
+--
+-- Locks: ACCESS EXCLUSIVE on search_records, for a write of the catalog alone: a nullable column
+-- with no default rewrites and reads no row. Every search inserts its record, and each insert queues
+-- behind the lock request while it waits, so the lock_timeout is short. Where it runs out, the
+-- attempt rolls back and lets go of its locks, and the runner tries the migration again after a pause
+-- of 2 to 10 s, until the run's attempts and pauses have spent its budget of 3 minutes
+-- (pgmigrate.LockTimeoutRetryBudget). Past that the migrate step fails with no version recorded, the
+-- release before goes on serving, and the next run tries again.
+-- Rollback: an image rollback alone; this file's .down.sql drops the column.
+set local lock_timeout = '500ms';
+alter table search_records add column acting_session_digest text;

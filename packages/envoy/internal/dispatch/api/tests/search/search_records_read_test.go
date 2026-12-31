@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 type searchRecordAnswer struct {
@@ -710,8 +711,8 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	others, hits := searchPageAs(t, rig, ofVault, "/api/v1/search?q="+overEvery)
 	for id, session := range map[string]string{own: openSession, naming: vaultSession, others: vaultSession} {
 		record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
-		if record.CallerKind != accesslog.KindBrokerToken || record.CallerID != "alice" || record.ActingSession != session {
-			t.Fatalf("the search %s is stored under %s %q with the session %q, want broker-token alice and %s",
+		if record.CallerKind != accesslog.KindBrokerToken || record.CallerID != "alice" || record.ActingSession != searchorigin.SessionDigest(session) {
+			t.Fatalf("the search %s is stored under %s %q with the session %q, want broker-token alice and the digest of %s",
 				record.Words, record.CallerKind, record.CallerID, record.ActingSession, session)
 		}
 	}
@@ -720,7 +721,7 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 	}
 	requireNoSession := func(t *testing.T, what, body string) {
 		t.Helper()
-		for _, held := range []string{vaultSession, openSession, "acting_session"} {
+		for _, held := range []string{vaultSession, openSession, searchorigin.SessionDigest(vaultSession), searchorigin.SessionDigest(openSession), "acting_session"} {
 			if strings.Contains(body, held) {
 				t.Errorf("%s holds %q, want no record's session in it: %s", what, held, body)
 			}
@@ -903,7 +904,7 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 			for index, reader := range readers {
 				what := version + ", " + when + ": " + reader.what
 				body := requireListedRecords(t, what, reader.send, version+window, finds[index])
-				for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
+				for _, held := range []string{ofVault, ofOpen, ofNone, searchorigin.SessionDigest(ofVault), searchorigin.SessionDigest(ofOpen), searchorigin.SessionDigest(ofNone), "acting_session"} {
 					if strings.Contains(body, held) {
 						t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
 					}
@@ -937,15 +938,15 @@ func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T)
 	search, page := searchPageAs(t, rig.BrokerTokenRig, delegated, "/api/v1/search?q=quillmarsh")
 	rank := rankOnPage(t, page, "issue", issue.Key)
 	var maker *string
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select acting_session from search_records where id = $1::uuid`, search).Scan(&maker); err != nil {
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select acting_session_digest from search_records where id = $1::uuid`, search).Scan(&maker); err != nil {
 		t.Fatalf("read the search's record: %v", err)
 	}
-	if maker == nil || *maker != rig.Subject {
+	if maker == nil || *maker != searchorigin.SessionDigest(rig.Subject) {
 		stored := "no session"
 		if maker != nil {
 			stored = fmt.Sprintf("the session %q", *maker)
 		}
-		t.Errorf("the delegated token's search holds %s, want the session it acts for, %q, not the daemon's", stored, rig.Subject)
+		t.Errorf("the delegated token's search holds %s, want the digest of the session it acts for, %q, not the daemon's", stored, rig.Subject)
 	}
 	now := time.Now().UTC()
 	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
@@ -964,6 +965,68 @@ func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T)
 		return err
 	})
 	requireEach("once VAULT is public", []string{search})
+}
+
+// A record holds the session that searched as a digest of its whole id, so two sessions whose ids
+// differ only in their last byte never read each other's searches of every project, and neither does
+// the session whose id is their first 256 bytes, which is what the access log keeps of them. Alice
+// owns VAULT, the one private project, and three agents of hers list OPEN: two whose session ids have
+// 300 bytes and differ in the last, and one whose id is their first 256. Each searches every project
+// and finds its own search alone. A record that an earlier release stored holds a session's id in
+// its own column, which no rule reads: it is no session's own, also where that id is the digest of a
+// reader's session, and alice at her sign-in finds every record.
+func TestTwoSessionsWhoseIdsBeginAlikeStayStrangers(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	apitest.CreateTestProject(t, rig.Handler, "OPEN", "VAULT")
+	apitest.SeedExec(t, rig.Database, "alice, a full member",
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	beginning := "ses_333" + strings.Repeat("k", 249)
+	machine := testserver.NewBrokerCaller(t)
+	agents := []struct {
+		session string
+		send    sendAs
+		words   string
+	}{
+		{beginning + strings.Repeat("k", 43) + "1", nil, "fernhollow"},
+		{beginning + strings.Repeat("k", 43) + "2", nil, "lanternwick"},
+		{beginning, nil, "copperfrond"},
+	}
+	searched := make([]string, len(agents))
+	for index := range agents {
+		digest := searchorigin.SessionDigest(agents[index].session)
+		if !strings.Contains(digest, "-") || !strings.Contains(digest, "_") {
+			t.Fatalf("the digest %q of the session of %d bytes lacks a - or a _, so the rule's SQL spelling of them goes unread", digest, len(agents[index].session))
+		}
+		agents[index].send = listingAgent(t, rig, machine, agents[index].session, "OPEN")
+		searched[index], _ = searchPageAs(t, rig, agents[index].send, "/api/v1/search?q="+agents[index].words)
+		var stored, plain *string
+		if err := rig.Database.Pool.QueryRow(context.Background(), `select acting_session_digest, acting_session from search_records where id = $1::uuid`, searched[index]).Scan(&stored, &plain); err != nil {
+			t.Fatalf("read the record of the search by the session of %d bytes: %v", len(agents[index].session), err)
+		}
+		if stored == nil || *stored != digest || plain != nil {
+			t.Errorf("the record of the search by the session of %d bytes holds the digest %v and the id %v, want the digest %q and no id", len(agents[index].session), stored, plain, digest)
+		}
+	}
+	earlier := apitest.SeedSearchRecords(t, rig.Database,
+		apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", Words: "an earlier record of the second session"},
+		apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", Words: "an earlier record of the session of the beginning"},
+		apitest.SeededSearchRecord{CallerKind: "broker-token", CallerID: "alice", Words: "an earlier record of a session named as the digest of the beginning"})
+	for index, session := range []string{agents[1].session, beginning, searchorigin.SessionDigest(beginning)} {
+		apitest.SeedExec(t, rig.Database, "an earlier release's record holds the session's id",
+			`update search_records set acting_session = $1 where id = $2::uuid`, session, earlier[index])
+	}
+	now := time.Now().UTC()
+	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for index, agent := range agents {
+			requireListedRecords(t, fmt.Sprintf("%s: the session of %d bytes that searched %s", version, len(agent.session), agent.words), agent.send, version+window, searched[index:index+1])
+		}
+		requireListedRecords(t, version+": alice at her sign-in", func(method, target string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
+		}, version+window, append(slices.Clone(searched), earlier...))
+	}
 }
 
 func listingAgent(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, session string, projects ...string) sendAs {
