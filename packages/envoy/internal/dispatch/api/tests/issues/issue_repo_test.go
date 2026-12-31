@@ -302,30 +302,36 @@ func seedIssuesWithBatchedProjections(t *testing.T, database *store.Store, proje
 	t.Helper()
 	ctx := t.Context()
 	apitest.AccessWrite(t, database, "seed issues of "+project, func(tx pgx.Tx) error {
-		return writeIssueFixtureRows(ctx, tx, project, statement, args...)
+		return withIssueFixtureTriggers(ctx, tx, nil, func(exec func(string, ...any)) {
+			exec(statement, args...)
+			exec(`
+				select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
+				from (select array_agg(key) as keys from issues where project_key = $1) seeded
+			`, project)
+		}, nil)
 	})
 }
 
-func writeIssueFixtureRows(ctx context.Context, tx pgx.Tx, project, statement string, args ...any) error {
-	if _, err := tx.Exec(ctx, `
-		alter table issues disable trigger issues_priority_members_insert, disable trigger issues_issue_resolved_insert
-	`); err != nil {
-		return err
+func withIssueFixtureTriggers(ctx context.Context, tx pgx.Tx, extraTriggers []string, beforeRestore, afterRestore func(exec func(string, ...any))) error {
+	triggers := append([]string{"issues_priority_members_insert", "issues_issue_resolved_insert"}, extraTriggers...)
+	alterTriggers := func(action string) string {
+		clause := action + " trigger "
+		return "alter table issues " + clause + strings.Join(triggers, ", "+clause)
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
-		return err
+	var err error
+	exec := func(statement string, args ...any) {
+		if err == nil {
+			if _, err = tx.Exec(ctx, statement, args...); err != nil {
+				err = fmt.Errorf("%.80s: %w", strings.TrimSpace(statement), err)
+			}
+		}
 	}
-	if _, err := tx.Exec(ctx, `
-		select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
-		from (select array_agg(key) as keys from issues where project_key = $1) seeded
-	`, project); err != nil {
-		return err
+	exec(alterTriggers("disable"))
+	beforeRestore(exec)
+	exec("set constraints all immediate; " + alterTriggers("enable"))
+	if afterRestore != nil {
+		afterRestore(exec)
 	}
-	_, err := tx.Exec(ctx, `
-		set constraints task_progress_owe_issues immediate;
-		alter table issues enable trigger issues_priority_members_insert, enable trigger issues_issue_resolved_insert;
-		set constraints task_progress_owe_issues deferred
-	`)
 	return err
 }
 
