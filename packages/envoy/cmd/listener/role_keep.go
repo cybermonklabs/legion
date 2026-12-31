@@ -1380,7 +1380,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyModeClaimed {
 		switch {
 		case kind == bus.KeptCopySession:
-			mode, err := payloadDeliveryMode(item.Payload)
+			mode, err := native.DeliveryMode(item.Payload)
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: mode, Unreadable: err != nil})
 		case kind.IsDispatch():
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode})
