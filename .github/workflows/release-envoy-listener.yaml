@@ -346,6 +346,10 @@ jobs:
           fi
           printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ $BUILD_TITLE =~ $target_pattern ]]; then
+            printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Determine which optional images the selected commit defines
         id: recipes
         shell: bash

@@ -50,13 +50,13 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 	defer core.AuthTimeOf(r.Context()).Span()()
 	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r)
 	if err != nil {
-		return s.VerifyRefusal(r.Context(), err)
+		return s.VerifyRefusal(r, err)
 	}
 	if err := core.CheckBrokerSessionAssignment(r.Context(), s.Deps.Store.Pool, caller); err != nil {
 		return err
 	}
 	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
-		return s.VerifyRefusal(r.Context(), err)
+		return s.VerifyRefusal(r, err)
 	}
 	return nil
 }
@@ -103,7 +103,7 @@ func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	defer core.AuthTimeOf(r.Context()).Span()()
 	caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
 	if err != nil {
-		return s.VerifyRefusal(r.Context(), err)
+		return s.VerifyRefusal(r, err)
 	}
 	if err := core.CheckBrokerAuthority(core.BrokerSessionActor(caller), prior); err != nil {
 		return err
