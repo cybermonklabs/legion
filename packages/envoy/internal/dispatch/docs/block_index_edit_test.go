@@ -14,7 +14,7 @@ import (
 // edit would hold the owner's lock while it writes every block.
 func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 	t.Parallel()
-	const markdown = "One.\n\nTwo.\n\nThree.\n"
+	const markdown = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.\n"
 	summarized := func(ctx context.Context, service *Service, _ pgx.Tx, document string) (versionWriteResult, error) {
 		stored, err := service.NamedVersion(ctx, document, "Reword the second paragraph", lockHoldsAgent)
 		return versionWriteResult{version: stored.Version, changes: stored.Changes, blocks: stored.Blocks}, err
@@ -35,10 +35,11 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 			uploaded bool
 			leaves   bool
 		}{
-			{name: "of a large document whose index is owed", bound: 2, indexed: true, uploaded: true, leaves: true},
-			{name: "of a large document whose index is complete", bound: 2, indexed: true},
-			// Its edit writes the three blocks, and may write a quarter of the bound.
-			{name: "of a small document whose index is owed", bound: 9},
+			// An edit may write a quarter of the bound, rounded up: here the two blocks that this one writes.
+			{name: "of a large document whose index is owed", bound: 5, indexed: true, uploaded: true, leaves: true},
+			{name: "of a large document whose index is complete", bound: 5, indexed: true},
+			// This one writes all six.
+			{name: "of a small document whose index is owed", bound: 24},
 		} {
 			t.Run(edit.name+" "+test.name, func(t *testing.T) {
 				t.Parallel()
@@ -58,7 +59,7 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 					pass()
 				}
 				if test.uploaded {
-					uploadDocumentVersion(t, database, service, document, markdown+"\nFour.\n")
+					uploadDocumentVersion(t, database, service, document, markdown+"\nSeven.\n")
 					version++
 				}
 				service.blockIndexBound = test.bound
@@ -84,12 +85,12 @@ func TestAnEditLeavesTheOwedIndexOfALargeDocumentToThePass(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !test.leaves {
-					requireIndexedAt("after the edit", true, version, 3)
+					requireIndexedAt("after the edit", true, version, 6)
 					return
 				}
-				requireIndexedAt("after the edit", false, version, 3)
+				requireIndexedAt("after the edit", false, version, 6)
 				pass()
-				requireIndexedAt("after the pass", true, version, 4)
+				requireIndexedAt("after the pass", true, version, 7)
 			})
 		}
 	}

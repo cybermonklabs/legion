@@ -3386,14 +3386,14 @@
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
     },
     {
       "file": "references.published-writer.json",
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
     },
     {
       "file": "result.recorded-writer.json",

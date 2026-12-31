@@ -60,20 +60,19 @@ func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 		artifactFilter = document.ID
 	}
 
-	latest := "0"
-	if pin != 0 {
-		latest = resultLatestStoredSQL
-	}
 	rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
-		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private', `+latest+`
+		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private',
+		       case when $4 or owed.artifact_id is not null then `+resultLatestStoredSQL+` else 0 end
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
 		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
 		left join `+resultCheckIndexJoinSQL+`
+		left join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
 		where `+inboxsql.AliasedVerificationRole+`
-		  and a.issue_key = any($1) and (approved.version is not null or d.block_id is not null or $4)
+		  and a.issue_key = any($1)
+		  and (approved.version is not null or d.block_id is not null or owed.artifact_id is not null or $4)
 		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
 	`, scope, blockID, artifactFilter, pin != 0)
@@ -110,7 +109,7 @@ func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 		}
 		match := found[0]
 		check := match.check
-		check.pin = pin
+		check.pin, check.pinned = pin, value
 		check.checkResolution, err = s.resolveCheckPin(ctx, q, check.checkBlockRef, check.indexedCheck, match.latest, pin, value)
 		return check, err
 	}
@@ -127,6 +126,23 @@ func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 			}
 			if held {
 				match.check.checkResolution = approved
+			}
+		}
+		// An index behind its document can hold the check's earlier words, and a result of those never
+		// counts. So the result is of the newest version, as if the caller had named that one.
+		if match.latest != 0 && match.check.approvedDocumentVersion == 0 {
+			check := &match.check
+			check.pin = match.latest
+			check.pinned, _ = text.FormatBlockRef(text.Ref{
+				Kind: "block", IssueKey: check.IssueKey, ID: match.slug, Block: blockID, Pin: check.pin,
+			})
+			check.checkResolution, err = s.resolveCheckPin(ctx, q, check.checkBlockRef, check.indexedCheck, match.latest, check.pin, check.pinned)
+			var refusal *apicode.Refused
+			if errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+				continue
+			}
+			if err != nil {
+				return resolvedCheck{}, err
 			}
 		}
 		if match.check.Version == 0 {

@@ -204,9 +204,9 @@ func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds 
 // indexedBefore is the latest version a pass indexed before version, 0 for none
 // (document_indexed_versions): the versions between it and version are the ones this pass covers
 // that no pass indexed (textSince). The stand's newest indexed version answers it where that one
-// is older than version, as it is on the request path, where every version is indexed by its own
-// write, and for an indexing planned on the Held of an earlier one in the same transaction; a pass
-// at a version some pass already indexed, or below it, reads it.
+// is older than version, as it is on the request path and for an indexing planned on the Held of an
+// earlier one in the same transaction; a pass at a version some pass already indexed, or below it,
+// reads it.
 func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, version int, stand blockStand) (int, error) {
 	if stand.latestIndexed == nil {
 		return 0, nil
@@ -219,19 +219,17 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 
 // textSince is, for each block whose text this pass records (bodies, its text in this version),
 // the version that text has stood since and that version's time, which the block's row takes as
-// its changed_version and changed_at. It is this version where the pass covers no other: on the
-// request path every version is indexed by its own write, and indexedBefore is the one before it.
-// A pass can cover more than one - a document past the deferral bound, or versions a build
-// before wrote during the roll, each of which the block-index reconciliation indexes at the latest
-// owed version alone (docs' indexOwedDocument) - and then the text stands since the earliest of
+// its changed_version and changed_at. It is this version where the pass covers no other. A pass
+// covers more than one where writes left their index, or a build before wrote versions during the
+// roll, and then the text stands since the earliest of
 // the owed versions from which every version up to this one holds a block of that same text, as
 // the renderer cuts the version's stored text (versionBlockTexts), read in form, the database's
 // form (PlanBlocks), through the accessor (Form.TextOf) with the schema version it declares
 // (Form.SchemaVersionOf, 0 for none, as for every version on a schema with no such column). So a
 // version that rewrote a block and a later one that left it alone, indexed in one pass, date the
 // change to the first, and the text-change time a reader takes from the row (c-spec-tie) is that
-// version's. The owed versions are read newest first and only while some block still matches,
-// and not at all on the request path. The read is the plan's, in its write's read phase.
+// version's. The owed versions are read newest first and only while some block still matches. The
+// read is the plan's, in its write's read phase.
 func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, version int, versionAt time.Time, indexedBefore int, bodies []*string) ([]int32, []time.Time, error) {
 	since := make([]int32, len(bodies))
 	at := make([]time.Time, len(bodies))

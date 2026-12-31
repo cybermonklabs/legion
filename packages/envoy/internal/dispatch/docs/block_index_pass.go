@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	// defaultBlockBatchSize is the most rows and links that one batch of a pass writes.
+	// defaultBlockBatchSize is the most rows and links that an early batch of a pass writes. The last one
+	// also writes what no early batch may.
 	defaultBlockBatchSize = 2000
 	// defaultBlockPassRun is the time after which a run for one document lets the loop go on to the
 	// others.

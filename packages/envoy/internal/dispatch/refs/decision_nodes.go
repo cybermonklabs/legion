@@ -448,7 +448,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
 			union all
 			select t.from_id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
+			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`' and t.from_kind = $3
 			union all
 			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3 group by r.node_address
 		),

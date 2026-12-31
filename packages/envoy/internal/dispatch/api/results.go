@@ -57,7 +57,8 @@ type checkResolution struct {
 type resolvedCheck struct {
 	checkBlockRef
 	checkResolution
-	pin int
+	pin    int
+	pinned string // the check at pin, as a refusal names it
 }
 
 type checkResultRecorded struct {
@@ -451,7 +452,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			(prior.approvedDocumentVersion != 0 || latest == prior.pinnedDocumentVersion) {
 			return prior, nil
 		}
-		resolution, err := s.resolveCheckPin(ctx, pool, request.check.checkBlockRef, indexed, latest, request.check.pin, request.input.Check)
+		resolution, err := s.resolveCheckPin(ctx, pool, request.check.checkBlockRef, indexed, latest, request.check.pin, request.check.pinned)
 		if err != nil || !preview {
 			return resolution, err
 		}

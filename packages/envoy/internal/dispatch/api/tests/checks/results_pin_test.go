@@ -397,12 +397,14 @@ func requireResultRefusedAfterAccessLoss(t *testing.T, rig *testserver.PrivatePr
 
 func TestAResultPinWritesAfterTheBlockIndexCatchesUp(t *testing.T) {
 	t.Parallel()
-	t.Run("reworded check", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", false) })
-	t.Run("new check", func(t *testing.T) { resultPinWaitsForIndex(t, "k9", false) })
-	t.Run("save races with the post-wait read", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", true) })
+	t.Run("reworded check", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", "@v2", false) })
+	t.Run("new check", func(t *testing.T) { resultPinWaitsForIndex(t, "k9", "@v2", false) })
+	t.Run("save races with the post-wait read", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", "@v2", true) })
+	t.Run("reworded check without a version", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", "", false) })
+	t.Run("new check without a version", func(t *testing.T) { resultPinWaitsForIndex(t, "k9", "", false) })
 }
 
-func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
+func resultPinWaitsForIndex(t *testing.T, blockID, pin string, saveDuringRead bool) {
 	t.Helper()
 	const blockBound = 20
 	clock := newResultRetryClock()
@@ -421,7 +423,7 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + blockID + "@v2"
+	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + blockID + pin
 	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recorded := apitest.StartResultRequest(handler, request)
@@ -683,15 +685,26 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 		}
 	}
 	current := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v4"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
-		request := apitest.NewDispatchRequest(t, http.MethodPost, path, apitest.ResultBody(current, "pass", apitest.HeadCommit, nil), "alice").
-			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
-		done := apitest.StartResultRequest(handler, request)
-		clock.Set(clock.awaitWait(t, done))
-		response := testwait.Receive(t, "the refused result with an owed index", done)
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "BLOCK_INDEX_OWED" {
-			t.Errorf("%s with the current pin before reconciliation: status=%d body=%s, want 409 BLOCK_INDEX_OWED", path, response.Code, response.Body)
+	for _, named := range []string{current, "k1"} {
+		for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, path, apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), "alice").
+				WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+			done := apitest.StartResultRequest(handler, request)
+			clock.Set(clock.awaitWait(t, done))
+			response := testwait.Receive(t, "the refused result with an owed index", done)
+			if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "BLOCK_INDEX_OWED" || !strings.Contains(message, current) {
+				t.Errorf("%s of %s before reconciliation: status=%d body=%s, want 409 BLOCK_INDEX_OWED naming %s", path, named, response.Code, response.Body, current)
+			}
 		}
+	}
+	preview := func(named string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), "alice")
+	}
+	if response := preview("k3"); response.Code != http.StatusOK {
+		t.Errorf("preview the unchanged check k3 before reconciliation: status=%d body=%s, want 200", response.Code, response.Body)
+	}
+	if response := preview("k9"); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "UNKNOWN_CHECK") {
+		t.Errorf("preview k9, which no version holds, before reconciliation: status=%d body=%s, want 400 UNKNOWN_CHECK", response.Code, response.Body)
 	}
 	var rows int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
