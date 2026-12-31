@@ -77,6 +77,7 @@ go_test(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

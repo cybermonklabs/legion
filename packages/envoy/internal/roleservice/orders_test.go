@@ -672,8 +672,7 @@ func (r *orders) lose() {
 	case "the outcomes":
 		r.world.Outcomes.Lose()
 	case "the mail":
-		subjects, _ := r.world.Mail.Subjects(context.Background(), "")
-		for _, subject := range subjects {
+		for _, subject := range r.world.Mail.Stored() {
 			_, id, _ := rolemailbox.Parse(subject)
 			r.messageOf(string(id)).excused = true
 		}
@@ -778,17 +777,15 @@ func (r *orders) handleAll(a *client) {
 }
 
 func (r *orders) lastPageWasEmpty(a *client) bool {
-	subjects, _ := r.world.Mail.Subjects(context.Background(), "")
-	return len(a.unread) >= len(subjects)
+	return len(a.unread) >= len(r.world.Mail.Stored())
 }
 
 func (r *orders) checkMessages() {
 	if r.problem != "" {
 		return
 	}
-	subjects, err := r.world.Mail.Subjects(context.Background(), "")
-	if err != nil || len(subjects) > 0 {
-		r.fail("mail stands still: %d copies are left (%v)", len(subjects), err)
+	if left := len(r.world.Mail.Stored()); left > 0 {
+		r.fail("mail stands still: %d copies are left", left)
 	}
 	for _, m := range r.messages {
 		if m.accepted && !m.handled && !m.told && !m.excused {

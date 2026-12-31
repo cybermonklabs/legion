@@ -80,7 +80,7 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // measuring job's and the edge listener's user, which the component cannot tell from a writer of
 // no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
 // and the auth service's, which overlaps neither, keep the release render's grants. Row
-// wildcard-allow: the user publishing > with the four protected denies is selected by overlap and
+// wildcard-allow: the user publishing > with the protected denies is selected by overlap and
 // gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
 // API request is selected too, and its held grant publishes HeldNoPublish alone and denies both. Row
 // unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const lossWait = 30 * time.Second
@@ -138,7 +139,9 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Run("the mailboxes", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
-		l.lose(native.RoleMailboxStream)
+		for n := range topology.RoleMailStreams {
+			l.lose(n.Name())
+		}
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(restored, restored)
 		l.clock.Pass(11 * time.Second)
@@ -152,15 +155,19 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.running.handles()
 		l.handlesAll(false)
 	})
-	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
+	t.Run("one stream of the mailboxes, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
-		old := l.copyOf(native.RoleMailboxStream)
+		mail := topology.RoleMailStreamOf(l.running.role.Project, l.running.role.Name)
+		if mail == topology.RoleMailStreamOf(l.stopped.role.Project, l.stopped.role.Name) {
+			t.Fatal("the mail of the stopped agent lies in the same stream")
+		}
+		old := l.copyOf(mail.Name())
 		l.clock.Pass(time.Hour)
 		l.running.beat()
 		l.running.handles()
 		l.send(l.sender, l.running.role, "stored since", "stored since")
-		l.setBack(native.RoleMailboxStream, old)
+		l.setBack(mail.Name(), old)
 		if got := l.send(l.sender, l.running.role, "stored since", "stored since"); got.Outcome != rolelease.SendDelivered {
 			t.Errorf("the send whose copy went with the store hears %+v on its next try", got)
 		}

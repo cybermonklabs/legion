@@ -371,21 +371,26 @@ accounts { CLIENTS { mappings: {}, imports: [
 }
 
 // The release's own rows judge a hub's static users as natsgrant grants them. A listener's user
-// without the families' denies is refused by name on the mailbox row, and passes it with them. A
-// row a listener writes names its user, and refuses the same grant under a name it does not hold.
-// The breaks it catches are a ReleasedFamilies without natsgrant's rows or without their writers.
+// without the families' denies is refused by name on the mailbox row and on each row within it that
+// its own denies leave open, and passes them with the families' denies. A row a listener writes
+// names its user, and refuses the same grant under a name it does not hold. The breaks it catches
+// are a ReleasedFamilies without natsgrant's rows or without their writers, and a refusal too many.
 func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	t.Parallel()
 	const mailbox, notice = "notifications.envoy.mailbox.>", "notifications.envoy.notice.>"
 	undenied := natsgrant.Listener("example-host", natslayout.StoreAccountWords())
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
+	var ofMailbox []string
+	for _, row := range []string{">", "session.>", "fence.>", "role.>", "role.0.hold.barrier", "role.1.hold.barrier", "role.2.hold.barrier", "role.3.hold.barrier"} {
+		ofMailbox = append(ofMailbox, refusedOf("notifications.envoy.mailbox."+row, "the static user gke")...)
+	}
 	for _, c := range []struct {
 		name, user, captured string
 		grant                natsgrant.Permissions
 		publishers, refused  []string
 	}{
 		{name: "a listener without the families' denies", user: "gke", captured: mailbox, grant: undenied,
-			publishers: []string{"static:gke"}, refused: refusedOf(mailbox, "the static user gke")},
+			publishers: []string{"static:gke"}, refused: ofMailbox},
 		{name: "that listener with them", user: "gke", captured: mailbox, grant: denied},
 		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, publishers: []string{"static:gke"}},
 		{name: "that grant under a name the row does not hold", user: "edge-b", captured: notice, grant: denied,
@@ -399,13 +404,8 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 				refused = strings.Split(err.Error(), "\n")
 			}
 			row := slices.IndexFunc(census, func(p staticcensus.CapturePublishers) bool { return p.Capture == c.captured })
-			if row < 0 || !slices.Equal(census[row].Publishers, c.publishers) || len(c.refused) == 0 && len(refused) > 0 {
+			if row < 0 || !slices.Equal(census[row].Publishers, c.publishers) || !slices.Equal(refused, c.refused) {
 				t.Fatalf("the census is %v, refusing %q; want the row %s with the publishers %v, refusing %q", census, refused, c.captured, c.publishers, c.refused)
-			}
-			for _, refusal := range c.refused {
-				if !slices.Contains(refused, refusal) {
-					t.Errorf("the census refuses %q, want %q among it", refused, refusal)
-				}
 			}
 		})
 	}
