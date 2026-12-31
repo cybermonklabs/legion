@@ -2190,6 +2190,30 @@
       "status": "found",
       "statement": "receipts: a place that an answer showed lower goes again before its pause",
       "order": "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → heartbeat is answered → mail is answered → receipt is answered with a lower place"
+    },
+    {
+      "id": "289",
+      "depth": 6,
+      "start": "a put-off message behind a mailbox that came and went",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "the program stops → time passes → receipt hears of the mailbox that it names → time passes → receipt hears of the mailbox that it names → receipt hears of the mailbox that it names"
+    },
+    {
+      "id": "290",
+      "depth": 8,
+      "start": "a place whose tries before the last are answered lower",
+      "status": "found",
+      "statement": "end: the end goes out, and a receipt or a refusal that can go has never gone out",
+      "order": "the host follows the name of its subagent → heartbeat is answered by another copy of the service → the host ends the session → mail is answered → a copy is stored, and its live copy is late → time passes → mail is answered from behind → receipt is answered"
+    },
+    {
+      "id": "291",
+      "depth": 9,
+      "start": "a remembered list beside two unsaved ones",
+      "status": "found",
+      "statement": "calls: a read that has found no list twice goes again before its pause",
+      "order": "the host has saved → list is answered, and its topics have to wait → receipt is answered by another copy of the service → mail is answered from a full record → mail finds no list → list is answered → time passes → time passes → mail finds no list"
     }
   ]
 }

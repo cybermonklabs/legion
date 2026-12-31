@@ -232,6 +232,24 @@ const orders = [
     order:
       "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → heartbeat is answered → the host ends the session → all is healed",
   },
+  {
+    name: "an end may wait for a receipt called malformed though the pause of an older try without use is longer",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "the program stops → time passes → receipt hears of the mailbox that it names → time passes → receipt is refused as malformed → receipt is refused as malformed → all is healed",
+  },
+  {
+    name: "a receipt owes its place again where a page from the start has shown it lower while another mailbox was the present one",
+    start: "a place whose tries before the last are answered lower",
+    order:
+      "the host follows the name of its subagent → heartbeat is answered by another copy of the service → the host ends the session → mail is answered → a copy is stored, and its live copy is late → time passes → mail is answered from behind → receipt is answered → a new connection takes the place of the old one → all is healed",
+  },
+  {
+    name: "a page of a left mailbox ends the row of reads that found no list",
+    start: "a remembered list beside two unsaved ones",
+    order:
+      "the host has saved → list is answered, and its topics have to wait → receipt is answered by another copy of the service → mail is answered from a full record → the old stay ends, and the session moves on its path → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {

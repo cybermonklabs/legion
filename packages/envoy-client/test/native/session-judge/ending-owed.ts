@@ -68,13 +68,13 @@ function unreadUntil(facts: Facts, key: string) {
 
 /** @internal When a receipt or a refusal can go at the earliest and has to go at the latest: after the wait that the service has named
  * for it, for a refusal also under another mailbox, after its pause where such a call has heard of another mailbox, and after that of
- * an answer without use. */
+ * an answer without use, which the next regular heartbeat ends where the service has called the call malformed. */
 export function heldUntil(facts: Facts, kind: "receipt" | "refuse", key: string) {
   const waits = waitsOfCall(facts, key, facts.refusing.get(key)?.id);
   const pause = elsewhereUntil(facts, kind, facts.store);
   const unread = unreadUntil(facts, key);
   return {
-    least: Math.max(pause.least, unread.least, ...waits.map(waitUntil)),
+    least: Math.max(pause.least, facts.bad.has(key) ? 0 : unread.least, ...waits.map(waitUntil)),
     most: Math.max(
       pause.most,
       unread.most,

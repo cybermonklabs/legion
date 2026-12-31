@@ -8,7 +8,7 @@ import type { Seen } from "./judge";
 import { namedBy } from "./lists";
 import { leadsElsewhere } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
-import { heardAs, isOfNoUse } from "./page-place";
+import { heardAs, isOfNoUse, lowerPlace } from "./page-place";
 import { lateFacts, pageFacts, wordsOf } from "./pages";
 import { refusedAlone } from "./refusals";
 import { refusingAfter } from "./refuse-sent";
@@ -144,6 +144,8 @@ export function answerFacts(
     if (isSettled && request.verb !== "mail") next = { ...next, answeredCalls };
     if (request.verb === "mail" && "result" in answer && !isPage && call >= next.newestRead)
       next = { ...next, refusedReads: NO_REFUSED_READS };
+    if (request.verb === "mail" && isPage && call <= next.movedAt)
+      next = { ...next, refusedReads: { ...next.refusedReads, least: 0 } };
   }
   if ("refusal" in answer) {
     const { code, retry_after_ms } = answer.refusal;
@@ -248,7 +250,7 @@ export function answerFacts(
       answer.result.mailbox_id !== facts.store
     )
       return {
-        ...next,
+        ...lowerPlace(next, answer.result),
         ...namedWait(next, call, answer.result, seen.now),
         dropped: shownIn(next, wordsOf(answer.result)),
         resolveAfter:

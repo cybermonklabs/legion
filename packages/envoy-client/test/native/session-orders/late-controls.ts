@@ -117,4 +117,37 @@ export const LATE_CONTROLS: readonly Control[] = [
     ],
     expects: /^2: what the host put off does not come again when its 5 seconds are over/,
   },
+  {
+    name: "289 the end waits for the pause of a receipt whose tries were of no use",
+    edits: [
+      [
+        "session-calls.ts",
+        "((!isHeld && (goes(lanes.receipt) ||",
+        "((!isHeld && (goes(lanes.receipt) || lanes.receipt.hold === undefined ||",
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else than a sign-in that is out/,
+  },
+  {
+    name: "290 a page that shows a receipt's place lower counts only in the present mailbox",
+    edits: [
+      [
+        "mailbox.ts",
+        "    read.after.has(session) || receipt.mailbox_id !== page.mailbox_id\n",
+        "    read.after.has(session) || state.store !== receipt.mailbox_id || receipt.mailbox_id !== page.mailbox_id\n",
+      ],
+    ],
+    expects: /^end: the end goes out, and a receipt or a refusal that can go has never gone out/,
+  },
+  {
+    name: "291 two reads in a row that found no list leave no pause",
+    edits: [
+      [
+        "session-waits.ts",
+        "wait && { ...wait, tries: refused }, 30_000);\n  const until = Math.max(Math.min(wait?.until ?? Infinity, pause.until), closedUntil);",
+        "wait && { ...wait, tries: refused }, 30_000);\n  const until = Math.max(Math.min(now, wait?.until ?? Infinity, pause.until), closedUntil);",
+      ],
+    ],
+    expects: /^calls: a read that has found no list twice goes again before its pause/,
+  },
 ];

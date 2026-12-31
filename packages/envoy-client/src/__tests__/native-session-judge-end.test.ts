@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, read, receipt, start } from "../../test/native/session-judge/cases";
+import { Bench, copy, ID, page, read, receipt, start } from "../../test/native/session-judge/cases";
+import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionItem, SessionRequest } from "../../test/native/session-judge/types";
 
 const early = "end: the end goes out before a receipt or a refusal that can still go";
@@ -137,4 +138,53 @@ test("the end waits on a new connection for the receipt of an empty page, and no
     b.judge.rests(b.seen);
     expect(b.judge.faults.includes(idle)).toBe(isAnswered);
   }
+});
+
+test("the end waits for a receipt called malformed whatever the pause of a try without use, and for no longer named wait", () => {
+  const isOfNoUse = { code: "other_mailbox", mailbox_id: "mailbox-1" };
+  const isMalformed = { code: "bad_request" };
+  const names = { code: "unavailable", retry_after_ms: 60_000 };
+  for (const [older, newer, isIdle] of [
+    [isOfNoUse, isMalformed, false],
+    [isOfNoUse, isOfNoUse, true],
+    [names, isMalformed, true],
+  ] as const) {
+    const b = handlesOne();
+    for (const refusal of [older, newer]) {
+      const call = b.send(receipt(1));
+      const request_id = call.toString(16).padStart(32, "0");
+      b.judge.answered(call, { request_id, refusal }, receipt(1), [], b.seen);
+      b.now += 2_000;
+    }
+    b.judge.ends(b.now, b.now + 1_000);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(isIdle);
+  }
+});
+
+test("the end waits for the repeat of a receipt whose place a page from the start has shown lower, whatever mailbox was the present one", () => {
+  for (const comes of ["first", "after a newer try", "after an older try"])
+    for (const isLower of [true, false]) {
+      const b = handlesOne();
+      const sent = b.send(receipt(1, { ...handled, message_id: ID(1) }));
+      const through = new Map([[SESSION, place]]);
+      const shows = { ...page(isLower ? [copy(1)] : []), through };
+      goesOn(b);
+      if (comes !== "first") {
+        const tries = [b.send(read), b.send(read)];
+        if (comes === "after a newer try") tries.reverse();
+        const [other = 0, own = 0] = tries;
+        b.answer(other, page([], "mailbox-2"));
+        b.answer(own, shows);
+      }
+      b.store = "mailbox-1";
+      b.judge.live("mailbox-1", 1n, ID(1));
+      b.answer(b.send(read), comes === "first" ? shows : { ...page(), through });
+      confirms(b, sent);
+      b.judge.connects(b.now);
+      b.send(read);
+      ends(b);
+      b.judge.rests(b.seen);
+      expect([comes, isLower, b.judge.faults.includes(idle)]).toEqual([comes, isLower, !isLower]);
+    }
 });
