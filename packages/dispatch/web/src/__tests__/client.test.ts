@@ -27,11 +27,14 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+
+type Api = ReturnType<typeof createApiClient>;
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -699,6 +702,43 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
   });
 });
 
+for (const [revoked, path, revoke] of [
+  [
+    "a machine login",
+    "/api/v2/machine-logins/one",
+    (api, bounds) => api.revokeMachineLogin("one", bounds),
+  ],
+  ["a sign-in", "/api/v2/me/signins/one", (api, bounds) => api.revokeSignIn("one", bounds)],
+] satisfies [string, string, (api: Api, bounds: WriteBounds) => Promise<void>][]) {
+  test(`a revoke of ${revoked} whose first send got no answer is not done when the next answers 404`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => {
+        if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ code: "NOT_FOUND", error: "no such login" }, { status: 404 });
+      });
+      const api = createApiClient(stub.fetch);
+
+      const ended = outcome(
+        writeUnderKey((bounds) => revoke(api, bounds), "press-1", { carried: null })
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+
+      expect(await ended).toMatchObject({ code: "NOT_FOUND", status: 404 });
+      expect(
+        stub.requests.map(({ init, path }) => [
+          init?.method,
+          path,
+          new Headers(init?.headers).get("Idempotency-Key"),
+        ])
+      ).toEqual([
+        ["DELETE", path, "press-1"],
+        ["DELETE", path, "press-1"],
+      ]);
+    });
+  });
+}
+
 test("a write carries the login of the person who pressed it", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
@@ -1189,7 +1229,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   }).toEqual({
     body: { blocks: [{ from: 0, id: "b1" }], body: "Revised comment" },
     ifMatch: '"7"',
-    key: null,
+    key: "write-1",
   });
   expect(stub.requests[1]?.body).toBeUndefined();
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
@@ -2513,7 +2553,7 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
-test("API client sends an unsubscribe and a token's revoke to v2 under their key, and every other DELETE without one", async () => {
+test("API client sends each DELETE to v2 under its key, and one to v1 without one", async () => {
   const stub = stubFetch(() => new Response(null, { status: 202 }));
   const api = createApiClient(stub.fetch);
 
@@ -2549,7 +2589,7 @@ test("API client sends an unsubscribe and a token's revoke to v2 under their key
       method: "DELETE",
       path: "/api/v1/asks/ask-1/followers/planner%2F1",
     },
-    { keepalive: true, key: null, method: "DELETE", path: "/api/v2/me/github-account" },
+    { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
       keepalive: true,
       key: "press-5",
