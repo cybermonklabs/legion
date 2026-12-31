@@ -44,10 +44,12 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
-		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
-			return err
+		if caller != nil {
+			if err := workflow.ResolveAttestationJoins(ctx, tx); err != nil {
+				return err
+			}
 		}
-		if err := workflow.ResolveAttestationJoins(ctx, tx); err != nil {
+		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
 			return err
 		}
 		answer.TaskWorkflow = workflow
@@ -99,6 +101,8 @@ func TaskWriteError(err error) error {
 	switch {
 	case errors.Is(err, workflowstore.ErrTaskMissing):
 		return Errorf(apicode.RunReportMissing, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskIssueClosed):
+		return Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return Errorf(apicode.RunReportConflict, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
