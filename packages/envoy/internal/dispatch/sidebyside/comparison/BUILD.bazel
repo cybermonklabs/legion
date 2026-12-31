@@ -10,6 +10,7 @@ go_library(
         "fields.go",
         "forms.go",
         "lists.go",
+        "marks.go",
         "passed.go",
         "published.go",
         "rewritten.go",

@@ -46,11 +46,13 @@ func qualified(table string) string { return pgx.Identifier{"public", table}.San
 type tableColumns struct {
 	names     []string
 	sequences map[string]string
+	sideMade  []string
 }
 
 func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns, error) {
 	rows, err := tx.Query(ctx, `
-		select attname, coalesce(pg_get_serial_sequence($1, attname), '') from pg_attribute
+		select attname, coalesce(pg_get_serial_sequence($1, attname), ''), typcategory = 'D' or typname in ('xid', 'xid8')
+		from pg_attribute join pg_type on pg_type.oid = atttypid
 		where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''
 		order by attnum`, qualified(table))
 	if err != nil {
@@ -59,13 +61,17 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 	found := tableColumns{sequences: map[string]string{}}
 	for rows.Next() {
 		var name, sequence string
-		if err := rows.Scan(&name, &sequence); err != nil {
+		var sideMade bool
+		if err := rows.Scan(&name, &sequence, &sideMade); err != nil {
 			rows.Close()
 			return tableColumns{}, fmt.Errorf("list the columns of %s: %w", table, err)
 		}
 		found.names = append(found.names, name)
 		if sequence != "" {
 			found.sequences[name] = sequence
+		}
+		if sideMade {
+			found.sideMade = append(found.sideMade, name)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -93,8 +99,8 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 		column := pgx.Identifier{key}.Sanitize()
 		where = append(where, name+"."+column+" = prior."+column)
 	}
-	if row.Op != "INSERT" && len(where) == 0 {
-		return false, fmt.Errorf("the table has no primary key to name the row by")
+	if len(where) == 0 {
+		where = append(where, rowWithoutKey(name, columns.sideMade))
 	}
 	switch row.Op {
 	case "INSERT":
@@ -121,6 +127,19 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 		return deleted.RowsAffected() > 0, err
 	}
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
+}
+
+// rowWithoutKey names one row that holds what prior does, for a table with no primary key. A row that a
+// request wrote holds each side's own times and transaction ids, so those only choose between rows that
+// are alike without them.
+func rowWithoutKey(name string, sideMade []string) string {
+	quoted := make([]string, len(sideMade))
+	for index, column := range sideMade {
+		quoted[index] = "'" + strings.ReplaceAll(column, "'", "''") + "'"
+	}
+	without := " - array[" + strings.Join(quoted, ", ") + "]::text[]"
+	return "(" + name + ".tableoid, " + name + ".ctid) = (select held.tableoid, held.ctid from " + name + " held where to_jsonb(held)" + without +
+		" = to_jsonb(prior)" + without + " order by to_jsonb(held) <> to_jsonb(prior), held.ctid limit 1)"
 }
 
 func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape comparison.Table) (map[string]json.RawMessage, error) {

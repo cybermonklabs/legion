@@ -239,6 +239,54 @@ func TestARowASideDoesNotHoldIsAFailureOfTheRun(t *testing.T) {
 	}
 }
 
+// The rows of a table with no primary key are named by what they hold: a time that each side gave its own row
+// is passed over, and it chooses between two rows that are alike without it.
+func TestARowOfATableWithoutAPrimaryKeyIsReplayedByWhatItHolds(t *testing.T) {
+	t.Parallel()
+	placesServer := func() *stub {
+		s := newStub(t, `create table places (session text not null, project text, first_at timestamptz not null default now());`)
+		s.mux.HandleFunc("POST /places/{session}/{project}", func(w http.ResponseWriter, r *http.Request) {
+			s.answers(w, r, http.StatusCreated, `with placed as (insert into places (session, project) values ($1, $2)) select '{}'::bytea`,
+				r.PathValue("session"), r.PathValue("project"))
+		})
+		return s
+	}
+	place := func(project, at string) json.RawMessage {
+		return json.RawMessage(`{"session":"s","project":` + project + `,"first_at":"2026-12-27T1` + at + `:00:00Z"}`)
+	}
+	request := func(project string) sidebyside.Request {
+		return sidebyside.Request{Mount: "POST /places/{session}/{project}", Method: http.MethodPost, Target: "/places/s/" + project, Writes: true}
+	}
+	replayed := func(changes ...sidebyside.Change) sidebyside.Request {
+		for index := range changes {
+			changes[index].Table, changes[index].Depth = "places", 1
+		}
+		return sidebyside.Request{Mount: "GET /places", Replay: changes}
+	}
+	base, head := placesServer(), placesServer()
+	noneFound(t, sendTo(t, base, head, request("A"), request("B"), request("B"), request("C"), replayed(
+		sidebyside.Change{Op: "DELETE", Old: place(`"B"`, "0")},
+		sidebyside.Change{Op: "UPDATE", Old: place(`"C"`, "0"), New: place("null", "0")},
+		sidebyside.Change{Op: "INSERT", New: place(`"D"`, "1")},
+		sidebyside.Change{Op: "INSERT", New: place(`"D"`, "2")},
+		sidebyside.Change{Op: "DELETE", Old: place(`"D"`, "2")},
+	)))
+	for which, s := range []*stub{base, head} {
+		var held string
+		if err := s.pool.QueryRow(t.Context(), `select string_agg(coalesce(project, 'none') || case project when 'D' then extract(hour from first_at at time zone 'UTC')::text else '' end,
+			' ' order by project) from places`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if want := "A B D11 none"; held != want {
+			t.Errorf("the %s holds the places %q, want %q", comparison.Side(which), held, want)
+		}
+	}
+	gone := sendTo(t, placesServer(), placesServer(), request("A"), replayed(sidebyside.Change{Op: "DELETE", Old: place(`"B"`, "0")}))
+	if len(gone.Unheld) != 2 {
+		t.Errorf("a row that no side holds is named %d times, want once for each side: %+v", len(gone.Unheld), gone.Unheld)
+	}
+}
+
 // A drive's Setup closed a document's room and gave the fake secrets broker an answer: each side is
 // told both, the document by that side's own id, before the requests after them, and settles.
 func TestAStateASetupSetOutsideTheDatabaseIsSetOnEachSide(t *testing.T) {
@@ -531,6 +579,9 @@ func TestAWorldWhoseDrivesFailedSaysSoAsItEnds(t *testing.T) {
 	if code, verdict := found.verdict(); code != 2 || !strings.Contains(verdict, "2 drives that failed on the recorder") {
 		t.Errorf("a run with no difference and two failed drives ends %d, %q; want 2 and their number", code, verdict)
 	}
+	if said := found.markdown(); strings.Contains(said, "**No difference.**") || !strings.Contains(said, "**Exit 2: ") {
+		t.Errorf("the report of a run that ends 2 with no difference does not say so in its headline:\n%s", said)
+	}
 }
 
 // Two empty lists that agree show nothing where the recorder's held items, whatever emptied them, so
@@ -612,15 +663,18 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 }
 
 // A drive's Setup stored a reservation of 15 minutes. The sides replay it later than that, and theirs
-// ends 15 minutes from then; the time it was made, which lies behind the recorder's clock, stays.
+// ends 15 minutes from then; the time it was made, which lies behind the recorder's clock, stays, and so do
+// a text that reads as a later time and a date past every clock.
 func TestAReplayedRowsDeadlineLiesAsFarAheadOfTheRun(t *testing.T) {
 	t.Parallel()
-	const made, ends = "2026-12-20T09:00:00.25+00:00", "2026-12-20T09:15:00.25+00:00"
+	const made, ends, titled, never = "2026-12-20T09:00:00.25+00:00", "2026-12-20T09:15:00.25+00:00", "2026-12-20T09:30:00+00:00", "9999-12-31T00:00:00+00:00"
 	recorded := time.Date(2026, 12, 20, 9, 0, 1, 0, time.UTC)
 	row := func(op string) sidebyside.Change {
-		return sidebyside.Change{Table: "reservations", Op: op, Depth: 1, New: json.RawMessage(`{"id":"r","created_at":"` + made + `","expires_at":"` + ends + `"}`)}
+		return sidebyside.Change{Table: "reservations", Op: op, Depth: 1, New: json.RawMessage(`{"id":"r","title":"` + titled + `","created_at":"` + made +
+			`","expires_at":"` + ends + `","kept_until":"` + never + `"}`)}
 	}
-	deadlines, err := sidebyside.DeadlinesOf([]sidebyside.Change{row("INSERT"), {Table: "reservations", Op: "DELETE", Depth: 1, Old: row("").New}}, recorded)
+	times := map[string]bool{"reservations.created_at": true, "reservations.expires_at": true, "reservations.kept_until": true}
+	deadlines, err := sidebyside.DeadlinesOf([]sidebyside.Change{row("INSERT"), {Table: "reservations", Op: "DELETE", Depth: 1, Old: row("").New}}, times, recorded)
 	if err != nil {
 		t.Fatal(err)
 	}

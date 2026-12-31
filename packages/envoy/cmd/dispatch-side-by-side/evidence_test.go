@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
@@ -50,6 +53,7 @@ func sendKept(t *testing.T, left, right notesServer, dir string) *runLog {
 	if err := r.sendAll(t.Context(), notesRequests); err != nil {
 		t.Fatal(err)
 	}
+	log.TimeForms = r.cmp.TimeForms()
 	return log
 }
 
@@ -66,7 +70,8 @@ func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 	unbuilt := newRunLog(nil)
 	unbuilt.Requests = notesRequests[:2]
 	runs := []worldRun{{name: "unbuilt", log: unbuilt}, {name: "notes", log: log}}
-	if err := joinEvidence(out, runs, func(k int) string { return filepath.Join(out, []string{"world-0", "world-1"}[k]) }); err != nil {
+	whole := joinRuns(runs)
+	if err := joinEvidence(out, runs, whole.timeForms, func(k int) string { return filepath.Join(out, []string{"world-0", "world-1"}[k]) }); err != nil {
 		t.Fatal(err)
 	}
 	kept := evidenceIn(t, out)
@@ -74,7 +79,7 @@ func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 	for _, one := range kept {
 		numbers = append(numbers, one.Request)
 	}
-	for _, found := range joinRuns(runs).log.Differences {
+	for _, found := range whole.log.Differences {
 		reported = append(reported, found.Request)
 	}
 	if !slices.Equal(numbers, []int{2, 4}) || !slices.Equal(numbers, reported) {
@@ -137,6 +142,53 @@ func TestARowWrittenInOtherStepsKeepsBothSidesWrites(t *testing.T) {
 	}
 }
 
+// How finely a side writes its times shows over the whole run, so the difference is found once each world's
+// evidence is written. The joined evidence holds the request that it is charged to all the same.
+func TestATimesFormKeepsTheEvidenceOfTheRequestItIsChargedTo(t *testing.T) {
+	t.Parallel()
+	coarse := alike
+	coarse.answers = func(id, made string) any {
+		at, _ := time.Parse(time.RFC3339Nano, made)
+		return map[string]string{"id": id, "made": at.Truncate(time.Millisecond).Format("2006-01-02T15:04:05.999-07:00")}
+	}
+	out := t.TempDir()
+	world := filepath.Join(out, "world-0")
+	runs := []worldRun{{name: "notes", log: sendKept(t, alike, coarse, world)}}
+	whole := joinRuns(runs)
+	if err := joinEvidence(out, runs, whole.timeForms, func(int) string { return world }); err != nil {
+		t.Fatal(err)
+	}
+	found, kept := whole.log.Differences, evidenceIn(t, out)
+	if len(found) != 1 || found[0].Where != "body /made" {
+		t.Fatalf("differences %+v, want one at body /made", found)
+	}
+	if len(kept) != 1 || kept[0].Request != found[0].Request || !slices.Equal(kept[0].Differences, []parting{partingOf(found[0])}) || kept[0].Base.Answer == nil || kept[0].Head.Answer == nil {
+		t.Errorf("evidence %+v, want both answers of request %d alone, with the difference %+v", kept, found[0].Request, found[0])
+	}
+}
+
+func TestTheJoinedEvidenceDropsARequestWhoseTimesFormPassed(t *testing.T) {
+	t.Parallel()
+	out, dir := t.TempDir(), t.TempDir()
+	line := func(request int, marks string) string {
+		return fmt.Sprintf(`{"request":%d,"world":"writes","mount":"PUT /n","caller":"cookie","differences":[],%s,"base":{},"head":{}}`+"\n", request, marks)
+	}
+	const formed = `"time_form":true`
+	if err := os.WriteFile(filepath.Join(dir, differingFile), []byte(line(0, formed)+line(1, formed)+line(2, `"rewritten":true,`+formed)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := newRunLog(nil)
+	log.Requests = make([]sidebyside.Request, 3)
+	cut := comparison.Difference{Request: 1, Where: "body /at", Base: "6 digits", Head: "3 digits"}
+	if err := joinEvidence(out, []worldRun{{name: "writes", log: log}}, []comparison.Difference{cut}, func(int) string { return dir }); err != nil {
+		t.Fatal(err)
+	}
+	kept := evidenceIn(t, out)
+	if len(kept) != 2 || kept[0].Request != 1 || !slices.Equal(kept[0].Differences, []parting{partingOf(cut)}) || kept[1].Request != 2 || len(kept[1].Differences) != 0 || kept[0].TimeForm || kept[1].TimeForm {
+		t.Errorf("evidence %+v, want request 1 with the difference and request 2 for its rewritten rows, neither marked", kept)
+	}
+}
+
 func TestTheJoinedEvidenceKeepsEveryDigitOfANumber(t *testing.T) {
 	t.Parallel()
 	out := t.TempDir()
@@ -146,7 +198,7 @@ func TestTheJoinedEvidenceKeepsEveryDigitOfANumber(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, differingFile), []byte(line), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := joinEvidence(out, []worldRun{{name: "writes", log: newRunLog(nil)}}, func(int) string { return dir }); err != nil {
+	if err := joinEvidence(out, []worldRun{{name: "writes", log: newRunLog(nil)}}, nil, func(int) string { return dir }); err != nil {
 		t.Fatal(err)
 	}
 	joined, err := os.ReadFile(filepath.Join(out, differingFile))
