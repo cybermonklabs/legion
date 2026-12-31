@@ -129,7 +129,9 @@ and the longest wait of the ordinary events, from the send to the start of the t
 applied them.
 
 The run fails where a pass is not taken by both before the next is due, or where the receipts it
-answered are not settled.
+answered are not settled. It also fails where an ordinary event is not applied 60 seconds after the
+last send, and where one waits over 10 seconds, beside the answers or without them. So no ordinary
+event waits more than 10 seconds longer than it would without the passes.
 
 The run has no round trip to a database on another machine, and PostgreSQL waits for no disk where
 the Job runs it without fsync. Dispatch names no repository of a merge window, so the intake writes

@@ -12,6 +12,8 @@ SMOKE=0
 ANSWERS=
 PASSES=10
 RECEIPTS=1065528
+LONGEST_WAIT_SECONDS=10
+SETTLE_SECONDS=60
 LISTENER_BIN=
 RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
@@ -390,7 +392,8 @@ print(calendar.timegm(time.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")) * 1000000 + 
   wait "$REPLAY" || failed "the ordinary events beside the answers fell short; see $OUT/answers-replay.log"
   forget_pid "$REPLAY"
   phase answers end
-  for name in quiet answers; do
+  read_waits() {
+    local name=$1
     jq -r 'select(.event | IN("workflow_job", "check_run", "workflow_run", "check_suite")) | select(.status >= 200 and .status < 300) | [.guid, .time] | @tsv' \
       "$OUT/$name-sent.jsonl" > "$DATA/$name-sent.tsv"
     pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 > "$OUT/$name-waits.json" << SQL || unknown "the waits of phase $name were not read"
@@ -402,6 +405,17 @@ SELECT json_build_object('phase', '$name', 'events', count(*), 'not_applied', co
   'most_seconds', max(extract(epoch FROM a.applied_at - s.sent_at)))
 FROM sends s LEFT JOIN applied_deliveries a ON a.delivery_id = s.delivery AND a.effect LIKE 'ci\_%';
 SQL
+  }
+  settled_by=$((SECONDS + SETTLE_SECONDS))
+  while :; do
+    read_waits quiet
+    read_waits answers
+    waits=$(jq -sr --argjson longest "$LONGEST_WAIT_SECONDS" 'if any(.most_seconds == null) then error("no event") else
+      [(map(.not_applied) | add), .[0].most_seconds, .[1].most_seconds, .[0].most_seconds > $longest, .[1].most_seconds > $longest] | @tsv end' "$OUT/quiet-waits.json" "$OUT/answers-waits.json") ||
+      unknown "the ordinary events of a phase have no longest wait"
+    IFS=$'\t' read -r left alone beside alone_late beside_late <<< "$waits"
+    [ "$left" != 0 ] && [ "$SECONDS" -lt "$settled_by" ] || break
+    sleep 5
   done
   cat "$OUT/passes.jsonl" "$OUT/quiet-waits.json" "$OUT/answers-waits.json"
   tail -n 1 "$OUT/answer-samples.jsonl"
@@ -409,8 +423,14 @@ SQL
   kill "$OBSERVER"
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
-  [ "$taken" = 1 ] || failed "a pass was not taken before the next was due; see $OUT/answers.log"
-  printf 'PASS: Dispatch and the listener took each of %s passes of %s answers before the next was due; evidence: %s\n' "$PASSES" "$ANSWERS" "$OUT"
+  bad=0
+  fell() { printf 'FAIL: %s\n' "$*" >&2; bad=1; }
+  [ "$taken" = 1 ] || fell "a pass was not taken before the next was due; see $OUT/answers.log"
+  [ "$left" = 0 ] || fell "$left ordinary events were not applied $SETTLE_SECONDS s after the last send; see $OUT/answers-waits.json"
+  [ "$alone_late" = false ] || fell "without answers an ordinary event waited $alone s, over $LONGEST_WAIT_SECONDS s: the intake does not keep up by itself"
+  [ "$beside_late" = false ] || fell "beside the answers an ordinary event waited $beside s, over $LONGEST_WAIT_SECONDS s; the longest wait without them was $alone s"
+  [ "$bad" = 0 ] || exit 1
+  printf 'PASS: Dispatch and the listener took each of %s passes of %s answers before the next was due, and no ordinary event waited over %s s; evidence: %s\n' "$PASSES" "$ANSWERS" "$LONGEST_WAIT_SECONDS" "$OUT"
   exit 0
 fi
 
