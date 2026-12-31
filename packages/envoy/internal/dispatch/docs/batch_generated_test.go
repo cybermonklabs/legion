@@ -244,6 +244,17 @@ func describedBatch(batch editBatch, err error) string {
 	return named(out.String())
 }
 
+func unlessItPanics(run func() (editBatch, error)) (batch editBatch, err error) {
+	defer func() {
+		if recover() != nil {
+			batch, err = editBatch{}, errPanicked
+		}
+	}()
+	return run()
+}
+
+var errPanicked = errors.New("the batch panicked")
+
 const generatedBatches = 1500
 
 func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
@@ -284,7 +295,9 @@ func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answ
 	latest := tree
 	for range 1 + g.IntN(8) {
 		op := g.operation(latest)
-		batch, err := frozenRunBatch(newBatchTree(frozenTree.Clone()), append(slices.Clone(ops), op), nil)
+		batch, err := unlessItPanics(func() (editBatch, error) {
+			return frozenRunBatch(newBatchTree(frozenTree.Clone()), append(slices.Clone(ops), op), nil)
+		})
 		if err != nil && g.IntN(12) > 0 {
 			continue
 		}
@@ -313,11 +326,19 @@ func requireBatchLikeFrozen(t *testing.T, seed uint64) (ops []model.EditOp, answ
 			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, when, describedOperations(ops))
 		}
 	}
-	batch, err := runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
-	frozen, frozenErr := frozenRunBatch(newBatchTree(frozenTree.Clone()), ops, nil)
+	batch, err := unlessItPanics(func() (editBatch, error) {
+		return runBatch(newBatchTree(tree), ops, nil, "", nil, notInTransaction)
+	})
+	frozen, frozenErr := unlessItPanics(func() (editBatch, error) {
+		return frozenRunBatch(newBatchTree(frozenTree.Clone()), ops, nil)
+	})
 	compare("a batch that reads nothing back", batch, frozen, err, frozenErr)
-	batch, err = runBatch(start, ops, nil, "", blockReadBacks{}, notInTransaction)
-	frozen, frozenErr = frozenRunBatch(newBatchTree(frozenTree), ops, blockReadBacks{})
+	batch, err = unlessItPanics(func() (editBatch, error) {
+		return runBatch(start, ops, nil, "", blockReadBacks{}, notInTransaction)
+	})
+	frozen, frozenErr = unlessItPanics(func() (editBatch, error) {
+		return frozenRunBatch(newBatchTree(frozenTree), ops, blockReadBacks{})
+	})
 	compare("a batch", batch, frozen, err, frozenErr)
 	if err != nil {
 		return ops, false

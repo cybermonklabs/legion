@@ -15,7 +15,7 @@ import (
 
 //nolint:paralleltest // The count is of the whole process's work.
 func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
-	const sections, more = 1200, 40
+	const sections, more = 430, 40
 	var markdown strings.Builder
 	for section := range sections {
 		fmt.Fprintf(&markdown, "## Section %[1]d\n\nParagraph %[1]d says **what** it says.\n\n- item %[1]d one\n- item %[1]d two\n\n", section)

@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -398,6 +399,9 @@ func (g *operationGen) operation(doc *Node, valid ValidDocument, frozen frozenDo
 				},
 			}
 		}
+		if g.IntN(3) > 0 {
+			id = g.idOf(doc, "paragraph", id)
+		}
 		typeName, attributes := "callout", map[string]any{"kind": "note"}
 		if g.IntN(3) == 0 {
 			typeName, attributes = "requirement", nil
@@ -409,18 +413,37 @@ func (g *operationGen) operation(doc *Node, valid ValidDocument, frozen frozenDo
 		}
 	default:
 		if after {
+			at := g.openingOf(doc, r.From, func(node, _ *Node) bool { return node.Type == "heading" })
 			return generatedOperation{
-				name:   fmt.Sprintf("SetHeadingLevel(%d, %d)", r.From, index),
-				run:    func() operationAnswer { return of(valid.SetHeadingLevel(r.From, index)) },
-				frozen: func() operationAnswer { return of(frozenSetHeadingLevel(frozen.doc, r.From, index)) },
+				name:   fmt.Sprintf("SetHeadingLevel(%d, %d)", at, index),
+				run:    func() operationAnswer { return of(valid.SetHeadingLevel(at, index)) },
+				frozen: func() operationAnswer { return of(frozenSetHeadingLevel(frozen.doc, at, index)) },
 			}
 		}
+		at := g.openingOf(doc, r.From, func(_, parent *Node) bool {
+			_, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get()
+			return task
+		})
 		return generatedOperation{
-			name:   fmt.Sprintf("SetTaskChecked(%d, %t)", r.From, index > 1),
-			run:    func() operationAnswer { return of(valid.SetTaskChecked(r.From, index > 1)) },
-			frozen: func() operationAnswer { return of(frozenSetTaskChecked(frozen.doc, r.From, index > 1)) },
+			name:   fmt.Sprintf("SetTaskChecked(%d, %t)", at, index > 1),
+			run:    func() operationAnswer { return of(valid.SetTaskChecked(at, index > 1)) },
+			frozen: func() operationAnswer { return of(frozenSetTaskChecked(frozen.doc, at, index > 1)) },
 		}
 	}
+}
+
+func (g *operationGen) openingOf(doc *Node, otherwise int, wanted func(node, parent *Node) bool) int {
+	var openings []int
+	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+		if isTextblock(node.Type) && wanted(node, nodeAtPath(doc, path[:len(path)-1])) {
+			openings = append(openings, pos+1)
+		}
+		return true
+	})
+	if len(openings) == 0 || g.IntN(6) == 0 {
+		return otherwise
+	}
+	return openings[g.IntN(len(openings))]
 }
 
 func (g *operationGen) idOf(doc *Node, nodeType, otherwise string) string {
@@ -521,76 +544,87 @@ func knownIDs(trees ...*Node) map[string]bool {
 
 func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	t.Parallel()
-	done, refused := map[string]int{}, map[string]int{}
-	for seed := range uint64(generatedOperationDocuments) {
-		g := &operationGen{Rand: rand.New(rand.NewPCG(20261230, seed))}
-		first := g.document()
-		valid, err := ValidateDocument(first, "test")
-		if err != nil {
-			t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
-		}
-		valid = valid.ForEdits()
-		doc, frozen := first, frozenDocument{doc: cloneNode(first)}
-		firstBefore := cloneNode(first)
-		texts, priorTexts := NewBlockTexts(doc), BlockText(doc)
-		var splits MarkSplits
-		for step := range generatedOperationSteps {
-			at := fmt.Sprintf("seed %d step %d over %s", seed, step, describedTree(doc))
-			if got, want := splits.Of(doc), frozenMarkSplits(doc); !maps.Equal(got, want) {
-				t.Fatalf("%s: the marks' splits are %v, want %v", at, got, want)
+	const shards = 8
+	for shard := range uint64(shards) {
+		t.Run(strconv.FormatUint(shard, 10), func(t *testing.T) {
+			t.Parallel()
+			done, refused := map[string]int{}, map[string]int{}
+			for seed := shard; seed < generatedOperationDocuments; seed += shards {
+				requireOperationsLikeFrozen(t, seed, done, refused)
 			}
-			requireSamePlaces(t, g, at, valid, frozen)
-			requireSameRefusalOfAnEdit(t, g, at, valid)
-			operation := g.operation(doc, valid, frozen)
-			got := operation.run()
-			if !doc.EqualWithBlockIDs(frozen.doc) {
-				t.Fatalf("%s: %s changed the document it was given to %s", at, operation.name, describedTree(doc))
+			for _, name := range []string{
+				"SpliceCut", "Splice", "InsertAt", "InsertTableRows", "DeleteBlockKeeping", "DeleteTableRow", "DeleteTableColumn",
+				"DeleteTextblock", "MoveBlock", "InsertInto", "RetypeBlock", "SetHeadingLevel", "SetTaskChecked",
+			} {
+				if done[name] < 3 || refused[name] < 1 {
+					t.Errorf("%s was done %d times and refused %d times, too few to compare", name, done[name], refused[name])
+				}
 			}
-			known := knownIDs(doc)
-			want := operation.frozen()
-			if !sameRefusal(got.err, want.err) {
-				t.Fatalf("%s: %s is refused with %v, want %v", at, operation.name, got.err, want.err)
-			}
-			if !reflect.DeepEqual(got.other, want.other) || !sameButFreshIDs(got.tree, want.tree, known) {
-				t.Fatalf("%s: %s answers %v and\n%s\nwant %v and\n%s", at, operation.name, got.other, describedTree(got.tree), want.other, describedTree(want.tree))
-			}
-			name, _, _ := strings.Cut(operation.name, "(")
-			if got.err != nil || got.tree == nil {
-				refused[name]++
-				continue
-			}
-			done[name]++
-			next, err := valid.Edited(got.tree, "test")
-			_, wantErr := ValidateDocument(got.tree, "test")
-			if !sameRefusal(err, wantErr) || err != nil {
-				t.Fatalf("%s: %s made a document that Edited refuses with %v and ValidateDocument with %v", at, operation.name, err, wantErr)
-			}
-			gained, added := texts.Next(got.tree)
-			wantGained, wantTexts := BlocksGainingText(priorTexts, got.tree)
-			if !slices.Equal(gained, wantGained) {
-				t.Fatalf("%s: after %s the blocks that gained text are %v, want %v", at, operation.name, gained, wantGained)
-			}
-			wantAdded := slices.DeleteFunc(slices.Sorted(maps.Keys(wantTexts)), func(id string) bool {
-				_, held := priorTexts[id]
-				return held
-			})
-			if slices.Sort(added); !slices.Equal(added, wantAdded) {
-				t.Fatalf("%s: after %s the blocks added are %v, want %v", at, operation.name, added, wantAdded)
-			}
-			doc, valid, priorTexts = got.tree, next, wantTexts
-			frozen = frozenDocument{doc: cloneNode(doc)}
-		}
-		if !first.EqualWithBlockIDs(firstBefore) {
-			t.Fatalf("seed %d: the operations changed the first document to %s, which was %s", seed, describedTree(first), describedTree(firstBefore))
-		}
+		})
 	}
-	for _, name := range []string{
-		"SpliceCut", "Splice", "InsertAt", "InsertTableRows", "DeleteBlockKeeping", "DeleteTableRow", "DeleteTableColumn",
-		"DeleteTextblock", "MoveBlock", "InsertInto", "RetypeBlock", "SetHeadingLevel", "SetTaskChecked",
-	} {
-		if done[name] < 20 || refused[name] < 5 {
-			t.Errorf("%s was done %d times and refused %d times, too few to compare", name, done[name], refused[name])
+}
+
+func requireOperationsLikeFrozen(t *testing.T, seed uint64, done, refused map[string]int) {
+	t.Helper()
+	g := &operationGen{Rand: rand.New(rand.NewPCG(20261230, seed))}
+	first := g.document()
+	valid, err := ValidateDocument(first, "test")
+	if err != nil {
+		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
+	}
+	valid = valid.ForEdits()
+	doc, frozen := first, frozenDocument{doc: cloneNode(first)}
+	firstBefore := cloneNode(first)
+	texts, priorTexts := NewBlockTexts(doc), BlockText(doc)
+	var splits MarkSplits
+	for step := range generatedOperationSteps {
+		at := fmt.Sprintf("seed %d step %d over %s", seed, step, describedTree(doc))
+		if got, want := splits.Of(doc), frozenMarkSplits(doc); !maps.Equal(got, want) {
+			t.Fatalf("%s: the marks' splits are %v, want %v", at, got, want)
 		}
+		requireSamePlaces(t, g, at, valid, frozen)
+		requireSameRefusalOfAnEdit(t, g, at, valid)
+		operation := g.operation(doc, valid, frozen)
+		got := operation.run()
+		if !doc.EqualWithBlockIDs(frozen.doc) {
+			t.Fatalf("%s: %s changed the document it was given to %s", at, operation.name, describedTree(doc))
+		}
+		known := knownIDs(doc)
+		want := operation.frozen()
+		if !sameRefusal(got.err, want.err) {
+			t.Fatalf("%s: %s is refused with %v, want %v", at, operation.name, got.err, want.err)
+		}
+		if !reflect.DeepEqual(got.other, want.other) || !sameButFreshIDs(got.tree, want.tree, known) {
+			t.Fatalf("%s: %s answers %v and\n%s\nwant %v and\n%s", at, operation.name, got.other, describedTree(got.tree), want.other, describedTree(want.tree))
+		}
+		name, _, _ := strings.Cut(operation.name, "(")
+		if got.err != nil || got.tree == nil {
+			refused[name]++
+			continue
+		}
+		done[name]++
+		next, err := valid.Edited(got.tree, "test")
+		_, wantErr := ValidateDocument(got.tree, "test")
+		if !sameRefusal(err, wantErr) || err != nil {
+			t.Fatalf("%s: %s made a document that Edited refuses with %v and ValidateDocument with %v", at, operation.name, err, wantErr)
+		}
+		gained, added := texts.Next(got.tree)
+		wantGained, wantTexts := BlocksGainingText(priorTexts, got.tree)
+		if !slices.Equal(gained, wantGained) {
+			t.Fatalf("%s: after %s the blocks that gained text are %v, want %v", at, operation.name, gained, wantGained)
+		}
+		wantAdded := slices.DeleteFunc(slices.Sorted(maps.Keys(wantTexts)), func(id string) bool {
+			_, held := priorTexts[id]
+			return held
+		})
+		if slices.Sort(added); !slices.Equal(added, wantAdded) {
+			t.Fatalf("%s: after %s the blocks added are %v, want %v", at, operation.name, added, wantAdded)
+		}
+		doc, valid, priorTexts = got.tree, next, wantTexts
+		frozen = frozenDocument{doc: cloneNode(doc)}
+	}
+	if !first.EqualWithBlockIDs(firstBefore) {
+		t.Fatalf("seed %d: the operations changed the first document to %s, which was %s", seed, describedTree(first), describedTree(firstBefore))
 	}
 }
 
