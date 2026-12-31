@@ -609,7 +609,7 @@ test("Search: Enter before its code has come opens nothing once a person went ba
   recordRecent("alice", KEPT);
   const { address, dialog, user } = openPage("Search", ...openedFrom(ON_CORE));
   await user.keyboard("/{Enter}{Escape}/{Enter}");
-  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  await user.click(screen.getByText("Back"));
   expect(address()).toBe("/");
   expect(dialog(), "it stayed open over another page").toBeNull();
   await user.keyboard("/{Enter}");
