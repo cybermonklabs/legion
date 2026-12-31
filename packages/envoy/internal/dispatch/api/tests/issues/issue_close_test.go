@@ -227,6 +227,142 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	}
 }
 
+// closeCheckResultRows is every check result the issue recorded, with the retractions and
+// supersessions that name one of them, as one text the test compares before and after a close.
+func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) string {
+	t.Helper()
+	var rows string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `with recorded as (select * from check_results where issue_key = $1)
+		select jsonb_build_object(
+			'results', coalesce((select jsonb_agg(to_jsonb(r) order by r.id::text) from recorded r), '[]'::jsonb),
+			'retractions', (select count(*) from check_result_retractions x where x.result_id::text in (select id::text from recorded)),
+			'supersessions', (select count(*) from check_result_supersessions s
+				where s.later_result_id::text in (select id::text from recorded) or s.earlier_result_id::text in (select id::text from recorded))
+		)::text`, rig.Issue).Scan(&rows); err != nil {
+		t.Fatalf("read the check results of %s: %v", rig.Issue, err)
+	}
+	return rows
+}
+
+// A person can close an issue whose check never passed: with a reason the close is a cancellation.
+// An issue with no parent has no managing parent to send that reason, so before a person could, a
+// root whose work ended stayed open: the ordinary done is refused for its checks and the verified
+// close for its failed check. The cancellation keeps every check result, and a session that is not
+// the parent's architect and the project daemon still may not send the reason.
+func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) {
+	t.Parallel()
+	const reason = "The work ended; its failed check will not pass."
+	for _, tc := range []struct {
+		name, project string
+		parent, token bool
+	}{
+		{name: "the signed-in person, an issue with no parent", project: "VCRA"},
+		{name: "a personal token, an issue with no parent", project: "VCRB", token: true},
+		{name: "the signed-in person, an issue with a parent", project: "VCRE", parent: true},
+		{name: "a personal token, an issue with a parent", project: "VCRG", parent: true, token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			if tc.parent {
+				parent := testserver.CreateProjectIssue(t, rig.Handler, rig.Project, "The parent of the closing issue", "A parent spec\n")
+				apitest.WantStatus(t, "give the issue a parent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+					map[string]any{"parent": parent}, "alice"), http.StatusOK)
+			}
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "k1", "fail", apitest.HeadCommit)
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			if !tc.parent {
+				testserver.WantCloseError(t, closeCheckPatch(t, rig.Handler, rig.Issue, "done"), apicode.IssueChecksNotPassing)
+			}
+			testserver.WantCloseRefused(t, rig.Close(t, caller, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed)
+
+			agent := testserver.NewBrokerCaller(t)
+			answer := apitest.LiveNamedToken(agent.Jkt)
+			answer.Projects, answer.Session = []string{rig.Project}, "session-not-the-parents-architect"
+			rig.BrokerSays("a-reasoned-close-agent-token", answer)
+			records := rig.CloseRecords(t)
+			for _, refused := range []struct {
+				name   string
+				caller testserver.TourCaller
+			}{
+				{name: "a session that is not the parent's architect", caller: testserver.TourCaller{Token: "a-reasoned-close-agent-token", Broker: agent}},
+				{name: "the project daemon", caller: rig.Daemon},
+			} {
+				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": reason}
+				response := rig.CloseWith(t, refused.caller, body)
+				if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || got.Code != apicode.CloseCallerForbidden.Name() {
+					t.Fatalf("the reasoned close by %s answered %d %s, want 403 %s", refused.name, response.Code, response.Body.String(), apicode.CloseCallerForbidden.Name())
+				}
+			}
+			if rig.Status(t) == "done" || rig.CloseRecords(t) != records {
+				t.Fatalf("the refused reasoned closes left %s %s with %d close records, want it open with %d", rig.Issue, rig.Status(t), rig.CloseRecords(t), records)
+			}
+
+			results := closeCheckResultRows(t, rig)
+			request, expected := uuid.NewString(), rig.Revision(t)
+			record := testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": reason}),
+				core.CloseOutcomeClosedForTest)
+			if want := (core.IssueCloseActorForTest{Kind: "user", ID: "alice"}); record.Actor != want || record.RequestID != request ||
+				record.ExpectedRevision != int64(expected) || record.Reason != reason {
+				t.Fatalf("the reasoned close answered %+v, want actor %+v, request %s at revision %d and reason %q", record, want, request, expected, reason)
+			}
+			if status := rig.Status(t); status != "done" {
+				t.Fatalf("after the reasoned close %s is %s, want done", rig.Issue, status)
+			}
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != model.IssueCloseCancelled || mark.RequestID == nil || *mark.RequestID != request || mark.Reason != reason ||
+				mark.Actor.Kind != "user" || mark.Actor.ID != "alice" {
+				t.Fatalf("the issue.closed marks %+v, want cancelled by alice under request %s with reason %q", mark, request, reason)
+			}
+			state := rig.CloseState(t, testserver.TourPerson("alice"))
+			if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.CloseRequestID == nil || *state.CloseRequestID != request ||
+				state.Request == nil || state.Request.Reason != reason {
+				t.Fatalf("the close state is %+v, want the cancellation, its request %s and its close record with reason %q", state, request, reason)
+			}
+			if after := closeCheckResultRows(t, rig); after != results {
+				t.Fatalf("the reasoned close changed the check results of %s:\nbefore %s\nafter  %s", rig.Issue, results, after)
+			}
+		})
+	}
+}
+
+// A person's reason cancels unfinished work but does not pass over an open direct child: the close
+// is refused 409 CLOSE_CHILD_OPEN, for the signed-in person and for a personal token alike.
+func TestAPersonsReasonedCloseIsRefusedWhileADirectChildIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		token         bool
+	}{
+		{name: "the signed-in person", project: "VCRH"},
+		{name: "a personal token", project: "VCRK", token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "k1", "fail", apitest.HeadCommit)
+			child := apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An open child\n")
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			testserver.WantCloseRefused(t, rig.CloseWith(t, caller, map[string]any{
+				"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": "The work ended; its failed check will not pass.",
+			}), apicode.CloseChildOpen, child.Key)
+			if status, closed := rig.Status(t), rig.Events(t, "issue.closed"); status == "done" || closed != 0 {
+				t.Fatalf("after the refused close %s is %s with %d issue.closed events, want it open and none", rig.Issue, status, closed)
+			}
+		})
+	}
+}
+
 func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
