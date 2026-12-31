@@ -212,6 +212,9 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 				return nil, nil, 0, err
 			}
 			cause := fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
+			if errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+				cause = &typedReason{reason: fmt.Sprintf("%s parent %s: parent objects failed verification", candidate.region, candidate.entry.Generation), err: err}
+			}
 			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
 				missing = append(missing, cause)
 			} else {
