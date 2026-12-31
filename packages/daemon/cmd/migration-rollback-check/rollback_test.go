@@ -1822,13 +1822,13 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 	}
 }
 
-// TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates reads the stream of each
+// TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem reads the stream of each
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
-// readReplayDatabases. testdb draws <prefix>_template_<16 hex> through RandomName before it prints that
-// line, so a run with fewer such names than lines for one prefix lost names on the way: the check says
-// UNKNOWN for that prefix and refuses, even when the other package's names fill the file. It prints the
-// count of names and of templates on every run.
-func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t *testing.T) {
+// readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
+// not judge them: each package's test process judges its own names file when it ends
+// (TestEachPackageProcessJudgesItsOwnNamesFile), so a run with too few names refuses once, and the
+// comparison adds nothing when it merges the packages, even for an empty file.
+func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
@@ -1874,22 +1874,15 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 		}
 		return file.String()
 	}
-	unknown := func(drawn int, pkg, schema string) string {
-		return fmt.Sprintf("UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", drawn, pkg, pkg, schema)
-	}
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name                string
 		templates           bool
 		untouched, migrated string
-		wantUnknown         []string
 	}{
-		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5),
-			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
-		{name: "fewer names than templates", templates: true, untouched: names(1, 1, 5), migrated: names(1, 0, 0),
-			wantUnknown: []string{unknown(0, "record", "candidate-migrated")}},
-		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0),
-			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5)},
+		{name: "fewer names than templates", templates: true, untouched: names(1, 1, 5), migrated: names(1, 0, 0)},
+		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0)},
 		{name: "one name for each template", templates: true, untouched: names(1, 1, 0), migrated: names(1, 1, 3)},
 		{name: "more template names than templates", templates: true, untouched: names(2, 1, 0), migrated: names(1, 3, 2)},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
@@ -1913,16 +1906,8 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 			}
 			var out strings.Builder
 			err := compareReplay(&out, "v41.29.0", suites["untouched"], suites["candidate-migrated"])
-			if len(tc.wantUnknown) == 0 && err != nil {
+			if err != nil {
 				t.Errorf("compareReplay = %v, want nil", err)
-			}
-			for _, want := range tc.wantUnknown {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("compareReplay = %v, want it to hold %q", err, want)
-				}
-			}
-			if err != nil && strings.Count(err.Error(), "UNKNOWN: the database hook") != len(tc.wantUnknown) {
-				t.Errorf("compareReplay = %v, want exactly %d UNKNOWN lines about the hook", err, len(tc.wantUnknown))
 			}
 			templates := map[bool]int{true: 2}[tc.templates]
 			for schema, contents := range map[string]string{"untouched": tc.untouched, "candidate-migrated": tc.migrated} {
@@ -1936,56 +1921,92 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 }
 
 // TestEachPackageProcessJudgesItsOwnNamesFile runs runReplayTests over a stand-in test binary for
-// each replayed package. Each prints testdb's migrated-template line for its package. The store binary
-// appends its template's name and fifty clone names to its own names file; the record binary appends
-// nothing in the first case. The record package's file is judged on its own, before the replay merges
-// the packages, so the run says UNKNOWN for it. With both files full, the run reads every name cleanly.
-// When each binary also appends a line that testdb.RandomName does not draw, the run returns that
-// parse error, though every file holds enough names for its templates.
+// each replayed package, on each schema. Each binary prints testdb's migrated-template line for its
+// package, unless the case has no template, and appends to its own names file the template names and
+// clone names that the case gives it. testdb draws <prefix>_template_<16 hex> through RandomName before
+// it prints that line, so a file with fewer such names than lines lost names on the way: the run says
+// UNKNOWN for that package's file, once, however many other names the file holds, and so whatever the
+// other package's file holds. With every file full, the run reads every name cleanly. When each binary
+// also appends a line that testdb.RandomName does not draw, the run returns that parse error, though
+// every file holds enough names for its templates.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
+	unknown := func(drawn int, pkg, schema string) string {
+		return fmt.Sprintf("UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", drawn, pkg, pkg, schema)
+	}
+	type drawn struct{ templates, clones int }
 	for _, tc := range []struct {
-		name        string
-		recordNames bool
-		malformed   string
-		wantError   string
+		name          string
+		migrated      bool
+		noTemplate    bool
+		store, record drawn
+		malformed     string
+		wantUnknown   []string
+		wantError     string
 	}{
-		{"one package's file is empty, the other's is full", false, "",
-			"UNKNOWN: the database hook wrote 0 legion_record_test_template_ names for 1 migrated legion_record_test templates on the untouched schema"},
-		{"both packages' files are full", true, "", ""},
-		{"both packages' files are full and end with a line that is not a drawn name", true, "rollback replay database outbox_0123456789abcdef",
-			`hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
+		{name: "both packages' files are empty",
+			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
+		{name: "one package's file is empty, the other's is full", store: drawn{1, 50},
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "one package's file holds clone names and not its template's name", store: drawn{1, 50}, record: drawn{0, 500},
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "one package's file is empty on the candidate-migrated schema", migrated: true, store: drawn{1, 0},
+			wantUnknown: []string{unknown(0, "record", "candidate-migrated")}},
+		{name: "both packages' files are full", store: drawn{1, 50}, record: drawn{1, 50}},
+		{name: "both packages' files are full on the candidate-migrated schema", migrated: true, store: drawn{1, 50}, record: drawn{1, 50}},
+		{name: "files with more template names than templates", store: drawn{2, 0}, record: drawn{3, 2}},
+		{name: "no migrated template and no name", noTemplate: true},
+		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
+			malformed: "rollback replay database outbox_0123456789abcdef",
+			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tree, build := t.TempDir(), t.TempDir()
+			tree, build, migrations := t.TempDir(), t.TempDir(), ""
+			if tc.migrated {
+				migrations = t.TempDir()
+			}
 			for _, pkg := range replayPackages {
 				short := filepath.Base(pkg)
 				if err := os.MkdirAll(filepath.Join(tree, strings.TrimPrefix(pkg, replayModule)), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				script := "#!/bin/sh\n"
-				if short == "store" || tc.recordNames {
-					script += "printf '%s\\n' legion_" + short + "_test_template_0000000000000000"
-					for i := range 50 {
-						script += fmt.Sprintf(" legion_%s_test_%016x", short, i+1)
-					}
-					script += ` >> "$` + replayDatabases + `"` + "\n"
+				names := map[string]drawn{"store": tc.store, "record": tc.record}[short]
+				var file []string
+				for i := range names.templates {
+					file = append(file, fmt.Sprintf("legion_%s_test_template_%016x", short, i))
+				}
+				for i := range names.clones {
+					file = append(file, fmt.Sprintf("legion_%s_test_%016x", short, i+1))
 				}
 				if tc.malformed != "" {
-					script += "printf '%s\\n' '" + tc.malformed + `' >> "$` + replayDatabases + `"` + "\n"
+					file = append(file, tc.malformed)
 				}
-				script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n" +
-					"echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
+				script := "#!/bin/sh\n"
+				if len(file) > 0 {
+					script += "printf '%s\\n' '" + strings.Join(file, "' '") + `' >> "$` + replayDatabases + `"` + "\n"
+				}
+				if !tc.noTemplate {
+					script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n"
+				}
+				script += "echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
 				if err := testexec.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
-			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
-			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0)
+			if tc.wantError == "" && len(tc.wantUnknown) == 0 && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
 			}
-			if want := map[bool]int{false: 51, true: 102}[tc.recordNames]; len(suite.databases) != want {
+			for _, want := range tc.wantUnknown {
+				if err == nil || strings.Count(err.Error(), want) != 1 {
+					t.Errorf("runReplayTests = %v, want it to hold %q once", err, want)
+				}
+			}
+			if err != nil && strings.Count(err.Error(), "UNKNOWN: the database hook") != len(tc.wantUnknown) {
+				t.Errorf("runReplayTests = %v, want exactly %d UNKNOWN lines about the hook", err, len(tc.wantUnknown))
+			}
+			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones; len(suite.databases) != want {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
 			}
 		})
