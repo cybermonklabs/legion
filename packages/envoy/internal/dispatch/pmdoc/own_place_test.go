@@ -191,9 +191,12 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
 		{name: "the phrase, and a word of another stretch of it", text: "own:[go on], and then at last go [on]", quote: "go on", block: "own",
 			want: "own:[go on], and then at last go on", reads: "go on", beside: []string{"on"}, stays: true},
-		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "b e", torn: true, parts: []string{"bLUe"}},
+		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "be", torn: true, parts: []string{"bLUe"}},
 		{name: "a word typed between the words of the quote", text: "own:the [blue] red [sky]", quote: "blue sky", block: "own",
 			want: "own:the [blue red sky]", reads: "blue sky", torn: true, parts: []string{"blue red sky"}},
+		{name: "a word pasted inside a marked word", text: "own:the [fo]BIG[x]", quote: "fox", block: "own", want: "own:the [foBIGx]", reads: "fox", torn: true, parts: []string{"foBIGx"}},
+		{name: "a word pasted inside a marked word, and a copy of it", text: "own:the [fo]BIG[x]|x:x|red:a [fox]", quote: "fox", block: "own",
+			want: "own:the [foBIGx]|x:x|red:a fox", reads: "fox", torn: true, parts: []string{"foBIGx"}},
 		{name: "white space alone between the marked words", text: "own:the [b] [e]", quote: "blue", block: "own", want: "own:the [b e]", reads: "b e"},
 
 		{name: "the last of three words, two of them the quote", text: "own:ha ha [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},

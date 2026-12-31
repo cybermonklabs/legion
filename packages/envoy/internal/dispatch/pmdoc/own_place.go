@@ -218,6 +218,9 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 		first.Torn = f.HoldsUnread(first.Range)
 		return first, true, nil
 	}
+	if err := f.joinWords(parts); err != nil {
+		return OwnPlace{}, false, err
+	}
 	quoted, err := f.quotedPlaces(row, runs, parts)
 	if err != nil {
 		return OwnPlace{}, false, err
@@ -266,6 +269,21 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	}
 	place.Torn = place.Torn || len(place.Beside) > 0 || f.HoldsUnread(place.Range)
 	return place, true, nil
+}
+
+func (f *PlaceFinder) joinWords(parts []markedPart) error {
+	for index := 1; index < len(parts); index++ {
+		before, part := parts[index-1], &parts[index]
+		if part.block != before.block {
+			continue
+		}
+		between, err := f.text.textIn(Range{From: before.To, To: part.From})
+		if err != nil {
+			return err
+		}
+		part.inWord = !slices.ContainsFunc(between.units, func(unit uint16) bool { return unicode.IsSpace(rune(unit)) })
+	}
+	return nil
 }
 
 // JoinRanges returns the stretches that ranges cover, in document order, with a gap between each and the next.
@@ -456,6 +474,7 @@ type markedPart struct {
 	Range
 	text       string
 	block, run int
+	inWord     bool
 }
 
 func markedParts(runs []MarkFound) []markedPart {
@@ -693,7 +712,7 @@ func joinedParts(parts []markedPart) string {
 	spaced := true
 	for index, part := range parts {
 		first, _ := utf8.DecodeRuneInString(part.text)
-		if index > 0 && !(part.block == parts[index-1].block && (spaced || unicode.IsSpace(first))) {
+		if index > 0 && !(part.block == parts[index-1].block && (part.inWord || spaced || unicode.IsSpace(first))) {
 			joined.WriteByte(' ')
 		}
 		joined.WriteString(part.text)

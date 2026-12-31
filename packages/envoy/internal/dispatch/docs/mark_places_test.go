@@ -506,7 +506,7 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 			before: "separator:separator|own:the [bl]|:[ue]", layout: "separator:separator|own:the [bl]|:[ue!]",
 			block: "the bl", quote: "bl ue!", marked: "separator|the [bl]|[ue!]"},
 		{name: "the middle of blue without the mark and changed", layout: "separator:separator|own:the [b]LU[e]",
-			block: "the bLUe", quote: "b e", marked: "separator|the [b]LU[e]"},
+			block: "the bLUe", quote: "be", marked: "separator|the [b]LU[e]"},
 		{name: "a copy above, the upload deletes its block", layout: "red:copied [blue]|separator:separator|own:the [blue]",
 			upload: "copied blue|separator", quote: "blue", marked: "copied blue|separator"},
 		{name: "a copy above, which the upload deletes", layout: "red:copied [blue]|separator:separator|own:the [blue]",
