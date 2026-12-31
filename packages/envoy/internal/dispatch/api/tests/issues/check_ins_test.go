@@ -496,7 +496,20 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select event_id from check_in_reminders where id = $1::uuid`, reminded.Reminder.ID).Scan(&reminderEvent); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
+	// A sentinel that does reach the second agent: once a copy of it came, any copy of the
+	// reminder, which was written before it, would have come too.
+	sentinel := f.reply(t, thread, "Sentinel for [@Other](dispatch://agent/"+apitest.AnswersOther+").", "bob")
 	settled(t, f)
+	sentinelEvent := eventOf(t, f, "comment.created", "id", sentinel)
+	testwait.Until(t, "a copy of the sentinel on the second agent's subject", func() (map[string]int, bool) {
+		about := copies.about(t, sentinelEvent)
+		for subject := range about {
+			if strings.Contains(subject, apitest.AnswersOther) {
+				return about, true
+			}
+		}
+		return about, false
+	})
 	about := copies.about(t, reminderEvent)
 	for subject := range about {
 		if strings.Contains(subject, apitest.AnswersOther) {
