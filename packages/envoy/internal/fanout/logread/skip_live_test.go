@@ -108,3 +108,18 @@ func TestLiveAReaderTakesNoOtherStreamForItsLog(t *testing.T) {
 		t.Fatalf("the log's state: %+v, %v", info, err)
 	}
 }
+
+func TestLiveAReaderTakesNoOtherConsumerForItsOwn(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 2)
+	if _, err := rig.js.CreateConsumer(testwait.Context(t), "LOG", jetstream.ConsumerConfig{Name: "other", AckPolicy: jetstream.AckNonePolicy}); err != nil {
+		t.Fatal(err)
+	}
+	rig.crossFirst(t, "$JS.API.CONSUMER.CREATE.LOG.", "$JS.API.CONSUMER.INFO.LOG.other", "")
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1); !unanswered.Is(err) {
+		t.Fatalf("Open got another reader's consumer and answers %v, want a missing answer", err)
+	}
+	if got, err := openReader(t, rig, 1).Next(testwait.Context(t)); err != nil || got.Seq != 1 {
+		t.Fatalf("the next reader's first message: %d, %v", got.Seq, err)
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -362,8 +363,10 @@ func (r *Reader) api(request string) string {
 }
 
 func (r *Reader) createConsumer(ctx context.Context) error {
+	name := nuid.Next()
 	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
 		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
+			Name:          name,
 			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
 			AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
 			Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
@@ -373,7 +376,10 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.handle, r.consumer = handle, handle.CachedInfo().Name
+	if made := handle.CachedInfo(); made.Stream != r.stream || made.Name != name {
+		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
+	}
+	r.handle, r.consumer = handle, name
 	r.deliverySeq = 0
 	return nil
 }

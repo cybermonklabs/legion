@@ -28,8 +28,8 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-// ErrOtherAnswer is wrapped by the error of a read whose answer names another stream, subject or number
-// than the one that it asked for. A server can, very rarely, give one request the answer of another.
+// ErrOtherAnswer is wrapped by the error of a request whose answer names another stream, subject or number
+// than the request does. A server can, very rarely, give one request the answer of another.
 var ErrOtherAnswer = errors.New("the answer belongs to another request")
 
 func refuseCrossed(asked, answered string) error {

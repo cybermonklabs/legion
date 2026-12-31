@@ -18,6 +18,7 @@ import (
 func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	for _, err := range []error{
 		ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded, bus.ErrNotFromLeader, bus.ErrOtherAnswer,
+		jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
 		&jetstream.APIError{Code: 503, ErrorCode: 10008}, &jetstream.APIError{Code: 500, ErrorCode: 10009},
 		&nats.APIError{Code: 503, ErrorCode: 10008}, &nats.APIError{Code: 500, ErrorCode: 10009},
 		&jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "raft: no leader"},
@@ -34,6 +35,18 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	} {
 		if Is(err) {
 			t.Errorf("%v is taken for a missing answer", err)
+		}
+	}
+}
+
+func TestAnAnswerToAnotherWriteIsAMissingAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		stream string
+		seq    uint64
+		own    bool
+	}{{"LOG", 8, true}, {"LOG", 7, false}, {"LOG", 6, false}, {"OTHER", 8, false}} {
+		if err := Acked(&jetstream.PubAck{Stream: tc.stream, Sequence: tc.seq}, "LOG", 7); (err == nil) != tc.own || Is(err) == tc.own {
+			t.Errorf("number %d of %s for a write to LOG above 7: %v, want its own answer %t", tc.seq, tc.stream, err, tc.own)
 		}
 	}
 }

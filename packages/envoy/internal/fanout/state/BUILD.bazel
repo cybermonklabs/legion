@@ -36,6 +36,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -44,6 +45,7 @@ go_test(
 )
 
 _CONTROLS = [
+    ("another-writes-answer-taken", "TestUnknownKeyWriteSettledBeforeNextWrite", "want an unknown one"),
     ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
     ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
     ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost", "want a new number"),

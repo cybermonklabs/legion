@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -593,7 +593,7 @@
+@@ -596,7 +596,7 @@
  		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
  			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
  		})
