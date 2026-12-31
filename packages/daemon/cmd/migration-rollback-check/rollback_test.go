@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -2118,6 +2119,152 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 		findings: []string{probeTriggerFinding, probeForeignKeyFinding}, reason: "the probe's audit"}
 }
 
+// taskwayRecord is the record that accepted.go held for 20261230032324_taskway_runs_and_turn_ends
+// until a release shipped that migration. Its path, SHA-256 and six findings are those of
+// taskwaySQL, the file that record's audit read.
+var taskwayRecord = acceptedMigration{
+	version:    20261230032324,
+	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
+	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
+	findings: []string{
+		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_turn_ends_tree_fence ON public.taskway_turn_ends",
+		"CREATE TRIGGER taskway_turn_ends_truncate_fence ON public.taskway_turn_ends",
+		"FOREIGN KEY public.taskway_runs REFERENCES public.claims (token)",
+		"FOREIGN KEY public.taskway_turn_ends REFERENCES public.claims (token)",
+	},
+	reason: "the taskway migration's audit",
+}
+
+// taskwaySQL is a frozen copy of 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24,
+// the first published release to ship it, has it (blob 70cf357e): the file whose audit taskwayRecord
+// holds. Since it is a copy, an edit of the embedded migration, such as a comment, does not change the
+// fixture. Do not edit the copy, not even its comments or the link on its line 10 to a page that #19038
+// deletes. An edit of the copy, of the SHA-256 that taskwayRecord holds, of taskwayBlobSHA256 or of
+// taskwayBlobID fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design,
+// which says which literal to restore or set (taskwayFixtureFixes). An edit of the copy alone or of the
+// record's SHA-256 alone also fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path
+// and TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord.
+const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
+--
+-- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
+-- because the launcher sends an end again until it has the daemon's answer.
+--
+-- Both tables carry the write fence of the claim's tree, as each table with a claim's rows does
+-- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
+--
+-- Run the way back with every daemon sharing the database stopped, in reverse recorded application
+-- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
+-- and deletes this version from schema_version so a roll forward applies it again.
+--
+-- begin;
+-- drop table if exists taskway_turn_ends;
+-- drop table if exists taskway_runs;
+-- delete from schema_version where version = 20261230032324;
+-- commit;
+create table taskway_runs (
+  claim_token text primary key references claims (token) on delete cascade,
+  generation bigint not null,
+  recorded_at timestamptz not null
+);
+create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_runs_truncate_fence before truncate on taskway_runs
+  for each statement execute function legion_tree_fence();
+
+create table taskway_turn_ends (
+  session text not null,
+  turn text not null,
+  claim_token text not null references claims (token) on delete cascade,
+  generation bigint not null,
+  number bigint not null,
+  record jsonb not null,
+  recorded_at timestamptz not null,
+  primary key (session, turn)
+);
+
+create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
+create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
+  for each statement execute function legion_tree_fence();
+`
+
+// taskwayBlobSHA256 and taskwayBlobID name blob 70cf357e, which taskwaySQL copies: its SHA-256 and its
+// git blob ID. taskwayRecord holds the SHA-256 in a literal of its own. With two names of the blob, a
+// change of any one literal leaves the others to show which one changed (taskwayFixtureFixes).
+const (
+	taskwayBlobSHA256 = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990"
+	taskwayBlobID     = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
+)
+
+// gitBlobID is the ID that git gives a blob that holds text.
+func gitBlobID(text string) string {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00%s", len(text), text)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// taskwayFixtureFixes says which literal to restore or set when sql (taskwaySQL), recordSHA256
+// (taskwayRecord's) and the two names of blob 70cf357e, blobSHA256 and blobID, do not agree, and
+// returns "" when they agree. The copy is the blob when its blob ID is blobID, or else when its SHA-256
+// is blobSHA256; then the literal that differs from the copy is the one to set. A copy that matches
+// neither name changed: it is to be restored, and the record is to hold blobSHA256.
+func taskwayFixtureFixes(sql, recordSHA256, blobSHA256, blobID string) string {
+	sum, id := fileSum(sql), gitBlobID(sql)
+	blobSum := sum
+	var fixes []string
+	switch {
+	case id != blobID && sum != blobSHA256:
+		blobSum = blobSHA256
+		fixes = append(fixes, "taskwaySQL matches neither name of blob 70cf357e: restore it from the blob (git show 70cf357e)")
+	case id != blobID:
+		fixes = append(fixes, "taskwayBlobID is wrong: set it to "+id+", the blob ID of taskwaySQL, whose SHA-256 is taskwayBlobSHA256")
+	case sum != blobSHA256:
+		fixes = append(fixes, "taskwayBlobSHA256 is wrong: set it to "+sum+", the SHA-256 of blob 70cf357e, which taskwaySQL is by its blob ID")
+	}
+	if recordSHA256 != blobSum {
+		fixes = append(fixes, "taskwayRecord's fileSHA256 is wrong: set it to "+blobSum+", the SHA-256 of blob 70cf357e")
+	}
+	if len(fixes) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("taskwaySQL has SHA-256 %s and blob ID %s, taskwayRecord holds %s, taskwayBlobSHA256 is %s and taskwayBlobID is %s. %s", sum, id, recordSHA256, blobSHA256, blobID, strings.Join(fixes, ". "))
+}
+
+// taskwayMigrations is what the fixture's tests read in place of migrations.All: taskwaySQL under
+// its version and name.
+var taskwayMigrations = []migrations.Migration{{
+	Version: 20261230032324,
+	Name:    "20261230032324_taskway_runs_and_turn_ends.up.sql",
+	SQL:     taskwaySQL,
+}}
+
+// thisCommit and taskwayCopy name the migrations that a record is compared with: those this commit
+// embeds, and taskwayMigrations.
+const (
+	thisCommit  = "the migrations this commit embeds"
+	taskwayCopy = "taskwaySQL, the frozen copy of blob 70cf357e of legion-v42.0.24"
+)
+
+// recordMismatches lists each way record differs from the migration of its version in all, which from
+// names.
+func recordMismatches(from string, all []migrations.Migration, record acceptedMigration) []string {
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+	if i < 0 {
+		return []string{fmt.Sprintf("record %d names a version not in %s", record.version, from)}
+	}
+	var problems []string
+	if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
+		problems = append(problems, fmt.Sprintf("record %d names %s, want %s", record.version, record.path, path))
+	}
+	if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
+		problems = append(problems, fmt.Sprintf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s in %s", record.version, record.fileSHA256, sum, all[i].Name, from))
+	}
+	return problems
+}
+
 func useRecords(t *testing.T, records ...acceptedMigration) {
 	t.Helper()
 	shipped := acceptedMigrations
@@ -2258,28 +2405,88 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	}
 }
 
-// TestTheShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
-// names from the migrations this commit embeds: its path and SHA-256 are the record's.
-func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
+// names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
+// hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
+// and that record with another version, path or SHA-256, which the comparison must each refuse. The
+// subtest of the unchanged record first checks that taskwaySQL, taskwayRecord and the two names of blob
+// 70cf357e agree, and when they do not, says which literal to restore or set.
+func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) == 0 {
-		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
-	}
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
 	for _, record := range acceptedMigrations {
-		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-		if i < 0 {
-			t.Errorf("record %d names a version this commit does not embed", record.version)
-			continue
+		for _, problem := range recordMismatches(thisCommit, all, record) {
+			t.Error(problem)
 		}
-		if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
-			t.Errorf("record %d names %s, want %s", record.version, record.path, path)
+	}
+	t.Run("the taskway record", func(t *testing.T) {
+		if fixes := taskwayFixtureFixes(taskwaySQL, taskwayRecord.fileSHA256, taskwayBlobSHA256, taskwayBlobID); fixes != "" {
+			t.Fatal(fixes)
 		}
-		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
-			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
+		if problems := recordMismatches(taskwayCopy, taskwayMigrations, taskwayRecord); len(problems) > 0 {
+			t.Errorf("mismatches = %q, want none", problems)
 		}
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*acceptedMigration)
+		want   string
+	}{
+		{"another version", func(r *acceptedMigration) { r.version = 20990101000000 }, "record 20990101000000 names a version not in " + taskwayCopy},
+		{"another path", func(r *acceptedMigration) { r.path = recordedProbe }, "record 20261230032324 names " + recordedProbe + ", want "},
+		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL) }, "record 20261230032324 holds SHA-256 " + fileSum(probeSQL) + ", want "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := taskwayRecord
+			tc.change(&record)
+			problems := recordMismatches(taskwayCopy, taskwayMigrations, record)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], tc.want) {
+				t.Errorf("mismatches = %q, want %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheTaskwayFixtureCheckSaysWhichLiteralToSet runs taskwayFixtureFixes on the fixture's four
+// literals as they are, and with one or two of them changed, and wants each message in full. The edited
+// copy is taskwaySQL with the edit #19038 makes to the migration's line 10.
+func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
+	const (
+		blobSum   = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990"
+		blobID    = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
+		editedSum = "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a"
+		editedID  = "e16648e2104d68fb9bb0d07888b976a74d169433"
+		otherSum  = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf991"
+		otherID   = "70cf357ee072c7dbb2b2b397c6e151bcb33a0808"
+		restore   = "taskwaySQL matches neither name of blob 70cf357e: restore it from the blob (git show 70cf357e)"
+		setRecord = "taskwayRecord's fileSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e"
+	)
+	link := " (docs/kubernetes/the-ways-back-a-rollback-runs.md)"
+	if n := strings.Count(taskwaySQL, link); n != 1 {
+		t.Fatalf("taskwaySQL holds the link of line 10 %d times, want 1", n)
+	}
+	edited := strings.Replace(taskwaySQL, link, "", 1)
+	head := func(sum, id, record, bs, bi string) string {
+		return "taskwaySQL has SHA-256 " + sum + " and blob ID " + id + ", taskwayRecord holds " + record + ", taskwayBlobSHA256 is " + bs + " and taskwayBlobID is " + bi + ". "
+	}
+	for _, tc := range []struct {
+		name, sql, record, blobSHA256, blobID, want string
+	}{
+		{"all four agree", taskwaySQL, blobSum, blobSum, blobID, ""},
+		{"the copy changed", edited, blobSum, blobSum, blobID, head(editedSum, editedID, blobSum, blobSum, blobID) + restore},
+		{"the record changed", taskwaySQL, editedSum, blobSum, blobID, head(blobSum, blobID, editedSum, blobSum, blobID) + setRecord},
+		{"the copy and the record changed to agree", edited, editedSum, blobSum, blobID, head(editedSum, editedID, editedSum, blobSum, blobID) + restore + ". " + setRecord},
+		{"taskwayBlobSHA256 changed alone", taskwaySQL, blobSum, otherSum, blobID, head(blobSum, blobID, blobSum, otherSum, blobID) + "taskwayBlobSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e, which taskwaySQL is by its blob ID"},
+		{"taskwayBlobID changed alone", taskwaySQL, blobSum, blobSum, otherID, head(blobSum, blobID, blobSum, blobSum, otherID) + "taskwayBlobID is wrong: set it to " + blobID + ", the blob ID of taskwaySQL, whose SHA-256 is taskwayBlobSHA256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := taskwayFixtureFixes(tc.sql, tc.record, tc.blobSHA256, tc.blobID); got != tc.want {
+				t.Errorf("taskwayFixtureFixes =\n%s\nwant\n%s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2315,35 +2522,41 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 	}
 }
 
-// TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce runs check, with -replay, on a candidate that
-// adds the taskway migration as this commit embeds it, with the shipped record and a previous commit
-// whose daemon reads claims. The record accepts the four triggers and the two foreign keys, each on a
-// line of its own, and the check goes on to the replay.
-func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
+// a record's migration, with that record alone and a previous commit whose daemon reads claims. For a
+// compiled-in record the migration is the one this commit embeds; for taskwayRecord it is taskwaySQL.
+// The record accepts each finding it lists, each on a line of its own, and the check goes on to the
+// replay. The test runs for each compiled-in record and for taskwayRecord, whose six findings are the
+// taskway migration's four triggers and two foreign keys, so it still runs a record while accepted.go
+// holds none.
+func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) != 1 {
-		t.Fatalf("compiled-in records = %d, want the one record of 20261230032324_taskway_runs_and_turn_ends", len(acceptedMigrations))
+	run := func(t *testing.T, from string, list []migrations.Migration, record acceptedMigration) {
+		i := slices.IndexFunc(list, func(m migrations.Migration) bool { return m.Version == record.version })
+		if i < 0 {
+			t.Fatalf("record %d names a version not in %s", record.version, from)
+		}
+		gitRepository(t, claimsReader, map[string]string{record.path: list[i].SQL})
+		record.previous = []string{commitAt(t, "HEAD~1")}
+		useRecords(t, record)
+		t.Setenv("LEGION_TEST_PG_DSN", "")
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", true)
+		if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
+			t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
+		}
+		if got, want := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"), len(record.findings); got != want {
+			t.Errorf("accepted findings = %d, want %d, each finding the record lists on a line of its own; output %q", got, want, out.String())
+		}
 	}
-	record := acceptedMigrations[0]
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-	if i < 0 {
-		t.Fatalf("record %d names a version this commit does not embed", record.version)
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
+	for _, record := range acceptedMigrations {
+		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
-	gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
-	record.previous = []string{commitAt(t, "HEAD~1")}
-	useRecords(t, record)
-	t.Setenv("LEGION_TEST_PG_DSN", "")
-	var out strings.Builder
-	err = check(&out, "HEAD~1", "HEAD", true)
-	if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
-		t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
-	}
-	if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 6 {
-		t.Errorf("accepted findings = %d, want 6: the four triggers and the two foreign keys, each on a line of its own; output %q", got, out.String())
-	}
+	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayCopy, taskwayMigrations, taskwayRecord) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
