@@ -359,7 +359,6 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					calls++
 					sessionID := fmt.Sprintf("%sunsubscribed_%d", prefix, calls)
 					l.register(t, sessionID, unrelayedMachine)
-					// The consumer still carries the topic the session has just unsubscribed from.
 					withConsumer(sessionID, "notifications.team.beside-unsubscribed")
 					if _, err := l.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: unrelayedMachine}, nil); err != nil {
 						t.Fatalf("store the emptied interest row of %s: %v", sessionID, err)
@@ -479,8 +478,6 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}
 				return
 			}
-			// The grant reads the consumer's state, so the first of the relay's calls the server
-			// refuses is a later one, its restart of the consumer.
 			relayCall := "." + bus.Stream + ".s-" + claimed
 			testwait.Until(t, "the server to refuse a call of today's relay of "+claimed+" on its consumer", func() (string, bool) {
 				refused := violations(granted.Log()[logged:])

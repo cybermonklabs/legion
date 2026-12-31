@@ -392,6 +392,10 @@ func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
 				t.Fatalf("the real registration did not cache its answer: %+v", before)
 			}
 
+			const refusedCleanup = "ses_refused_cleanup"
+			if _, err := rig.consumers.Ensure(testwait.Context(t), refusedCleanup, sessionConsumerFilter(refusedCleanup, nil), 0); err != nil {
+				t.Fatalf("create the consumer of %s: %v", refusedCleanup, err)
+			}
 			permitted := m.consumers
 			refused, err := bus.ConnectSessionConsumers([]string{dispatchURL}, 0, nil, heldClient(t)...)
 			if err != nil {
@@ -401,13 +405,13 @@ func TestAnsweredConsumerOperationsKeepTheGrantAnswer(t *testing.T) {
 			t.Cleanup(func() { m.consumers = permitted })
 			m.consumers = refused
 			now.advance(time.Minute)
-			rig.deregister(t, "ses_refused_cleanup", "")
+			rig.deregister(t, refusedCleanup, "")
 			refusal := readGrantCache(m)
 			if !m.grantRefused() || !refusal.noGrantLogged || refusal.grantedAt != before.grantedAt {
 				t.Fatalf("the real refused cleanup did not preserve the prior positive and record its refusal: %+v", refusal)
 			}
-			if !strings.Contains(server.Log(), "$JS.API.CONSUMER.INFO."+bus.Stream+".s-ses_refused_cleanup") {
-				t.Fatalf("the server recorded no refusal of the cleanup's INFO request:\n%s", server.Log())
+			if !strings.Contains(server.Log(), "$JS.API.CONSUMER.DELETE."+bus.Stream+".s-"+refusedCleanup) {
+				t.Fatalf("the server recorded no refusal of the cleanup's DELETE request:\n%s", server.Log())
 			}
 			now.advance(noGrantBackoff)
 			m.consumers = permitted
