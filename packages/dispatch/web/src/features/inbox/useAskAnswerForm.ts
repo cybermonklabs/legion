@@ -94,6 +94,7 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -616,6 +617,16 @@ export function useAskAnswerForm({
       return seed;
     });
   }, [ask.id, keptAnswerBody, offeredOptions]);
+  const openApproval = displayedAsk.kind === "approval" && displayedAsk.state === "open";
+  const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
+    openApproval && !draft.writtenSettled ? draft.text : ""
+  );
+  useLayoutEffect(() => {
+    if (strandedReply.trim() === "" || !clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) =>
+      current.trim() === "" ? strandedReply : `${current}\n\n${strandedReply}`
+    );
+  }, [ask.id, strandedReply]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";

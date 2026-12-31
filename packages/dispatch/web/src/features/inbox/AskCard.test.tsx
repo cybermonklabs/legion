@@ -50,7 +50,7 @@ import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answerDraft, setAnswerPick } from "./answer-drafts";
+import { answerDraft, setAnswerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -64,6 +64,7 @@ import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { replyDraft, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -2513,6 +2514,25 @@ for (const edited of [true, false]) {
       expect(box).toHaveValue(edited ? typed : "");
       expect(answerDraft(open.id)).toBe(edited ? typed : "");
       if (edited) expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
+for (const note of ["", "Looks right to me."]) {
+  test(`a reply typed in an open approval's own reply box before its foot took replies shows in the foot's box${note === "" ? "" : ", after the note"}`, async () => {
+    const open = { ...approvalAsk(), id: `ask-stranded-reply-${note === "" ? "alone" : "note"}` };
+    const reply = "Who signs off on the rollback?";
+    setReplyDraft(open.id, { text: reply, writtenSettled: false });
+    if (note !== "") setAnswerDraft(open.id, note);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const kept = note === "" ? reply : `${note}\n\n${reply}`;
+      expect(await scope.findByRole("textbox", NOTE)).toHaveValue(kept);
+      expect(answerDraft(open.id)).toBe(kept);
+      expect(replyDraft(open.id)).toBe("");
     } finally {
       drawn.view.unmount();
     }
