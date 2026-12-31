@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -107,6 +108,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UnderRefusal,
 			{Condition: apicode.NodeInformedByUnreadable, Code: apicode.InformedByUnreadable},
 		},
+		Going: goingapi.Declared{Own: goingapi.OwnApproval},
 	}
 })
 

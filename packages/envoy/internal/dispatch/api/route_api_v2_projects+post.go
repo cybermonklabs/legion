@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -35,5 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectInputRefusal, defaultAssigneeRefusal,
 			core.ValuePastBoundRefusal, projectKeyHeldRefusal},
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

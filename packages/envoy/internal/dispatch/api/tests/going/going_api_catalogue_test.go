@@ -449,6 +449,10 @@ func TestThePersonsOwnActsWaitForThemWhateverTheirRouteSays(t *testing.T) {
 		"POST /api/v2/artifacts/{id}/plan-reviews":             goingapi.OwnApproval,
 		"DELETE /api/v2/projects/{key}/access/persons/{email}": goingapi.OwnAccess,
 		"PUT /api/v2/members/{email}":                          goingapi.OwnAccess,
+		"POST /api/v2/issues/{key}/node-operations":            goingapi.OwnApproval,
+		"PUT /api/v2/comments/{id}/state state=accepted":       goingapi.OwnReview,
+		"PUT /api/v2/comments/{id}/state state=rejected":       goingapi.OwnReview,
+		"POST /api/v2/projects":                                goingapi.OwnAccess,
 	} {
 		offered := 0
 		for _, operation := range catalogue.Operations() {

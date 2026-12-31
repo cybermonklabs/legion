@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -62,5 +63,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.RetiredDecisionsWrittenRefusal,
 		)...),
 		RefusalForm: core.RefusalProblem,
+		Going: goingapi.Declared{Arms: []goingapi.Arm{
+			{Value: "accepted", Own: goingapi.OwnReview}, {Value: "rejected", Own: goingapi.OwnReview},
+		}},
 	}
 })
