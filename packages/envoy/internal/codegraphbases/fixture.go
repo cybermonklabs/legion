@@ -102,6 +102,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		Kind:         kind,
 	}
 	var engine Engine
+	listed := make(map[string]bool, len(c.Buckets))
 	for _, region := range c.Buckets.Regions() {
 		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, manifest.RepositoryID, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
@@ -119,6 +120,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 			if earlier.RunSequence >= entry.RunSequence {
 				entry.RunSequence = earlier.RunSequence + 1
 			}
+			listed[region] = listed[region] || earlier.Generation == generation
 		}
 	}
 	if engine.Hash == "" && row != nil {
@@ -134,9 +136,20 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	var failures []error
 	for _, region := range c.Buckets.Regions() {
 		bucket := c.Buckets[region]
-		result, _, err := c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, true, nil, func() (Entry, error) {
-			return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
-		})
+		recordSeed := func(ctx context.Context) error {
+			return c.Objects.writeSeedReceipt(ctx, bucket, repo, entry.RepositoryID, hash, generation)
+		}
+		result := "upload"
+		var err error
+		if listed[region] {
+			// The index already lists the generation, so publication appends nothing and runs no hook.
+			err = recordSeed(ctx)
+		}
+		if err == nil {
+			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, true, recordSeed, func() (Entry, error) {
+				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
+			})
+		}
 		publication.Buckets[region] = result
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
@@ -179,6 +192,29 @@ func seedReceiptPrefix(repo string, repositoryID int64, engine string) (string, 
 		return "", err
 	}
 	return prefix + "seed-receipts/", nil
+}
+
+// writeSeedReceipt records, create-only, that a fixture seeded generation into the chain in bucket.
+// An existing receipt must carry the same identity.
+func (s Store) writeSeedReceipt(ctx context.Context, bucket, repo string, repositoryID int64, engine, generation string) error {
+	prefix, err := seedReceiptPrefix(repo, repositoryID, engine)
+	if err != nil {
+		return err
+	}
+	name := prefix + generation + ".json"
+	want := seedReceipt{Repo: repo, RepositoryID: repositoryID, Engine: engine, Generation: generation}
+	err = s.writeStoreJSON(ctx, bucket, name, generationCondition(0), want)
+	if !storePreconditionFailed(err) {
+		return err
+	}
+	existing, _, err := readStoreJSON[seedReceipt](ctx, s, bucket, name)
+	if err != nil {
+		return err
+	}
+	if existing != want {
+		return fmt.Errorf("%w: seed receipt gs://%s/%s has a different identity", ErrObjectIntegrity, bucket, name)
+	}
+	return nil
 }
 
 // ReadSeedReceipts returns the generation named by each durable fixture receipt.
