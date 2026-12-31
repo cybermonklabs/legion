@@ -73,7 +73,7 @@ Integrate the work.
 	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`})
 }
 
-func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newTypedPlanRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
@@ -82,6 +82,9 @@ func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
+	for _, setup := range configure {
+		setup(r)
+	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
 	r.registerArchitects()

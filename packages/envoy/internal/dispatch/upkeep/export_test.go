@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 var (
@@ -32,6 +34,11 @@ func (w *TestWorker) Batch(ctx context.Context) (bool, error) { return w.batch(c
 func (w *TestWorker) Activate(ctx context.Context) error      { return w.activate(ctx) }
 func (w *TestWorker) GateOff(ctx context.Context) error       { return w.gateOff(ctx) }
 func (w *TestWorker) FillCounts(ctx context.Context) error    { return w.fillCounts(ctx) }
+
+func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, wake <-chan struct{}) error {
+	w.Wake = wake
+	return w.underHold(ctx, hold, nil)
+}
 
 func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
 
