@@ -622,11 +622,17 @@ func main() {
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		service, err := natscallout.Start(ctx, natscallout.Settings{
+		settings := natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
 			Protected: cfg.NATS.Protected,
-		}, deps)
+		}
+		if testNATSLoginClockPath != "" {
+			clock, err := proxy.NewOffsetFileClock(testNATSLoginClockPath)
+			fatal(err)
+			settings.LoginNow = clock.Now
+		}
+		service, err := natscallout.Start(ctx, settings, deps)
 		fatal(err)
 		callout.Store(service)
 		go func() {
@@ -923,6 +929,10 @@ var testTimeUnitFlag string
 
 var testTimeUnitAllowed = testTimeUnitFlag == "enabled"
 
+const testNATSLoginClockFile = "CIPHERD_TEST_NATS_LOGIN_CLOCK_FILE"
+
+var testNATSLoginClockPath string
+
 type testSetting struct {
 	name string
 	set  bool
@@ -1044,6 +1054,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
 		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
+		{testNATSLoginClockFile, testNATSLoginClockPath != ""},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile != ""},

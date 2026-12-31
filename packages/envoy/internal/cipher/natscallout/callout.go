@@ -60,6 +60,7 @@ type Settings struct {
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
+	LoginNow                               func() time.Time
 	replica                                *replicaSettings
 }
 
@@ -198,6 +199,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return nil, err
 	}
 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
+	if settings.LoginNow != nil {
+		hub.loginNow = settings.LoginNow
+	}
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
@@ -212,7 +216,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
-		login:        newLoginStatus(clk.Now()),
+		login:        newLoginStatus(hub.loginNow()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
 		slots:        make(chan struct{}, rs.slots),
@@ -235,7 +239,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
+		(&loginLoop{hub: hub, offered: offered, now: hub.loginNow, report: s.takeLoginAnswer}).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()

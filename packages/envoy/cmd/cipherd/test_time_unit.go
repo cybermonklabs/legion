@@ -2,6 +2,9 @@
 
 package main
 
+import "os"
+
 func init() {
 	testTimeUnitAllowed = true
+	testNATSLoginClockPath = os.Getenv(testNATSLoginClockFile)
 }

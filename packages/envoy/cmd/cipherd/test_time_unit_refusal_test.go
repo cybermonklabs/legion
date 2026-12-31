@@ -64,6 +64,7 @@ func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing
 			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"test give-up none", []string{"BROKER_TEST_GIVE_UP=none"}, []string{"BROKER_TEST_GIVE_UP", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"NATS login clock", []string{testNATSLoginClockFile + "=/unused"}, []string{testNATSLoginClockFile, "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 		}
 		if b.Development() {
 			rows = []brokerRefusalRow{
