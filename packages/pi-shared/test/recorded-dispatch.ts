@@ -24,6 +24,7 @@ export class RecordedDispatch {
   silent = false;
   refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
   refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
+  keepsRefusals = false;
   refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
   readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
@@ -31,6 +32,7 @@ export class RecordedDispatch {
   refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
   readonly #replyKeys: Set<string>;
+  readonly #refusedKeys = new Map<string, NonNullable<RecordedDispatch["refusesReplies"]>>();
 
   constructor(earlier?: RecordedDispatch) {
     this.oncePerMessage = earlier?.oncePerMessage ?? false;
@@ -232,8 +234,10 @@ export class RecordedDispatch {
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
     if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
-      if (this.refusesReplies !== undefined) {
-        const { status, code } = this.refusesReplies;
+      const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
+      if (refusal !== undefined) {
+        const { status, code } = refusal;
+        if (this.keepsRefusals && key !== null) this.#refusedKeys.set(key, refusal);
         this.refusedReplies.push({ code, body });
         return Response.json({ code, error: "the reply is refused" }, { status, headers });
       }
