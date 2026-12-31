@@ -617,8 +617,10 @@ func (s *unansweredLaunchCheck) CheckLaunch(ctx context.Context, c supervise.Cla
 // row's ask starts no process for the worker: a done issue's pass launches no slot of it but its retro's
 // (taskgraph.Decide), and an open issue's pass takes the ready slot in Dispatch, which starts no process. So the
 // worker's machine must start it, whether the pass answers before or after the outbox gives the worker the row's
-// task, and also when the row gives it no task, as a by-command worker's start row (outbox.go). Each case also holds
-// with no ready slot. The control is a ready slot of another role on an open issue, which never served the worker.
+// task, and also when the row gives it no task, as a by-command worker's start row (outbox.go). The start is made at
+// the pass that answers the ask: a pass that counts its take of a ready slot of the worker's role as its start of the
+// worker (noteTaskProcessStart) leaves the start to a later pass. Each case also holds with no ready slot. The control
+// is a ready slot of another role on an open issue, which never served the worker.
 func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -667,6 +669,16 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 				rig.snapshot.Tasks[0].ClosedAt = &closed
 			}
 			before, asked := rig.starts(), asks.count()
+			// startedAtTheAnswer fails the test unless the tester made exactly one process start by the end of the
+			// roster's pass that answered the row's ask.
+			startedAtTheAnswer := func(stage string, ran int) {
+				t.Helper()
+				if got := rig.starts() - before; got != 1 {
+					t.Fatalf("with its issue %q and a ready slot of the %q role, the pass that answered the row's ask %s (%d passes) took %v in Dispatch, "+
+						"and by then the tester made %d process starts; want exactly one, made at that pass: a take of a ready slot of the worker's role "+
+						"was counted as the pass's start of the worker\n%s", rig.snapshot.Status, tc.role, stage, ran, taking.taken(), got, asks.log())
+				}
+			}
 			const row = 9200
 			var task *supervise.RequestDeliver
 			ran := 0
@@ -675,6 +687,7 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 				delivered := runCheckLookStartRow(t, rig, row)
 				task = &delivered
 				ran = asks.answer(rig, "after the row's task")
+				startedAtTheAnswer("after the row's task", ran)
 			case answerBeforeTask:
 				delivered := checkLookTask(rig, row)
 				task = &delivered
@@ -683,6 +696,7 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 				}
 				rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row})
 				ran = asks.answer(rig, "after the row's retry, before its task")
+				startedAtTheAnswer("after the row's retry, before its task", ran)
 				rig.handle(delivered)
 				ran += asks.answer(rig, "after the row's task")
 			case noRowTask:
@@ -691,6 +705,7 @@ func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
 				}
 				rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row})
 				ran = asks.answer(rig, "after the row's retry")
+				startedAtTheAnswer("after the row's retry", ran)
 			}
 			c, takes := rig.claim(), taking.taken()
 			t.Logf("after the start row: %d asks of the roster, %d passes, takes %v; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
