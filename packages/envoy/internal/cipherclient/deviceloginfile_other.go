@@ -6,31 +6,25 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"syscall"
 	"time"
 )
+
+func init() {
+	deviceLoginUnsupported = errors.New("device-login files are unsupported on this platform")
+}
 
 func deviceLoginOwner(fs.FileInfo) (uid, gid int, known bool) {
 	return 0, 0, false
 }
 
-func openDeviceLoginRead(path string, noFollow bool) (*os.File, error) {
-	if noFollow {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return nil, err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, syscall.ELOOP
-		}
-	}
-	return os.Open(path)
-}
+func openDeviceLoginRead(string, bool) (*os.File, error) { return nil, deviceLoginUnsupported }
 
-func accessDeviceLoginDirectory(string) error { return nil }
+func accessDeviceLoginDirectory(string) error { return deviceLoginUnsupported }
 
 func deviceLoginErrno(err error) string {
 	switch {
+	case errors.Is(err, deviceLoginUnsupported):
+		return deviceLoginUnsupported.Error()
 	case errors.Is(err, fs.ErrPermission):
 		return "EACCES"
 	case errors.Is(err, fs.ErrExist):
@@ -42,10 +36,6 @@ func deviceLoginErrno(err error) string {
 	}
 }
 
-func beatDeviceLoginLock(file *os.File, now time.Time) {
-	_ = os.Chtimes(file.Name(), now, now)
-}
+func beatDeviceLoginLock(*os.File, time.Time) {}
 
-func removeDeviceLoginLock(path string) error {
-	return os.Remove(path)
-}
+func removeDeviceLoginLock(string) error { return deviceLoginUnsupported }

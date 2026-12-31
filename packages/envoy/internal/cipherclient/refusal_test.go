@@ -64,7 +64,7 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 		"no entry lists this account\x1b[2Kagent-secrets: FORGED",
 	} {
 		refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", description)
-		const want = `oauth2: "invalid_grant" (description not printed: it may hold a credential)`
+		const want = "the secrets broker refused this machine's identity: HTTP 400 invalid_grant: (description not printed: it may hold a credential)"
 		inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
 		for what, got := range map[string]string{
 			"redact.Error":           redact.Error(refused, base).Error(),

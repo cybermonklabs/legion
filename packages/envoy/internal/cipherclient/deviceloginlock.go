@@ -188,6 +188,12 @@ func deviceLoginLockLost(stale time.Duration) error {
 }
 
 func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, work func(held func() (bool, error)) error) error {
+	if deviceLoginUnsupported != nil {
+		return deviceLoginUnsupported
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := deviceLoginDirectory(path); err != nil {
 		return err
 	}

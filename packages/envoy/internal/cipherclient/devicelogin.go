@@ -12,13 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -36,6 +36,8 @@ var ErrDeviceLoginEnded = errors.New("the device login has ended")
 // ErrDeviceLoginReplaced means the device-login file holds another login than the one this process traded.
 var ErrDeviceLoginReplaced = errors.New("the device-login file holds another login")
 
+var deviceLoginUnsupported error
+
 type deviceLoginOver struct {
 	text string
 	kind error
@@ -51,7 +53,7 @@ type DeviceLoginIdentity struct {
 	broker cipheraddr.Address
 	http   *http.Client
 
-	mu         sync.Mutex
+	mu         ctxlock.Mutex
 	key        *ecdsa.PrivateKey
 	thumbprint string
 }
@@ -105,19 +107,27 @@ func (d *DeviceLoginIdentity) Token(ctx context.Context) (string, string, error)
 
 // Key is the login's DPoP key, kept after the first successful read.
 func (d *DeviceLoginIdentity) Key() (*ecdsa.PrivateKey, error) {
-	key, _, err := d.loaded()
+	key, _, err := d.loaded(context.Background())
 	return key, err
 }
 
 // Thumbprint is the JWK thumbprint of Key.
 func (d *DeviceLoginIdentity) Thumbprint() (string, error) {
-	_, thumbprint, err := d.loaded()
+	_, thumbprint, err := d.loaded(context.Background())
 	return thumbprint, err
 }
 
-func (d *DeviceLoginIdentity) loaded() (*ecdsa.PrivateKey, string, error) {
-	d.mu.Lock()
+func (d *DeviceLoginIdentity) loaded(ctx context.Context) (*ecdsa.PrivateKey, string, error) {
+	if deviceLoginUnsupported != nil {
+		return nil, "", deviceLoginUnsupported
+	}
+	if err := d.mu.LockContext(ctx); err != nil {
+		return nil, "", err
+	}
 	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	if d.key == nil {
 		login, err := readDeviceLogin(d.path)
 		if err != nil {
@@ -128,6 +138,9 @@ func (d *DeviceLoginIdentity) loaded() (*ecdsa.PrivateKey, string, error) {
 			return nil, "", errors.New("could not compute the device login key's thumbprint")
 		}
 		d.key, d.thumbprint = login.key, thumbprint
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
 	}
 	return d.key, d.thumbprint, nil
 }
@@ -146,7 +159,7 @@ func leastAccessLifeMs(leastLife time.Duration, lifeSeconds float64) time.Durati
 
 // Spend trades the device login's access token while it holds the file's lock.
 func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration, trade func(subject, subjectType string) error) error {
-	thumbprint, err := d.Thumbprint()
+	_, thumbprint, err := d.loaded(ctx)
 	if err != nil {
 		return err
 	}
@@ -154,6 +167,9 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 	return withDeviceLoginLock(ctx, d.path, stale, func(held func() (bool, error)) error {
 		login, err := readDeviceLogin(d.path)
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if strings.TrimRight(login.broker, "/") != d.broker.Raw() {
@@ -176,6 +192,9 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 			}
 		}
 		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			err := trade(login.accessToken, oauthwire.SubjectTokenTypeAccessToken)
 			if !subjectNotHonoured(err) {
 				return deviceLoginTradeError(err, original, login)
@@ -199,9 +218,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 
 func subjectNotHonoured(err error) bool {
 	var refused *RefusedError
-	return errors.As(err, &refused) && refused.Status == http.StatusBadRequest &&
-		(refused.Code == "invalid_request" && strings.HasSuffix(refused.Description, "Token is not valid or has expired.") ||
-			refused.Code == "invalid_grant" && strings.HasSuffix(refused.Description, "The machine login the subject token belongs to has ended."))
+	return errors.As(err, &refused) && refused.subjectNotHonoured
 }
 
 func deviceLoginTradeError(err error, original, current deviceLoginRecord) error {
@@ -209,15 +226,17 @@ func deviceLoginTradeError(err error, original, current deviceLoginRecord) error
 		return nil
 	}
 	text := err.Error()
+	var refusal *RefusedError
+	if errors.As(err, &refusal) {
+		text += "\n" + refusal.Description
+	}
 	key, _ := x509.MarshalPKCS8PrivateKey(current.key)
 	for _, value := range []string{original.refreshToken, original.accessToken, current.refreshToken, current.accessToken, base64.StdEncoding.EncodeToString(key)} {
 		if value != "" && strings.Contains(text, value) {
-			const withheld = "(description not printed: it may hold a credential)"
-			var refusal *RefusedError
-			if errors.As(err, &refusal) {
-				return newRefusedError("this machine's device login", refusal.Status, deviceLoginOAuthCode(refusal.Code), withheld)
+			if refusal != nil {
+				return newRefusedError("this machine's device login", refusal.Status, refusal.Code, refusalDescriptionWithheld)
 			}
-			return errors.New("the device login trade failed: " + withheld)
+			return errors.New("the device login trade failed: " + refusalDescriptionWithheld)
 		}
 	}
 	return err
@@ -234,13 +253,6 @@ func deviceLoginCommandFor(scopes []string) string {
 	return deviceLoginCommand + " --scope " + words
 }
 
-func deviceLoginOAuthCode(code string) string {
-	if redact.RegisteredCode(code) {
-		return code
-	}
-	return ""
-}
-
 func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login deviceLoginRecord, held func() (bool, error)) (deviceLoginRecord, error) {
 	base := d.http.Transport
 	if base == nil {
@@ -251,6 +263,9 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 	shown := d.broker.Call(endpoint)
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {oauthwire.ClientID}, "refresh_token": {login.refreshToken}}
 	for sent := 0; ; sent++ {
+		if err := ctx.Err(); err != nil {
+			return deviceLoginRecord{}, err
+		}
 		if ok, err := held(); err != nil {
 			return deviceLoginRecord{}, err
 		} else if !ok {
@@ -269,7 +284,10 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 		response, err := client.Do(request)
 		if err != nil {
 			cancel()
-			if sent == 0 && ctx.Err() == nil {
+			if failure := ctx.Err(); failure != nil {
+				return deviceLoginRecord{}, failure
+			}
+			if sent == 0 {
 				continue
 			}
 			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s", d.Describe(), shown, redact.Class(err))
@@ -301,11 +319,8 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 			return deviceLoginRecord{}, &deviceLoginOver{kind: ErrDeviceLoginEnded, text: fmt.Sprintf("the secrets broker no longer honours %s: it was revoked or ran out; run: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))}
 		}
 		if response.StatusCode/100 == 4 && code != "" {
-			var description string
-			if said := deviceLoginString(fields["error_description"]); said != "" {
-				description = redact.Description(said)
-			}
-			return deviceLoginRecord{}, deviceLoginTradeError(newRefusedError(d.Describe(), response.StatusCode, deviceLoginOAuthCode(code), description), login, login)
+			return deviceLoginRecord{}, deviceLoginTradeError(
+				newRefusedError(d.Describe(), response.StatusCode, code, deviceLoginString(fields["error_description"])), login, login)
 		}
 		return deviceLoginRecord{}, errors.New(failed)
 	}

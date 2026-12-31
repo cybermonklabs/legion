@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -43,9 +44,22 @@ func runCommand(t *testing.T, binary string, env environment, args ...string) co
 	case errors.As(err, &exited):
 		run.code = exited.ExitCode()
 	case err != nil:
-		t.Fatalf("run the command: %v", err)
+		run.code = -1
 	}
 	return run
+}
+
+func (run commandRun) checkSecrets(t *testing.T, known map[string]string, seen []presented) {
+	t.Helper()
+	secrets := maps.Clone(known)
+	for i, request := range seen {
+		secrets[fmt.Sprintf("Authorization from request %d", i+1)] = request.authorization
+		_, token, _ := strings.Cut(request.authorization, " ")
+		secrets[fmt.Sprintf("access token from request %d", i+1)] = token
+		secrets[fmt.Sprintf("DPoP proof from request %d", i+1)] = request.proof
+	}
+	requireNoSecret(t, "command stdout", run.stdout, secrets)
+	requireNoSecret(t, "command stderr", run.stderr, secrets)
 }
 
 func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
@@ -58,14 +72,20 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 		t.Fatal("could not encode the signing key")
 	}
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-	for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, row := range []struct {
+		status, exit int
+		stdout       string
+	}{
+		{http.StatusOK, 0, "200 OK\nrequest succeeded\n"},
+		{http.StatusUnauthorized, 1, "401 Unauthorized\nrequest failed\n"},
+	} {
+		t.Run(http.StatusText(row.status), func(t *testing.T) {
 			t.Parallel()
 			echoed := make(chan bool, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				authorization := r.Header.Get("Authorization")
 				echoed <- authorization == "DPoP "+token
-				w.WriteHeader(status)
+				w.WriteHeader(row.status)
 				_, _ = io.WriteString(w, authorization)
 			}))
 			t.Cleanup(server.Close)
@@ -75,6 +95,9 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 				"DISPATCH_URL":                  server.URL, "HOME": t.TempDir(),
 			}
 			run := runCommand(t, binary, env, server.URL+originPath)
+			secrets := keySecrets(t, "echo test key", key)
+			secrets["echoed access token"] = token
+			run.checkSecrets(t, secrets, nil)
 			select {
 			case sent := <-echoed:
 				if !sent {
@@ -83,9 +106,8 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 			default:
 				t.Fatal("the command never reached the echo origin")
 			}
-			requireNoSecret(t, "the command output", run.stdout+run.stderr, map[string]string{"echoed access token": token})
-			if !strings.Contains(run.stdout, http.StatusText(status)+"\n") {
-				t.Error("the command output omitted the HTTP status")
+			if run.code != row.exit || run.stdout != row.stdout || run.stderr != "" {
+				t.Errorf("the command exited %d with unexpected status output for HTTP %d", run.code, row.status)
 			}
 		})
 	}
@@ -94,31 +116,39 @@ func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
 func TestTheInstalledCommandTradesThePanesSessionAndPrintsNoSecret(t *testing.T) {
 	binary := buildSessionRequest(t)
-	rig := ciphertest.NewRig(t)
+	counter := &tradeCounter{}
+	rig := ciphertest.NewRig(t, counter.option())
 	o := newOrigin(t)
 	pane := registerPane(t, rig)
 	env := pane.environment(t, rig)
 	secrets := keySecrets(t, "pane key", pane.key)
 	secrets["pane key PEM"] = pane.keyPEM
+	secrets["pane registrar"] = pane.registrar
+	secrets["rig UI token"] = rig.UIToken
+	secrets["rig listener token"] = rig.ListenerToken
 
 	t.Run("with its session", func(t *testing.T) {
 		run := runCommand(t, binary, env, "-session", pane.session, o.server.URL+originPath)
-		if run.code != 0 || !strings.HasPrefix(run.stdout, "200 OK\n") {
-			t.Fatalf("the command exited %d printing %q and %q, want 0 and 200 OK", run.code, run.stdout, run.stderr)
+		seen := o.taken()
+		run.checkSecrets(t, secrets, seen)
+		if run.code != 0 || run.stdout != "200 OK\nrequest succeeded\n" || run.stderr != "" {
+			t.Fatalf("the command exited %d, want 0 and the successful HTTP 200 verdict", run.code)
 		}
-		token := o.presentedOnce(t, rig, wantToken{session: pane.session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, pane.key)})
-		shown := maps.Clone(secrets)
-		shown["presented token"] = token
-		requireNoSecret(t, "the command's output", run.stdout+run.stderr, shown)
+		o.verifyPresentation(t, rig, seen, wantToken{session: pane.session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, pane.key)})
 	})
 
 	t.Run("without a session", func(t *testing.T) {
+		before := counter.trades.Load()
 		run := runCommand(t, binary, env, o.server.URL+originPath)
-		if run.code != 1 || run.stdout != "" || !strings.Contains(run.stderr, "invalid_grant") {
-			t.Fatalf("the command exited %d printing %q and %q, want 1, nothing on stdout and the broker's invalid_grant on stderr", run.code, run.stdout, run.stderr)
+		seen := o.taken()
+		run.checkSecrets(t, secrets, seen)
+		if run.code != 1 || run.stdout != "" || run.stderr != "the broker refused the trade\n" {
+			t.Fatalf("the command exited %d, want 1 and the fixed broker refusal", run.code)
 		}
-		requireNoSecret(t, "the command's output", run.stderr, secrets)
-		if seen := o.taken(); len(seen) != 0 {
+		if got := counter.trades.Load() - before; got != 1 {
+			t.Errorf("the broker received %d refused trade requests, want one", got)
+		}
+		if len(seen) != 0 {
 			t.Errorf("the origin saw %d requests with no token traded, want none", len(seen))
 		}
 	})
@@ -133,9 +163,10 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 	key := ciphertest.NewSigningKey(t)
 	pod := uuid.NewString()
 	registerPodSession(t, rig, pod, session, keyThumbprint(t, key))
-	answer := ciphertest.TokenForm(t, rig.URL, key, ciphertest.PodExchangeForm(rig.MintSubjectToken(t, ciphertest.ExchangeRolesAccount, pod), session))
+	subject := rig.MintSubjectToken(t, ciphertest.ExchangeRolesAccount, pod)
+	answer := ciphertest.TokenForm(t, rig.URL, key, ciphertest.PodExchangeForm(subject, session))
 	if answer.Status != http.StatusOK || answer.AccessToken == "" {
-		t.Fatalf("the rig's trade for the token file = %d %s, want 200 and an access token", answer.Status, answer.Body)
+		t.Fatalf("the rig's trade for the token file answered HTTP %d, want 200 and an access token", answer.Status)
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -149,15 +180,18 @@ func TestTheInstalledCommandSendsTheDispatchTokenFilesAndPrintsNoSecret(t *testi
 	}
 
 	run := runCommand(t, binary, env, o.server.URL+originPath)
-	if run.code != 0 || !strings.HasPrefix(run.stdout, "200 OK\n") {
-		t.Fatalf("the command exited %d printing %q and %q, want 0 and 200 OK", run.code, run.stdout, run.stderr)
-	}
-	token := o.presentedOnce(t, rig, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, key)})
-	if token != answer.AccessToken {
-		t.Error("the origin was presented another token than the token file holds")
-	}
+	seen := o.taken()
 	secrets := keySecrets(t, "token file's key", key)
 	secrets["token file's key PEM"] = keyPEM
 	secrets["token file's token"] = answer.AccessToken
-	requireNoSecret(t, "the command's output", run.stdout+run.stderr, secrets)
+	secrets["rig subject token"] = subject
+	secrets["rig UI token"] = rig.UIToken
+	secrets["rig listener token"] = rig.ListenerToken
+	run.checkSecrets(t, secrets, seen)
+	if run.code != 0 || run.stdout != "200 OK\nrequest succeeded\n" || run.stderr != "" {
+		t.Fatalf("the command exited %d, want 0 and the successful HTTP 200 verdict", run.code)
+	}
+	if token := o.verifyPresentation(t, rig, seen, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, key)}); token != answer.AccessToken {
+		t.Error("the origin was presented another token than the token file holds")
+	}
 }
