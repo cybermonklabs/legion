@@ -9675,6 +9675,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch/nextrelease:nextrelease_test	go	["TestEachSetGetsTheEditedTextOfEachOfItsFiles"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestAProcessReportsASilentNATSCutWithinSeconds"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]]
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	120	-
@@ -9843,7 +9844,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]]
