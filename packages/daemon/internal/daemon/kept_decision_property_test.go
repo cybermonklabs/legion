@@ -9,7 +9,9 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -749,10 +751,139 @@ func (keptObservationTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	}
 }
 
+type keptSQLTiming struct {
+	sql   string
+	start time.Time
+}
+
+type keptSQLTimingKey struct{}
+
+type keptSQLTracer struct{ observer *keptObserverMeasurements }
+
+func (k keptSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.TrimSpace(data.SQL)
+	verb := sql
+	if space := strings.IndexAny(sql, " \t\r\n"); space >= 0 {
+		verb = sql[:space]
+	}
+	switch strings.ToLower(verb) {
+	case "insert", "update", "delete", "with", "merge":
+		return context.WithValue(ctx, keptSQLTimingKey{}, keptSQLTiming{sql: sql, start: time.Now()})
+	}
+	if strings.HasPrefix(sql, "select key, tree, project, title, parent, phase,") {
+		return context.WithValue(ctx, keptSQLTimingKey{}, keptSQLTiming{sql: sql, start: time.Now()})
+	}
+	return ctx
+}
+
+func (k keptSQLTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	query, ok := ctx.Value(keptSQLTimingKey{}).(keptSQLTiming)
+	if !ok {
+		return
+	}
+	end := time.Now()
+	tag := data.CommandTag
+	write := tag.Insert() || tag.Update() || tag.Delete() || strings.HasPrefix(tag.String(), "MERGE ")
+	if !write && !strings.HasPrefix(query.sql, "select key, tree, project, title, parent, phase,") {
+		return
+	}
+	var pcs [48]uintptr
+	stack := goruntime.CallersFrames(pcs[:goruntime.Callers(2, pcs[:])])
+	var site, caller string
+	admission := false
+	for {
+		f, more := stack.Next()
+		path := f.Function
+		if at := strings.Index(path, "/daemon/internal/"); at >= 0 {
+			name := path[at+len("/daemon/internal/"):]
+			if strings.HasPrefix(name, "admit.") {
+				admission = true
+			}
+			if site == "" && (strings.HasPrefix(name, "record.") || strings.HasPrefix(name, "daemon.")) {
+				site = name
+			}
+			if caller == "" && site != "" && !strings.HasPrefix(name, "record.") {
+				caller = name
+			}
+		}
+		if !more {
+			break
+		}
+	}
+	if site == "" {
+		site = "unattributed"
+	}
+	switch {
+	case write && admission:
+		k.observer.addDetail("admission-write/"+site, query.start, end, tag.RowsAffected())
+	case !write:
+		k.observer.addDetail("issue-read/"+caller+"/"+site, query.start, end, tag.RowsAffected())
+	}
+}
+
+type keptAdmissionLogger struct {
+	slog.Handler
+	observer *keptObserverMeasurements
+}
+
+func (k keptAdmissionLogger) Enabled(_ context.Context, level slog.Level) bool {
+	return level == slog.LevelInfo
+}
+
+func (k keptAdmissionLogger) Handle(_ context.Context, entry slog.Record) error {
+	if entry.Message != "admission: pass" {
+		return nil
+	}
+	var fact string
+	var start time.Time
+	var elapsed time.Duration
+	var reads int64
+	entry.Attrs(func(a slog.Attr) bool {
+		switch a.Key {
+		case "fact":
+			fact = a.Value.String()
+		case "began":
+			start = a.Value.Time()
+		case "duration":
+			elapsed = a.Value.Duration()
+		case "reads":
+			reads = a.Value.Int64()
+		}
+		return true
+	})
+	k.observer.addDetail("admission-pass/"+fact, start, start.Add(elapsed), reads)
+	return nil
+}
+
+func keptActionName(action func()) string {
+	call := goruntime.FuncForPC(reflect.ValueOf(action).Pointer())
+	if call == nil {
+		return "unknown"
+	}
+	_, name, found := strings.Cut(call.Name(), "/daemon/internal/daemon.")
+	if found {
+		return name
+	}
+	return call.Name()
+}
+
+func (m *keptObserverMeasurements) addDetail(name string, start, end time.Time, rows int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.phases[name] = append(m.phases[name], keptActionSpan{start, end})
+	m.detailRows[name] += rows
+}
+
+func (m *keptObserverMeasurements) timeDetail(name string) func() {
+	start := time.Now()
+	return func() { m.addDetail(name, start, time.Now(), 0) }
+}
+
 type keptObserverMeasurements struct {
 	mu                         sync.Mutex
 	reads                      map[string]keptObservation
 	phases                     map[string][]keptActionSpan
+	detailRows                 map[string]int64
 	start, cloned, seedStarted time.Time
 	seeded, started            time.Time
 	action                     time.Duration
@@ -768,6 +899,26 @@ func (m *keptObserverMeasurements) report(t *testing.T) {
 		s := m.reads[key]
 		t.Logf("kept read spans: scenario=%q site=%s calls=%d acquires=%d begins=%d statements=%d commits=%d total=%s acquire=%s begin=%s query-and-decode=%s commit=%s",
 			t.Name(), key, s.calls, s.acquires, s.begins, s.statements, s.commits, s.total, s.acquire, s.begin, s.statement, s.commit)
+	}
+	var rounds strings.Builder
+	for _, phase := range []string{"before", "callback", "after"} {
+		if rounds.Len() > 0 {
+			rounds.WriteByte('/')
+		}
+		for i, span := range m.phases[phase] {
+			if i > 0 {
+				rounds.WriteByte(',')
+			}
+			fmt.Fprint(&rounds, span.end.Sub(span.start).Nanoseconds())
+		}
+	}
+	t.Logf("kept round clocks: scenario=%q round-ns=%s", t.Name(), rounds.String())
+	for _, key := range slices.Sorted(maps.Keys(m.detailRows)) {
+		var elapsed time.Duration
+		for _, span := range m.phases[key] {
+			elapsed += span.end.Sub(span.start)
+		}
+		t.Logf("kept detail clocks: scenario=%q site=%q calls=%d total=%s rows=%d", t.Name(), key, len(m.phases[key]), elapsed, m.detailRows[key])
 	}
 	for _, phase := range []string{"before", "selection", "callback", "after", "quiesce", "fact", "rank", "execute", "lease-claim", "lease-finish", "lease-retry", "expedite", "machine-join", "outbox-join"} {
 		reportKeptActionSpans(t, phase, m.phases[phase])
@@ -834,14 +985,14 @@ func readKeptObserved[T any](r *keptRun, site, what string, read func(context.Co
 	return value, err
 }
 
-func observedKeptPool(t *testing.T) *store.Pool {
+func observedKeptPool(t *testing.T, observer *keptObserverMeasurements) *store.Pool {
 	t.Helper()
 	testdb.RequireUnderBazel(t)
 	config, err := pg.PoolConfig(testpg.Clone(t, "legion_outbox_test"))
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
-	config.ConnConfig.Tracer = multitracer.New(sqlcheck.Process, keptObservationTracer{})
+	config.ConnConfig.Tracer = multitracer.New(sqlcheck.Process, keptObservationTracer{}, keptSQLTracer{observer})
 	inner, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool on the cloned database: %v", err)
@@ -857,9 +1008,10 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	ctx := context.Background()
 	observer := &keptObserverMeasurements{
 		start: time.Now(), reads: make(map[string]keptObservation), phases: make(map[string][]keptActionSpan),
+		detailRows: make(map[string]int64),
 	}
 	t.Cleanup(func() { observer.report(t) })
-	pool := observedKeptPool(t)
+	pool := observedKeptPool(t, observer)
 	observer.cloned = time.Now()
 	base := record.NewStore()
 	records := &keptForgetStore{Store: base}
@@ -870,9 +1022,11 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	run := &keptRun{
 		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
 		pool: pool, records: records,
-		observer:   observer,
-		engine:     engine,
-		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
+		observer: observer,
+		engine:   engine,
+		admission: admit.New(records, engine, 5, "LEGION", slog.New(keptAdmissionLogger{
+			Handler: quietLogger().Handler(), observer: observer,
+		})),
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
 		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
@@ -1024,7 +1178,9 @@ func (r *keptRun) drive() {
 			enabled := r.enabled()
 			action := enabled[r.rng.IntN(len(enabled))]
 			selected()
+			acted := r.observer.timeDetail("selected/" + keptActionName(action))
 			action()
+			acted()
 			r.seekPlan = keptSeekPlan{}
 		})
 	}
@@ -1038,7 +1194,9 @@ func (r *keptRun) takeStep(op func()) {
 	prepared()
 	called := r.observer.timeAction("callback")
 	began := time.Now()
+	acted := r.observer.timeDetail("round/" + keptActionName(op))
 	op()
+	acted()
 	r.observer.action += time.Since(began)
 	called()
 	defer r.observer.timeAction("after")()
@@ -2788,6 +2946,7 @@ func (r *keptRun) restartDaemon() {
 
 func (r *keptRun) quiesce() {
 	defer r.observer.timeAction("quiesce")()
+	promoted := r.observer.timeDetail("quiesce/initial-promotion")
 	r.records.fails.Store(false)
 	r.rt.setRefuses(false)
 	r.publisher.setMode(keptDelivers)
@@ -2799,23 +2958,36 @@ func (r *keptRun) quiesce() {
 	}
 	r.unblockAndPromote()
 	r.noteMoves()
+	promoted()
 	for range keptQuiesceBound {
 		r.step++
+		woke := r.observer.timeDetail("quiesce/held-clock-and-join")
 		r.passHeldHours()
+		woke()
+		inspected := r.observer.timeDetail("quiesce/inspect-and-select")
 		r.deliverRowsTheRunDoesNotDrive()
 		r.snapshotRows()
 		r.noteBefore()
 		actions := r.drainingSteps(0)
+		inspected()
 		if len(actions) == 0 {
+			settled := r.observer.timeDetail("quiesce/fallback")
 			if r.settleWhatIsLeft() || r.relaunchAfterRefusal() {
+				settled()
 				continue
 			}
+			settled()
 			r.tracef("quiesced")
 			return
 		}
-		actions[r.rng.IntN(len(actions))]()
+		action := actions[r.rng.IntN(len(actions))]
+		acted := r.observer.timeDetail("quiesce/action/" + keptActionName(action))
+		action()
+		acted()
+		observed := r.observer.timeDetail("quiesce/observe")
 		r.noteMoves()
 		r.observe()
+		observed()
 	}
 	r.fatalf("the rows and deliveries of %s did not drain in %d quiescence steps", strings.Join(r.rootKeys(), ", "), keptQuiesceBound)
 }
@@ -2859,9 +3031,13 @@ func (r *keptRun) unblockAndPromote() {
 
 func (r *keptRun) readRank() error {
 	defer r.observer.timeAction("rank")()
+	owed := r.observer.timeDetail("rank/pay-owed-passes")
 	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
+		owed()
 		return err
 	}
+	owed()
+	defer r.observer.timeDetail("rank/answer")()
 	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
 }
 
@@ -2951,6 +3127,7 @@ func (r *keptRun) report() {
 }
 
 func (r *keptRun) held() {
+	defer r.observer.timeDetail("final-oracle")()
 	for _, tracked := range r.tracked {
 		owedTo, stands := r.owedTree[tracked.ref], r.treeOf(tracked.issue)
 		var owed int
