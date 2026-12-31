@@ -29,6 +29,9 @@ const (
 	changedAskCount    = 24
 	changedAskCountEnv = "DISPATCH_CHANGED_DECIDED_ASKS"
 	changedAskBatch    = 8
+
+	limitByLabel  = "what was deleted with an option stays deleted where the line of another option has its label"
+	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
 )
 
 var (
@@ -469,6 +472,7 @@ type optionsLeft struct {
 	origins   [][]madeRef
 	relabeled map[madeRef]bool
 	deleted   map[string]bool
+	dropped   map[string]madeRef
 	brought   map[string]bool
 	swapped   bool
 }
@@ -479,7 +483,8 @@ func (o *optionsLeft) copied() *optionsLeft {
 	for ask := range copied.origins {
 		copied.origins[ask] = slices.Clone(copied.origins[ask])
 	}
-	copied.relabeled, copied.deleted, copied.brought = maps.Clone(o.relabeled), maps.Clone(o.deleted), maps.Clone(o.brought)
+	copied.relabeled, copied.deleted = maps.Clone(o.relabeled), maps.Clone(o.deleted)
+	copied.dropped, copied.brought = maps.Clone(o.dropped), maps.Clone(o.brought)
 	return &copied
 }
 
@@ -684,6 +689,9 @@ func (c madeChange) onOption(t *testing.T, tree *pmdoc.Node, options *optionsLef
 		op := model.EditOp{Op: "delete", Block: item.ID()}
 		if list := optionListIn(ask); len(list.Children) == 1 {
 			op.Block = list.ID()
+		}
+		for _, tag := range madeTag.FindAllString(pmdoc.TextContent(item), -1) {
+			options.dropped[tag] = c.option
 		}
 		options.remove(ask, at)
 		return []model.EditOp{op}, true
@@ -930,7 +938,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	decided := liveTree(t, r.service, document)
 
 	options := &optionsLeft{
-		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{}, brought: map[string]bool{},
+		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{}, dropped: map[string]madeRef{}, brought: map[string]bool{},
 	}
 	for ask := range made.asks {
 		options.origins = append(options.origins, nil)
@@ -999,8 +1007,13 @@ func (b standingBlock) String() string {
 }
 
 type decidedLine struct {
-	text string
-	days []string
+	id, text string
+	days     []string
+}
+
+func (l decidedLine) option() (label, description string) {
+	label, description, _ = strings.Cut(l.text, ": ")
+	return label, description
 }
 
 type commentSpot struct {
@@ -1062,7 +1075,7 @@ func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *option
 		}
 	}
 	line := func(ask string, paragraph *pmdoc.Node, name string) {
-		d.lines[name] = decidedLine{text: strippedMarkdown(paragraph), days: madeDay.FindAllString(pmdoc.TextContent(paragraph), -1)}
+		d.lines[name] = decidedLine{id: paragraph.ID(), text: strippedMarkdown(paragraph), days: madeDay.FindAllString(pmdoc.TextContent(paragraph), -1)}
 		d.order[ask] = append(d.order[ask], name)
 		if d.unread[ask] {
 			name = ""
@@ -1148,8 +1161,8 @@ func (j *judgedChange) fault(format string, args ...any) {
 }
 
 func (j *judgedChange) certain(option madeRef) bool {
-	_, was, _ := strings.Cut(j.decided.lines[option.String()].text, ": ")
-	_, now, _ := strings.Cut(j.left.lines[option.String()].text, ": ")
+	_, was := j.decided.lines[option.String()].option()
+	_, now := j.left.lines[option.String()].option()
 	return j.options.stands(option) && !(j.options.relabeled[option] && (was != now || was == "" || j.options.swapped))
 }
 
@@ -1162,6 +1175,39 @@ func (j *judgedChange) allCertain(ask int) bool {
 		}
 	}
 	return ask >= 0
+}
+
+func (j *judgedChange) decidedOption(ask int, is func(line decidedLine) bool) madeRef {
+	for option := range madeLabels {
+		ref := madeRef{ask: ask, option: option}
+		if line, decided := j.decided.lines[ref.String()]; decided && is(line) {
+			return ref
+		}
+	}
+	return neverDecided
+}
+
+func (j *judgedChange) heldBy(ask int, line decidedLine) madeRef {
+	return j.decidedOption(ask, func(decided decidedLine) bool { return decided.id == line.id })
+}
+
+func (j *judgedChange) labelStandsOnTheLineOfAnother(option madeRef) bool {
+	label, _ := j.decided.lines[option.String()].option()
+	return slices.ContainsFunc(j.left.order[j.askOf(option)], func(name string) bool {
+		line := j.left.lines[name]
+		labelled, now := line.option()
+		holder := j.heldBy(option.ask, line)
+		_, was := j.decided.lines[holder.String()].option()
+		return labelled == label && holder != neverDecided && holder != option && (was == "" || now != was)
+	})
+}
+
+func (j *judgedChange) wentWithLabelOrDescription(line decidedLine, ask int, to madeRef) bool {
+	label, description := line.option()
+	labelled := j.decidedOption(ask, func(decided decidedLine) bool { was, _ := decided.option(); return was == label })
+	described := j.decidedOption(ask, func(decided decidedLine) bool { _, was := decided.option(); return was == description && was != "" })
+	return j.heldBy(ask, line) == neverDecided && labelled != neverDecided && described != neverDecided && labelled != described &&
+		(to == labelled || to == described)
 }
 
 func (j *judgedChange) askOf(option madeRef) string {
@@ -1229,6 +1275,8 @@ func (j *judgedChange) judgeWhatWasLeft() {
 			j.limits["what stands under two options that swap their labels in an upload goes with the label"] = was.String()
 		case !j.certain(was.option):
 			j.limits["what stands under an option with another label and another description can go to another option"] = was.String()
+		case j.wentWithLabelOrDescription(j.left.lines[was.option.String()], was.option.ask, now.option):
+			j.limits[limitByEither] = was.String()
 		default:
 			j.fault("wrong place: %s stood under %s and stands under %s", was, was.option, now.option)
 		}
@@ -1243,6 +1291,10 @@ func (j *judgedChange) judgeWhatCameBack() {
 		if tag := tagIn(was.node); j.settled.copies[tag] == 0 && !j.options.deleted[tag] {
 			if j.options.brought[madeNames[was.option.ask]+": "+j.decided.lines[was.option.String()].text] {
 				j.limits["an option of another ask with the same words takes the place of a deleted one, and what stood under that one is gone"] = was.String()
+				continue
+			}
+			if with, dropped := j.options.dropped[tag]; dropped && with == was.option && j.left.copies[tag] == 0 && j.labelStandsOnTheLineOfAnother(was.option) {
+				j.limits[limitByLabel] = was.String()
 				continue
 			}
 			j.fault("lost: %s, which went with %s", was, was.option)
@@ -1448,8 +1500,13 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 	}
 	var counting sync.Mutex
 	broken, limited, lockWaited := map[string]int{}, map[string]int{}, 0
+	letPass := map[string][]uint64{}
 	t.Cleanup(func() {
 		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
+		for _, limit := range []string{limitByLabel, limitByEither} {
+			slices.Sort(letPass[limit])
+			t.Logf("COUNTS seeds %v: %s", letPass[limit], limit)
+		}
 	})
 	for batch := range slices.Chunk(seeds, changedAskBatch) {
 		t.Run(fmt.Sprintf("seeds %d to %d", batch[0], batch[len(batch)-1]), func(t *testing.T) {
@@ -1464,6 +1521,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 				lockWaited += rig.lockWaited
 				for limit := range rig.limited {
 					limited[limit]++
+					letPass[limit] = append(letPass[limit], seed)
 				}
 				if len(faults) > 0 {
 					broken[faultKind(faults)]++
