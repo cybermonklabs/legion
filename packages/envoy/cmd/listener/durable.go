@@ -204,8 +204,7 @@ func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject strin
 			interval = cfg.now().Truncate(followedWakeInterval)
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
 		}
-		key := followedWakeKey{session: sessionID, subject: subject}
-		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
+		return followedWakeOwed(cfg, interval, followedWakeKeyOf(cfg, sessionID, subject), overlapsPrivate)
 	}
 	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
 		return durableDeliver, 0
