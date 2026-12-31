@@ -45,6 +45,7 @@ case $1 in
       shift
     done
     [ ! -e "$state/run-hang" ] || hang
+    [ ! -e "$state/password-lost" ] || rm -f "$FIXTURE/priv/password"
     show "$state/id" ;;
   inspect)
     case $3 in
@@ -205,10 +206,12 @@ new_case() {
   arm=pass name=skew-fixture-pass-0a1b2c3d pre=() post=() target=$image
 }
 wrap() {
+  local -a bound=()
+  [[ -z ${wrap_seconds:-} ]] || bound=("$FIXTURE_TIMEOUT" -k 1 "$wrap_seconds")
   status=0
   output=$(FIXTURE=$fix SKEW_DOCKER=$bin/docker SKEW_ARM_EVIDENCE=$fix/ev SKEW_ARM_PRIVATE=$fix/priv SKEW_ARM=$arm \
     SKEW_PG_TAG=fixture/postgres:pinned DAEMON_DISPATCH_SKEW_PG_PREFIX=skew-fixture-$arm TMPDIR=$fix/tmp PATH="$bin:$PATH" \
-    bash "$wrapper" "$@" 2>"$fix/stderr") || status=$?
+    "${bound[@]}" bash "$wrapper" "$@" 2>"$fix/stderr") || status=$?
   errors=$(<"$fix/stderr")
 }
 start() {
@@ -307,6 +310,21 @@ case_run_hangs() {
   check "$case_name: ends it at the shortened bound ($took ms)" "$(is "$( ((took < 8000)) && echo yes)" yes)"
   observed="$(grep -c . "$fix/hung.pids")/$(running)"
   check "$case_name: leaves no docker run running (hung/running $observed)" "$(is "$observed" 1/0)"
+  check "$case_name: does not record the container as verified" "$(is "$(file_of priv/container)" '')"
+}
+
+case_password_refused() {
+  local began took wrap_seconds=20
+  new_case 'a private copy of the password that is lost before the readiness probe'
+  touch "$fix/state/password-lost"
+  began=${EPOCHREALTIME//[!0-9]/}
+  start
+  took=$(((${EPOCHREALTIME//[!0-9]/} - began) / 1000))
+  check "$case_name: exits 1" "$(is "$status" 1)"
+  check "$case_name: names the refusal" "$(has_text "$errors" 'skew Docker: UNKNOWN /proc/self/cgroup: UNKNOWN (not read: no database password in the private copy of the env file)')"
+  check "$case_name: records the refusal" "$(has_line ev/postgres-limits.txt 'verification failed: UNKNOWN /proc/self/cgroup: UNKNOWN (not read: no database password in the private copy of the env file)')"
+  check "$case_name: runs no psql" "$(is "$(test -e "$fix/psql.log" && echo ran || echo none)" none)"
+  check "$case_name: stops at once, without waiting for the server ($took ms)" "$(is "$( ((took < 8000)) && echo yes)" yes)"
   check "$case_name: does not record the container as verified" "$(is "$(file_of priv/container)" '')"
 }
 
@@ -680,7 +698,7 @@ case_lost_password() {
   rm "$fix/priv/password"
   remove
   check "$case_name: reaches Docker" "$(removed)"
-  check "$case_name: records memory.peak as UNKNOWN with the reason" "$(has_line ev/postgres-final.txt 'memory.peak=UNKNOWN (psql exited 2: no database password in the private copy of the env file)')"
+  check "$case_name: records memory.peak as UNKNOWN with the reason" "$(has_line ev/postgres-final.txt 'memory.peak=UNKNOWN (not read: no database password in the private copy of the env file)')"
 }
 
 case_other_container() {
@@ -711,7 +729,13 @@ case_readiness() {
   check "$case_name: answers with a query" "$(is "$status:$(grep -c '^exec ' "$fix/docker.log" || true)" 0:0)"
   printf 'psql: error: connection refused\n' >"$fix/kernel/ready.error"
   wrap exec "$name" pg_isready -q -h 127.0.0.1 -U postgres
-  check "$case_name: reports a server that does not answer" "$(is "$([ "$status" != 0 ] && echo refused)" refused)"
+  check "$case_name: reports a server that does not answer as not ready" "$(is "$status" 2)"
+  rm "$fix/priv/password"
+  : >"$fix/psql.log"
+  wrap exec "$name" pg_isready -q -h 127.0.0.1 -U postgres
+  check "$case_name, without the private copy of the password: exits 3, as a pg_isready that made no attempt" "$(is "$status" 3)"
+  check "$case_name, without the private copy of the password: names the refusal" "$(is "$errors" 'skew Docker: no database password in the private copy of the env file; the readiness probe ran no psql')"
+  check "$case_name, without the private copy of the password: runs no psql" "$(is "$(grep -c . "$fix/psql.log" || true)" 0)"
   wrap exec other-container true
   check "$case_name: passes another exec to Docker" "$(is "$(grep -c '^exec other-container true$' "$fix/docker.log")" 1)"
 }
@@ -747,6 +771,7 @@ queue case_address_hang
 queue case_valid_start
 queue case_run_fails
 queue case_run_hangs
+queue case_password_refused
 queue case_rm_hangs
 queue case_no_swap_limit
 queue case_another_image
@@ -818,8 +843,8 @@ for ((n = 1; n <= queued; n++)); do
     FAIL=$((FAIL + 1))
   fi
 done
-if ((queued < 89 || PASS < 303)); then
-  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 89 cases and at least 303 checks" >&2
+if ((queued < 90 || PASS < 312)); then
+  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 90 cases and at least 312 checks" >&2
   FAIL=$((FAIL + 1))
 fi
 summary 'daemon-dispatch-skew-docker.sh limits, evidence and removal'

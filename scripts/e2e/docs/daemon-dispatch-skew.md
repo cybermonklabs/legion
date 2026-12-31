@@ -42,6 +42,8 @@ Each call to Docker and to `psql` has a deadline, through `timeout --foreground`
 at most 10 s for each readiness probe `docker exec <name> pg_isready`, and never past the 300 s readiness deadline,
 and 90 s for the `docker rm` at exit.
 A call that passes its deadline fails the run by name with exit status 3.
+A readiness probe that exits 3, the status `pg_isready` gives when it makes no attempt, ends the wait at once and fails the run by name with exit status 3, since waiting cannot mend it;
+the launcher's `docker` gives that status when its private copy of the database password is missing.
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
@@ -158,5 +160,6 @@ The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte
 A stand-in `timeout` records each deadline, so the test checks the bound of each Docker and `psql` call and that every one of them runs under `timeout --foreground -k`.
 With each call made to hang in turn, `docker run`, `docker exec`, `docker inspect`, `psql`, `docker context inspect` and `docker rm`, the stand-in shortens the bound to 1 s.
 The test then checks that a hung readiness probe is followed by a new probe, and that each other hung call fails the run by name.
+A readiness probe that exits 3 fails the run by name after that one probe, and the container is still removed.
 It also checks an `--out` that `find` cannot list, an `--out` that holds a file, a worktree registry that git cannot read at exit, and a scratch path that does not resolve.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.

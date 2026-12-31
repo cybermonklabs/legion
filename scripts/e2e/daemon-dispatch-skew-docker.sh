@@ -7,6 +7,7 @@ evidence=${SKEW_ARM_EVIDENCE:?}
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 env_form=$'^POSTGRES_PASSWORD=[0-9a-f]{32}\n$'
 inspect_seconds=10 psql_seconds=5 pg_address='' address_error='' budget_end=0 limit_seconds=''
+no_attempt=3 refusal='no database password in the private copy of the env file'
 errors=${SKEW_ARM_PRIVATE:?}/psql-errors.$$
 
 failed() {
@@ -42,7 +43,7 @@ host_psql() {
     return 2
   fi
   { IFS= read -r password <"$SKEW_ARM_PRIVATE/password"; } 2>/dev/null && [[ $password =~ ^[0-9a-f]{32}$ ]] ||
-    { echo 'no database password in the private copy of the env file' >&2; return 2; }
+    { echo "$refusal" >&2; return "$no_attempt"; }
   PGPASSWORD=$password PGCONNECT_TIMEOUT=3 timeout --foreground -k 0.2 "$psql_seconds" \
     psql "postgres://postgres@$pg_address:5432/postgres?sslmode=disable" -XAtq "$@"
 }
@@ -50,7 +51,9 @@ host_psql() {
 query() {
   local status=0 value reason=''
   value=$(host_psql "$1" "${@:3}" -c "$2" 2>"$errors") || status=$?
-  if ((status != 0)); then
+  if ((status == no_attempt)); then
+    value="UNKNOWN (not read: $refusal)"
+  elif ((status != 0)); then
     { IFS= read -r reason <"$errors"; } 2>/dev/null || true
     reason=$(redact <<<"$reason")
     value="UNKNOWN (psql $(outcome "$status" "$psql_seconds")${reason:+: ${reason:0:200}})"
@@ -118,7 +121,7 @@ readable() {
 
 limits() {
   local name=$1 id=$2 settings nano memory swap shm actual_image cgroupns expected_image mounts tmpfs
-  local cgroup cpu quota period maximum peak datadir mountinfo ready=false unread
+  local cgroup cpu quota period maximum peak datadir mountinfo ready=false unread status
   [[ $id =~ ^[0-9a-f]{64}$ ]] || { failed 'UNKNOWN: Docker did not return a full Postgres container ID'; return 1; }
   settings=$(timeout --foreground -k 2 10 "$real" inspect -f \
     '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.ShmSize}} {{.Image}} {{.HostConfig.CgroupnsMode}}' "$id") ||
@@ -141,13 +144,16 @@ limits() {
 
   if lookup_address "$name"; then
     budget_end=$(($(now_ms) + 300000))
+    unread='UNKNOWN (Postgres did not answer over the bridge network within 300 s)'
     while budget 5000; do
       psql_seconds=$limit_seconds
-      if host_psql "$name" -c 'select 1' >/dev/null 2>&1; then ready=true; break; fi
+      status=0
+      host_psql "$name" -c 'select 1' >/dev/null 2>&1 || status=$?
+      if ((status == 0)); then ready=true; break; fi
+      if ((status == no_attempt)); then unread="UNKNOWN (not read: $refusal)"; break; fi
       sleep 1
     done
     psql_seconds=5
-    unread='UNKNOWN (Postgres did not answer over the bridge network within 300 s)'
   else
     unread="UNKNOWN ($address_error)"
   fi
@@ -255,8 +261,10 @@ case $1 in
   --final-evidence) final_evidence "$2" ;;
   exec)
     if [[ ${3:-} == pg_isready && -s $SKEW_ARM_PRIVATE/container && $2 == "$(<"$SKEW_ARM_PRIVATE/container")" ]]; then
-      host_psql "$2" -c 'select 1' >/dev/null 2>&1
-      exit
+      status=0
+      host_psql "$2" -c 'select 1' >/dev/null 2>&1 || status=$?
+      ((status != no_attempt)) || echo "skew Docker: $refusal; the readiness probe ran no psql" >&2
+      exit "$status"
     fi
     exec "$real" "$@"
     ;;

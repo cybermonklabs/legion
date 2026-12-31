@@ -239,7 +239,10 @@ deadline=$((SECONDS + 300))
 while ((SECONDS < deadline)); do
   left=$((deadline - SECONDS))
   ((left <= 10)) || left=10
-  if timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then ready=true; break; fi
+  probe=0
+  timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres || probe=$?
+  if ((probe == 0)); then ready=true; break; fi
+  ((probe != 3)) || die "the readiness probe of $pg made no attempt (pg_isready exited 3)"
   sleep 1
 done
 [ "$ready" = true ] || { timeout --foreground -k 2 30 docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }

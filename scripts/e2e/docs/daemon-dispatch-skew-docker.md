@@ -13,6 +13,7 @@ It runs the real `docker` program that `SKEW_DOCKER` names, writes its evidence 
 
 - `exec <container> pg_isready ...` answers the script's readiness probe for the container that the wrapper verified:
   it runs `select 1` over the bridge network, and its exit status is the answer.
+  Without a usable private copy of the password, it runs no `psql`, prints `skew Docker: no database password in the private copy of the env file; the readiness probe ran no psql` and exits 3, the status of a `pg_isready` that made no attempt.
 
 - `rm` reads the final evidence of the verified container and then removes the container ([below](#removal)).
 
@@ -69,6 +70,8 @@ A Docker inspection that fails, or a container ID that is not 64 hexadecimal dig
 
 The wrapper reads the container's address on Docker's bridge network, records it as `bridge_address=` in `postgres-limits.txt`, and waits up to 300 s for `select 1` to succeed there.
 Each probe has at most 5 s and never more than the time left of the 300 s, less 200 ms for its SIGKILL, so no probe that starts near the end can answer after the deadline.
+Only a server that does not answer yet is probed again.
+When the private copy of the password is missing, or is not 32 hexadecimal digits, the wrapper runs no `psql` and stops waiting at once, since waiting cannot mend it.
 An address that cannot be read is `bridge_address=UNKNOWN (<reason>)`.
 Then it reads `/proc/self/cgroup`, `/sys/fs/cgroup/cpu.max`, `memory.max` and `memory.peak`, and `/proc/self/mountinfo` with `pg_read_file`, and the server's `data_directory`.
 Each `psql` call has 5 s.
@@ -76,7 +79,7 @@ The standard error of `psql` goes to one file per wrapper process in the arm's p
 `postgres-limits.txt` records each value under its name.
 Each line of a multi-line `/proc/self/cgroup` gets its own `cgroup_view=` prefix, and each line of `mountinfo` its own `mountinfo=` prefix, so the evidence keeps the whole `mountinfo`.
 A value that the wrapper cannot read is UNKNOWN with the reason, such as a timeout or the first line of psql's error with any password replaced by `[redacted]`, and fails the start by its name.
-When the bridge address cannot be read, or the server does not answer within 300 s, every value is UNKNOWN with that reason.
+When the bridge address cannot be read, the server does not answer within 300 s, or the private copy of the password cannot be used, every value is UNKNOWN with that reason, such as `UNKNOWN (not read: no database password in the private copy of the env file)`.
 The start fails by name unless:
 
 - `/proc/self/cgroup` is the single line `0::/`, the root of the server's private cgroup namespace;
@@ -117,7 +120,7 @@ For the verified container, `rm` first runs the wrapper again as `--final-eviden
 The time limit of each read ends at least 200 ms before the budget does, and a read that would get less than 100 ms is not made and is UNKNOWN.
 `postgres-final.txt` holds `memory.peak=`, `memory.events=` with its lines joined by `; `, `pg_stat_database=` and `final_reads_ms=`, the time the reads took.
 `pg-stat-final.tsv` holds the sample, and `pg_stat_database=` gives its number of rows.
-A read that times out or fails is UNKNOWN with the reason on its own line;
+A read that times out or fails is UNKNOWN with the reason on its own line, and a read without a usable private copy of the password runs no `psql` and is `UNKNOWN (not read: <reason>)`;
 without a bridge address, each read is UNKNOWN with the reason the address lookup failed.
 In the failure arm, the line is `pg_stat_database=not read in this arm`.
 A write that fails is reported on standard error.
@@ -138,6 +141,8 @@ It checks:
   then a removal that reaches Docker under its 60 s bound after it records the final kernel readings and the final sample, and that leaves no `psql` error file;
 
 - a `docker run` that fails, and one that hangs and ignores SIGTERM, which a stand-in `timeout` cuts to 1 s: both fail by name, the failed one after it recorded the container's name, and the hung one is not left running;
+
+- a private copy of the password that is lost after the start wrote it and before the readiness probe: the start fails by the refusal within 8 s and runs no `psql`;
 
 - a `docker rm` that hangs and ignores SIGTERM, cut to 1 s the same way, which fails after the final evidence is recorded and leaves no `docker rm` running;
 
@@ -166,8 +171,9 @@ It checks:
   in the failure arm, after a final read that fails, after final evidence that cannot be written, with no evidence directory and a full standard error, after a lost private password, and within 6 s when every final read hangs and ignores SIGTERM, when the bridge address lookup hangs, and when the write of `postgres-final.txt` blocks, with no hung read left running;
   and the removal of another container, which reads no final evidence;
 
-- `--sample`, the readiness probe and `--list`.
+- `--sample`, the readiness probe and `--list`;
+  the readiness probe exits 2 for a server that does not answer, and exits 3 with the refusal, running no `psql`, without the private copy of the password.
 
 It runs its cases in parallel, each in its own fixture directory, and a case that stops before its last check fails.
-The test fails as UNKNOWN when it ran fewer than 89 cases or fewer than 301 checks passed.
+The test fails as UNKNOWN when it ran fewer than 90 cases or fewer than 312 checks passed.
 The unit test does not wait out the 300 s readiness deadline.

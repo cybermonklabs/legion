@@ -117,6 +117,11 @@ case $name in
         echo fixture-container ;;
       exec)
         [ "$2" = "$(<"$container")" ]
+        if [ "$FIXTURE_MODE" = docker-exec-no-attempt ] && [ ! -e "$FIXTURE_CASE/exec-refused" ]; then
+          : >"$FIXTURE_CASE/exec-refused"
+          echo 'fixture: no attempt' >&2
+          exit 3
+        fi
         if [ "$FIXTURE_MODE" = docker-exec-hang ] && [ ! -e "$FIXTURE_CASE/exec-hung" ]; then
           : >"$FIXTURE_CASE/exec-hung"
           exec sleep 30
@@ -472,6 +477,17 @@ for mode in docker-run-hang docker-exec-hang docker-inspect-hang psql-hang conte
   check "$case_name: runs every docker and psql call under timeout" "$(contains "$(unbounded)" '^\([0-9]*\) docker and psql calls, \1 under timeout$')"
 done
 mode=pass docker_host='' container_left=false
+
+mode=docker-exec-no-attempt
+case_name='a readiness probe that makes no attempt'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names the probe that made no attempt" "$(contains "$output" 'the readiness probe of daemon-dispatch-skew-[0-9a-f]* made no attempt (pg_isready exited 3)$')"
+check "$case_name: keeps the reason the probe gave" "$(contains "$output" '^fixture: no attempt$')"
+check "$case_name: probes once, without waiting for the server" "$(is "$(bounded '--foreground -k 2 10 docker exec ')" 1)"
+check "$case_name: runs no go test" "$(is "$(grep -cx go "$case_dir/calls" || true)" 0)"
+check "$case_name: still removes the container" "$(is "$(bounded '--foreground -k 5 90 docker rm ')" 1)"
+mode=pass
 
 case_name='an --out directory that cannot be listed'
 out_setup=existing extra_path=$work/find-fails
