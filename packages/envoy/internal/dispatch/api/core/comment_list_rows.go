@@ -20,7 +20,6 @@ import (
 	"unsafe"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -254,7 +253,7 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if owner.ArtifactID != nil {
 		query = artifactCommentListUpdateQuery
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

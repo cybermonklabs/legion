@@ -645,6 +645,13 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
+		if task := l.spec.TaskWorktree; task != nil {
+			name := task.Name
+			if _, _, imported := claim.BranchTask(name); !imported {
+				name = workspace.NativeTaskWorktree(l.spec.Issue, name+"\x00"+task.Revision)
+			}
+			review = append(review, corev1.EnvVar{Name: workspace.TaskWorktreeEnv, Value: name})
+		}
 		if l.spec.ReviewBaseRef != "" {
 			review = append(review, corev1.EnvVar{Name: workspace.ReviewBaseRefEnv, Value: l.spec.ReviewBaseRef})
 		}

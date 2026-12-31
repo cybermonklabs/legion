@@ -122,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -142,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -1843,10 +1845,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
-// earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload),
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload), and
+// `artifact.version`'s `body` (docs.ArtifactVersionEventPayload). A build that adds none says so
+// with an empty list rather than none, so a reader tells it from a build of an earlier release.
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran", "artifact.version:body"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

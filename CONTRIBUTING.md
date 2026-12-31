@@ -19,7 +19,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
   A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
+  A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
+  See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
   The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
   GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
@@ -40,7 +42,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
   While `KNOWN_FAILURES` lists such a check, a change that removes or renames it, or turns it into a rule that is not a test, fails the check: first merge a selector that no longer adds it to every pull request.
 
-- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
+- A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
+  Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
+  A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
+
+- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.

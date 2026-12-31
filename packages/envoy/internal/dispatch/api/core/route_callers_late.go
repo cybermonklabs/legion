@@ -260,7 +260,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 			}
 		}
 		switch covers := writer.CallerProject; {
-		case covers != "" && covers != key:
+		case !covers.Allows(key):
 			s.WriteHandlerError(w, r, OutsideProjectScopeError(covers))
 			return
 		case !provenDaemon:
@@ -333,8 +333,7 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 type OutsideTeam int
 
 const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
+	OutsideTeamOfTake OutsideTeam = iota + 1
 	OutsideTeamOfRun
 	OutsideTeamWithAttempt
 )
@@ -343,7 +342,7 @@ const (
 // daemon of the project that executes the task work the request names (OutsideTeam). Every other
 // caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
-	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}

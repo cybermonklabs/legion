@@ -530,6 +530,29 @@ export const REFERENCE_TARGETS_MAX = 256;
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
+export const UNKEYED_V2_ROUTES: readonly string[] = [
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+  "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
+  "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
+  "/api/v2/projects/{key}/legion/daemon",
+  "/api/v2/projects/{key}/privacy-state/acks/{store}",
+  "/api/v2/settings/delivery",
+];
+
+export function putOrDeleteReadsKey(path: string): boolean {
+  if (!path.startsWith("/api/v2/")) return false;
+  const [route = ""] = path.split("?");
+  const sent = route.split("/");
+  return !UNKEYED_V2_ROUTES.some((pattern) => {
+    const segments = pattern.split("/");
+    return (
+      segments.length === sent.length &&
+      segments.every((segment, at) => segment.startsWith("{") || segment === sent[at])
+    );
+  });
+}
+
 /** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
 export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
 
@@ -825,9 +848,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,

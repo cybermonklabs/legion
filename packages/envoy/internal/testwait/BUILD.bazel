@@ -10,6 +10,7 @@ go_library(
         "legacy.go",
         "remaining.go",
         "run.go",
+        "skip_children.go",
         "stacks.go",
         "stall.go",
         "testwait.go",

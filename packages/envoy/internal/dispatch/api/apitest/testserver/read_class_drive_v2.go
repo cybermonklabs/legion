@@ -26,7 +26,7 @@ func init() {
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
-		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
+		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/github-account",
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
@@ -52,6 +52,7 @@ func init() {
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
+	copyRead("/issues/{key}/nodes", "/issues/{key}/proposed", "/issues/$issue/nodes?state=proposed")
 	copyRead("/issues/{key}/checks", "/issues/{key}/results", "/issues/$issue/checks")
 	checks := ReadRowDrives["GET /api/v2/issues/{key}/checks"]
 	for index, member := range checks.Volatile {
@@ -116,6 +117,10 @@ func init() {
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
+	copyRead("/issues/{key}/handoffs/bodies", "/issues/{key}/handoffs/bodies", "")
+	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results", "/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
+	read("/projects/{key}/spec-check-run-reads", "/projects/$project/spec-check-run-reads?commit=0123456789abcdef0123456789abcdef01234567", `\bfrom\s+spec_check_run_reads\s+where\s+project_key\b`)
+	copyRead("/merge-window/tail", "/merge-window/repos/{owner}/{name}/tail", "/merge-window/tail?repo=$windowOwner/$windowRepo")
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
 	read("/issues/{key}/message-threads", "/issues/$issue/message-threads", `\bfrom\s+entries\s+e\s+join\s+messages\s+m\b`)
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
@@ -157,13 +162,14 @@ func init() {
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
+	read("/issues/{key}/attestations", "/issues/$issue/attestations",
+		`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 	read("/reference-rows", "/reference-rows"+referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)
 	read("/reference-row-count", "/reference-row-count"+referencedBy,
 		`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`)
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
-		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}

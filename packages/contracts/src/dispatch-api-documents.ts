@@ -157,6 +157,7 @@ export const artifactVersionEventPayloadFields = /* @__PURE__ */ lazySchema(
     artifact_id: z.string(),
     name: z.string(),
     version: VersionSchema,
+    body: z.string().optional(),
     diff: z.string().optional(),
   })
 );

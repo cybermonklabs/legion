@@ -259,8 +259,8 @@ type ciResultsStop struct {
 }
 
 func (s *ciResultsStop) ended(where string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the CI-results repair pass %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), where)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the CI-results repair pass %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), where))
 }
 
 func (r *CIResultsRepair) pass(ctx context.Context, period time.Duration, until time.Time) {

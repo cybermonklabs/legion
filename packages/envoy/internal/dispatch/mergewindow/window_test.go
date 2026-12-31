@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +96,20 @@ func answer(s mergewindow.Snapshot, edges ...edge) mergewindow.Answers {
 // to protected.
 func asks(s mergewindow.Snapshot, head, protected string) bool {
 	return slices.ContainsFunc(mergewindow.Needed(s), func(q conflicts.Question) bool { return q.Head == head && q.Protected == protected })
+}
+
+func inParallel(n int, worker func() func(k int)) {
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		workers.Go(func() {
+			do := worker()
+			for k := int(next.Add(1) - 1); k < n; k = int(next.Add(1) - 1) {
+				do(k)
+			}
+		})
+	}
+	workers.Wait()
 }
 
 func TestStagedConflictQuestionsPrecedeTheOrdinaryBacklog(t *testing.T) {

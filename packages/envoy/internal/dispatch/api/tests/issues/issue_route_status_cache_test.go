@@ -475,7 +475,10 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	read := func(ctx context.Context) <-chan core.RouteRosterForTest {
 		answer := make(chan core.RouteRosterForTest, 1)
 		go func() {
-			roster, _ := api.ServerReadRouteRosterForTest(served, ctx)
+			roster, err := api.ServerReadRouteRosterForTest(served, ctx)
+			if err != nil && ctx.Err() == nil {
+				t.Errorf("a read whose request is still open: %v", err)
+			}
 			answer <- roster
 		}()
 		return answer

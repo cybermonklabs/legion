@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -100,7 +101,7 @@ func (startup *startupState) startStoreLoops() {
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
-		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
+		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
 	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {
@@ -116,7 +117,7 @@ func (startup *startupState) startStoreLoops() {
 		runRoomSync := documentService.RegisterRoomSync(listenerHub)
 		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
-	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
+	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx, boot.SchemaAdmissionInterval) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
@@ -139,7 +140,7 @@ func (startup *startupState) startStoreLoops() {
 	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
-			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
+			Every: boot.HNSWFreezeInterval, LockWait: boot.HNSWFreezeLockTimeout}).Run(ctx, leases.jobs[jobHNSWFreeze])
 	})
 	runner.startJob(jobEditNotices, func() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)

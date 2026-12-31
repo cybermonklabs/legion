@@ -661,6 +661,25 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	}); err != nil {
 		return err
 	}
+	if err := pmdoc.CheckRequirementNodes(tree, prior, func(ids []string) (string, map[string]bool, error) {
+		address, err := addressOfDocument(ctx, tx, artifactID)
+		if err != nil || address.IssueKey == "" {
+			return "", nil, err
+		}
+		ancestors, err := refs.WritingAncestors(ctx, tx, address)
+		if err != nil {
+			return "", nil, err
+		}
+		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
+		readable, err := refs.ReadableIssues(ctx, tx, caller, ancestors)
+		if err != nil {
+			return "", nil, err
+		}
+		held, err := graphstore.RequirementsOfIssues(ctx, tx, append([]string{address.IssueKey}, readable...), ids)
+		return address.IssueKey, held, err
+	}); err != nil {
+		return err
+	}
 	return pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
@@ -1781,7 +1800,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err := s.settledEditNotice(ctx, tx, artifactID, closedIssue, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
-	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
+	return VersionResult{Version: result.version, Wrote: true, Markdown: result.rendered.markdown, Changes: result.changes, Blocks: result.blocks}, nil
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
@@ -2339,7 +2358,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 	if err := s.recordEditNotice(ctx, tx, artifactID, result.version.Number, actorSlice(capture.authors), capture.latest); err != nil {
 		return VersionResult{}, err
 	}
-	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
+	return VersionResult{Version: result.version, Wrote: true, Markdown: result.rendered.markdown, Changes: result.changes, Blocks: result.blocks}, nil
 }
 
 func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapped func(func(*crdt.Transaction)), release func()) {

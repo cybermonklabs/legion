@@ -1,0 +1,22 @@
+{
+  "type": "artifact.version",
+  "payload": {
+    "artifact_id": "49494949-4949-4949-8949-494949494949",
+    "name": "Widget notes",
+    "version": {
+      "number": 3,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "alice@example.com",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T14:00:00.223456Z",
+      "size": 67
+    },
+    "body": "# Widget notes\n\nRoll out the widget update to a small group first.\n"
+  }
+}

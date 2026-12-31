@@ -1006,6 +1006,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
 			require(t, "the first sender's send", http.StatusOK)
 		rig.logsRead = rig.harness.logs.Len()
+		rig.holdDrains(t)
 		rig.released(t, passHolder, passRole)
 		const next = "ses_pass_next"
 		rig.claimed(t, next, passRole, "INFRA")

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -255,7 +256,7 @@ func (s *searchBeginTrace) routeOpenings(t *testing.T, name, unknown string, sql
 		t.Fatalf("UNKNOWN: the route did not send %s on its own context (%s), so its transaction was not put to the test", name, unknown)
 	}
 	if !reached {
-		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres with SQLSTATE 57014 (%s; the last one answered %v)",
+		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres as query_canceled (%s; the last one answered %v)",
 			len(openings), name, unknown, last)
 	}
 	return openings
@@ -361,7 +362,7 @@ func (s *searchBeginTrace) methodOpening(t *testing.T, method string, begin func
 		t.Fatalf("begin a transaction with %s: %v", method, err)
 	}
 	opened := len(s.statements())
-	conn := tx.Conn()
+	conn := store.ConnForTest(tx)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction %s opened: %v", method, err)
 	}

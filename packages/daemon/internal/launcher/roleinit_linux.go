@@ -99,13 +99,7 @@ func roleWorkspace(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := prepareReviewObjects(ctx, dir); err != nil {
-		return err
-	}
-	if err := os.Chdir(dir); err != nil {
-		return fmt.Errorf("start the role in %s: %w", dir, err)
-	}
-	return nil
+	return EnterRoleWorkspace(ctx, dir, enterRoleUserNamespace(0))
 }
 
 func provisionOutsideRepository(ctx context.Context, dir, name string) error {
@@ -141,34 +135,6 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 		Log:              log, Origin: origin,
 	})
 	return err
-}
-
-func prepareReviewObjects(ctx context.Context, dir string) error {
-	head := os.Getenv(workspace.ReviewHeadEnv)
-	if head == "" {
-		return nil
-	}
-	git := CompiledOnPath("git")
-	if git == "" {
-		return errors.New("review requires a compiled Git executable")
-	}
-	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
-	base := os.Getenv(workspace.ReviewBaseEnv)
-	if os.Getenv(workspace.ReviewCheckoutOnlyEnv) == "1" {
-		base = ""
-		if err := os.Unsetenv(workspace.ReviewBaseEnv); err != nil {
-			return err
-		}
-	}
-	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
-		return fmt.Errorf("prepare the recorded review commits: %w", err)
-	}
-	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
-	return os.Setenv(workspace.ReviewGitExecEnv, git)
-}
-
-func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
-	return func() {}, cmd.Start()
 }
 
 func coverReviews(root string) error {

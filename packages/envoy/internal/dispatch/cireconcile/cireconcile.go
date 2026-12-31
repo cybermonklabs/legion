@@ -306,8 +306,8 @@ func (s *stop) ended(where string) error {
 
 // endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

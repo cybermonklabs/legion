@@ -20,6 +20,8 @@ var standInWholeFields = map[string]bool{
 	"author": true, "target": true, "artifact_name": true,
 }
 
+var standInMemberFields = map[string]bool{"version": true}
+
 // StandInFrame is frame, which NATS or the listener refused for its size, with the event's payload left
 // out, so that a reader learns which event it is and reads the item itself. In place of the payload it
 // carries payload_omitted: true and the payload's fields of at most StandInFieldBytes. It keeps some
@@ -30,7 +32,8 @@ var standInWholeFields = map[string]bool{
 // list reads nothing of whose it is. The event's actor and the payload's author are held to the same
 // bound, text by text, and stand there without their origin, the title and the place that a session gives
 // itself. What else they hold stays, since it tells a reader on whose behalf the writer acted, and the
-// frame rules which project the writer is of.
+// frame rules which project the writer is of. Of a longer version (an artifact.version's version) it
+// keeps the members of at most StandInFieldBytes, so a reader learns the version's number and time.
 //
 // frame is an event, or a delivery that holds one under event. A delivery's reader takes only a complete
 // post, so what is left out of one stands there in short: the body empty and marked cut (body_truncated),
@@ -58,6 +61,12 @@ func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]
 		if len(value) <= StandInFieldBytes {
 			continue
 		}
+		if standInMemberFields[name] {
+			if members, ok := standInMembers(value); ok {
+				kept[name] = members
+				continue
+			}
+		}
 		delete(kept, name)
 		if !inDelivery {
 			continue
@@ -77,6 +86,20 @@ func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]
 		keepWithin(event, "actor", withoutOrigin(actor), StandInWholeFieldBytes)
 	}
 	return event
+}
+
+func standInMembers(value json.RawMessage) (json.RawMessage, bool) {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(value, &members) != nil || members == nil {
+		return nil, false
+	}
+	for name, member := range members {
+		if len(member) > StandInFieldBytes {
+			delete(members, name)
+		}
+	}
+	encoded, err := json.Marshal(members)
+	return encoded, err == nil
 }
 
 func keepWithin(fields map[string]json.RawMessage, name string, value json.RawMessage, limit int) {

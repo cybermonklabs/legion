@@ -174,7 +174,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		versionEvent := documentOwnerEvent(model.ArtifactVersion, st.owner, room, st.credit.versionActor(),
-			ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes))
+			ArtifactVersionEventPayload(room, st.owner.Name, result.version, &result.rendered.markdown, nil, result.changes))
 		if err := st.appendEvents(ctx, settlementEvent{event: versionEvent, facts: []*graphstore.Uncaused{&result.blocks}}); err != nil {
 			return false, err
 		}

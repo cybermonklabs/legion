@@ -159,7 +159,7 @@ const (
 	roleUnclaimed
 )
 
-func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
+func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
 	if claim.HeldByProcess(claimantInstanceID) {
 		return roleTakenFromHolder, nil
 	}
@@ -172,8 +172,12 @@ func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.Ro
 	if repairErr := registry.RoleClaimRepair().Err(); repairErr != nil {
 		return roleGrantGuarded, fmt.Errorf("role claim repair: %w", repairErr)
 	}
-	if failure, failed := registry.RenewalFailedWithin(role, claim.HolderSessionID, liveWindow); failed {
-		return roleGrantGuarded, fmt.Errorf("role %s's renewal for %s failed on this listener at %s, inside the %s live window: %v",
+	failure, failed, err := registry.RenewalFailedFor(ctx, role, claim.HolderSessionID, liveWindow)
+	switch {
+	case err != nil:
+		return roleHolderUnread, err
+	case failed:
+		return roleGrantGuarded, fmt.Errorf("role %s's renewal for %s failed at %s, inside the %s live window: %v",
 			role, claim.HolderSessionID, failure.At.UTC().Format(time.RFC3339), liveWindow, failure.Err)
 	}
 	return roleTakenFromHolder, nil

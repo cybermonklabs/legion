@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The session listener no longer waits about 36 seconds at its start when NATS leaves the create of
+  its retention durable, `keep-to-max-age-g<stream generation>`, unanswered, as it can while that
+  consumer's leader moves to another server. The listener gives each request 3 seconds and then
+  sends the same create again, until the step's own time ends. Each repeat logs
+  `envoy nats stream request unanswered; sending it again` at WARN. A create that the server or the
+  NATS user's grant refuses is still not repeated.
+time: 2026-12-31T14:10:00Z
+custom:
+  Issue: INFRA-8612
