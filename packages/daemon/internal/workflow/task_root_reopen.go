@@ -33,7 +33,7 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	if !admissionOrStop || !issue.TaskRootNeedsHistory(fact.Seq) {
 		return false
 	}
-	if read == nil || read.Through != fact.Seq || read.After > issue.LastDispatchSeq {
+	if read == nil || read.Through != fact.Seq || read.After != issue.LastDispatchSeq {
 		return true
 	}
 	// A held detail can still use a wider negative read after delivery records its status.
