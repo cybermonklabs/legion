@@ -672,7 +672,6 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 
 var plansReachAFeed = []string{"live", "replayed", "queued before a project was hidden"}
 
-// feedPlan reads page until its first end or the last event, and answers the plan and every other event.
 func (rig *privacyRig) feedPlan(t *testing.T, page *feedPage, how string, storePlan func() int64) (plan int64, others []int64) {
 	t.Helper()
 	switch how {
