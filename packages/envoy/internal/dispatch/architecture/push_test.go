@@ -299,6 +299,7 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 	for name, tc := range map[string]struct {
 		files      map[string]string
 		blobStatus int
+		failing    string
 		want       string
 	}{
 		"GitHub refuses one note": {
@@ -314,6 +315,24 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 			files: map[string]string{"zebra-plan.md": "x\n", "ZEBRA-PLAN.md": "duplicate\n"},
 			want:  "are refused: parse",
 		},
+		"the database fails on the component": {
+			files:   map[string]string{"zebra-herd.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			failing: "components",
+			want:    "project component: ERROR: the test ends the write",
+		},
+		"the database fails on the component's dependency": {
+			files: map[string]string{
+				"zebra-herd.md": "---\ntitle: Zebra\ndepends_on: {zebra-hide: build}\n---\nMine.\n",
+				"zebra-hide.md": "---\ntitle: Hide\n---\nMine.\n",
+			},
+			failing: "component_depends",
+			want:    "project dependency: ERROR: the test ends the write",
+		},
+		"the database fails on the component's facts": {
+			files:   map[string]string{"zebra-herd.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			failing: "component_facts",
+			want:    "record the facts of component: ERROR: the test ends the write",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -327,6 +346,17 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 			}
 			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
 			fake.repos[infraRepo].blobStatus = tc.blobStatus
+			if tc.failing != "" {
+				if _, err := database.Pool.Exec(ctx, `
+					create function end_the_write() returns trigger language plpgsql as $$
+					begin
+						raise exception 'the test ends the write';
+					end $$;
+					create trigger end_the_write before insert on `+tc.failing+` for each row execute function end_the_write();
+				`); err != nil {
+					t.Fatalf("make the database fail on %s: %v", tc.failing, err)
+				}
+			}
 			logged := capturePushLogs(t)
 			if err := importer.Pushed(ctx, infraRepo, "main"); err != nil {
 				t.Fatalf("Pushed answered %v; want nil", err)
@@ -335,6 +365,15 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 			line := strings.ReplaceAll(logged.Lines(importAfterPushFailedMessage), "blob-zebra-plan.md", "{sha}")
 			if !strings.Contains(line, tc.want) || strings.Contains(strings.ToLower(line), "zebra") {
 				t.Fatalf("the failed import logged %q; want %q and no component's id", line, tc.want)
+			}
+			results, err := importer.SyncProject(ctx, "CORE")
+			if err != nil {
+				t.Fatalf("the sync by hand: %v", err)
+			}
+			for _, result := range results {
+				if result.Source.Project == "" && strings.Contains(strings.ToLower(result.Err.Error()), "zebra") {
+					t.Fatalf("the sync by hand hands the log %q; want no component's id", result.Err)
+				}
 			}
 		})
 	}

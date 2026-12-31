@@ -1253,6 +1253,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The access log forms the path of its own lines after their route.
   The handler of every other logger (`logform.Options`) puts a placeholder for the slug in each topic, address and error of a line.
   A slug without its address reaches no handler's rule, so a line names a document by its id.
+  A component's id is its note's file name, so an error of an import names a component only where the database refuses the notes, for the source's page, and the log gives that refusal by its cause.
 
 - The listener's log holds no text of a message: no summary, no payload and no value that a decoder could not read.
   The names of topics, roles, repositories, checks and statuses stay, and so do the ids of messages and sessions.
