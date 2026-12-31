@@ -647,7 +647,7 @@ async function main(): Promise<void> {
       return;
     }
     case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
+      const answer = await call("POST", dispatch("/api/v2/me/agent-tokens"), {
         name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
       });
       const made: unknown = answer.body;
@@ -655,7 +655,7 @@ async function main(): Promise<void> {
         typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
       if (answer.status < 300) {
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
+          await call("DELETE", dispatch(`/api/v2/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
             () => undefined
           );
         }
