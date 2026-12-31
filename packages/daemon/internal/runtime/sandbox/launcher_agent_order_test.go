@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
@@ -567,6 +568,82 @@ func TestACodexConversationOfTheOldWayKeepsItsVolumeUntilTheLauncherHasIt(t *tes
 			_, err := r.Resume(g.ctx, &loc, spec)
 			if refused := !tc.saved && (tc.dropped || tc.reset); (err != nil) != refused || refused && !strings.Contains(err.Error(), "its issue volume cannot be reused") {
 				t.Errorf("the start is answered with %v, want a refusal: %t", err, refused)
+			}
+			if now := g.sandbox(loc.Sandbox.Name); (now != nil && now.UID == held.UID) != tc.stays {
+				t.Errorf("the Sandbox that owns the volume stays: %t, want %t", !tc.stays, tc.stays)
+			}
+		})
+	}
+}
+
+// If this regresses, the start of a tester or a reviewer deletes the only copy of the implementer's conversation.
+func TestAnotherRolesStartKeepsTheVolumeOfACodexConversation(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	onVolume := supervise.Claim{
+		Token: childToken, Project: testProject, Issue: issue, Role: claim.RoleImplementer, Session: codexThread,
+		SessionFile: "/legion/scratch/state/implementer/codex/" + string(childToken) + "/1/sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl",
+		SessionRun:  supervise.SessionRun{Backend: runtime.BackendCodex},
+	}
+	inDatabase, ofClaude, ofAnother := onVolume, onVolume, onVolume
+	inDatabase.SessionFile = ""
+	ofClaude.SessionRun.Backend = runtime.BackendClaude
+	ofAnother.Issue = "LEGION-210"
+	for name, tc := range map[string]struct {
+		dropped, reset, unread bool
+		claim                  supervise.Claim
+		refused, stays         bool
+	}{
+		"the volume can be used":                          {claim: onVolume, stays: true},
+		"keep_volume goes":                                {claim: onVolume, dropped: true, refused: true, stays: true},
+		"an init container failed on the volume":          {claim: onVolume, reset: true, refused: true, stays: true},
+		"the claims of the issue cannot be read":          {claim: onVolume, dropped: true, unread: true, refused: true, stays: true},
+		"the launcher saved the conversation":             {claim: inDatabase, dropped: true},
+		"the conversation is one of Claude Code":          {claim: ofClaude, dropped: true},
+		"the conversation belongs to another issue's pod": {claim: ofAnother, dropped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(codexSandboxOptions))
+			spec := codexAgentSpec(t)
+			spec.AgentProgram = ""
+			loc := g.spawn(spec)
+			held := g.sandbox(loc.Sandbox.Name)
+			if held == nil || !ownsKeptVolume(held) {
+				t.Fatal("the bridge's Sandbox keeps no volume, so this test could not see its loss")
+			}
+			if err := g.r.ReplaceIssuePod(g.ctx, spec.Issue, loc.Sandbox.PodUID, stillDue); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reset {
+				mark := "workspace-init exited 1 in pod " + loc.Sandbox.PodUID
+				if _, err := g.r.annotate(g.ctx, held, map[string]*string{volumeResetAnnotation: &mark}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := secondRuntime(t, g, func(o *Options) {
+				codexSandboxOptions(o)
+				o.Sandbox.MicroVM.KeepVolume = !tc.dropped
+			})()
+			g.store.claims = append(g.store.claims, tc.claim)
+			if tc.unread {
+				g.store.failIssueClaims(errors.New("the database is away"))
+			}
+			token, err := claim.NewToken("legion", issue, claim.RoleTester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.launcher(token)
+			_, err = r.Spawn(g.ctx, testSpec(t, token, claim.RoleTester, issue))
+			if (err != nil) != tc.refused {
+				t.Errorf("the tester's start is answered with %v, want a refusal: %t", err, tc.refused)
+			}
+			if err != nil && tc.refused && !tc.unread {
+				for _, want := range []string{string(childToken), "Start that claim first", "--fresh-session"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("the refusal %q does not name %q", err, want)
+					}
+				}
 			}
 			if now := g.sandbox(loc.Sandbox.Name); (now != nil && now.UID == held.UID) != tc.stays {
 				t.Errorf("the Sandbox that owns the volume stays: %t, want %t", !tc.stays, tc.stays)
