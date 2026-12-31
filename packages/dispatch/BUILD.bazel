@@ -2260,6 +2260,7 @@ e2e_import_closure(
         "tsconfig.json",
         "web/src/api/paths.ts",
         "web/src/lib/issue-key.ts",
+        "//packages/cipher-client:srcs",
     ],
     reads = {path: "e2e/verified-identity.ts" for path in E2E_READS["e2e/verified-identity.ts"]},
     specs = [
