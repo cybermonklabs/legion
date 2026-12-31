@@ -676,5 +676,6 @@ func (w *callerWorld) returnTies(t *testing.T) {
 	testcleanup.Add(t, func() {
 		apitest.SeedExec(t, w.database, "take back the ties that this mount's sends made",
 			`delete from session_owners tie where not $1::jsonb @> jsonb_build_array(to_jsonb(tie))`, ties)
+		w.served.SessionRecords.Forget()
 	})
 }
