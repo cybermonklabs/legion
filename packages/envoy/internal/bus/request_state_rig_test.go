@@ -14,6 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	stateBucket      = "envoy_state_table"
+	stateKey         = "key"
+	stateValue       = "the stored value"
+	stateSubject     = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	roomStateSubject = RoomSubjectPrefix + "state-table.query"
+)
+
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
@@ -210,4 +218,14 @@ func (c *stateCell) heldAttempts(t *testing.T) {
 	t.Helper()
 	testnats.OwnConnectTimeout(t, c.rig.at.conn)
 	c.rig.proxy.Freeze()
+}
+
+type requestForm struct {
+	name     string
+	flush    flushes
+	onHandle bool
+	unowned  bool
+	rooms    bool
+	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
+	call     func(ctx context.Context, client *Client, subject string) (*nats.Msg, error)
 }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -96,12 +96,12 @@ func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
 }
 
 func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
-	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
+	closedWithOpen, openWithWithdrawn, err := usecases.IssueAsksOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
+		return fmt.Errorf("ask usecases.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
 	}
 	if closedWithOpen > 0 || openWithWithdrawn > 0 {
-		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (api.RunIssueAskRepair) would act on them while it served",
+		return fmt.Errorf("the seed left asks a server's repair would act on: usecases.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's ask repair (usecases.RunIssueAskRepair) would act on them while it served",
 			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
