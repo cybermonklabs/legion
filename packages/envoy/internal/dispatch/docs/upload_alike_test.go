@@ -23,6 +23,8 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		intro, nobody      = "Intro.\n\n", "Nobody wrote this Q before today.\n\n"
 		jumps, leaps       = "The red fox Q jumps over it.\n\n", "The red fox Q leaps over it.\n\n"
 		cat                = "The red cat Q jumps over it.\n\n"
+		counted, shortened = "One two three four five six seven eight nine ten.\n\n", "One two three four five six seven.\n\n"
+		long               = "One of the seven people met at six, and five of them took four seats; three left for one hour, two stayed for the whole evening and wrote this down.\n\n"
 	)
 	for _, row := range []struct {
 		name, live, upload string
@@ -74,6 +76,10 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 			live: cat + intro + jumps, upload: "The red cat Q leaps over it.\n\n" + intro + nobody},
 		{name: "changed and moved, and a second paragraph as alike", quote: "Q", live: intro + jumps,
 			upload: leaps + "The red fox Q hops over it.\n\n" + intro + nobody},
+		{name: "shortened, and an unchanged paragraph shares as many of its words", quote: "One two three", occurrence: new(0),
+			live: counted + third + intro + "One two three four five six seven red.\n\n", upload: shortened + thirdEdited + intro + "One two three four five six seven red.\n\n"},
+		{name: "shortened, and a long unchanged paragraph holds all of its words", quote: "One two three",
+			live: counted + third + intro + long, upload: shortened + thirdEdited + intro + long, where: "One two three four five six seven."},
 		{name: "deleted, and a new paragraph as alike to an unchanged one", quote: "Q", occurrence: new(0),
 			live: jumps + third + cat + fox, upload: third + cat + fox + "The red dog Q jumps over it.\n\n"},
 	} {
@@ -229,5 +235,37 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	}
 	if len(places) == 0 || orphans == 0 || len(places)+orphans != len(rows) {
 		t.Errorf("an upload of a million words places %d of %d comments and counts %d orphans of its bound, want some of each and no other", len(places), len(rows), orphans)
+	}
+}
+
+func TestAnUploadKeepsACommentBesideAnOldBlockThatHasItsOwnUploadedBlock(t *testing.T) {
+	t.Parallel()
+	const own, rival = "One two three four five six seven eight nine ten.", "Two two three four five six seven red."
+	const ownNow, rivalNow = "One two three four five six seven.", "Two two three four five six seven blue."
+	for _, row := range []struct{ name, live, uploaded, want string }{
+		{"the rival is changed in its own place",
+			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
+			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\n" + rivalNow + "\n\nEnd.\n",
+			"Start. | [One two three] four five six seven. | Another text. | Kept. | " + rivalNow + " | End."},
+		{"the rival is unchanged",
+			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
+			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\n" + rival + "\n\nEnd.\n",
+			"Start. | [One two three] four five six seven. | Another text. | Kept. | " + rival + " | End."},
+		{"no rival",
+			"Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\nEnd.\n",
+			"Start.\n\n" + ownNow + "\n\nAnother text.\n\nKept.\n\nEnd.\n",
+			"Start. | [One two three] four five six seven. | Another text. | Kept. | End."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, newOnePlaceService(t), row.live, "One two three", onePlaceOpenComment)
+			if _, err := joinedReplaceText(d.service, d.artifactID, row.uploaded, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatal(err)
+			}
+			anchor := d.anchors[0]
+			drawn := drawPlaces(liveTree(t, d.service, d.artifactID), anchor.mark, anchor.id)
+			if drawn != row.want {
+				t.Errorf("the comment stands on\n\t%s\nwant\n\t%s", drawn, row.want)
+			}
+		})
 	}
 }
