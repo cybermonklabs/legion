@@ -60,7 +60,6 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	for _, document := range documents {
 		waitForSettled(t, builds, document.artifact)
 	}
-	wakeTwoBuildBlockIndex(t, builds.database)
 	for _, document := range documents {
 		awaitReferencesSettled(t, builds, document.artifact)
 	}

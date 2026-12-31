@@ -32,7 +32,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	failCreatesWhile(t, failing.Load)
 	process := newTakeOverProcess(t, pool, copies.url)
 	holdClock := fakeIntakeClock()
-	process.intake.holdClock, process.intake.leases = holdClock, dayLongHoldRows{process.intake.leases}
+	process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
 	retrying := func(*heldDurable, time.Duration) { holdClock.Advance(takeOverFinishWithin) }
 	tuningFor(t).retrying.Store(&retrying)
 
@@ -89,7 +89,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseDeleteFails(t *testing
 			deletes.Misdirect(0, math.MaxInt, "test.copies.nobody")
 			process := newTakeOverProcess(t, pool, deletes.URL())
 			holdClock := fakeIntakeClock()
-			process.intake.holdClock, process.intake.leases = holdClock, dayLongHoldRows{process.intake.leases}
+			process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
 			retrying := func(d *heldDurable, _ time.Duration) {
 				if d == &process.intake.heldDurable {
 					holdClock.Advance(takeOverFinishWithin)
@@ -144,7 +144,7 @@ func TestAStartAtTheStreamsEndOutlivesTheAttemptWhoseCreateFails(t *testing.T) {
 	failCreatesWhile(t, failing.Load)
 	process := newTakeOverProcess(t, pool, testnats.URL(t))
 	holdClock := fakeIntakeClock()
-	process.intake.holdClock, process.intake.leases = holdClock, dayLongHoldRows{process.intake.leases}
+	process.intake.holdClock, process.intake.leases = holdClock, dayLongLeases(t, pool)
 	retrying := func(*heldDurable, time.Duration) { holdClock.Advance(takeOverFinishWithin) }
 	tuningFor(t).retrying.Store(&retrying)
 	process.intake.attempt(ctx)

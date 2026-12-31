@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -15,6 +17,7 @@ var (
 
 const (
 	LeaseCallTimeout = leaseCallTimeout
+	TakeAnswerBound  = takeAnswerBound
 	TakeHold         = takeHold
 	RenewHold        = renewHold
 	SetHoldToken     = setHoldToken
@@ -28,6 +31,10 @@ var ErrLockNotHeld = errLockNotHeld
 var PeriodBoundary = periodBoundary
 
 var JitterN = &jitterN
+
+func TryHoldOn(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
+	return takeOn(ctx, db, db, name, holder, opts)
+}
 
 func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
 	runLeased(ctx, clock.Real(), nil, nil, name, interval, first, exclusive, pass)
