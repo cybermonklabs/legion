@@ -70,7 +70,7 @@ func (row writerJournalRow) unsettled() bool {
 }
 
 func (row writerJournalRow) mergedOutside() bool {
-	return row.ConfirmedAt == nil && row.RefusedKind == mergebot.RefusedMergedOutside
+	return row.ConfirmedAt == nil && (row.RefusedKind == mergebot.RefusedMergedOutside || row.RefusedKind == mergebot.RefusedAnotherBranch)
 }
 
 func (row writerJournalRow) gaveUp() *time.Time {
