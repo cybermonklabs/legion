@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -254,9 +255,13 @@ func requireStopWaitsForMarking(t *testing.T, ctx context.Context, pool *store.P
 		remaining, held, err := duty.Expiry(ctx, pool, intakeHoldName(durable))
 		return fmt.Sprintf("held %t for %s, %v", held, remaining, err), err == nil && (!held || remaining <= 0)
 	})
-	testwait.Quiet(t, "the return of the intake's Run while a marking of its bind still runs", stopped, 200*time.Millisecond,
-		"no state tells a Run that waits for its marking from one that is about to return, synctest cannot bubble its NATS "+
-			"and Postgres I/O, and the later action, the marking's end, makes both return")
+	waiting := fmt.Sprintf("sync.(*WaitGroup).Wait(%p", markings)
+	testwait.Until(t, "the intake's Run to wait for the marking of its bind", func() (struct{}, bool) {
+		if closedChannel(stopped) {
+			t.Fatal("the intake's Run returned while a marking of its bind still ran")
+		}
+		return struct{}{}, len(goroutinetest.ParkedIn("sync.WaitGroup.Wait", waiting, "Intake).Run(")) > 0
+	})
 	end()
 	testwait.Receive(t, "the intake's Run to return once the marking ended", stopped)
 }
