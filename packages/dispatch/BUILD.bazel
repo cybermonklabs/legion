@@ -1663,6 +1663,9 @@ _RELEASE_WEB_PHASES = [
         "|".join(_RELEASE_WEB_WALKS.values() + [_RELEASE_WEB_ROLL_TO_A]),
     ),
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
+] + [
+    ("3_roll_to_a_again_%d" % turn, "--grep", _RELEASE_WEB_ROLL_TO_A)
+    for turn in range(1, 6)
 ]
 
 _MULTIPROCESS_PHASES = [

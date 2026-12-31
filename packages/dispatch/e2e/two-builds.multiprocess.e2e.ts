@@ -1596,6 +1596,9 @@ async function roll(
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
     if (isAsset(new URL(request.url()))) pending.add(request);
+    if (stopped && !walking && isAsset(new URL(request.url()))) {
+      console.log(`LATE ${new Date().toISOString()} ${request.resourceType()} ${request.url()}`);
+    }
   });
   page.on("requestfinished", (request) => pending.delete(request));
   page.on("requestfailed", (request) => {
@@ -1612,6 +1615,11 @@ async function roll(
     else if (walking) loaded.inTheWalk.add(url.pathname);
     if (stopped && response.status() >= 400) {
       refused.push(`${url.pathname} answered ${response.status()}`);
+      const seen = `REFUSED ${url.pathname} at ${new Date().toISOString()} walking=${walking} ${response.status()} ${JSON.stringify(response.headers())}`;
+      response.text().then(
+        (body) => console.log(`${seen} body=${body}`),
+        (error: unknown) => console.log(`${seen} no body: ${String(error)}`)
+      );
     }
   });
   page.on("pageerror", (error) => uncaught.push(error));
@@ -1630,7 +1638,9 @@ async function roll(
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
     stopped = true;
+    console.log(`STOP asked ${new Date().toISOString()}`);
     await stopProcess(outgoing);
+    console.log(`STOP done ${new Date().toISOString()}`);
     const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
