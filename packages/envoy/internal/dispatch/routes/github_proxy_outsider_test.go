@@ -38,8 +38,8 @@ var proxyPullTitles = map[int]string{
 	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
-	822: "okapi report", 823: "tanager draft",
-	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
+	822: "okapi report", 823: "tanager draft", 824: "markhor files", 825: "kowari comment", 826: "tuatara review", 827: "zebu slash", 828: "numbat issue", 829: "potoroo query",
+	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft", 908: "medlar files", 909: "medlar comment",
 }
 
 // proxyIssueTitles are the titles that GitHub answers for pull requests read as issues, where the

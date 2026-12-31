@@ -43,7 +43,7 @@ type outsiderLeftPull struct {
 	title, branch         string
 	deliveredTitle        string
 	deliveredBranchKey    string
-	linked                string
+	linked, linkedAt      string
 	namesVault            bool
 }
 
@@ -62,6 +62,11 @@ var outsiderLeftPulls = []outsiderLeftPull{
 	{number: vaultLinkedPull, word: "margay", head: "HUB-1", linked: "VAULT-1", namesVault: true},
 	{number: 907116, word: "bilby", deliveredTitle: "fix: the wording of VAULT-1", namesVault: true},
 	{number: 907117, word: "pika", deliveredBranchKey: "VAULT-1", namesVault: true},
+	{number: 907119, word: "markhor", head: "HUB-1", linked: "VAULT-1", linkedAt: "/files", namesVault: true},
+	{number: 907120, word: "kowari", linked: "VAULT-1", linkedAt: "#issuecomment-4001", namesVault: true},
+	{number: 907121, word: "tuatara", linked: "VAULT-1", linkedAt: "#pullrequestreview-4002", namesVault: true},
+	{number: 907122, word: "zebu", linked: "VAULT-1", linkedAt: "/", namesVault: true},
+	{number: 907123, word: "plum_loaf", head: "HUB-1", linked: "VAULT-1", linkedAt: "0/files"},
 }
 
 const (
@@ -186,7 +191,7 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		}
 		if pull.linked != "" {
 			apitest.SeedExec(t, database, "the issue's link to the pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-				pull.linked, fmt.Sprintf("https://github.com/%s/pull/%d", shadowRepo, pull.number))
+				pull.linked, fmt.Sprintf("https://github.com/%s/pull/%d%s", shadowRepo, pull.number, pull.linkedAt))
 		}
 	}
 
@@ -255,10 +260,12 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 }
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages: a batch holds a pull request of
-// VAULT's and one of HUB's, and leaves out eleven more that VAULT hides: one source is enough, be it
-// the stored head's issue, the delivery's, the rank's own one, an issue's link, or a key in the title
-// or the branch of the stored head or of the delivery. It also leaves out two of HUB's, one of which
-// ranks by an issue of VAULT's and stays visible all the same, and one that names no issue. The
+// VAULT's and one of HUB's, and leaves out fifteen more that VAULT hides: one source is enough, be it
+// the stored head's issue, the delivery's, the rank's own one, an issue's link to it, to its files, to
+// a comment or to a review of it, or a key in the title or the branch of the stored head or of the
+// delivery. It also leaves out three of HUB's, one of which ranks by an issue of VAULT's and stays
+// visible all the same, as does one whose number begins the number that VAULT's issue links, and one
+// that names no issue. The
 // staging and the shadow report hold them all, the journal five, the tested trees three. Once VAULT
 // is private, bob, whom its list does not name, finds on none of the five pages VAULT's key, a title,
 // or a check or test of a hidden pull request, nor the words of a refusal of a merge that holds one,

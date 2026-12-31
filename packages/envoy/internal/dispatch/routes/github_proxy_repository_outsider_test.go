@@ -20,16 +20,19 @@ import (
 
 // TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames: VAULT is private and names one of two full
 // members. The other one is answered, byte for byte, what GitHub answers for what it does not have: for
-// an issue of GitHub's or a pull request that an issue of VAULT's links, or that names a key of VAULT's
-// in its title or branch, whichever issue it is stored under, and also where GitHub alone knows it and
-// the listed member's read is kept, or where only the answer as an issue still names VAULT's key; for the checks and the workflow runs of a commit that is, or was,
-// the head of such pull requests alone; for a repository that only VAULT names, by an issue or as its
-// default; and, as GitHub's own 404, for any of these numbers under the name that its repository had
-// before. Beside each stands what both members go on reading: a number that an issue of HUB's holds or
-// links, in VAULT's own repository too, one whose title names a key of HUB's or of no project, a commit
-// that a pull request of HUB's also has, and a repository that no project names. The listed member
-// reads it all, and so does the other one while VAULT is public. Where GitHub fails to answer the
-// branch of a pull request read as an issue, the other one is told of the failure and not of the title.
+// an issue of GitHub's or a pull request that an issue of VAULT's links, by its own address, also with
+// a slash or a query at its end, or by that of its files, of a comment or of a review, or that names a
+// key of VAULT's in its title or branch, whichever issue it is stored under, and also where GitHub
+// alone knows it and the listed member's read is kept, or where only the answer as an issue still names
+// VAULT's key; for the checks and the workflow runs of a commit that is, or was, the head of such pull
+// requests alone; for a repository that only VAULT names, by an issue or as its default; and, as
+// GitHub's own 404, for any of these numbers under the name that its repository had before. Beside each
+// stands what both members go on reading: a number that an issue of HUB's holds or links, in VAULT's
+// own repository too, also by the address of its files or of a comment, one that only begins a number
+// that VAULT's issue links, one whose title names a key of HUB's or of no project, a commit that a pull
+// request of HUB's also has, and a repository that no project names. The listed member reads it all,
+// and so does the other one while VAULT is public. Where GitHub fails to answer the branch of a pull
+// request read as an issue, the other one is told of the failure and not of the title.
 func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -74,7 +77,11 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		"https://github.com/Acme/Web/issues/807": "VAULT-1", "https://github.com/acme/web/pull/808": "VAULT-1", "https://github.com/acme/web/issues/809": "HUB-1",
 		"https://github.com/acme/web/pull/816": "HUB-1", "https://github.com/acme/vault/issues/903": "HUB-1", "https://github.com/acme/vault/pull/905": "HUB-1",
 		"https://github.com/acme/vault/pull/906": "HUB-1", "https://github.com/acme/vault/pull/907": "HUB-1",
-		"http://github.com/acme/web/pull/822": "VAULT-1",
+		"http://github.com/acme/web/pull/822": "VAULT-1", "https://github.com/acme/web/pull/824/files": "VAULT-1",
+		"https://github.com/acme/web/pull/825#issuecomment-4001": "VAULT-1", "https://github.com/Acme/Web/pull/826#pullrequestreview-4002": "VAULT-1",
+		"https://github.com/acme/web/pull/827/": "VAULT-1", "https://github.com/acme/web/pull/829?diff=split": "VAULT-1", "https://github.com/acme/web/issues/828#issuecomment-4003": "VAULT-1",
+		"https://github.com/acme/web/pull/8120/files": "VAULT-1", "https://github.com/acme/web-next/pull/812#issuecomment-4004": "VAULT-1",
+		"https://github.com/acme/vault/pull/908/files": "HUB-1", "https://github.com/acme/vault/issues/909#issuecomment-4005": "HUB-1",
 	} {
 		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
 	}
@@ -101,7 +108,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	runs := func(repo, commit string) string { return "repos/" + repo + "/actions/runs?head_sha=" + commit }
 	const web, vault, burrow, none, oldWeb, oldVault = "acme/web", "acme/vault", "acme/burrow", "acme/none", "acme/old-web", "acme/old-vault"
 	missing := map[proxyRead]string{}
-	for _, at := range []int{807, 808, 813, 814, 815, 816, 817, 818, 822} {
+	for _, at := range []int{807, 808, 813, 814, 815, 816, 817, 818, 822, 824, 825, 826, 827, 828, 829} {
 		for _, kind := range []string{"pulls", "issues"} {
 			missing[proxyRead{number(web, kind, at), ""}] = number(web, kind, 888)
 		}
@@ -134,7 +141,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	open := []proxyRead{
 		{number(web, "issues", 809), ""}, {number(web, "issues", 805), ""}, {number(web, "pulls", 812), ""}, {number(web, "pulls", 819), ""}, {number(web, "issues", 819), ""}, {number(web, "pulls", 823), ""},
 		{checks(web, sharedHead), ""}, {checks(web, sharedFormer), ""}, {checks(web, noHead), ""}, {checks(web, looseHead), ""}, {runs(web, looseHead), ""}, {runs(web, sharedHead), ""}, {runs(web, noHead), ""},
-		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
+		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 908), ""}, {number(vault, "issues", 909), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
 		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""},
 		{number(vault, "pulls", 906), ""}, {checks(vault, linkedHead), ""}, {runs(vault, linkedHead), ""},
 		{"repos/acme/open/pulls/901", ""}, {checks("acme/open", noHead), ""}, {runs("acme/open", noHead), ""},
