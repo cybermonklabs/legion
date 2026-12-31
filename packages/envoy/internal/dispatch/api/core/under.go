@@ -85,15 +85,11 @@ func commentRespondsToInput(owner Owner, input CommentInput) error {
 	return nil
 }
 
-func (s *Server) commentRespondsTo(ctx context.Context, reader model.Actor, owner Owner, input CommentInput) (CommentInput, error) {
+func commentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, owner Owner, input CommentInput) (CommentInput, error) {
 	if input.RespondsTo == nil {
 		return input, nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return input, err
-	}
-	responds, err := readRespondsTo(ctx, pool, reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
+	responds, err := readRespondsTo(ctx, q, reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
 	if err != nil {
 		return input, err
 	}
@@ -162,6 +158,19 @@ func commentUnderPlace(ctx context.Context, q store.Queryer, reader model.Actor,
 		return nil, nil
 	}
 	return place, nil
+}
+
+func commentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner Owner, input CommentInput) (*underPlace, *respondsTo, error) {
+	issue := Deref(owner.IssueKey)
+	place, err := commentUnderPlace(ctx, q, reader, issue, input.Under)
+	if err != nil {
+		return nil, nil, err
+	}
+	responds, err := readRespondsTo(ctx, q, reader, issue, input.RespondsTo, "the comment")
+	if err == nil {
+		err = responds.refuseUnder(Deref(input.Under))
+	}
+	return place, responds, err
 }
 
 func underTarget(address string, kinds []string) (kind, id, issue string, ok bool) {

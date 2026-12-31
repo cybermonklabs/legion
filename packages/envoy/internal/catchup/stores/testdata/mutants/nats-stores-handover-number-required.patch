@@ -1,0 +1,17 @@
+# nats-stores-handover-number-required: a handover that goes back under a new log identity is refused, since it names its list by of_write alone.
+# package: ./internal/catchup/listentry/
+# must fail: TestAHandoverGoesBackWithTheNamesOfItsListThatItHad/back_under_a_new_log
+# must fail: TestAHandoverGoesBackWithTheNamesOfItsListThatItHad/first_number_under_a_new_log
+# must fail: TestAHandoverGoesBackWithTheNamesOfItsListThatItHad/with_a_future_field
+# must fail: TestTheWriterLeavesOutAHandoverNumberThatIsZero/identity_alone
+--- a/packages/envoy/internal/catchup/listentry/list.go
++++ b/packages/envoy/internal/catchup/listentry/list.go
+@@ -120,7 +120,7 @@
+ 		return List{}, err
+ 	}
+ 	if list.Handover != nil {
+-		if list.Ended != "" || !native.ValidNativeSessionID(list.Handover.To) || (list.Handover.OfList == 0 && list.Handover.OfWrite == "") || list.Handover.OfList > native.JSONSequenceMax || list.Handover.Since < 0 {
++		if list.Ended != "" || !native.ValidNativeSessionID(list.Handover.To) || list.Handover.OfList == 0 || list.Handover.OfList > native.JSONSequenceMax || list.Handover.Since < 0 {
+ 			return List{}, errors.New("listentry: the handover is malformed")
+ 		}
+ 	} else if list.Topics == nil {

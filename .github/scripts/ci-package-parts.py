@@ -39,11 +39,13 @@ def plan(packages):
     dispatch = PROGRAMS + '/dispatch' in packages
     if dispatch and touches(API):
         packages = packages | {API}
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     if WEB in packages and not touches(ENVOY):
+        if plugins and {'', 'scripts', CLIENT} <= packages:
+            return ['layout', 'web', 'plugins', 'other']
         if any(not inside(package, WEB) for package in packages):
             return ['layout', 'web', 'other']
         return ['layout', 'other']
-    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
     mixed_listener = PROGRAMS + '/listener' in packages and (
@@ -68,12 +70,21 @@ def plan(packages):
             return ['programs', 'vets', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
+        if {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/accesslog', ENVOY + '/internal/dispatch/auth'} <= packages:
+            return ['programs', 'vets', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
             return ['plugins', 'other']
+        if (CLIENT not in packages and not touches(INFRA) and
+                {'packages/daemon', 'packages/daemon/internal/daemon', ENVOY} <= packages):
+            return ['vets', 'other']
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
+        if {ENVOY, ENVOY + '/internal/dispatch/docs', API + '/tests/issues', API + '/tests/routes'} <= packages:
+            return ['api', 'vets', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
             return ['client', 'vets', 'other']
+        if not dispatch and {'packages/contracts', ENVOY + '/internal/dispatch/text', TELEMETRY} <= packages:
+            return ['client', 'tools', 'events', 'vets', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -100,7 +111,7 @@ def plan(packages):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
-    if server and ENVOY in packages:
+    if ENVOY in packages and (server or (plugins and parts == ['layout', 'web', 'client'])):
         parts.append('vets')
     return parts + ['other'] if parts else []
 
@@ -121,6 +132,8 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
+        return 'vets'
+    if parts == ['vets', 'other'] and label.startswith('//packages/daemon:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
@@ -200,7 +213,7 @@ def receipt(name, labels):
 
 
 def check(parts, directory):
-    expected = {f"bazel-bep-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
+    expected = {f"ci-report-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
     if {path.name for path in directory.iterdir()} != expected.keys():
         sys.exit(f'Expected exactly these test artifacts: {sorted(expected)}')
     for folder, name in expected.items():
