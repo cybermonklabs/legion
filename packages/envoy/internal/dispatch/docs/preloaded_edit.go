@@ -186,7 +186,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
 			break
 		}
-		edit.open, edit.read, edit.rendered = point, markedTree{}, nil
+		edit.open = point
 	}
 	*edit = preloadedEdit{}
 	return roomPoint{}, pointRead{}, nil
@@ -218,9 +218,6 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 		return nil, nil
 	}
 	edit.loaded.Stamp, edit.loaded.Generation = DocumentStamp{Version: bounds.high}, bounds.generation
-	if bounds.high != stand.through {
-		s.readPreloaded(edit)
-	}
 	return edit, nil
 }
 
