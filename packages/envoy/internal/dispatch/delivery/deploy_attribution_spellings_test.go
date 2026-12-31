@@ -112,9 +112,9 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 }
 
 // TestADeployThatTheReleaseBeforeIsStoringStays: a server of the release before writes without the
-// lease. Its transaction holds the deploy of a pull request's one row when a second row is stored and a
-// pass has found another deploy that holds the merge. The pass stores nothing, and after the next one both
-// rows show the first deploy.
+// lease. Its transaction holds the deploy of a pull request's one row. Another such server stores a second
+// row in that time, and a pass has found another deploy that holds the merge. The pass stores nothing, and
+// after the next one both rows show the first deploy.
 func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -132,7 +132,10 @@ func TestADeployThatTheReleaseBeforeIsStoringStays(t *testing.T) {
 		values ('acme/widgets', 1, $1, $2) on conflict (repo, number) do nothing`, merge, first); err != nil {
 		t.Fatal(err)
 	}
-	rig.merged(t, "Acme/Widgets", 1, merge, merged)
+	if _, err := rig.pool.Exec(rig.ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, merge_commit_sha)
+		values ('Acme/Widgets', 1, 'feat: a change', 'https://github.com/Acme/Widgets/pull/1', 'octocat', $1, $2)`, merged, merge); err != nil {
+		t.Fatalf("store the second row as the release before: %v", err)
+	}
 	pool, pid := oneConnectionPool(t, rig.pool)
 	attributed := make(chan error, 1)
 	go func() {

@@ -20,6 +20,7 @@ type shippedPullRequest struct {
 	Repo        string
 	Number      int
 	IssueKey    string
+	DeployID    int64
 	RunID       int64
 	CompletedAt time.Time
 }
@@ -60,7 +61,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 
 func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
 	rows, err := pool.Query(ctx, `
-		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
+		select pr.repo, pr.number, pr.issue_key, ship.ship_deploy, ship.ship_run, ship.ship_at
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
 		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
@@ -74,7 +75,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	var shipped []shippedPullRequest
 	for rows.Next() {
 		var pr shippedPullRequest
-		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt); err != nil {
+		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.DeployID, &pr.RunID, &pr.CompletedAt); err != nil {
 			return nil, err
 		}
 		shipped = append(shipped, pr)
@@ -101,8 +102,8 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	}
 	tag, err := tx.Exec(ctx, `
 		update delivery_pull_requests set deployed_event_at = now()
-		where repo = $1 and number = $2 and issue_key = $3 and deployed_event_at is null
-	`, pr.Repo, pr.Number, pr.IssueKey)
+		where repo = $1 and number = $2 and issue_key = $3 and deploy_id = $4 and deployed_event_at is null
+	`, pr.Repo, pr.Number, pr.IssueKey, pr.DeployID)
 	if err != nil {
 		return false, fmt.Errorf("mark the pull request: %w", err)
 	}

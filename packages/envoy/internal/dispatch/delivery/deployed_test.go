@@ -52,6 +52,24 @@ func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
+func seedShippedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, runID int64, deployed time.Time) shippedPullRequest {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `with deploy as (
+			insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by)
+			values ($1, 'renderer', repeat('a', 40), $4, 'route', $3, '', '{"kind":"system","id":"test"}') returning id
+		)
+		update delivery_pull_requests pr
+		set deploy_id = deploy.id, deploy_merge_sha = pr.merge_commit_sha, deploy_attributed_at = now()
+		from deploy where pr.repo = $1 and pr.number = $2`, repo, number, runID, deployed); err != nil {
+		t.Fatalf("ship %s#%d in run %d: %v", repo, number, runID, err)
+	}
+	shipped, err := listUnrecordedShipped(ctx, pool, repo)
+	if err != nil || len(shipped) != 1 {
+		t.Fatalf("the pull requests without the event of their deploy are %v (%v), want %s#%d alone", shipped, err, repo, number)
+	}
+	return shipped[0]
+}
+
 func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
 	seedDeployRunAttempt(t, ctx, pool, runID, nil, created, done, conclusion)
