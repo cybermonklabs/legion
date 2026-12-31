@@ -909,6 +909,19 @@ for (const width of [390, 1366]) {
       const heading = marginSectionDisclosure(page, "development");
       let open = true;
       await expect(heading).toHaveAttribute("aria-expanded", "true");
+      const gap = await heading.evaluate((button) => {
+        const row = button.closest("section")?.getBoundingClientRect();
+        const sign = button.closest("h2")?.querySelector('[aria-hidden="true"]');
+        if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
+        return [
+          row.right - button.getBoundingClientRect().right,
+          row.right - sign.getBoundingClientRect().right,
+        ];
+      });
+      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
+        expect.closeTo(0, 0),
+        expect.closeTo(0, 0),
+      ]);
       for (const across of [0.1, 0.98]) {
         for (const away of [-21, 21]) {
           await tap(heading, across, away);

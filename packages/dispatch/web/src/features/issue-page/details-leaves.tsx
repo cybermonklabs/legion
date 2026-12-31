@@ -141,7 +141,7 @@ export function PropertySection({
   return (
     <section data-margin-section={name}>
       <h2
-        className={`flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+        className={`relative flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
       >
         <PaletteScope name="page">
           <TextButton
@@ -153,11 +153,15 @@ export function PropertySection({
             {...pageChrome}
           >
             <span className="block pr-4">{MARGIN_SECTION_NAMES[name]}</span>
-            <span aria-hidden="true" className="absolute top-1/2 right-0 -translate-y-1/2">
-              {open ? "−" : "+"}
-            </span>
           </TextButton>
         </PaletteScope>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 right-0 -translate-y-1/2"
+          {...pageChrome}
+        >
+          {open ? "−" : "+"}
+        </span>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
