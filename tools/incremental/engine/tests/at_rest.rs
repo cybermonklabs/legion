@@ -5,11 +5,13 @@
 mod common;
 
 use common::*;
-use incremental::drive::End;
+use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Question, Ran, Unit, Why};
 use incremental::store::Withdrawal;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::symlink;
 
 /// How often each unit started.
 type Starts = RefCell<BTreeMap<String, usize>>;
@@ -369,4 +371,99 @@ fn nothing_is_kept_of_a_unit_that_does_not_come_to_rest() {
     assert!(ends.values().all(End::is_good), "{ends:?}");
     are(&starts, [("one", 1), ("other", 1)], &format!("{ends:?}"));
     runs_nothing(&scratch, &mut plugin);
+}
+
+/// The result of `a` may be used, and it had its two starts, since nothing orders it and `b`, which makes what it reads. Then it can't
+/// be put back: `c` left a link in the place of its output, about which the plug-in says nothing. Something else is withdrawn
+/// meanwhile, so all is decided once more. `a` starts a third time, and the run comes to rest with that.
+#[test]
+fn a_unit_starts_once_more_where_its_result_can_not_be_put_back() {
+    for is_withdrawn in [false, true] {
+        let scratch = Scratch::new();
+        let (starts, store) = (Starts::default(), scratch.store());
+        scratch.write("other", "c");
+        let run = |name: &str| {
+            count(&starts, name);
+            let there = |path: &str| if scratch.path(path).exists() { scratch.read(path) } else { "none".to_owned() };
+            match name {
+                "a" => {
+                    let _ = fs::remove_file(scratch.path("out/x"));
+                    scratch.write("out/x", &format!("a {}", there("in")));
+                    with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "out/x")
+                }
+                "b" => {
+                    scratch.write("in", "b");
+                    with_path(done(name, Vec::new()), "text", "in")
+                }
+                _ => {
+                    scratch.write("out/c", &format!("c {}", there("out/x")));
+                    fs::remove_file(scratch.path("out/x")).unwrap();
+                    symlink("../other", scratch.path("out/x")).unwrap();
+                    if is_withdrawn && starts.borrow()["a"] == 2 {
+                        let id = "of nobody".to_owned();
+                        store.withdraw(&Withdrawal::Record { id, why: "a test".to_owned() }).unwrap();
+                    }
+                    with_path(done(name, vec![Asked::Alone(file("out/x"))]), "text", "out/c")
+                }
+            }
+        };
+        let units = vec![unit("a"), unit("b"), needs("c", &["a"])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+        let ends = scratch.drive(&mut plugin);
+        let what = format!("withdrawn: {is_withdrawn}: {starts:?}, {ends:?}");
+        assert!(ends.values().all(End::is_good), "{what}");
+        assert_eq!(starts.borrow()["a"], if is_withdrawn { 3 } else { 2 }, "{what}");
+    }
+}
+
+/// Each time that `a` is to be kept, somebody withdraws the result of nobody, after that was decided and before it is given out.
+/// So `a` runs, each time once more, though its own result may be used. That comes to rest where it happens a few times. Where it
+/// goes on, the run ends it as any other unit that does not come to rest, and says no more of it. The next run puts back what an
+/// earlier one made, which nobody withdrew.
+#[test]
+fn a_run_ends_in_which_somebody_withdraws_a_result_before_another_one_is_given_out() {
+    for most in [1, 5, 17, usize::MAX] {
+        let scratch = Scratch::new();
+        let (starts, store) = (Starts::default(), scratch.store());
+        let (most_now, withdrawn) = (Cell::new(0), Cell::new(0));
+        let run = |name: &str| {
+            count(&starts, name);
+            let to = format!("out/{name}");
+            scratch.write(&to, "1");
+            with_path(done(name, Vec::new()), "text", &to)
+        };
+        let mut plugin = Closures::new(vec![unit("a"), needs("over", &["a"])], |_, asked| yes(asked), run);
+        plugin.claim = Some(Box::new(|name, _| {
+            if name == "a" && withdrawn.get() < most_now.get() {
+                withdrawn.set(withdrawn.get() + 1);
+                assert!(withdrawn.get() < 100, "this run does not end");
+                let id = format!("of nobody {}", withdrawn.get());
+                store.withdraw(&Withdrawal::Record { id, why: "a test".to_owned() }).unwrap();
+            }
+            Claim::Mine
+        }));
+        scratch.drive(&mut plugin);
+        starts.take();
+        most_now.set(most);
+        let mut engine = scratch.engine(&mut plugin);
+        let ends = drive(&mut engine, &[], 4).unwrap();
+        let what = format!("{most} times: {starts:?}, {ends:?}, {:?}", engine.later());
+        assert!(engine.later().is_empty(), "{what}");
+        drop(engine);
+        assert_eq!(starts.borrow()["a"], most.min(18), "{what}");
+        if most < 18 {
+            assert!(matches!(ends["a"], End::Ran(..)) && ends["over"].is_good(), "{what}");
+        } else {
+            let is_said = |why: &str| why.contains("it started 18 times in this run and does not come to rest");
+            assert!(matches!(&ends["a"], End::Failed(_, why) if is_said(why)), "{what}");
+            assert_eq!(ends["over"], End::CannotRun("it needs a, which has no result".to_owned()), "{what}");
+            most_now.set(0);
+            starts.take();
+            let ends = scratch.drive(&mut plugin);
+            assert!(ends.values().all(End::is_good), "{ends:?}");
+            are(&starts, [], &format!("{ends:?}"));
+        }
+        most_now.set(0);
+        runs_nothing(&scratch, &mut plugin);
+    }
 }

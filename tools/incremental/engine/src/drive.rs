@@ -1033,7 +1033,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             });
             let units: Vec<(Listed, Why)> = units.collect();
             let (units, over): (Vec<_>, Vec<_>) =
-                units.into_iter().partition(|(unit, _)| self.engine.may_start_again(&unit.unit));
+                units.into_iter().partition(|(unit, _)| self.engine.can_start(&unit.unit));
             let is_over = !over.is_empty();
             for (unit, why) in over {
                 // One that failed by itself is told as that.

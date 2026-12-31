@@ -276,13 +276,16 @@ struct AsOf {
     wrote: bool,
 }
 
-/// How often a unit can start in one run: once, and once more where an output of another unit that it read is another one now
-/// ([`Engine::ran_already`]). A run that comes to rest needs no more, as long as what its units make may be used.
+/// How often a unit can start in one run as long as its result may be used: once, and once more where an output of another unit
+/// that it read is another one now ([`Engine::ran_already`]). For more than that it is not decided to run: it stays as it ended,
+/// and the run says that the next one starts it.
 const STARTS: usize = 2;
 
-/// How many more starts a unit can have in one run whose results may not be used: somebody withdraws them meanwhile, or
-/// nothing may be used at all, and then each pass of the run starts all units. The number is a margin and no measured one: two is
-/// the most that was seen in 5,000 random projects. Without it somebody who withdraws without end would let a run go on for ever.
+/// How many more starts a unit can have in one run because its result of this run can't be used: it was withdrawn, no result may
+/// be used at all, it can't be put back, or the load on which its other results rest does not hold. Each of these comes from
+/// outside of the unit and can come again, so where a unit is started only the number counts, whatever the reason is. The number
+/// is a margin and no measured one: with results that may be used no unit of 5,000 random projects had such a start, and
+/// where none may be used the most was four. Without it a run could go on for ever.
 const WITHDRAWN: usize = 16;
 
 /// A unit about which a decision was made.
@@ -1232,6 +1235,7 @@ impl<'a> Engine<'a> {
     /// read, or it does not come to rest.
     pub(crate) fn stays_failed_now(&mut self, unit: &str) {
         self.stay.insert(unit.to_owned());
+        self.later.remove(unit);
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -1881,7 +1885,14 @@ impl<'a> Engine<'a> {
         !self.had_all_starts(unit)
     }
 
-    /// Whether this unit was started as often in this run as a unit can be ([`STARTS`], [`WITHDRAWN`]).
+    /// Whether the run can start this unit, about which it is decided that it runs. A unit whose result may be used does not come
+    /// here a third time ([`Engine::had_all_starts`]), so this is only the end of a run that would have none ([`WITHDRAWN`]).
+    pub(crate) fn can_start(&self, unit: &str) -> bool {
+        self.starts.get(unit).is_none_or(|starts| *starts < STARTS + WITHDRAWN)
+    }
+
+    /// Whether this unit had as many starts in this run as one can have whose result may be used ([`STARTS`]). Those whose result
+    /// was withdrawn do not count.
     fn had_all_starts(&self, unit: &str) -> bool {
         let withdrawn = self.withdrawn.get(unit).map_or(0, BTreeSet::len).min(WITHDRAWN);
         self.starts.get(unit).is_some_and(|starts| *starts >= STARTS + withdrawn)
@@ -1894,7 +1905,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// What is said of a unit that would start more often than [`STARTS`] in this run, for this reason. Nothing is
+    /// What is said of a unit that would start more often in this run than one can ([`Engine::can_start`]), for this reason. Nothing is
     /// kept that it made in this run, from whichever of its starts: that rests on something that did not come to rest.
     pub(crate) fn comes_to_no_rest(&mut self, unit: &str, why: &Why) -> String {
         let question = match why {
@@ -2238,7 +2249,8 @@ impl<'a> Engine<'a> {
                 match (refused, &candidate.own) {
                     (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
                     (None, Some(own)) if self.had_all_starts(candidate.unit) => {
-                        let gives = if own.ended == Ended::Done { self.in_place(own) } else { failed() };
+                        let is_good = own.ended == Ended::Done && !self.stay.contains(candidate.unit);
+                        let gives = if is_good { self.in_place(own) } else { failed() };
                         waits = match std::mem::replace(&mut verdict, gives) {
                             Verdict::Run(why) => Some(why),
                             _ => None,
@@ -2248,7 +2260,11 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
-                if is_own && let Some(alone) = candidate.in_the_next_run(false) {
+                // Of one that stays failed its end says it all.
+                if is_own
+                    && !self.stay.contains(candidate.unit)
+                    && let Some(alone) = candidate.in_the_next_run(false)
+                {
                     later.extend(candidate.in_the_next_run(true).map(|next| (alone, next, waits)));
                 }
                 if is_own && record.as_ref().is_some_and(|record| record.ended != Ended::Done) {
