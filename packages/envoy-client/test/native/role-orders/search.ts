@@ -30,6 +30,10 @@ const FORCE_THAT_WAITS: readonly Order[] = [
   ["want", "claim told to wait", "take blind", "read served"],
   ["take blind", "read served", "claim told to wait"],
 ];
+const HELD_OPEN: readonly Order[] = [
+  [...PASSED_ON, "other takes", "want", "connection", "claim served"],
+  [...HELD, "want", "connection", "other takes", "claim told to wait long", "ask", "read served"],
+];
 const AFTER_ANOTHER: Order = ["other takes", "other releases", ...HELD];
 const OLDER_LEASES: readonly Order[] = [
   [...AFTER_ANOTHER, "the lease before comes back"],
@@ -75,6 +79,41 @@ const UNPROVED_RIGHTS: Order = [
   "rights go",
   "claim told to wait",
 ];
+const LATER = "a quarter of an hour";
+const TAKEN_IN: Order = [...HANDLED, "receipt served"];
+const LET_GO: Order = [...TAKEN_IN, "release", "release served", LATER];
+const RESTORED_UNSEEN: Order = [
+  "release",
+  "release arrives",
+  "an old lease comes back",
+  "time",
+  "a second",
+  ...ASKED,
+];
+export const SLOW_STARTS: readonly Order[] = [
+  LET_GO,
+  [...LET_GO, "an old lease comes back"],
+  [...LET_GO, "a slow look"],
+  [...LET_GO, "a slow look", "beat"],
+  [...LET_GO, "a slow look", "read lost"],
+  [...LET_GO, "a slow look", "an old lease comes back", "read arrives"],
+  [...TAKEN_IN, LATER, ...RESTORED_UNSEEN],
+  [...TAKEN_IN, LATER, "leases are lost", ...RESTORED_UNSEEN],
+  [
+    ...HELD,
+    LATER,
+    "handled",
+    "leases are lost",
+    "release",
+    "receipt arrives",
+    "an old lease comes back",
+    ...ASKED,
+  ],
+  [...TAKEN_IN, LATER, "ask", "release", "time", "release served", "an old lease comes back"],
+  ["want", "claim answer lost", "other takes", "time", "claim served", LATER],
+  [...PASSED_ON, LATER],
+  [...HELD, "rights go", "claim served", LATER],
+];
 const TWO_CLAIMS: readonly Order[] = [
   ["want", "time", "release", "ends"],
   ["want", ...ASKED, "claim answer lost", ...ASKED, "release"],
@@ -115,6 +154,7 @@ export const EARLY_STARTS = [...STARTS.slice(0, 14), ...TWO_CLAIMS, ...FORCE_THA
 export const LATER_STARTS = STARTS.slice(14);
 export const LATE_STARTS = [
   ...LATE_ANSWERS,
+  ...HELD_OPEN,
   ...RESTORED,
   ...OLDER_LEASES,
   ...OLD_RELEASES,

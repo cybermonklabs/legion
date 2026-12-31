@@ -284,7 +284,7 @@ export class RoleMail {
   }
 
   #beat(event: HeartbeatEvent): boolean {
-    const { heartbeat, send, regular, tell, at } = heartbeatStep(
+    const { heartbeat, send, regular, readsMail, tell, at } = heartbeatStep(
       this.#heartbeat,
       event,
       this.#clock.now(),
@@ -310,6 +310,7 @@ export class RoleMail {
       }
     }
     for (const notice of tell) this.#tellSession(notice);
+    if (readsMail) this.#tellRoles({ kind: "push" });
     this.#look();
     return regular;
   }
