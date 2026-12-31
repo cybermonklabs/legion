@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"context"
@@ -15,13 +15,13 @@ import (
 
 // AgentCancelTurn orders the launcher of that run to end this turn, and returns false when the turn had
 // ended already.
-func (r *Runtime) AgentCancelTurn(ctx context.Context, token claim.Token, podUID string, generation uint64, turn string) (bool, error) {
-	session, conversation, err := r.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderCancelTurn)
+func (a Agents) AgentCancelTurn(ctx context.Context, token claim.Token, podUID string, generation uint64, turn string) (bool, error) {
+	session, conversation, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderCancelTurn)
 	if err != nil {
 		return false, err
 	}
 	frame := shimwire.LauncherCancelTurn{ID: rand.Text(), Generation: generation, Session: conversation, Turn: turn}
-	answer, err := giveOrder[shimwire.LauncherCancelTurnAnswer](ctx, r, session, frame, frame.ID, apiTimeout)
+	answer, err := giveOrder[shimwire.LauncherCancelTurnAnswer](ctx, a.launchers, session, frame, frame.ID, cancelBound)
 	switch {
 	case err != nil:
 		return false, err
@@ -33,13 +33,13 @@ func (r *Runtime) AgentCancelTurn(ctx context.Context, token claim.Token, podUID
 
 // AgentCompact orders the launcher of that run to compact the agent's conversation. When it compacted
 // nothing, the reason says why.
-func (r *Runtime) AgentCompact(ctx context.Context, token claim.Token, podUID string, generation uint64, instructions string) (compacted bool, reason string, err error) {
-	session, conversation, err := r.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderCompact)
+func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID string, generation uint64, instructions string) (compacted bool, reason string, err error) {
+	session, conversation, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderCompact)
 	if err != nil {
 		return false, "", err
 	}
 	frame := shimwire.LauncherCompact{ID: rand.Text(), Generation: generation, Session: conversation, Instructions: instructions}
-	answer, err := giveOrder[shimwire.LauncherCompactAnswer](ctx, r, session, frame, frame.ID, runtime.CompactTimeout)
+	answer, err := giveOrder[shimwire.LauncherCompactAnswer](ctx, a.launchers, session, frame, frame.ID, runtime.CompactTimeout)
 	switch {
 	case err != nil:
 		return false, "", err
@@ -49,7 +49,7 @@ func (r *Runtime) AgentCompact(ctx context.Context, token claim.Token, podUID st
 	return *answer.Compacted, answer.Reason, nil
 }
 
-func (d *launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*launcherSession, string, error) {
+func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {
 		return nil, "", runtime.ErrAgentNotOpen
@@ -64,7 +64,7 @@ func (d *launchers) orderSession(token claim.Token, podUID string, generation ui
 	return session, conversation, nil
 }
 
-func (s *launcherSession) agent() shimwire.LauncherAgent {
+func (s *Session) agent() shimwire.LauncherAgent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Child == nil || s.state.Child.Agent == nil {
@@ -73,12 +73,12 @@ func (s *launcherSession) agent() shimwire.LauncherAgent {
 	return *s.state.Child.Agent
 }
 
-func giveOrder[A interface{ Validate() error }](ctx context.Context, r *Runtime, session *launcherSession,
+func giveOrder[A interface{ Validate() error }](ctx context.Context, d *Launchers, session *Session,
 	frame shimwire.Frame, id string, bound time.Duration,
 ) (A, error) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	answer, _, err := r.launchers.requestSession(ctx, session, frame, id)
+	answer, _, err := d.RequestSession(ctx, session, frame, id)
 	said, ok := answer.(A)
 	switch {
 	case err != nil:
