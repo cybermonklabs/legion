@@ -360,7 +360,7 @@ Until then, about five seconds, the one keyword list can score such a row up to 
 
 A note can be cleared once no transaction holds the snapshot horizon back to its save, so one transaction that stays open and holds it back keeps the notes of all later saves, and searches score more rows by their text.
 The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
-Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the job writes the indexes out about ten minutes after it first sees a note it can clear, or later where a write-out fails and a later poll tries again.
+Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the job writes the indexes out normally within about ten minutes of first seeing a note it can clear, or later where a write-out fails and a later poll tries again.
 
 While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
 It misses no row for that and gives no wrong score, but it gets slower as notes gather; saves of one item keep one note.
