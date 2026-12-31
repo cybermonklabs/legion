@@ -99,7 +99,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	}
 	now, next := e.now(), issue.Generation+1
 	ids := make([]int64, 0, len(open)+1)
-	keptRequest := false
+	keptRequest := true
 	for _, defect := range open {
 		switch defect.Kind {
 		case record.DefectKindRequest:
