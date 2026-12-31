@@ -434,6 +434,7 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 		}
 	}
 }
+
 func TestEventLogReadsOnlyItsPage(t *testing.T) {
 	t.Parallel()
 	const newer, hiddenEach = 40_000, 40
