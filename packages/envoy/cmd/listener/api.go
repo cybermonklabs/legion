@@ -582,28 +582,27 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		senderSession := sourceSession
 		recipientSession := targetSession
-		if aliasSend {
-			if (body.Source != "" && body.Source != "agent") || request.Role != "" || request.KeepFor != "" ||
-				(body.Handoff != nil && *body.Handoff) {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages")
+		plain := (body.Source == "" || body.Source == "agent") && request.Role == "" && request.KeepFor == "" &&
+			(body.Handoff == nil || !*body.Handoff)
+		if err := taskSubagentRefusal(sourceSession, targetSession, plain); err != nil {
+			record.refuseSend(w, err)
+			return
+		}
+		if aliasSource {
+			var ok bool
+			senderSession, ok = contracts.TaskSubagentOwner(sourceSession)
+			if !ok {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "source_session")
 				return
 			}
-			if aliasSource {
-				var ok bool
-				senderSession, ok = contracts.TaskSubagentOwner(sourceSession)
-				if !ok {
-					record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "source_session")
-					return
-				}
-				body.SourceSession = sourceSession
-			}
-			if aliasTarget {
-				var ok bool
-				recipientSession, ok = contracts.TaskSubagentOwner(targetSession)
-				if !ok {
-					record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "target_session")
-					return
-				}
+			body.SourceSession = sourceSession
+		}
+		if aliasTarget {
+			var ok bool
+			recipientSession, ok = contracts.TaskSubagentOwner(targetSession)
+			if !ok {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "target_session")
+				return
 			}
 		}
 		if refusal := sessionNotBound(r, logger, senderSession); refusal != "" {
@@ -643,35 +642,20 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
 		dispatchRefusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source")
-		if item.Source != "dispatch" || dispatchRefusal == "" {
-			if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject); refusal != "" {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
-				return
+		ofCaller := func() error {
+			if aliasSend {
+				if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
+					return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused,
+						text: "task subagent addresses cannot carry a targeted delivery mode", fields: []string{"payload"}}
+				}
 			}
-		}
-		if err := item.ValidateSend(); err != nil {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
-			return
-		}
-		if aliasSend {
-			if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses cannot carry a targeted delivery mode", "payload")
-				return
+			if item.Source == "dispatch" && dispatchRefusal != "" {
+				return &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: dispatchRefusal, fields: []string{"source"}}
 			}
+			return nil
 		}
-		switch item.Source {
-		case "dispatch":
-			if dispatchRefusal != "" {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, dispatchRefusal, "source")
-				return
-			}
-		default:
-			if refusal := publisherSourceRefusal(item.Source); refusal != "" {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
-				return
-			}
-		}
-		if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+		if err := sendRefusal(d, item, placed.subject, placed.msgID, dispatchRefusal == "", ofCaller); err != nil {
+			record.refuseSend(w, err)
 			return
 		}
 		chargeItem := item

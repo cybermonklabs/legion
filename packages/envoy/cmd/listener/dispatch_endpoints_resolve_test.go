@@ -373,15 +373,27 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			return item(t, sessionID, source, "", "a message"), map[string]any{"message": "a message", "source": source}
 		}
 	}
+	marked := func(role string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			sent, fields := from("")(t, sessionID)
+			sent.Role, fields["role"] = role, role
+			return sent, fields
+		}
+	}
+	const noRole = "envelope.role is refused: no send for a role goes through this endpoint"
 	for _, row := range []struct {
 		name           string
 		sourceCheck    bool
 		refused, taken func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any)
 		status         int
+		// words are the endpoint's own, where it refuses more than the route does.
+		words string
 	}{
-		{"no room for the origin header", true, leaving(native.OriginHeaderRoomBytes - 1), leaving(native.OriginHeaderRoomBytes), http.StatusRequestEntityTooLarge},
-		{"a publisher named as its sender", true, from("github"), from("ses_first_sender"), http.StatusBadRequest},
-		{"a publisher named as its source with the source check off", false, by("github"), by("agent"), http.StatusBadRequest},
+		{"no room for the origin header", true, leaving(native.OriginHeaderRoomBytes - 1), leaving(native.OriginHeaderRoomBytes), http.StatusRequestEntityTooLarge, ""},
+		{"a publisher named as its sender", true, from("github"), from("ses_first_sender"), http.StatusBadRequest, ""},
+		{"a publisher named as its source with the source check off", false, by("github"), by("agent"), http.StatusBadRequest, ""},
+		{"a task subagent as the sender of a message of Dispatch's", false, from(contracts.TaskSubagentPrefix + "ses_first_sender~1"), from("ses_first_sender"), http.StatusForbidden, ""},
+		{"a role that no claim can name", false, marked("no.role"), from(""), http.StatusBadRequest, noRole},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -409,8 +421,12 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 				}
 				got := resolve(t, refused, sessionID)
 				requireRefusal(t, "the resolve of the same send to "+sessionID, got, listenerwire.DispatchOutcomeBadRequest, "")
-				if got["error"] != told.Error {
-					t.Errorf("the resolve of a send to %s says %q, want the route's words %q", sessionID, got["error"], told.Error)
+				if want := cmp.Or(row.words, told.Error); got["error"] != want {
+					t.Errorf("the resolve of a send to %s says %q, want %q", sessionID, got["error"], want)
+				}
+				if row.words != "" {
+					sent, _ := marked("legion-infra-planner")(t, sessionID)
+					requireRefusal(t, "the resolve of a send to "+sessionID+" for a role that a claim can name", resolve(t, sent, sessionID), listenerwire.DispatchOutcomeBadRequest, "")
 				}
 				requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
 			}

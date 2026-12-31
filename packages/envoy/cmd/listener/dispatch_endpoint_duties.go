@@ -135,23 +135,19 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	unknown := func() (string, any, error) {
 		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
 	}
+	if err := taskSubagentRefusal(request.Envelope.SourceSession, request.SessionID, false); err != nil {
+		return "", nil, d.refusedSend(err)
+	}
 	switch {
-	case isTaskSubagentAddress(request.SessionID):
-		return "", nil, errBadEndpointRequest("a task subagent's address takes plain direct agent messages alone")
+	case request.Envelope.Role != "":
+		return "", nil, errBadEndpointRequest("envelope.role is refused: no send for a role goes through this endpoint")
 	case contracts.TakeoverTarget(request.SessionID):
 		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
-	if refusal, _ := routeSourceRefusal(d.client, request.Envelope.Source, request.Envelope.SourceSession, request.Subject); refusal != "" {
-		return "", nil, errBadEndpointRequest(refusal)
-	}
-	if request.Envelope.Source != "dispatch" {
-		if refusal := publisherSourceRefusal(request.Envelope.Source); refusal != "" {
-			return "", nil, errBadEndpointRequest(refusal)
-		}
-	}
-	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
+	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, true, nil); err != nil {
 		return "", nil, d.refusedSend(err)
 	}
 	ended, err := beginReports(d)
@@ -197,8 +193,12 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	return answered(connection, answer)
 }
 
-// refusedSend makes err the request's own fault where the send route answers it with a 400 or a 413.
+// refusedSend makes err the request's own fault where the send route answers it with a 400, a 403 or a 413.
 func (d *listenerDeps) refusedSend(err error) error {
+	var refused *errSendRefused
+	if errors.As(err, &refused) {
+		return errBadEndpointRequest(refused.text)
+	}
 	if !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 		return err
 	}
