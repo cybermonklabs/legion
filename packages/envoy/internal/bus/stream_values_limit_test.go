@@ -65,7 +65,7 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {
@@ -90,10 +90,10 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 		other   = `{"message":{"subject":"x.\n","seq":7,"data":"eA=="}}`
-		index   = `{"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
+		index   = `{"config":{"name":"S"},"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}}`
 	)
 	last := func(subject string) func(bus.JetStreamAPI) (any, error) {
 		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject, "test") }

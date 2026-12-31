@@ -1,0 +1,17 @@
+# nats-kvpublish-number-not-above-the-revision: a write at a stated revision takes a confirmation whose number is not above that revision.
+# package: ./internal/kvpublish/
+# must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update
+# must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update_with_headers
+# must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/update_that_expires
+# must fail: TestAWriteAtARevisionTakesOnlyANumberAboveIt/delete
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -117,7 +117,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
+ 	case ack.Error != nil:
+ 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
+-	case ack.Stream == "", ack.Sequence <= revision, stream != "" && ack.Stream != stream:
++	case ack.Stream == "", ack.Sequence == 0, stream != "" && ack.Stream != stream:
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	}
+ 	return ack.Sequence, nil

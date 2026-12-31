@@ -31,8 +31,10 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipherclient
 	natscred
 	internal/bus
+	internal/catchup
 	internal/catchup/mailrules
 	internal/catchup/stores
+	internal/kvpublish
 	scripts/testdata/revocation-probe
 	infra/core
 	infra/gcp
@@ -77,7 +79,7 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup/mailrules, internal/catchup/stores, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/mailrules, internal/catchup/stores, internal/kvpublish, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census or infra/hubfile.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
@@ -96,9 +98,10 @@ fails. A named test that passes, skips or does not run there is a hole; one with
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
 infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
-ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
-render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
-the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+ENVOY_TEST_BINARIES manifest. The tests of ./infra/gcp/ and ./internal/catchup/ are built with the tag
+natslive. Those of ./infra/gcp/ that render the hub with Helm take the program that CLUSTERED_HUB_HELM
+names, else the pinned Helm, which the script downloads; without either, a mutant that names such a
+test is UNKNOWN and the others run.
 A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
@@ -651,6 +654,9 @@ nats_build() {
 		mkdir -p "$root/.test-bin"
 		(cd "$root/packages/envoy" && GOWORK=off go build -o "$root/.test-bin/calloutd" ./internal/testnats/cmd/calloutd) \
 			>>"$log" 2>&1 </dev/null || return 1
+	fi
+	if [[ "$package" == ./internal/catchup/ ]]; then
+		tags=(-tags testhooks,natslive)
 	fi
 	if [[ "$package" == ./infra/* ]]; then
 		module="$module/infra"

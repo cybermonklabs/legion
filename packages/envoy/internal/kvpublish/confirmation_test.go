@@ -1,0 +1,109 @@
+package kvpublish_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+type write func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error)
+
+var atRevision = map[string]write{
+	"update": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.Update(ctx, conn, subject, []byte("x"), 7)
+	},
+	"update_with_headers": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.UpdateHeaders(ctx, conn, "KV_MARKS", subject, []byte("x"), nil, 7)
+	},
+	"update_that_expires": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.UpdateExpiring(ctx, conn, subject, []byte("x"), 7, time.Hour)
+	},
+	"delete": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return 0, kvpublish.Delete(ctx, conn, subject, 7)
+	},
+}
+
+var atNoRevision = map[string]write{
+	"put": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.Put(ctx, conn, subject, []byte("x"))
+	},
+	"remove": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return 0, kvpublish.Remove(ctx, conn, subject)
+	},
+}
+
+func confirmed(stream string, sequence uint64) string {
+	return fmt.Sprintf(`{"stream":%q,"seq":%d}`, stream, sequence)
+}
+
+func connected(t *testing.T) *nats.Conn {
+	t.Helper()
+	_, url := testnats.Start(t)
+	return testnats.Connect(t, url)
+}
+
+func answered(t *testing.T, conn *nats.Conn, do write, answer string) (uint64, error) {
+	t.Helper()
+	subject := fmt.Sprintf("$KV.MARKS.%x", answer)
+	testnats.RespondOn(t, conn, subject, answer)
+	return do(testnats.Context(t), conn, subject)
+}
+
+func requireStored(t *testing.T, conn *nats.Conn, do write, answer string) {
+	t.Helper()
+	_, err := answered(t, conn, do, answer)
+	require.NoError(t, err, answer)
+}
+
+func requireUnknown(t *testing.T, conn *nats.Conn, do write, answer string) {
+	t.Helper()
+	revision, err := answered(t, conn, do, answer)
+	require.True(t, kvpublish.IsOutage(err), "%s ended with %v", answer, err)
+	require.NotErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, answer)
+	require.Zero(t, revision, answer)
+}
+
+func TestAWriteAtARevisionTakesOnlyANumberAboveIt(t *testing.T) {
+	for name, do := range atRevision {
+		t.Run(name, func(t *testing.T) {
+			conn := connected(t)
+			requireUnknown(t, conn, do, confirmed("KV_MARKS", 6))
+			requireUnknown(t, conn, do, confirmed("KV_MARKS", 7))
+			requireStored(t, conn, do, confirmed("KV_MARKS", 8))
+		})
+	}
+}
+
+func TestAWriteToABucketTakesOnlyItsStream(t *testing.T) {
+	for _, writes := range []map[string]write{atRevision, atNoRevision} {
+		for name, do := range writes {
+			t.Run(name, func(t *testing.T) {
+				conn := connected(t)
+				requireUnknown(t, conn, do, confirmed("ENVOY_NOTIFICATIONS", 8))
+				requireUnknown(t, conn, do, confirmed("KV_MARKS_OF_OTHERS", 8))
+				requireStored(t, conn, do, confirmed("KV_MARKS", 8))
+			})
+		}
+	}
+}
+
+func TestAnAnswerThatConfirmsNothingLeavesTheWriteUnknown(t *testing.T) {
+	for _, writes := range []map[string]write{atRevision, atNoRevision} {
+		for name, do := range writes {
+			t.Run(name, func(t *testing.T) {
+				conn := connected(t)
+				for _, answer := range []string{`stored`, `{}`, `{"stream":"KV_MARKS"}`, `{"seq":8}`} {
+					requireUnknown(t, conn, do, answer)
+				}
+			})
+		}
+	}
+}
