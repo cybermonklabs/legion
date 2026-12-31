@@ -61,6 +61,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.AppCpu, a.AppMemory, a.AppEphemeralStorage = pulumi.StringRef("1"), pulumi.StringRef("4Gi"), pulumi.StringRef("2Gi")
 			a.ProxyCpu, a.ProxyMemory, a.ProxyEphemeralStorage = pulumi.StringRef("1"), pulumi.StringRef("2Gi"), pulumi.StringRef("1Gi")
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
+			a.AppPdbMinAvailable = pulumi.IntRef(1)
 			a.ConsumerNames = "fresh"
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
