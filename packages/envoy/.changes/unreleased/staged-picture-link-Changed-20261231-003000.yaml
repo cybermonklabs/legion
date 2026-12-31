@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  An open page of `legion-envoy-v59.3.0` goes on writing while Dispatch is updated to this release, and after it.
+  A page of a release that creates a plan task's `role` is read-only once no server of that release is left, until it is loaded again or such a server runs again: this release only reads `role`.
+  For that, this release reads the link around a picture and stores no new one: a write that brings a linked picture into a document that holds none stores the picture without its link, and the server logs the document and the number of links.
+  A document that holds a linked picture keeps its links, and a page that does not know the link is read-only there.
+  Two writes drop them all the same in this release: an edit request that takes out the only linked picture and inserts one again, and an upload that repairs a document outside the Proof schema.
+  A linked picture that is cut and pasted in the browser editor loses its link in this release.
+time: 2026-12-31T00:30:00Z
+custom:
+  Issue: INFRA-7437

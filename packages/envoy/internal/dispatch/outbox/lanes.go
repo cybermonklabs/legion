@@ -19,8 +19,8 @@ type lanes struct {
 	// sequence of statements one lookup read makes (loadLookups) - every use of the pool a batch
 	// makes, since the batches of one scan share one mark of its one-connection-per-caller rule
 	// (poolguard.ErrNestedAcquire) - and never across a send.
-	statements    sync.Mutex
-	afterGateWait func()
+	statements sync.Mutex
+	laneHooks
 	// wake is the scan's wake (Outbox.signal), given when an owner is released, so its next events
 	// and the owners a full batch left behind are read at once.
 	wake func()
@@ -85,13 +85,9 @@ func (l *lanes) lock() {
 	if l == nil {
 		return
 	}
-	if l.afterGateWait != nil {
-		if l.statements.TryLock() {
-			return
-		}
-		l.afterGateWait()
+	if !l.tookGateBeforeWait(&l.statements) {
+		l.statements.Lock()
 	}
-	l.statements.Lock()
 }
 
 func (l *lanes) unlock() {

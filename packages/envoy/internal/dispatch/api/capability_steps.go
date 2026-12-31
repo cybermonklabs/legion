@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -99,7 +100,7 @@ func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityC
 }
 
 func noDeclarationReason(command string) string {
-	for _, left := range goingToolsLeftOut {
+	for _, left := range apigoing.GoingToolsLeftOut {
 		if left.Tool == command {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}
@@ -155,6 +156,9 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 	called := call.arguments
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
+	}
+	if call.elsewhere != "" {
+		return nil, append(gaps, routeNotChosenGap(call.elsewhere))
 	}
 	route, path, chosen := core.ChooseGoingRoute(entry, called, session)
 	if !chosen {

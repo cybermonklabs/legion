@@ -74,6 +74,63 @@ func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.
 	}
 }
 
+func twoPods(first, second float64) (a, b cgSeries) {
+	a, b = defaultSeries("dispatch", first), defaultSeries("dispatch", second)
+	b.pod, b.usage0, b.memory = "dispatch-1", 9e12, 5<<30
+	b.from, b.to = b.from.Add(2*time.Second), b.to.Add(2*time.Second)
+	return a, b
+}
+
+func TestCgroupMergeSumsThePodsThatRunAtTheSameTime(t *testing.T) {
+	a, b := twoPods(3, 15)
+	cf, _ := mergeLines(t, append(a.lines(nil, nil), b.lines(nil, nil)...))
+	d := cf.Roles["dispatch"]
+	if !cgNearPtr(d.CoresMean, 18) || !cgNearPtr(d.CPUS, 10800) || !cgNearPtr(d.CoresPeak5s, 18) || !cgNearPtr(d.LimitCores, 16) {
+		t.Errorf("cores_mean %v, cpu_s %v, cores_peak_5s %v, limit_cores %v; want 18, 10800, 18, and one container's 16",
+			deref(d.CoresMean), deref(d.CPUS), deref(d.CoresPeak5s), deref(d.LimitCores))
+	}
+	if d.WorkingSetBytesMax == nil || *d.WorkingSetBytesMax != 4<<30 || !cgNearPtr(d.WorkingSetBytesMean, 3<<30) {
+		t.Errorf("working set max %v, mean %v; want the highest pod's 4 GiB, and 3 GiB", d.WorkingSetBytesMax, deref(d.WorkingSetBytesMean))
+	}
+	if cf.Failed || d.Restarts != 0 || d.Samples != 240 || d.MaxGapS > 5 {
+		t.Errorf("failed %v, restarts %d, samples %d, max gap %v s; want none, 0, 240, at most 5", cf.Failed, d.Restarts, d.Samples, d.MaxGapS)
+	}
+	for m, minute := range d.Minutes {
+		if minute == nil || math.Abs(minute.Cores-18) > 1e-9 {
+			t.Errorf("minute %d is %+v, want 18 cores", m, minute)
+		}
+	}
+	for pod, want := range map[string]float64{"dispatch-0": 3, "dispatch-1": 15} {
+		if p := d.ByPod[pod]; !cgNearPtr(p.CoresMean, want) || !cgNearPtr(p.LimitCores, 16) {
+			t.Errorf("by_pod %s: cores_mean %v of %v; want %v of 16", pod, deref(p.CoresMean), deref(p.LimitCores), want)
+		}
+	}
+	if c := cf.resources(); c.dispatch != "18.00 / 18.00" || c.workingSet != "4,096" {
+		t.Errorf("the tables show Dispatch at %q cores and %q MiB; want 18.00 / 18.00 and 4,096", c.dispatch, c.workingSet)
+	}
+}
+
+func TestCgroupMergeTellsAReplacedPodFromAnUnreadOne(t *testing.T) {
+	a, b := twoPods(2, 2)
+	unread := func(at time.Time) bool {
+		return at.After(curveCGStart.Add(100*time.Second)) && at.Before(curveCGStart.Add(160*time.Second))
+	}
+	cf, _ := mergeLines(t, append(a.lines(nil, nil), b.lines(nil, unread)...))
+	if d := cf.Roles["dispatch"]; !cf.Failed || d.MaxGapS != 65 {
+		t.Errorf("one pod unread: failed %v, max gap %v s; want a failure over its 65 s", cf.Failed, d.MaxGapS)
+	}
+
+	a.to = curveCGStart.Add(297 * time.Second)
+	c := defaultSeries("dispatch", 2)
+	c.pod, c.from = "dispatch-2", curveCGStart.Add(320*time.Second)
+	cf, _ = mergeLines(t, slices.Concat(a.lines(nil, nil), b.lines(nil, nil), c.lines(nil, nil)))
+	d := cf.Roles["dispatch"]
+	if want := 2 * (297.0 + 280 + 600); cf.Failed || !cgNearPtr(d.CPUS, want) || d.Restarts != 1 || len(d.ByPod) != 3 {
+		t.Errorf("one pod replaced: failed %v %+v, cpu_s %v, restarts %d, by_pod %v; want none, %v, 1 and 3 pods",
+			cf.Failed, cf.Failures, deref(d.CPUS), d.Restarts, d.ByPod, want)
+	}
+}
+
 // TestCgroupMergeMarksASixtySecondGapFailedAndKeepsOtherReasons: a 60 s gap in Postgres's samples
 // fails the step; step-failed.json keeps the shell's restart reason, gains one sampler_gap reason,
 // and a re-run does not add it again. The merge still exits 0.
@@ -398,6 +455,27 @@ func TestCgroupMergeAddsDispatchCPUSaturation(t *testing.T) {
 	dir, samples = cgReplayDir(t, lines, curveCGEnd.Add(time.Minute), saturatedCPU)
 	if _, rec = mergeReplay(t, dir, samples); rec.Saturated || len(rec.SaturatedReasons) != 0 {
 		t.Errorf("15 cores in 4%% of the intervals and no loadgen reason: saturated %v %v; want false with none", rec.Saturated, rec.SaturatedReasons)
+	}
+}
+
+func TestCgroupMergeFillsTheReplayBlockFromEachPod(t *testing.T) {
+	pods := func(first, second float64) []string {
+		from, to := curveCGStart.Add(-2*time.Minute), curveCGEnd.Add(time.Minute)
+		lines := cgPiecewise(from, to, replayCores(first), nil)
+		for _, line := range cgPiecewise(from, to, replayCores(second), nil) {
+			lines = append(lines, strings.Replace(line, `"pod":"dispatch-0"`, `"pod":"dispatch-1"`, 1))
+		}
+		return lines
+	}
+	dir, samples := cgReplayDir(t, pods(8, 8), curveCGEnd.Add(time.Minute))
+	_, rec := mergeReplay(t, dir, samples)
+	if !cgNearPtr(rec.DispatchCPUS, 9600) || !cgNearPtr(rec.IdleCoresBefore, 1) || !cgNearPtr(rec.DrainCPUS, 120) || rec.Saturated {
+		t.Errorf("dispatch_cpu_s %v, idle_cores_before %v, drain_cpu_s %v, saturated %v; want 9600, 1, 120 and no",
+			deref(rec.DispatchCPUS), deref(rec.IdleCoresBefore), deref(rec.DrainCPUS), rec.SaturatedReasons)
+	}
+	dir, samples = cgReplayDir(t, pods(0.5, 15), curveCGEnd.Add(time.Minute))
+	if _, rec = mergeReplay(t, dir, samples); !sameCgroupReasons(rec.SaturatedReasons, "dispatch_cpu") {
+		t.Errorf("one pod at 15 of its 16 cores: %v; want dispatch_cpu", rec.SaturatedReasons)
 	}
 }
 

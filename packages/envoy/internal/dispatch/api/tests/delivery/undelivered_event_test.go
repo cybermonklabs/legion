@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -141,7 +142,7 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	for role, want := range map[string]bool{"legion-test-test-7-tester": true, "TEST.tester": true, "vlx-6771-helper": false} {
-		if got := api.RoleOfAnotherProjectForTest(role, ""); got != want {
+		if got := conversations.RoleOfAnotherProjectForTest(role, ""); got != want {
 			t.Errorf("on a document of no project, %s is a role of another project: %t, want %t", role, got, want)
 		}
 	}
@@ -158,7 +159,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		if err != nil {
 			t.Fatalf("append the event: %v", err)
 		}
-		read, err := api.ReadUndeliveredEventForTest(t.Context(), tx, event.ID)
+		read, err := conversations.ReadUndeliveredEventForTest(t.Context(), tx, event.ID)
 		if err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
