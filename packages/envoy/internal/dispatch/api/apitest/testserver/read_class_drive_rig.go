@@ -22,10 +22,9 @@ import (
 )
 
 type DriveGitHub struct {
-	Mu                sync.Mutex
-	pulls             func(repo, sha string) string
-	compare           func(base, head string) string
-	InstallationReads map[string]bool
+	Mu      sync.Mutex
+	pulls   func(repo, sha string) string
+	compare func(base, head string) string
 }
 
 func (g *DriveGitHub) answersPulls(body func(repo, sha string) string) {
@@ -55,11 +54,6 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-		g.Mu.Lock()
-		if g.InstallationReads != nil {
-			g.InstallationReads[repoOf(r)] = true
-		}
-		g.Mu.Unlock()
 		if !installed[repoOf(r)] {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)

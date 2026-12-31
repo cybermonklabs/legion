@@ -10,14 +10,13 @@ hold a test to a plan, a count or a time that the race detector changes run one 
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
 part whose tests need the race detector comes before it.
 
-The tests of test_membership/on_request measure, record or dump what no input of a test target
-declares: a seeded or restored database, a file of answers, the time of a quiet machine. No test
-target runs them: the go_test leaves them out, and `on_request` is a go_test_by_hand
-(bazel/go/by_hand.bzl) that a person runs with `bazel run`, in the shell's environment.
+The tests of test_membership/on_request measure or check what no input of a test target declares:
+a database prepared by hand or a machine quiet enough to time a read. The go_test leaves them
+out. A person runs the `on_request` executable with `bazel run` in the shell's environment.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:by_hand.bzl", "go_test_binary_build_attrs", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
 
@@ -648,23 +647,10 @@ def go_test_fixture_binary(name, of):
     build = native.existing_rule(of + "_inner")
     if not build or build["kind"] != "go_test_binary":
         fail("%s: declare the Go test part %s before the fixture binary" % (name, of))
-    attrs = {
-        key: build[key]
-        for key in [
-            "data",
-            "deps",
-            "embed",
-            "embedsrcs",
-            "gc_goopts",
-            "gotags",
-            "importpath",
-            "local_test_tags",
-            "srcs",
-            "target_compatible_with",
-            "x_defs",
-        ]
-        if key in build
-    }
+    attrs = go_test_binary_build_attrs(build)
+    for key in ["importpath", "local_test_tags"]:
+        if key in build:
+            attrs[key] = build[key]
     go_test_binary(
         name = name,
         race = "off",

@@ -14,6 +14,9 @@ The cap is in the test's environment, so in its key; with `services`, the server
 A part takes no cap from its base.
 A wrapped Go test's inner is an executable, not a second test.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
+A standalone `go_test_binary` tagged `ci-fixture`, such as `issues:flat_cost_builder`, builds an input for another test.
+It claims no coverage in `bazel/go/go_name_lists.py`.
+A binary tagged `ci-inner` still belongs to its wrapper if it also carries `ci-fixture`.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 rules_go's generated test main unsets it before any test runs, so a test that must know Bazel runs it reads `TEST_SRCDIR`, as `testdb.RequireUnderBazel` does.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.

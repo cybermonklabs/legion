@@ -145,7 +145,14 @@ func flatCostFixturePath(t *testing.T, variable string) string {
 	return filepath.Join(os.Getenv("TEST_SRCDIR"), name)
 }
 
-func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTableFingerprint {
+type flatCostTable struct {
+	name        string
+	partitioned bool
+	columns     []string
+	leaves      []string
+}
+
+func flatCostCatalog(t *testing.T, database *store.Store) []flatCostTable {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select format('%I.%I', n.nspname, c.relname), c.relkind = 'p',
@@ -164,21 +171,30 @@ func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTa
 		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
 		order by format('%I.%I', n.nspname, c.relname) collate "C"`)
 	if err != nil {
-		t.Fatalf("list the flat-cost fixture tables: %v", err)
+		t.Fatalf("list the flat-cost fixture catalog: %v", err)
 	}
-	type catalogEntry struct {
-		name        string
-		partitioned bool
-		columns     []string
-		leaves      []string
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogEntry, error) {
-		var table catalogEntry
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (flatCostTable, error) {
+		var table flatCostTable
 		return table, row.Scan(&table.name, &table.partitioned, &table.columns, &table.leaves)
 	})
 	if err != nil || len(tables) == 0 {
 		t.Fatalf("list the flat-cost fixture catalog: got %d tables: %v", len(tables), err)
 	}
+	return tables
+}
+
+func flatCostTableRows(table string, columns []string) string {
+	if len(columns) == 0 {
+		return `select '[]' as row_text from ` + table
+	}
+	return `select row_to_json(kept)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from ` + table + `) kept`
+}
+
+const flatCostSortedRowDigest = `coalesce(md5(string_agg(row_text, chr(10) order by row_text collate "C")), '')`
+
+func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTableFingerprint {
+	t.Helper()
+	tables := flatCostCatalog(t, database)
 	fingerprint := make([]flatCostTableFingerprint, len(tables))
 	stored := make(map[string]int, len(tables))
 	batch := &pgx.Batch{}
@@ -194,11 +210,8 @@ func fingerprintFlatCostTables(t *testing.T, database *store.Store) []flatCostTa
 			continue
 		}
 		stored[table.name] = i
-		rows := `select '[]' as row_text from only ` + table.name
-		if len(columns) > 0 {
-			rows = `select row_to_json(kept)::text as row_text from (select ` + strings.Join(columns, ", ") + ` from only ` + table.name + `) kept`
-		}
-		batch.Queue(`select count(*), coalesce(md5(string_agg(row_text, chr(10) order by row_text collate "C")), '') from (` + rows + `) as rows`).QueryRow(func(row pgx.Row) error {
+		rows := flatCostTableRows("only "+table.name, columns)
+		batch.Queue(`select count(*), ` + flatCostSortedRowDigest + ` from (` + rows + `) as rows`).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&fingerprint[i].Rows, &fingerprint[i].Digest)
 		})
 	}

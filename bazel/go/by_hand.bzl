@@ -4,6 +4,20 @@ load("@rules_go//go:def.bzl", "go_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
 
+def go_test_binary_build_attrs(build):
+    """Source, dependency, data and build attributes shared by standalone test binaries."""
+    return {
+        "srcs": build["srcs"],
+        "embed": build.get("embed", []),
+        "embedsrcs": build.get("embedsrcs", []),
+        "deps": build.get("deps", []),
+        "data": build.get("data", []),
+        "x_defs": build.get("x_defs", {}),
+        "gc_goopts": build.get("gc_goopts", []),
+        "gotags": build.get("gotags", []),
+        "target_compatible_with": build.get("target_compatible_with", []),
+    }
+
 def go_test_by_hand(name, of, tests, visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
 
@@ -36,16 +50,8 @@ def go_test_by_hand(name, of, tests, visibility = None):
     go_test_binary(
         name = binary,
         args = args,
-        srcs = build["srcs"],
-        embed = build.get("embed", []),
-        embedsrcs = build.get("embedsrcs", []),
-        deps = build.get("deps", []),
-        data = build.get("data", []),
-        x_defs = build.get("x_defs", {}),
-        gc_goopts = build.get("gc_goopts", []),
-        gotags = build.get("gotags", []),
-        target_compatible_with = build.get("target_compatible_with", []),
         testonly = True,
+        **go_test_binary_build_attrs(build)
     )
     sh_binary(
         name = name,

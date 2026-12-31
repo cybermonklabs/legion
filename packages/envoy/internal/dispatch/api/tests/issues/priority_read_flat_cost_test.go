@@ -45,7 +45,7 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 	if storetest.WithoutOwableIndexes() {
 		// The archived databases contain the current indexes. Open builds an index-free seed in this mode.
 		t.Log("growing the flat-cost fixture without owable indexes")
-	} else if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" || os.Getenv("DISPATCH_FLAT_COST_FINGERPRINT") != "" {
+	} else if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("DISPATCH_FLAT_COST_FINGERPRINT") != "" {
 		readRestoredFlatCostFixture(t)
 		return
 	}
@@ -293,9 +293,9 @@ func TestTheBulkFlatCostGrowthWritesWhatItsTriggersWrite(t *testing.T) {
 		return database
 	}
 	perRow, again, bulk := grown(growFlatCostFixturePerRow), grown(growFlatCostFixturePerRow), grown(growFlatCostFixture)
-	tables := flatCostCatalog(t, perRow)
+	tables := flatCostStoredCatalog(t, perRow)
 	for _, database := range []*store.Store{again, bulk} {
-		if other := flatCostCatalog(t, database); !slices.EqualFunc(tables, other, func(a, b flatCostTable) bool {
+		if other := flatCostStoredCatalog(t, database); !slices.EqualFunc(tables, other, func(a, b flatCostTable) bool {
 			return a.name == b.name && slices.Equal(a.columns, b.columns)
 		}) {
 			t.Fatalf("the databases' catalogs list different tables or columns")
@@ -351,33 +351,11 @@ func TestTheBulkFlatCostGrowthWritesWhatItsTriggersWrite(t *testing.T) {
 	}
 }
 
-type flatCostTable struct {
-	name    string
-	columns []string
-}
-
-// flatCostCatalog lists each table of database outside the system schemas, by its quoted name,
-// with its quoted columns in their order.
-func flatCostCatalog(t *testing.T, database *store.Store) []flatCostTable {
+func flatCostStoredCatalog(t *testing.T, database *store.Store) []flatCostTable {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select format('%I.%I', n.nspname, c.relname), array_agg(format('%I', a.attname) order by a.attnum)
-		from pg_class c
-		join pg_namespace n on n.oid = c.relnamespace
-		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
-		group by n.nspname, c.relname
-		order by 1`)
-	if err != nil {
-		t.Fatalf("list the tables of the catalog: %v", err)
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (flatCostTable, error) {
-		var table flatCostTable
-		return table, row.Scan(&table.name, &table.columns)
+	tables := slices.DeleteFunc(flatCostCatalog(t, database), func(table flatCostTable) bool {
+		return table.partitioned || len(table.columns) == 0
 	})
-	if err != nil {
-		t.Fatalf("list the tables of the catalog: %v", err)
-	}
 	if len(tables) == 0 {
 		t.Fatalf("the catalog lists no table, so the comparison could not see anything")
 	}
@@ -420,11 +398,8 @@ func flatCostRowDigests(t *testing.T, database *store.Store, tables []flatCostTa
 		if len(kept[i]) == 0 {
 			continue
 		}
-		values := make([]string, len(kept[i]))
-		for j, column := range kept[i] {
-			values[j] = "quote_nullable(" + column + "::text)"
-		}
-		batch.Queue(`select coalesce(md5(string_agg(r, chr(10) order by r)), '') from (select concat_ws(',', ` + strings.Join(values, ", ") + `) as r from ` + table.name + `) s`).QueryRow(func(row pgx.Row) error {
+		rows := flatCostTableRows(table.name, kept[i])
+		batch.Queue(`select ` + flatCostSortedRowDigest + ` from (` + rows + `) as rows`).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&out[i])
 		})
 	}

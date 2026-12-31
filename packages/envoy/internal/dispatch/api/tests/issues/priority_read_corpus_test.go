@@ -6,8 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"math"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,9 +47,6 @@ const (
 	readCorpusSmallestPriority = 4
 	readCorpusParked           = 991
 	readCorpusBacklogSeeds     = 255
-	readCorpusEventsMedian     = 15
-	readCorpusEventsMean       = 44
-	readCorpusEventsMost       = 500
 	readCorpusHeapPagesLeast   = 3200
 	readCorpusToastPagesLeast  = 11000
 	readCorpusRowBytesLeast    = 5000
@@ -82,10 +76,6 @@ type readCorpus struct {
 
 const readCorpusTemplate = "the priorities read's corpus of production's counts (buildPrioritiesReadCorpus)"
 
-func prioritiesReadFullHistory() bool {
-	return os.Getenv(benchtime.TimingEnv) != "" || os.Getenv("DISPATCH_APPEND_COST") == "1"
-}
-
 var readCorpusBuilt readCorpusCensus
 
 func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
@@ -102,7 +92,7 @@ func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store) error {
 	t.Helper()
 	began := time.Now()
-	return populatePrioritiesReadCorpus(t, ctx, database, 1, prioritiesReadFullHistory(), func(database *store.Store, owed int) {
+	return populatePrioritiesReadCorpus(t, ctx, database, 1, false, func(database *store.Store, owed int) {
 		readCorpusBuilt = readCorpusCensusOf(t, database)
 		readCorpusBuilt.filled = owed
 		readCorpusBuilt.took = time.Since(began)
@@ -333,12 +323,7 @@ func (c readCorpusCensus) Hold(t *testing.T) {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
 		}
 	}
-	if prioritiesReadFullHistory() {
-		if c.eventsMedian != readCorpusEventsMedian || int(math.Round(c.eventsMean)) != readCorpusEventsMean || c.eventsMost > readCorpusEventsMost {
-			faults = append(faults, fmt.Sprintf("events per issue: median %d, mean %.2f and max %d; want %d, about %d and at most %d",
-				c.eventsMedian, c.eventsMean, c.eventsMost, readCorpusEventsMedian, readCorpusEventsMean, readCorpusEventsMost))
-		}
-	} else if c.events <= c.issues*2 || c.eventsMost != 4 {
+	if c.events <= c.issues*2 || c.eventsMost != 4 {
 		faults = append(faults, fmt.Sprintf("%d events across %d issues, at most %d per issue; want creation and subsequent changes, with the longest histories of four",
 			c.events, c.issues, c.eventsMost))
 	}
