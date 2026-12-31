@@ -28,7 +28,7 @@ import {
 } from "./mailbox";
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
-import { elsewhereUntil } from "./session-elsewhere";
+import { elsewhereUntil, named } from "./session-elsewhere";
 import { isGapBeingSaved } from "./session-news";
 import { numbered, paced, type Refusal } from "./session-refusals";
 import {
@@ -63,9 +63,10 @@ export function callList(turn: Turn): void {
   if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
-  const { newest, pace = {} } = turn.state.confirming;
+  const { newest, again, pace = {} } = turn.state.confirming;
   const notice = next === undefined ? undefined : noticeAlone(follows, next.call);
-  const isEarly = notice !== undefined && notice > newest && !can(turn, pace);
+  const isAgain = [...(next?.call.notices.keys() ?? [])].some((topic) => again?.has(topic));
+  const isEarly = notice !== undefined && (notice > newest || isAgain) && !can(turn, pace);
   if (next === undefined || isEarly) {
     for (const word of follows.changes.values()) later(turn, word.until);
     later(turn, passiveListAt(follows, turn.now));
@@ -102,9 +103,9 @@ export function callRead(turn: Turn): void {
   const demand = readWanted(turn.state.mailbox, {
     now: turn.now,
     isFree: free(turn.state),
-    hasWaiting: hasWaiting(turn.state),
+    hasWaiting: end === undefined && hasWaiting(turn.state),
     listDue: isMailHeld(turn.state.follows),
-    until: turn.state.hostPause,
+    until: end === undefined ? turn.state.hostPause : undefined,
     gaps: turn.state.gapDemand !== undefined,
   });
   if (demand === undefined) {
@@ -170,7 +171,6 @@ function isRefusalAhead(state: Session): boolean {
     mailbox.reading !== "none" &&
     mailbox.hasMore &&
     free(state) &&
-    !hasWaiting(state) &&
     [...refusals.pending].some(([id, one]) => !shown.has(id) && isRefusalInTime(state, one))
   );
 }
@@ -281,6 +281,7 @@ export function callReceipt(turn: Turn): void {
   };
   update(turn, { mailbox: nameGaps(sendPlace(turn.state.mailbox, receipt.spot), receipt.gaps) });
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
+  update(turn, { elsewhere: named(turn.state.elsewhere, { kind: "receipt", store }) });
   waiting(turn, "receipt", call);
 }
 
@@ -304,6 +305,9 @@ export function callRefusals(turn: Turn): void {
       },
       { kind: "refuse", messageId, store: value.store }
     );
+    update(turn, {
+      elsewhere: named(turn.state.elsewhere, { kind: "refuse", store: value.store }),
+    });
     const pace = sent(value, call, turn.now, turn.random);
     later(turn, pace.wait?.until);
     return pace;
@@ -338,7 +342,10 @@ export function callEnds(turn: Turn): void {
       turn.state.mailbox.reading !== "none" || !end.forever || !isMailHeld(turn.state.follows);
     if (
       turn.now < end.sendAt &&
-      (isSigningIn || !hostIsDone(turn.state.row) || (canSend && owed(turn.state)))
+      (end.awaitsRoles ||
+        isSigningIn ||
+        !hostIsDone(turn.state.row) ||
+        (canSend && owed(turn.state)))
     ) {
       later(turn, end.sendAt);
       return;

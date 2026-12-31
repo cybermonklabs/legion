@@ -85,7 +85,8 @@ export function takenAgain(
   const highest = highestById.get(id);
   const passed = highest?.store === store ? highest.seq : (known?.seq ?? 0n);
   if (known?.confirmed === undefined || known.store !== store || seq <= passed) return taken;
-  return new Map(taken).set(id, { store, seq, link: known.link });
+  const mayBeNew = known.confirmed === "over" ? { mayBeNew: true as const } : {};
+  return new Map(taken).set(id, { store, seq, link: known.link, ...mayBeNew });
 }
 
 /** @internal What the host has called handled, without this message where it comes again after the library may have forgotten it. */
