@@ -18,6 +18,14 @@ const LargeArgumentBytesForTest = largeArgumentBytes
 
 const MeaningVectorsIndexLockKeyForTest = meaningVectorsIndexLockKey
 
+// BuildFixtureMeaningVectorIndexes builds the same graphs after marking all owners of each settled
+// fixture partition in one transaction. Its caller owns a private database with no other writers.
+func (s *Store) BuildFixtureMeaningVectorIndexes(ctx context.Context) ([]string, error) {
+	return s.buildMeaningVectorIndexes(ctx, GraphBuildBudget{}, func(ctx context.Context, conn *pgx.Conn) ([]MeaningGraphBuild, error) {
+		return prepareAwaitedMeaningGraphsWithRanges(ctx, conn, 1)
+	})
+}
+
 // TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
 // of the pool table, so ListenerConnections counts what production holds.
 func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {

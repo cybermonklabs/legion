@@ -213,10 +213,21 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 			apitest.SeedExec(t, database, "the meaning vector fill done",
 				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 			started := time.Now()
-			graphs(t, database)
+			buildHiddenRowsFixtureGraphs(t, database)
 			t.Logf("HIDDEN PHASE template graph-build wall=%s", time.Since(started))
 			return nil
 		},
+	}
+}
+
+func buildHiddenRowsFixtureGraphs(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the meaning vector partitions: %v", err)
+	}
+	if _, err := database.BuildFixtureMeaningVectorIndexes(ctx); err != nil {
+		t.Fatalf("build the fixture meaning vector graphs: %v", err)
 	}
 }
 

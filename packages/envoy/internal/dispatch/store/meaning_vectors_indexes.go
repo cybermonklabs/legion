@@ -96,6 +96,10 @@ func meaningGraphIndexBuild(partition string, kind MeaningGraphKind) pgmigrate.I
 }
 
 func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuildBudget) (built []string, err error) {
+	return s.buildMeaningVectorIndexes(ctx, budget, prepareAwaitedMeaningGraphs)
+}
+
+func (s *Store) buildMeaningVectorIndexes(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) ([]string, error) {
 	var ready, pending bool
 	var defaultRows int64
 	if err := s.Pool.QueryRow(ctx, meaningVectorIndexesPending).Scan(&ready, &pending, &defaultRows); err != nil {
@@ -107,10 +111,14 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	if !ready || !pending {
 		return nil, nil
 	}
-	return s.runMeaningGraphBuilds(ctx, budget, prepareAwaitedMeaningGraphs)
+	return s.runMeaningGraphBuilds(ctx, budget, prepare)
 }
 
 func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]MeaningGraphBuild, error) {
+	return prepareAwaitedMeaningGraphsWithRanges(ctx, coordinator, meaningVectorRepeatRanges)
+}
+
+func prepareAwaitedMeaningGraphsWithRanges(ctx context.Context, coordinator *pgx.Conn, ranges int) ([]MeaningGraphBuild, error) {
 	builds, first, err := awaitedMeaningGraphs(ctx, coordinator)
 	if err != nil {
 		return nil, err
@@ -123,7 +131,7 @@ func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]
 		if skip {
 			continue
 		}
-		err := markPartitionRepeats(ctx, coordinator, partition)
+		err := markPartitionRepeats(ctx, coordinator, partition, ranges)
 		if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			continue
 		}
@@ -223,7 +231,7 @@ func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 
 const meaningVectorRepeatRanges = 256
 
-func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string) error {
+func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string, ranges int) error {
 	var project string
 	var windows bool
 	if err := conn.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
@@ -235,13 +243,13 @@ func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string)
 		return nil
 	}
 	start := time.Now()
-	for i := range meaningVectorRepeatRanges {
+	for i := range ranges {
 		lo := fmt.Sprintf("%02x", i)
 		if i == 0 {
 			lo = ""
 		}
 		var hi *string
-		if i+1 < meaningVectorRepeatRanges {
+		if i+1 < ranges {
 			next := fmt.Sprintf("%02x", i+1)
 			hi = &next
 		}
