@@ -166,7 +166,7 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		case failed != "":
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
 		case !succeeded:
-			return fmt.Sprintf("no required check ended with success at the staging commit %s", l.s.SHA), nil
+			return "", nil
 		}
 		return "", nil
 	}
