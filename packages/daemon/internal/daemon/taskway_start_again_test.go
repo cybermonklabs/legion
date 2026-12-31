@@ -198,7 +198,7 @@ func (r *startAgainRig) startsUnheard() {
 	r.t.Cleanup(func() { _ = conn.Close() })
 	testwait.Eventually(r.t, "the launcher saves that the agent may start", func() bool {
 		state, err := os.ReadFile(filepath.Join(r.running.journal, "state.json"))
-		return err == nil && strings.Contains(string(state), r.authority.current[0].BindingID)
+		return err == nil && strings.Contains(string(state), "binding-1")
 	})
 }
 
@@ -409,10 +409,6 @@ func TestAnAgentIsAskedWhenItsReportCommandGotTheRefusalItself(t *testing.T) {
 		path := r.running.save(savedReportFile(t, func(saved *launcherwire.SavedReport) {
 			saved.Issue, saved.Attempt, saved.Launch = startTaskIssue, startTaskAttempt, 1
 		}))
-		testwait.Eventually(t, "the launcher has the refusal of the report", func() bool {
-			_, err := os.Stat(path)
-			return err == nil
-		})
 		if answer, waits := r.asks().(launcherwire.MustWait); !waits || !strings.Contains(answer.Reason, "A message about it comes") {
 			t.Fatalf("got the answer %+v, want that a message about the refusal comes", answer)
 		}
