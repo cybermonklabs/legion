@@ -91,7 +91,9 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 		}
 	}
 	p.board.place("FP-99", "in_progress", "", false)
-	p.move(11, "in_progress", "FP-99")
+	linkSeq := p.move(11, "in_progress", "FP-99")
+	linkID := p.lastEvent
+	p.diag("link", []string{linkID}, linkSeq, 3*time.Second)
 	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
 		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
@@ -99,6 +101,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
 	unlinked := p.move(11, "in_progress")
+	p.diag("unlink", []string{linkID, p.lastEvent}, unlinked, 75*time.Second)
 	p.waitState("the daemon to apply Dispatch's event that takes FP-11's link to FP-99 off", func(api.State) bool {
 		var applied int64
 		var blockers []string
@@ -170,7 +173,34 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 type flowLive struct {
 	liveProof
-	clock *waveClock
+	clock     *waveClock
+	lastEvent string
+}
+
+func (r *flowLive) diag(label string, ids []string, seq int64, until time.Duration) {
+	r.t.Helper()
+	start := time.Now()
+	for {
+		var applied, dseq, sseq, total int64
+		err := r.st.Pool().QueryRow(r.t.Context(), `select applied_seq, dispatch_seq, status_seq from dispatch_issues where key = 'FP-11'`).Scan(&applied, &dseq, &sseq)
+		_ = r.st.Pool().QueryRow(r.t.Context(), `select count(*) from processed_events where source = 'dispatch'`).Scan(&total)
+		processed := map[string]bool{}
+		reads := map[string]int{}
+		for _, id := range ids {
+			var taken bool
+			_ = r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`, id).Scan(&taken)
+			processed[id] = taken
+			var n int64
+			_, _ = fmt.Sscanf(id, "dispatch-%d", &n)
+			reads[id] = len(r.board.idReadsOf(n))
+		}
+		r.t.Logf("DIAG %s seq=%d +%s fake=%s applied=%d dispatch=%d status=%d err=%v processedTotal=%d processed=%v idReads=%v",
+			label, seq, time.Since(start).Round(time.Millisecond), r.clock.Now().Sub(time.Now()).Round(time.Millisecond), applied, dseq, sseq, err, total, processed, reads)
+		if applied >= seq || time.Since(start) > until {
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // pull records pull request number of issue n in state where the all-tree reads a pull request: its
@@ -307,6 +337,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) int64 {
 			"actor": actor, "notify": true, "created_at": at, "payload": payload,
 		}
 	})
+	r.lastEvent = eventID
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
 	return seq
 }
