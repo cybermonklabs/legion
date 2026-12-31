@@ -17,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// dumpFlags leave schema_migrations and index_build_declarations out of each dump: the runner makes
+// them. The dump leaves out the rows of those two tables too. The proof finds a row that a covered
+// file adds to schema_migrations or deletes from it. Neither the cut nor the proof reads the rows
+// of index_build_declarations, so a baseline loses unseen each row that a covered file writes
+// there, and each one that the runner writes for a marked index build that the baseline covers.
 var dumpFlags = []string{
 	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
 	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
