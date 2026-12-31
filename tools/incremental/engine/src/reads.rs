@@ -4,6 +4,7 @@
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
 use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
+use crate::left;
 use crate::makers::parent;
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::place::Below;
@@ -300,6 +301,9 @@ pub struct Reads {
     /// How many records of each maker are in `made`, and how often the store had forgotten some by then: after that, as many
     /// can be other ones.
     taken: Map<MakerNo, (usize, u64)>,
+    /// Those of them of which one result had a file where the next older one has nothing, or a link where that has something else
+    /// ([`Reads::last_of_equals`]).
+    unlike: Set<MakerNo>,
     made: Made,
     /// What was worked out of each question about a path. The others fall on none of their own.
     of: Map<QuestionNo, Compared>,
@@ -522,6 +526,11 @@ impl Reads {
         if self.taken.insert(maker, taken) == Some(taken) {
             return;
         }
+        // The paths are at hand here, as this goes through all of them.
+        match records.windows(2).all(|two| left::leaves_nothing(&two[0].outputs, &two[1].outputs)) {
+            true => self.unlike.remove(&maker),
+            false => self.unlike.insert(maker),
+        };
         let done = records.iter().filter(|record| record.ended == Ended::Done);
         for kept in done.flat_map(|record| record.outputs.values()) {
             let Kept::Path(path, _) = kept else { continue };
@@ -540,6 +549,15 @@ impl Reads {
                 self.add(maker, at);
             }
         }
+    }
+
+    /// The outputs of the oldest result of this unit, where none of the others left a file at a place where that one has nothing.
+    /// So what this one left, all of them did. `None` where that is not so, or where it was not looked at since the last result
+    /// came or one went.
+    pub fn last_of_equals<'s>(&self, store: &'s Store, unit: &str) -> Option<&'s BTreeMap<String, Kept>> {
+        let (records, maker) = (store.all(unit), self.makers.find(&unit.to_owned())?);
+        let is_known = self.taken.get(&maker) == Some(&(records.len(), store.times_forgotten()));
+        records.last().filter(|_| is_known && !self.unlike.contains(&maker)).map(|record| &record.outputs)
     }
 
     /// Takes the places at which the plug-in says that a run of this unit, or of those that it makes, can write
