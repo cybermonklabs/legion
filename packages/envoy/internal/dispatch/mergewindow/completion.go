@@ -980,7 +980,7 @@ func (w *window) mayHoldOnceUndrafted(q int) bool {
 }
 
 func (w *window) ownQueueFact(i int, inputs []replayFact) int {
-	if !w.onItsWayIn(i) {
+	if !w.onItsWayIn(i) || w.strictQueueUnread[i] {
 		return -1
 	}
 	return slices.IndexFunc(inputs, func(f replayFact) bool { return f.key.kind == replayQueue && slices.Contains(f.members, i) })
@@ -1168,7 +1168,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
 				(!passIncomplete || sameCompletionWait(h.judged[m], first)) &&
-				(!exists || original.Kind == first.kind) {
+				(!exists || original.Kind == first.kind || own >= 0) {
 				continue
 			}
 			original := h.judged[m]
