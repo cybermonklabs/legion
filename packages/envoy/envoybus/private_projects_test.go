@@ -193,7 +193,7 @@ func requireSync(t *testing.T, writer *envoybus.PrivateProjects, want envoybus.P
 	t.Helper()
 	synced, reads, err := syncReading(t, writer, always(stands))
 	require.NoError(t, err)
-	want.Compared = true
+	want.Compared, want.Marked = true, true
 	require.Equal(t, want, synced)
 	return reads
 }
@@ -285,7 +285,9 @@ func TestASyncLeavesAnUnexplainedProjectsKeyAndAnswersItsRevision(t *testing.T) 
 				if row.key == "" && len(stands) == 0 {
 					continue
 				}
-				requireSync(t, hub.writer(t, "writer"), envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{want}}, stands)
+				synced, _, err := syncReading(t, hub.writer(t, "writer"), always(stands))
+				require.NoError(t, err)
+				require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: row.key != "", Unexplained: []envoybus.UnexplainedProject{want}}, synced)
 				require.Equal(t, row.key, hub.value(t, "X1"), "a project %s lost or changed its key", what)
 			}
 		})
@@ -519,6 +521,24 @@ func TestASyncMarksNoBucketThatLacksAPrivateProject(t *testing.T) {
 	require.NotZero(t, hub.marked(t))
 }
 
+// TestASyncMarksABucketThatHoldsAPrivateProjectUnderAnotherValue: a listener reads the key alone, so a value
+// that Dispatch did not write holds the project private too, until the project's repair writes its own.
+func TestASyncMarksABucketThatHoldsAPrivateProjectUnderAnotherValue(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"AA": at(1, committed), "BB": {}}
+	_, err := hub.bucket(t).Put("BB", []byte(`{"type":"an answer"}`))
+	require.NoError(t, err)
+	unexplained := []envoybus.UnexplainedProject{{Project: "BB"}}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"AA"}, Unexplained: unexplained}, stands)
+	require.NotZero(t, hub.marked(t), "the bucket reads as incomplete, although it holds each private project")
+	require.Equal(t, `{"type":"an answer"}`, hub.value(t, "BB"))
+	stands["BB"] = at(2, committed)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}, Foreign: []envoybus.ForeignEntry{{Key: "BB", Found: "another value"}}}, stands)
+	require.Equal(t, "2 committed", hub.value(t, "BB"))
+}
+
 func (h privateProjectsHub) purgeSubject(t *testing.T, key string) {
 	t.Helper()
 	const stream = "KV_envoy_private_projects"
@@ -568,7 +588,7 @@ func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 2, reads, "a bucket that moved during the read must be listed again")
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Put: []string{"PRIV"}}, synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"PRIV"}}, synced)
 			require.Equal(t, []string{"PRIV"}, hub.keys(t))
 		})
 	}
@@ -591,7 +611,7 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, reads, "a key written after the list must be listed before it is judged")
-	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, synced)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true}, synced)
 	require.Equal(t, "3 committed", hub.value(t, "XX"))
 }
 
@@ -641,7 +661,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
+			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Marked: true}, got.synced)
 			var left []string
 			for _, key := range hub.keys(t) {
 				left = append(left, key+" "+hub.value(t, key))
@@ -667,7 +687,7 @@ func TestASyncWritesOverADeletionThatItListed(t *testing.T) {
 		return database{"XX": at(5, committed)}, nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Put: []string{"XX"}}, synced)
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Put: []string{"XX"}}, synced)
 	require.Equal(t, "5 committed", hub.value(t, "XX"))
 }
 
