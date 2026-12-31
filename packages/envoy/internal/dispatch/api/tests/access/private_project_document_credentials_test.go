@@ -204,6 +204,9 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 	open := rig.Issue(t, apitest.BrokerTestProject, "In a public project", nil)
 	linked := rig.Issue(t, apitest.BrokerTestProject, "Beside the private project", map[string]any{"blocked_by": []string{hidden.Issue}})
 	child := rig.Issue(t, apitest.PrivateTestProject, title+", below a public issue", map[string]any{"parent": linked})
+	apitest.SeedExec(t, rig.Database, "the private issue heads the public one and gives it its priority",
+		`update issues set parent_key = $2, priority = null where key = $1`, linked, hidden.Issue)
+	apitest.SeedExec(t, rig.Database, "the private issue's own priority", `update issues set priority = 1 where key = $1`, hidden.Issue)
 	rig.MakePrivate(t)
 	for _, write := range []struct {
 		method, path string
@@ -211,14 +214,16 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 	}{
 		{http.MethodPatch, "/api/v1/issues/" + linked, map[string]any{"title": "Retitled beside the private project"}},
 		{http.MethodPatch, "/api/v2/issues/" + linked, map[string]any{"title": "Retitled again beside the private project"}},
+		{http.MethodPatch, "/api/v1/issues/" + linked, map[string]any{"labels": []string{"beside"}}},
 		{http.MethodPost, "/api/v1/issues/" + linked + "/status-change", map[string]any{"status": "todo"}},
+		{http.MethodPost, "/api/v1/issues/" + linked + "/claim", map[string]any{}},
 	} {
 		answer := rig.Send(t, unlisted, write.method, write.path, write.body)
 		if answer.Code != http.StatusOK {
 			t.Errorf("%s %s by the unlisted person's token: %d %s, want 200", write.method, write.path, answer.Code, strings.TrimSpace(answer.Body.String()))
 		}
 		linkedKeys := fmt.Sprintf(`"blocked_by":[%q],"needs":[%q]`, hidden.Issue, hidden.Issue)
-		rest := strings.Replace(answer.Body.String(), linkedKeys, "", 1)
+		rest := strings.ReplaceAll(answer.Body.String(), linkedKeys, "")
 		for _, word := range []string{hidden.Issue, child, title} {
 			if strings.Contains(rest, word) {
 				t.Errorf("%s %s by the unlisted person's token names %q of the private project: %s", write.method, write.path, word, strings.TrimSpace(rest))
@@ -275,6 +280,14 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 	refused("a new issue", rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by a token whose person does not read it", "force": true}),
 		http.StatusNotFound, apicode.NotFound)
+	ask := func(project string) *httptest.ResponseRecorder {
+		return rig.Send(t, unlisted, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": project})
+	}
+	if got, want := ask(apitest.PrivateTestProject), ask("NOBODY"); got.Code != http.StatusNotFound || got.Code != want.Code ||
+		strings.ReplaceAll(got.Body.String(), apitest.PrivateTestProject, "NOBODY") != want.Body.String() {
+		t.Errorf("a question about the hidden project: %d %s, want the 404 of a project nobody has: %d %s",
+			got.Code, strings.TrimSpace(got.Body.String()), want.Code, strings.TrimSpace(want.Body.String()))
+	}
 	for name, link := range map[string]map[string]any{"parent": {"parent": hidden.Issue}, "blocker": {"blocked_by": []string{hidden.Issue}}} {
 		missing := map[string]any{}
 		for field := range link {
@@ -308,6 +321,28 @@ func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	})
 	token := rig.Token(nil)
 	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+}
+
+func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	for _, write := range []struct {
+		name, method, path string
+		body               map[string]any
+		status             int
+	}{
+		{"an issue's title", http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by the daemon"}, http.StatusOK},
+		{"a question about the project", http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}, http.StatusCreated},
+		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusForbidden},
+	} {
+		if sent := rig.Send(t, daemon, write.method, write.path, write.body); sent.Code != write.status {
+			t.Errorf("%s by the daemon's token: %d %s, want %d", write.name, sent.Code, strings.TrimSpace(sent.Body.String()), write.status)
+		}
+	}
 }
 
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
