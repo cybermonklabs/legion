@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/deploys", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/deploys"),
 		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +
 			"none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer, its " +

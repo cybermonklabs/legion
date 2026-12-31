@@ -22,6 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
 			core.RunReportMissingRefusal, core.RunReportConflictRefusal,
-			core.ProjectNotCoveredRefusal},
+			core.ProjectNotCoveredRefusal, core.IssueClosedRefusal},
 	}
 })

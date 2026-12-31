@@ -66,6 +66,8 @@ func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentNewerContentRefusal, documentOutsideSchemaRefusal, DocumentPointerBrokenRefusal)
 }
 
+var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}
+
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return StoredVersionRefusals(append(more, DocumentServiceDownRefusal, documentUnloadableRefusal)...)
 }

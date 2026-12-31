@@ -121,8 +121,8 @@ func (s *server) judgeCommentState(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	if conversations.CommentStateUnchanged(comment, sent, actor) {
-		return nil, nil
+	if unchanged, err := conversations.CommentStateUnchanged(ctx, q, comment, sent, actor); err != nil || unchanged {
+		return nil, err
 	}
 	if err := conversations.CommentStateRefusal(comment, sent.State); err != nil {
 		return nil, err
