@@ -66,7 +66,7 @@ type connectOpts struct {
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
-	acknowledgementWaits        acknowledgementWaits
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
 	flushClock                  clock.Clock
 	environment                 func(string) (string, bool)
@@ -146,7 +146,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, acknowledgementWaits: wallAcknowledgementWaits(), windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, requestAcknowledgementWait: untilDeadline, windowClock: clock.Real(), environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), connectedVersion: natsversion.ConnectedVersion, batchGateVersion: reportedVersion}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -197,36 +197,16 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 	return context.WithTimeout(parent, timeout)
 }
 
-type acknowledgementWaits struct {
-	natsTimeout time.Duration
-	publish     func() (context.Context, context.CancelFunc)
-	request     func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
-}
-
-func wallAcknowledgementWaits() acknowledgementWaits {
-	return acknowledgementWaits{
-		natsTimeout: publishAcknowledgementTimeout,
-		publish:     func() (context.Context, context.CancelFunc) { return context.Background(), func() {} },
-		request: func(_ time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
-			return context.WithDeadline(context.Background(), deadline)
-		},
-	}
-}
-
-func acknowledgementWaitsOn(clock AcknowledgementClock) acknowledgementWaits {
-	return acknowledgementWaits{
-		publish: func() (context.Context, context.CancelFunc) {
-			return clock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
-		},
-		request: func(timeout time.Duration, _ time.Time) (context.Context, context.CancelFunc) {
-			return clock.WithTimeout(context.Background(), timeout)
-		},
-	}
+func untilDeadline(_ time.Duration, deadline time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.Background(), deadline)
 }
 
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 	return clientOption(func(o *connectOpts) {
-		o.publishAcknowledgementClock, o.acknowledgementWaits = clock, acknowledgementWaitsOn(clock)
+		o.publishAcknowledgementClock = clock
+		o.requestAcknowledgementWait = func(timeout time.Duration, _ time.Time) (context.Context, context.CancelFunc) {
+			return clock.WithTimeout(context.Background(), timeout)
+		}
 	})
 }
 
@@ -416,7 +396,7 @@ type Client struct {
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
-	acknowledgementWaits        acknowledgementWaits
+	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)
 	windowClock                 clock.Clock
 	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
@@ -740,7 +720,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
-		acknowledgementWaits:        opts.acknowledgementWaits,
+		requestAcknowledgementWait:  opts.requestAcknowledgementWait,
 		windowClock:                 opts.windowClock,
 		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
@@ -832,7 +812,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 }
 
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
-	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(c.acknowledgementWaits.natsTimeout))
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(c.publishAsyncTimeoutForTest(publishAcknowledgementTimeout)))
 }
 
 func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {

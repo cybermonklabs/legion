@@ -70,7 +70,7 @@ type testHooks struct {
 	beforeRequestSend     func()
 	beforeRequestFlush    func()
 	beforeRequestWait     func(loss <-chan struct{})
-	requestExpiry         func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	requestExpiry         func(deadline time.Time) (expired <-chan struct{}, flushSettled func())
 	beforeCoreSendFlush   func()
 	afterCoreSendFlush    func()
 	signalledRecordRead   func(found error)
@@ -149,29 +149,65 @@ func (h *clientTestHooks) beforeRequestWaitForTest(loss <-chan struct{}) {
 	}
 }
 
-func (h *clientTestHooks) requestExpiryForTest(wait context.Context, expiry <-chan struct{}, deadline time.Time) (<-chan struct{}, requestFlushHook) {
+func (c *Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration {
+	if c.acknowledgesOnTheWall() {
+		return timeout
+	}
+	return 0
+}
+
+func (c *Client) acknowledgesOnTheWall() bool {
+	_, wall := c.publishAcknowledgementClock.(wallClock)
+	return wall
+}
+
+type clockedFuture struct {
+	nats.PubAckFuture
+	ok     chan *nats.PubAck
+	failed chan error
+}
+
+func (f clockedFuture) Ok() <-chan *nats.PubAck { return f.ok }
+
+func (f clockedFuture) Err() <-chan error { return f.failed }
+
+func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) error) error {
+	if c.acknowledgesOnTheWall() {
+		return acknowledged(future)
+	}
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
+	defer cancel()
+	clocked := clockedFuture{PubAckFuture: future, ok: make(chan *nats.PubAck, 1), failed: make(chan error, 1)}
+	ok, failed := future.Ok(), future.Err()
+	go func() {
+		select {
+		case ack := <-ok:
+			clocked.ok <- ack
+		case err := <-failed:
+			clocked.failed <- err
+		case <-ctx.Done():
+			select {
+			case ack := <-ok:
+				clocked.ok <- ack
+			case err := <-failed:
+				clocked.failed <- err
+			default:
+				clocked.failed <- nats.ErrAsyncPublishTimeout
+			}
+		}
+	}()
+	return acknowledged(clocked)
+}
+
+func (h *clientTestHooks) requestExpiryForTest(expiry <-chan struct{}, deadline time.Time) (<-chan struct{}, requestFlushHook) {
 	if h.requestExpiry == nil {
 		return expiry, requestFlushHook{}
 	}
 	replaced, settled := h.requestExpiry(deadline)
-	hook := requestFlushHook{settled: settled}
 	if replaced == nil {
-		return expiry, hook
+		replaced = expiry
 	}
-	expired := make(chan struct{})
-	go func() {
-		select {
-		case <-replaced:
-			close(expired)
-			return
-		case <-expiry:
-		}
-		if !errors.Is(wait.Err(), context.Canceled) {
-			<-replaced
-			close(expired)
-		}
-	}()
-	return expired, hook
+	return replaced, requestFlushHook{settled: settled}
 }
 
 type requestFlushHook struct{ settled func() }

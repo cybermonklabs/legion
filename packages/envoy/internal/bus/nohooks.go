@@ -42,7 +42,13 @@ func (*clientTestHooks) beforeRequestFlushForTest() {}
 
 func (*clientTestHooks) beforeRequestWaitForTest(<-chan struct{}) {}
 
-func (*clientTestHooks) requestExpiryForTest(_ context.Context, expiry <-chan struct{}, _ time.Time) (<-chan struct{}, requestFlushHook) {
+func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
+
+func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) error) error {
+	return acknowledged(future)
+}
+
+func (*clientTestHooks) requestExpiryForTest(expiry <-chan struct{}, _ time.Time) (<-chan struct{}, requestFlushHook) {
 	return expiry, requestFlushHook{}
 }
 

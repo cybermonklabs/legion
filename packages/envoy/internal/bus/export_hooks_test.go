@@ -33,7 +33,7 @@ func WithSignalledRecordRead(read func(found error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
 }
 
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
+func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan struct{}, flushSettled func())) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
 }
 

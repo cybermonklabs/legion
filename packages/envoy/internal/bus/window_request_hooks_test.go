@@ -21,9 +21,9 @@ func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = time.Hour
 	armed := make(chan time.Time, 1)
-	expired := make(chan time.Time, 1)
+	expired := make(chan struct{}, 1)
 	flushed := make(chan struct{})
-	_, _, client := requestClient(t, bus.WithRequestExpiry(func(deadline time.Time) (<-chan time.Time, func()) {
+	_, _, client := requestClient(t, bus.WithRequestExpiry(func(deadline time.Time) (<-chan struct{}, func()) {
 		armed <- deadline
 		return expired, func() { close(flushed) }
 	}))
@@ -46,7 +46,7 @@ func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
 		t.Fatalf("the unanswered Request ended before its expiry: %v", err)
 	default:
 	}
-	expired <- deadline
+	expired <- struct{}{}
 	if err := answerOf(t, outcome); !errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("an unanswered Request returned %v, want ErrNotAcknowledged, not ErrUnavailable", err)
 	}
@@ -55,15 +55,15 @@ func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
 func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int32
-	server, _, client := requestClient(t, bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
+	server, _, client := requestClient(t, bus.WithRequestExpiry(func(time.Time) (<-chan struct{}, func()) {
 		switch requests.Add(1) {
 		case 1:
-			expired := make(chan time.Time, 1)
-			expired <- time.Now()
+			expired := make(chan struct{}, 1)
+			expired <- struct{}{}
 			return expired, nil
 		case 2:
-			expired := make(chan time.Time, 1)
-			return expired, func() { expired <- time.Now() }
+			expired := make(chan struct{}, 1)
+			return expired, func() { expired <- struct{}{} }
 		}
 		return nil, nil
 	}))
@@ -156,8 +156,8 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 		limit   = 16 << 10
 		timeout = 5 * time.Second
 	)
-	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
-		return make(chan time.Time), nil
+	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithRequestExpiry(func(time.Time) (<-chan struct{}, func()) {
+		return make(chan struct{}), nil
 	}))
 	bustest.FillStream(t, client)
 

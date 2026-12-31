@@ -1036,7 +1036,10 @@ func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)
 	return clientOption(func(o *connectOpts) {
 		o.connectedVersion = read
 		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
-			version, _ := read(ctx, conn)
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
 			return version
 		}
 	})

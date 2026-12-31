@@ -245,7 +245,8 @@ func (w *window) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 // (*BatchStopError). A batch asked of a stopped window answers ErrUnsent wrapping ErrWindowStopped
 // for each item as the call returns, with nothing sent, and one asked of a window whose pinned
 // connection was lost, before any item is checked or by the time one is refused, answers ErrUnsent
-// wrapping ErrUnavailable so.
+// wrapping ErrUnavailable so. The publisher's AckTimeout is a second longer than the bound of the
+// commit, so a lost answer to the commit ends on that bound and not on orbit.go's unexported timeout.
 func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {

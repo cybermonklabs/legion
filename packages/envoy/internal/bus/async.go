@@ -147,8 +147,8 @@ type RequestOptions struct {
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
 // before anything was sent is in the channel when PublishAsync returns: the message's own refusal
 // (ErrRefused, ErrTooLarge), ErrNotCaptured, or a refusal wrapped in ErrUnsent. Otherwise the
-// answer is the stream's acknowledgement, within publishAcknowledgementTimeout (on
-// WithPublishAcknowledgementClock, if set). A publish NATS does not acknowledge, or answers with
+// answer is the stream's acknowledgement, within publishAcknowledgementTimeout. A publish NATS does
+// not acknowledge, or answers with
 // no responders, is ErrNotAcknowledged while the window's connection stays current and
 // ErrUnavailable once it does not.
 //
@@ -475,7 +475,11 @@ func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 	if err != nil {
 		return w.publishFailed(err, msg)
 	}
-	return func() error { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
+	return func() error {
+		return w.client.aroundAcknowledgedForTest(future, func(future nats.PubAckFuture) error {
+			return w.acknowledged(future, msg.Subject, sentAt, signal)
+		})
+	}, nil
 }
 
 const requestReplies = 4
@@ -584,7 +588,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	return func() error {
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
-		ackWait, cancel := w.client.acknowledgementWaits.request(timeout, deadline)
+		ackWait, cancel := w.client.requestAcknowledgementWait(timeout, deadline)
 		defer cancel()
 		flushed := make(chan error, 1)
 		go func() {
@@ -622,7 +626,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			return fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject)
 		}
 		w.beforeFirstRequestWaitForTest(replies)
-		expired, flushHook := w.client.requestExpiryForTest(ackWait, ackWait.Done(), deadline)
+		expired, flushHook := w.client.requestExpiryForTest(ackWait.Done(), deadline)
 		timedOut := func() error {
 			if settled, err := drained(); settled {
 				return err
@@ -744,41 +748,26 @@ func (w *window) probeFlush(timeout time.Duration) error {
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
 func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
-	ackWait, cancel := w.client.acknowledgementWaits.publish()
-	defer cancel()
 	ok, failed := future.Ok(), future.Err()
-	failure := func(err error) error {
-		if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-			return denied
-		}
-		if !w.current() || errors.Is(err, nats.ErrDisconnected) {
-			return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
-		}
-		if errors.Is(err, expectedStreamMismatch) {
-			return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
-		}
-		if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
-			return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
-		}
-		return streamFull(err)
-	}
 	for {
 		select {
 		case <-ok:
 			w.client.observeAcknowledgedSend(time.Since(sentAt))
 			return nil
 		case err := <-failed:
-			return failure(err)
-		case <-ackWait.Done():
-			select {
-			case <-ok:
-				w.client.observeAcknowledgedSend(time.Since(sentAt))
-				return nil
-			case err := <-failed:
-				return failure(err)
-			default:
-				return failure(nats.ErrAsyncPublishTimeout)
+			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
+				return denied
 			}
+			if !w.current() || errors.Is(err, nats.ErrDisconnected) {
+				return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+			}
+			if errors.Is(err, expectedStreamMismatch) {
+				return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
+			}
+			if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
+				return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+			}
+			return streamFull(err)
 		case <-signal:
 			signal = w.client.refusalSignal()
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
