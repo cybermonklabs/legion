@@ -170,9 +170,26 @@ class Expression:
                     if self.peek() == ("op", ","):
                         self.take()
                 self.take(")")
+                if value in STATUS_FUNCTIONS and "status" in self.context:
+                    return status(value, self.context["status"])
                 return call(value, args)
             return self.context.get(value)
         raise ValueError(f"unexpected token {value!r}")
+
+
+STATUS_FUNCTIONS = ("success", "failure", "cancelled", "always")
+
+
+def status(name, state):
+    """GitHub's status functions in a job's `if`. state is {"needs": [the results of the jobs it needs],
+    "cancelled": whether the run was cancelled}. A skipped or cancelled need is not a success."""
+    if name == "always":
+        return True
+    if name == "cancelled":
+        return state["cancelled"]
+    if name == "failure":
+        return any(result == "failure" for result in state["needs"])
+    return not state["cancelled"] and all(result == "success" for result in state["needs"])
 
 
 def truthy(value):
@@ -851,12 +868,13 @@ class QueueHopTest(unittest.TestCase):
 class FullCiQueueHopTest(unittest.TestCase):
     """Full CI's larger tests wait for a GitHub-hosted runner once unless the full-ci label asks for the finder job."""
 
-    def context(self, action, *, labels=(), label=None, draft=False, finder=None, run=None):
+    def context(self, action, *, labels=(), label=None, draft=False, finder=None, run=None, cancelled=False):
         event = {"action": action, "pull_request": {"draft": draft, "labels": [{"name": name} for name in labels]}}
         if label is not None:
             event["label"] = {"name": label}
         needs = {"earlier-run": {"result": finder or "skipped", "outputs": {"run": run} if run is not None else {}}}
-        return {"github": {"event_name": "pull_request", "event": event}, "needs": needs}
+        return {"github": {"event_name": "pull_request", "event": event}, "needs": needs,
+                "status": {"needs": [finder or "skipped"], "cancelled": cancelled}}
 
     def test_only_a_pull_request_with_the_full_ci_label_waits_for_the_finder_job(self):
         jobs = load("ci-full.yaml")["jobs"]
@@ -881,14 +899,19 @@ class FullCiQueueHopTest(unittest.TestCase):
             "a draft": (self.context("opened", draft=True), False, self.context("opened", draft=True), False),
             "a draft with the label": (self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False,
                                        self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False),
+            "the run was cancelled before the larger tests": (self.context("opened"), False,
+                                                              self.context("opened", finder="cancelled", cancelled=True), False),
         }
+
         def runs(job, context):
             condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
+            if not any(f"{name}(" in condition for name in STATUS_FUNCTIONS):
+                condition = f"success() && ({condition})"  # GitHub adds success() to an `if` with no status function
             return truthy(Expression(condition, context).evaluate())
 
         for name, (before, finds, after, tests) in cases.items():
             with self.subTest(name):
-                self.assertIs(finds, runs(finder, before))
+                self.assertIs(finds, runs(finder, dict(before, status={"needs": [], "cancelled": False})))  # it needs no job
                 self.assertIs(tests, runs(larger, after))
 
 
