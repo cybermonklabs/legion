@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -1009,7 +1010,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
 			mark("growth_events")
-			exec(deliveredPosts, other, added, from, "another-agent", true)
+			writeCommentsCutGrowth(t, database, other, added, from)
 			mark("growth_posts")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -1021,6 +1022,83 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 	mark("compare")
 	t.Logf("CUTPHASE total_ns=%d %s", step.Sub(began).Nanoseconds(), strings.Join(phases, " "))
+	controlCommentsCutPropagation(t, database, other, cut.Time())
+}
+
+func writeCommentsCutGrowth(t *testing.T, database *store.Store, issue string, count int, from time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin growth fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	write := func(text string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, text, args...); err != nil {
+			t.Fatalf("grow the fixture: %v\n%s", err, text)
+		}
+	}
+	write(`set local dispatch.key_fill = 'comments_cut_audit'`)
+	write(deliveredPosts, issue, count, from, "another-agent", true)
+	write(`set constraints all immediate`)
+	counts := commentsCutPropagationCounts(t, tx)
+	for table, count := range counts {
+		if count != 0 {
+			t.Errorf("growth propagated %d rows in %s", count, table)
+		}
+	}
+	t.Logf("CUTPROPAGATION %v", counts)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit growth fixture: %v", err)
+	}
+}
+
+func commentsCutPropagationCounts(t *testing.T, tx pgx.Tx) map[string]int64 {
+	t.Helper()
+	relations := []string{"broadcasts", "comment_fallback_copies", "embedding_window_states", "embeddings", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys", "messages", "search_text_versions", "user_agent_thread_dismissed"}
+	var counts map[string]*int64
+	if err := tx.QueryRow(t.Context(), `select jsonb_object_agg(relation, nullif(current_setting('dispatch.keys_passed_' || relation, true), '')::bigint)
+		from unnest($1::text[]) as relations(relation)`, relations).Scan(&counts); err != nil {
+		t.Fatalf("read the propagation counters: %v", err)
+	}
+	found := make(map[string]int64, len(relations))
+	for _, relation := range relations {
+		if counts[relation] == nil {
+			t.Fatalf("the stock insert path did not report the propagation counter for %s", relation)
+		}
+		found[relation] = *counts[relation]
+	}
+	return found
+}
+
+func controlCommentsCutPropagation(t *testing.T, database *store.Store, issue string, cut time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	write := func(text string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, text, args...); err != nil {
+			t.Fatalf("write propagation control: %v", err)
+		}
+	}
+	at := cut.Add(time.Hour)
+	const id = "e3f26540-e117-4c50-ac12-7faf921374a8"
+	write(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', $1, key, project_key, 0, 0, $3, 'Propagation control', 'row', ''::tsvector
+		from issues where key = $2`, id, issue, at)
+	write(`set local dispatch.key_fill = 'comments_cut_audit'`)
+	write(`insert into comments (id, issue_key, author, body, created_at)
+		values ($1, $2, '{"kind":"session","id":"another-author"}', 'A mention.', $3)`, id, issue, at)
+	var updated int64
+	if err := tx.QueryRow(ctx, `select current_setting('dispatch.keys_passed_search_text_versions', true)::bigint`).Scan(&updated); err != nil || updated != 1 {
+		t.Fatalf("the propagation control updated %d text versions, expected 1: %v", updated, err)
+	}
+	t.Logf("CUTPROPAGATION_CONTROL text versions=%d", updated)
 }
 
 const askedQuestions = apitest.AskedQuestions
