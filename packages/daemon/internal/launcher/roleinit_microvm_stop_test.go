@@ -33,6 +33,7 @@ type microVMRow struct {
 	Stop       string
 	DrainBound time.Duration
 	Launcher   bool
+	WaitForEnd bool
 	Grace      time.Duration
 	HoldFails  bool
 	LookFails  bool
@@ -156,10 +157,11 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	t.Parallel()
 	requireRoleNamespaces(t)
 	requireNamespaceParents(t)
-	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true}})
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true, WaitForEnd: true}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
 		{"stage exit-signal", "killed", "the generation's exit is role-init's kill"},
+		{"stage generation-retired", "true", "the launcher cleared the killed generation after ending its processes"},
 		{"stage next-start", "admitted", "the role's next generation starts"},
 	})
 }
@@ -773,9 +775,15 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		}
 	}
 	if !row.HoldFails || row.LookFails {
-		exit := conns["a"].awaitExit(1)
+		conn := conns["a"]
+		exit := conn.awaitExit(1)
+		for row.WaitForEnd && conn.latest.Child != nil {
+			conn.next()
+			exit = conn.awaitExit(1)
+		}
 		fmt.Printf("stage exit-code=%d\n", exit.Code)
 		fmt.Printf("stage exit-signal=%s\n", exit.Signal)
+		fmt.Printf("stage generation-retired=%t\n", conn.latest.Child == nil)
 	}
 	s.reportRoleA(watch, user)
 	s.reportUntouched(bWatch, sentinel)
