@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -203,7 +204,7 @@ func readDocuments(name string, data []byte) (documents []document, problems []P
 			problems = append(problems, yamlProblem(name, yamlDocument, err.Error(), d.line))
 		default:
 			js, err := json.Marshal(value)
-			if err != nil || !stringKeys(value) {
+			if err != nil || !stringKeys(reflect.ValueOf(value)) {
 				problems = append(problems, readerProblem(Position{File: name, Line: d.line}, "", noJSONForm))
 				break
 			}
@@ -272,22 +273,25 @@ func cutYAMLValues(msg string) string {
 	return msg
 }
 
-func stringKeys(value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for _, item := range v {
+func stringKeys(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Interface:
+		return stringKeys(value.Elem())
+	case reflect.Slice:
+		for _, item := range value.Seq2() {
 			if !stringKeys(item) {
 				return false
 			}
 		}
-	case []any:
-		for _, item := range v {
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		for _, item := range value.Seq2() {
 			if !stringKeys(item) {
 				return false
 			}
 		}
-	case map[any]any:
-		return false
 	}
 	return true
 }
