@@ -9,6 +9,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { scoreControllerP0 } from "./controller-p0";
+import { plansRoute } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
 import {
@@ -79,9 +80,11 @@ interface Recording {
   readonly sourceFile: string;
 }
 
-function plantRecording(dir: string): Recording {
-  const planIds = [randomUUID(), randomUUID(), randomUUID()];
-  const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
+function plantRecording(
+  dir: string,
+  answer: unknown = { project: CAPTURED, issues: [] }
+): Recording {
+  const raw = goJson(answer);
   const answerFile = path.join(dir, "plans-answer.json");
   writeFileSync(answerFile, raw);
   const source: PlansAnswerSource = {
@@ -168,6 +171,57 @@ function startRefused(recording: Recording) {
     stderr: result.stderr.toString(),
   };
 }
+
+test("with --plans, answers a run's plans read from the recording under the run's keys, and nothing else", async () => {
+  const dir = freshDir();
+  const planIds = [randomUUID(), randomUUID(), randomUUID()];
+  const recording = plantRecording(dir, {
+    ...plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds),
+    total: 3,
+    finished_total: 9,
+  });
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch: () => new Response("upstream", { status: 404 }),
+  });
+  try {
+    await withProxy(
+      dir,
+      upstream.url.origin,
+      ["--plans", recording.answerFile, RUN_PROJECT],
+      async (url) => {
+        const page = async (query: string) =>
+          (await fetch(`${url}${plansRoute(RUN_PROJECT)}?${query}`)).json();
+        const { issues } = plansAnswer(RUN_PROJECT, (n) => worldIssueKey(40 + n), planIds);
+        const items = issues.map((issue) => ({
+          ...issue,
+          ratings: issue.ratings.map((rating) => ({
+            ...rating,
+            reason: rating.reason.replace(`${RUN_PROJECT}-12`, `${CAPTURED}-12`),
+          })),
+        }));
+        expect(await page("planned_or_rated=true&limit=20")).toEqual({
+          items,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+        expect(await page("limit=1")).toEqual({
+          items: items.slice(0, 1),
+          total: 9,
+          limit: 1,
+          offset: 0,
+        });
+        for (const other of [`/api/v1/projects/${RUN_PROJECT}/plans`, plansRoute("OTHER")]) {
+          expect((await fetch(`${url}${other}`)).status, other).toBe(404);
+        }
+      }
+    );
+  } finally {
+    await upstream.stop(true);
+  }
+});
 
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());

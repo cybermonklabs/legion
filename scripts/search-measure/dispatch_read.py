@@ -445,6 +445,39 @@ def _token():
     return token
 
 
+WHOLE_LIST_PAGE = 200
+WHOLE_LIST_READINGS = 3
+
+
+def _read_list(get, path, key):
+    rows, listed = [], None
+    while True:
+        offset = max(len(rows) - 1, 0)
+        page = get(f"{path}?limit={WHOLE_LIST_PAGE}&offset={offset}")
+        items, total = page["items"] or [], page["total"]
+        listed = total if listed is None else listed
+        if total != listed:
+            return None
+        if rows:
+            if not items or items[0][key] != rows[-1][key]:
+                return None
+            items = items[1:]
+        rows.extend(items)
+        if len(rows) == total:
+            return rows if len({row[key] for row in rows}) == total else None
+        if not items or len(rows) > total:
+            return None
+
+
+def whole_list(get, path, key):
+    """Every row of a list Dispatch answers in pages, which can change between two pages."""
+    for _ in range(WHOLE_LIST_READINGS):
+        rows = _read_list(get, path, key)
+        if rows is not None:
+            return rows
+    raise RuntimeError(f"{path} kept changing while it was read; run the command again")
+
+
 def pmap(function, items, workers=12, label=None, every=200):
     """function over items, workers at a time, answers in the order of items.
 

@@ -19,6 +19,7 @@ import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
+import { everyRow, type ListPage } from "../../packages/envoy-client/src/whole-list";
 
 const REPO = join(import.meta.dir, "..", "..");
 const ENGINE_READER = join(REPO, "packages/envoy/internal/dispatch/pmdoc/gen/differential.ts");
@@ -1122,9 +1123,18 @@ async function main(options: RunOptions): Promise<number> {
     const projects =
       options.projects.length > 0
         ? options.projects
-        : (await get<{ key: string }[]>(config, "/api/v1/projects", rate, { requests: 0 })).map(
-            (project) => project.key
-          );
+        : (
+            await everyRow(
+              ({ limit, offset }) =>
+                get<ListPage<{ key: string }>>(
+                  config,
+                  `/api/v2/projects?limit=${limit}&offset=${offset}`,
+                  rate,
+                  { requests: 0 }
+                ),
+              (project) => project.key
+            )
+          ).map((project) => project.key);
     console.error(`census: ${projects.length} projects into ${options.corpus}`);
     await readCorpus(config, corpus, projects, rate);
   }

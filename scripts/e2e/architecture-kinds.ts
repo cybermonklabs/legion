@@ -181,7 +181,7 @@ async function asPerson(method: string, path: string, body?: Json): Promise<unkn
   return text === "" ? undefined : JSON.parse(text);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Architecture kinds" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Architecture kinds" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 

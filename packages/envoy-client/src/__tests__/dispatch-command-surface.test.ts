@@ -22,6 +22,7 @@ import {
   coverageBody,
   deployBody,
   findingBody,
+  finishedIssueBody,
   handoffBody,
   ISSUE,
   issueBody,
@@ -34,7 +35,6 @@ import {
   nodeStateBody,
   OTHER_UUID,
   planReviewBody,
-  plansBody,
   pointerBody,
   premortemReportBody,
   prioritiesBody,
@@ -77,6 +77,10 @@ function response(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function page(...items: readonly unknown[]): Response {
+  return response({ items, total: items.length, limit: 200, offset: 0 });
 }
 
 function writeRetry(): DispatchWriteRetry {
@@ -137,9 +141,9 @@ function answerFor(
         stack_lending: [],
         read_at: AT,
       });
-    case "GET /api/v1/projects":
-      return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
-    case "POST /api/v1/projects":
+    case "GET /api/v2/projects":
+      return page({ key: "DSP", name: "Dispatch", created_at: AT });
+    case "POST /api/v2/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
     case "POST /api/v1/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
@@ -190,8 +194,8 @@ function answerFor(
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v1/credential-requests":
-      return response({ pending: [] });
+    case "GET /api/v2/credential-requests":
+      return page();
     case "GET /api/v1/asks/open":
       return response({
         session_id: SESSION,
@@ -441,10 +445,10 @@ function answerFor(
     }
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
-    if (rest === "architecture-sources") return response([architectureSource()]);
+    if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
     if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
-    if (rest === "architecture-sources/sync" && method === "POST")
-      return response([architectureSource()]);
+    if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
+      return page(architectureSource());
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
@@ -461,7 +465,7 @@ function answerFor(
     if (rest.startsWith("spec-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
-    if (rest === "plans") return response(plansBody());
+    if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
   throw new Error(`unexpected request: ${route}`);

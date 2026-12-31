@@ -207,7 +207,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/architecture-sources",
+          "path": "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -232,13 +232,18 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/architecture-sources/acme/infra/sync",
+          "path": "/api/v2/projects/CORE/architecture-syncs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": null
+          "body": {
+            "repos": [
+              "acme/infra"
+            ]
+          }
         }
       ],
       "outcome": "result",
@@ -1991,7 +1996,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/credential-requests?approver=me",
+          "path": "/api/v2/credential-requests?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2057,7 +2062,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/projects/DSP/architecture-sources",
+          "path": "/api/v2/projects/DSP/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2675,7 +2680,17 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "path": "/api/v2/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/projects/INFRA/plans?limit=1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2880,7 +2895,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2915,7 +2930,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

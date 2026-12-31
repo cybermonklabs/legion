@@ -20,7 +20,7 @@ import argparse
 import os
 
 from corpus import JsonlWriter, say, write_json, write_jsonl
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir
+from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir, whole_list
 
 
 
@@ -47,7 +47,7 @@ def main():
     dispatch = ReadOnlyDispatch()
     workers, chunk = arguments.workers, arguments.chunk
 
-    projects = dispatch.get("/api/v1/projects")
+    projects = whole_list(dispatch.get, "/api/v2/projects", "key")
     wanted = {key for key in arguments.projects.split(",") if key}
     if wanted:
         projects = [project for project in projects if project["key"] in wanted]

@@ -2379,7 +2379,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
@@ -2399,7 +2398,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();

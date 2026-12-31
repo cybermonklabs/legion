@@ -10,6 +10,16 @@ export interface HeldPlansAnswer {
 
 export const PLANS_SOURCE = "plans-answer.source";
 
+export const plansRoute = (project: string) => `/api/v2/projects/${project}/plans`;
+
+export function readsPlans(path: string, project: string): boolean {
+  const { pathname, searchParams } = new URL(path, "http://localhost");
+  return (
+    (pathname === plansRoute(project) || pathname === `/api/v1/projects/${project}/plans`) &&
+    searchParams.get("limit") !== "1"
+  );
+}
+
 export interface RecordedPlansFiles {
   raw: Buffer;
   source: PlansAnswerSource;
@@ -74,6 +84,18 @@ export function readPlansAnswer(
     throw new Error(`the key map of its source does not fit it: ${problems.join("; ")}`);
   const number = (key: string) => Number(key.slice(key.lastIndexOf("-") + 1));
   return { answer, plans: plans.sort((a, b) => number(a.key) - number(b.key)) };
+}
+
+export function recordedPlansPage(answer: RecordedPlans, query: URLSearchParams) {
+  const total = answer.total ?? answer.issues.length;
+  const limit = Number(query.get("limit") ?? answer.issues.length);
+  const offset = Number(query.get("offset") ?? 0);
+  return {
+    items: answer.issues.slice(offset, offset + limit),
+    total: query.get("planned_or_rated") === "true" ? total : (answer.finished_total ?? total),
+    limit,
+    offset,
+  };
 }
 
 export function wholeKeys(keys: Iterable<string>): RegExp {

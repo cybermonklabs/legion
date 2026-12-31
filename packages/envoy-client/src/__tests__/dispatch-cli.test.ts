@@ -560,7 +560,7 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
-    if (pathname === "/api/v1/projects" && request.method === "POST") {
+    if (pathname === "/api/v2/projects" && request.method === "POST") {
       if (body.key === "TAKEN") {
         return Response.json(
           { code: "PROJECT_EXISTS", error: "a project with this key already exists" },
@@ -568,15 +568,16 @@ const server = Bun.serve({
         );
       }
       return Response.json(
-        { key: body.key, name: body.name, open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
+        { key: body.key, name: body.name, created_at: "2026-10-11T00:00:00Z" },
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/projects" && request.method === "GET") {
-      return Response.json([
-        { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-        { key: "SMOKE684", name: "Smoke", open_asks: 0, created_at: "2026-10-11T00:00:00Z" },
-      ]);
+    if (pathname === "/api/v2/projects" && request.method === "GET") {
+      const items = [
+        { key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" },
+        { key: "SMOKE684", name: "Smoke", created_at: "2026-10-11T00:00:00Z" },
+      ];
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
     if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
       return Response.json({
@@ -3450,7 +3451,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: expect.objectContaining({
           key: "SMOKE684",
           name: "Smoke",
@@ -3493,7 +3494,7 @@ describe("the dispatch CLI", () => {
     const { code, stdout } = await run(["projects"], omp);
     expect(code).toBe(0);
     expect(stdout).toBe("CORE Core\nSMOKE684 Smoke\n");
-    expect(requests).toEqual([{ method: "GET", path: "/api/v1/projects", body: undefined }]);
+    expect(requests).toEqual([{ method: "GET", path: "/api/v2/projects", body: undefined }]);
   });
 
   test("dispatch doc-edit sends an insert's into as given, and its help names into", async () => {
@@ -3912,7 +3913,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect(requests).toEqual(
       Array.from({ length: 6 }, () => ({
         method: "GET",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         body: undefined,
       }))
     );
@@ -4553,8 +4554,8 @@ describe("the dispatch CLI's subscription note", () => {
     const creating = (refuse: boolean) =>
       keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
-        if (pathname === "/api/v1/projects/DSP/architecture-sources") {
-          return Response.json({ sources: [] });
+        if (pathname === "/api/v2/projects/DSP/architecture-sources") {
+          return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
         }
         if (pathname === "/api/v1/issues" && init?.method === "POST") {
           return refuse
@@ -4808,7 +4809,7 @@ describe("cliRefusals", () => {
       expect(cliRefusals(refused.stderr), name).toEqual(refusal(genuine, null));
       expect(cliRefusals(`${genuine}${warning}`), name).toEqual(refusal(genuine, null));
       expect(requests, name).toEqual([
-        { method: "GET", path: "/api/v1/projects", body: undefined },
+        { method: "GET", path: "/api/v2/projects", body: undefined },
       ]);
     }
   });

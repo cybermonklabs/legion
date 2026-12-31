@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
-import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
+import { V1_PROJECT_WRITE_ROUTES, WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
 import { DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
@@ -18,8 +17,6 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };
 
-const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
-
 // If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
   const methods = clientMethodNames();
@@ -34,16 +31,6 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
       const method = init?.method ?? "GET";
       if (method === "GET") return Response.json({});
       writes.push({ method, path: pathname });
-      if (method === "POST" && pathname === SOURCES_SYNC) {
-        return Response.json(
-          {
-            code: "NOT_FOUND",
-            error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${SOURCES_SYNC}`,
-            hint: "GET /api/v1 lists every route",
-          },
-          { status: 404 }
-        );
-      }
       return Response.json({});
     }) as typeof fetch;
     const client = new DispatchClient(
@@ -65,7 +52,8 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
-  expect([...reached].sort()).toEqual(
+  const unsent = V1_PROJECT_WRITE_ROUTES.map((row) => `${row.method} ${row.pattern}`);
+  expect([...reached, ...unsent].sort()).toEqual(
     WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
       .map((row) => `${row.method} ${row.pattern}`)
       .sort()

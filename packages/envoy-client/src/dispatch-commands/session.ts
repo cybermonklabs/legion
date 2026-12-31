@@ -5,10 +5,10 @@ import {
   serviceSubjectLabel,
   signInScopes,
 } from "@legion/contracts";
-import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type { CredentialPendingRow, MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import { type CredentialPendingRow, DispatchServiceError } from "../dispatch-http";
+import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import {
@@ -306,6 +306,15 @@ function formatInboxSummary(
   ].join("\n");
 }
 
+async function credentialRequests(client: DispatchClient): Promise<CredentialPendingRow[]> {
+  try {
+    return await client.credentialPending();
+  } catch (error) {
+    if (dispatchAnswered(error, 404) && error.code === "FEATURE_OFF") return [];
+    throw error;
+  }
+}
+
 export async function inboxCommand(
   context: ReadingContext<SessionContext>
 ): Promise<DispatchToolResult> {
@@ -313,7 +322,7 @@ export async function inboxCommand(
     reading: { identity, cut },
   } = context;
   const client = context.newClient();
-  const pending = cut === undefined ? settleSideRead(client.credentialPending()) : undefined;
+  const pending = cut === undefined ? settleSideRead(credentialRequests(client)) : undefined;
   if (cut !== undefined) {
     cut.leave(LEFT_OUT.unreadThreads);
     cut.leave(LEFT_OUT.credentialRequests);
@@ -333,7 +342,7 @@ export async function inboxCommand(
   const requests: readonly CredentialPendingRow[] | undefined =
     pending === undefined
       ? undefined
-      : (sideRead(await pending, "credential requests", warnings)?.pending ?? []);
+      : (sideRead(await pending, "credential requests", warnings) ?? []);
   const threads: readonly MyReplyRow[] | undefined =
     cut !== undefined
       ? undefined

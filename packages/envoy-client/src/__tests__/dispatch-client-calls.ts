@@ -87,7 +87,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
-  syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
   listSpecSources: (client) => client.listSpecSources("DSP"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
   answerAsk: (client) =>
@@ -263,11 +262,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
-  listProjectPlans: (client) =>
-    client.listProjectPlans("DSP", {
-      since: "2026-11-01T00:00:00Z",
-      until: "2026-11-17T00:00:00Z",
+  listFinishedIssues: (client) =>
+    client.listFinishedIssues("DSP", {
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-11-17T00:00:00Z",
     }),
+  listFinishedIssuePage: (client) => client.listFinishedIssuePage("DSP", { limit: 20 }),
 };
 
 export function clientMethodNames(): string[] {

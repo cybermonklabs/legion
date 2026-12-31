@@ -93,8 +93,8 @@ def harvest_routes():
         "BETA": [issue("BETA-1", primary="spec-b1")],
         "GAMMA": [],
     }
-    routes = {"/api/v1/projects": [{"key": key, "name": key.title(), "default_assignee": "someone"}
-                                   for key in issues]}
+    projects = [{"key": key, "name": key.title(), "default_assignee": "someone"} for key in issues]
+    routes = {"/api/v2/projects?limit=200&offset=0": {"items": projects, "total": 3, "limit": 200, "offset": 0}}
     for key, rows in issues.items():
         routes[f"/api/v1/issues?project={key}"] = rows
     routes.update({
@@ -170,6 +170,40 @@ HARVESTED_MESSAGES = [
 
 def ids(text, key):
     return [json.loads(line)[key] for line in text.decode().splitlines()]
+
+
+class WholeListTest(unittest.TestCase):
+    def read(self, lists):
+        asked = []
+
+        def get(path):
+            path, _, query = path.partition("?")
+            limit, offset = (int(part.split("=")[1]) for part in query.split("&"))
+            keys = lists[min(len(asked), len(lists) - 1)]
+            asked.append(offset)
+            return {"items": [{"key": key} for key in keys][offset:offset + limit], "total": len(keys)}
+
+        return lambda: dispatch_read.whole_list(get, "/api/v2/projects", "key"), asked
+
+    def test_201_rows_are_each_read_once(self):
+        keys = [f"P{number:03}" for number in range(201)]
+        read, asked = self.read([keys])
+        self.assertEqual([row["key"] for row in read()], keys)
+        self.assertEqual(asked, [0, 199])
+
+    def test_a_list_that_lost_a_row_and_gained_one_between_two_pages_is_read_again(self):
+        before = [f"P{number:03}" for number in range(300)]
+        after = [*before[1:], "P300"]
+        read, asked = self.read([before, after])
+        self.assertEqual([row["key"] for row in read()], after)
+        self.assertEqual(asked, [0, 199, 0, 199])
+
+    def test_a_list_that_changes_at_each_reading_is_refused(self):
+        lists = [[f"P{number:03}" for number in range(first, first + 300)] for first in range(9)]
+        read, asked = self.read(lists)
+        with self.assertRaisesRegex(RuntimeError, "/api/v2/projects kept changing"):
+            read()
+        self.assertEqual(asked, [0, 199] * 3)
 
 
 class HarvestTest(unittest.TestCase):

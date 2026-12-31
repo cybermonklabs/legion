@@ -36,7 +36,6 @@ interface WriteRowCase {
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
-  readonly noRouteFirst?: string;
   readonly variant?: string;
 }
 
@@ -119,24 +118,18 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "createProject",
-    route: "POST /api/v1/projects",
+    route: "POST /api/v2/projects",
     call: (client) => client.createProject({ key: "ACME", name: "Acme" }),
   },
   {
     method: "syncArchitectureSources",
-    route: "POST /api/v1/projects/{key}/architecture-sources/sync",
+    route: "POST /api/v2/projects/{key}/architecture-syncs",
     call: (client) => client.syncArchitectureSources("ACME"),
   },
   {
     method: "syncArchitectureSources",
-    route: "POST /api/v1/projects/{key}/architecture-source/sync",
-    noRouteFirst: "POST /api/v1/projects/{key}/architecture-sources/sync",
-    call: (client) => client.syncArchitectureSources("ACME"),
-  },
-  {
-    method: "syncArchitectureSource",
-    route: "POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-    call: (client) => client.syncArchitectureSource("ACME", "acme/arch"),
+    route: "POST /api/v2/projects/{key}/architecture-syncs",
+    call: (client) => client.syncArchitectureSources("ACME", "acme/arch"),
   },
   {
     method: "resolveAsk",
@@ -452,7 +445,6 @@ const CASES: readonly WriteRowCase[] = [
 type Echo = "this" | "none" | "other";
 
 function dispatchAnswering(
-  row: WriteRowCase,
   status: number,
   type: string,
   body: string,
@@ -475,13 +467,6 @@ function dispatchAnswering(
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
     sent.push(`${request.method} ${path}`);
-    const [, firstPath] = (row.noRouteFirst ?? " ").split(" ");
-    if (row.noRouteFirst !== undefined && onRoute(firstPath as string, path)) {
-      return Response.json(
-        { code: "NOT_FOUND", error: `no route for ${request.method} ${path}` },
-        { status: 404 }
-      );
-    }
     return routed(request);
   }) as typeof fetch;
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
@@ -498,7 +483,7 @@ async function outcome(
   echo: Echo,
   extra: Readonly<Record<string, string>> = {}
 ) {
-  const { sent, client } = dispatchAnswering(row, status, type, body, echo, extra);
+  const { sent, client } = dispatchAnswering(status, type, body, echo, extra);
   try {
     return { sent, answered: await row.call(client) };
   } catch (error) {
@@ -743,7 +728,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = instance(answer.schema, extent, 0, answer.held);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -768,7 +753,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = instance(first.schema, "least", 0, first.held);
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({

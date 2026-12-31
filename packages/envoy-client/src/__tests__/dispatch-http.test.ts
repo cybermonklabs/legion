@@ -1,7 +1,6 @@
 import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
-  type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
@@ -97,8 +96,8 @@ function requestBody(request: RecordedRequest): unknown {
 
 const noWait = async (_ms: number): Promise<void> => {};
 
-function noRoutes(answer: Response): Response[] {
-  return Array.from({ length: 4 }, () => answer.clone());
+function listed(key: string) {
+  return { items: [{ key }], total: 1, limit: 200, offset: 0 };
 }
 
 const actor = {
@@ -2005,7 +2004,7 @@ test("createProject posts the key, name and actor and answers the created projec
 
   expect(await client.createProject({ key: "CORE", name: "Core", actor })).toEqual(project);
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/projects"],
+    ["POST", "/api/v2/projects"],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ key: "CORE", name: "Core", actor });
 });
@@ -2205,175 +2204,6 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
     ["GET", `/api/v1/handoffs/${summary.id}`],
   ]);
   expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
-});
-
-// If this test fails because it is brittle, delete it.
-test("syncArchitectureSource refuses a repository with an empty owner or name without a request", async () => {
-  const { fetchImpl, requests } = fakeFetch([]);
-  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
-
-  for (const repo of ["acme/", "/infra"]) {
-    await expect(client.syncArchitectureSource("CORE", repo)).rejects.toThrow();
-  }
-  expect(requests).toEqual([]);
-});
-
-describe("listArchitectureSources against a server older than the list route", () => {
-  const noRoute = jsonResponse(
-    {
-      code: "NOT_FOUND",
-      error: "no route for GET /api/v1/projects/CORE/architecture-sources",
-      hint: "GET /api/v1 lists every route",
-    },
-    404
-  );
-  const source: ArchitectureSource = {
-    project: "CORE",
-    repo: "legion/arch",
-    branch: "main",
-    enabled: true,
-    created_by: { kind: "user", id: "alice" },
-    created_at: "2026-09-23T00:00:00Z",
-    last_sync_at: null,
-    last_commit: null,
-    last_error: null,
-    components: 2,
-  };
-
-  test.each([
-    ["200 null as no source", jsonResponse(null), []],
-    [
-      "a pre-#1522 404 SOURCE_NOT_FOUND as no source",
-      jsonResponse({ code: "SOURCE_NOT_FOUND", error: "no architecture source configured" }, 404),
-      [],
-    ],
-    ["a row as that one source", jsonResponse(source), [source]],
-  ])("reads the singular route's %s", async (_answer, singular, want) => {
-    const { fetchImpl, requests } = fakeFetch([...noRoutes(noRoute), singular]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    expect(await client.listArchitectureSources("CORE")).toEqual(want);
-    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
-      ...Array.from({ length: 4 }, () => "/api/v1/projects/CORE/architecture-sources"),
-      "/api/v1/projects/CORE/architecture-source",
-    ]);
-  });
-
-  test("throws any other answer to the singular read", async () => {
-    const { fetchImpl } = fakeFetch([
-      ...noRoutes(noRoute),
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    await expect(client.listArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-  });
-
-  test("throws a current server's 404 for a project it does not know without the singular read", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await expect(client.listArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-    expect(requests).toHaveLength(1);
-  });
-});
-
-describe("syncArchitectureSources against a server older than the every-source sync route", () => {
-  const noRoute = jsonResponse(
-    {
-      code: "NOT_FOUND",
-      error: "no route for POST /api/v1/projects/CORE/architecture-sources/sync",
-      hint: "GET /api/v1 lists every route",
-    },
-    404
-  );
-  const source: ArchitectureSource = {
-    project: "CORE",
-    repo: "legion/arch",
-    branch: "main",
-    enabled: true,
-    created_by: { kind: "user", id: "alice" },
-    created_at: "2026-09-23T00:00:00Z",
-    last_sync_at: "2026-09-24T00:00:00Z",
-    last_commit: "abc123",
-    last_error: null,
-    components: 2,
-  };
-
-  test("returns the singular sync's row as that one source", async () => {
-    const { fetchImpl, requests } = fakeFetch([...noRoutes(noRoute), jsonResponse(source)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    expect(await client.syncArchitectureSources("CORE")).toEqual([source]);
-    expect(
-      requests.map((request) => `${request.init.method} ${new URL(request.url).pathname}`)
-    ).toEqual([
-      ...Array.from({ length: 4 }, () => "POST /api/v1/projects/CORE/architecture-sources/sync"),
-      "POST /api/v1/projects/CORE/architecture-source/sync",
-    ]);
-  });
-
-  test("throws the singular sync's 404 SOURCE_NOT_FOUND for a project with no source", async () => {
-    const { fetchImpl } = fakeFetch([
-      ...noRoutes(noRoute),
-      jsonResponse({ code: "SOURCE_NOT_FOUND", error: "no architecture source configured" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: noWait }
-    );
-
-    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "SOURCE_NOT_FOUND",
-      status: 404,
-    });
-  });
-
-  test("throws a current server's 404 for a project it does not know without the singular sync", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ code: "NOT_FOUND", error: "not found" }, 404),
-    ]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "NOT_FOUND",
-      status: 404,
-    });
-    expect(requests).toHaveLength(1);
-  });
 });
 
 describe("DispatchClient waits out Retry-After", () => {
@@ -3179,8 +3009,8 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("is sent again, and the next answer resolves it", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/projects"),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
+      noRoute("GET", "/api/v1/issues/DSP-1/handoffs"),
+      jsonResponse([{ phase: "implement" }]),
     ]);
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3190,7 +3020,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+    expect(await client.listHandoffs("DSP-1")).toEqual([{ phase: "implement" }] as never);
     expect(requests).toHaveLength(2);
     expect(wait.waits).toHaveLength(1);
     expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
@@ -3221,7 +3051,7 @@ describe("a request a Dispatch process answers with no route", () => {
           status: 404,
           headers: { "Content-Type": contentType },
         }),
-        jsonResponse([{ key: "CORE", name: "Core" }]),
+        jsonResponse(listed("CORE")),
       ]);
       const client = new DispatchClient(
         "http://dispatch.test",
@@ -3230,14 +3060,14 @@ describe("a request a Dispatch process answers with no route", () => {
         { sleep: noWait }
       );
 
-      expect(await client.listProjects()).toEqual([{ key: "CORE", name: "Core" }] as never);
+      expect(await client.listProjects()).toEqual([{ key: "CORE" }] as never);
       expect(requests).toHaveLength(2);
     }
   );
 
   test("ends a no-route retry sequence with DispatchNoRouteError", async () => {
     const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/projects"))
+      Array.from({ length: 4 }, () => noRoute("GET", "/api/v1/issues/DSP-1/handoffs"))
     );
     const wait = recordedSleep();
     const client = new DispatchClient(
@@ -3247,7 +3077,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: wait.sleep }
     );
 
-    const error = await client.listProjects().catch((thrown: unknown) => thrown);
+    const error = await client.listHandoffs("DSP-1").catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(DispatchNoRouteError);
     expect(error).toMatchObject({
       code: "NOT_FOUND",
@@ -3263,8 +3093,13 @@ describe("a request a Dispatch process answers with no route", () => {
 
   test("sends a POST again with the same body", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("POST", "/api/v1/projects"),
-      jsonResponse(routeAnswer("POST /api/v1/projects", { key: "CORE", name: "Core" }), 201),
+      noRoute("POST", "/api/v1/issues/DSP-1/handoffs/implement"),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/handoffs/{phase}", {
+          phase: "implement",
+        }),
+        201
+      ),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -3273,17 +3108,20 @@ describe("a request a Dispatch process answers with no route", () => {
       { sleep: noWait }
     );
 
-    await client.createProject({ key: "CORE", name: "Core" });
+    await client.writeHandoff("DSP-1", "implement", { actor, body: "{}" });
     expect(requests).toHaveLength(2);
     expect(requests.map((request) => request.init.method)).toEqual(["POST", "POST"]);
-    expect(requestBody(requests[1] as RecordedRequest)).toEqual({ key: "CORE", name: "Core" });
+    expect(requestBody(requests[1] as RecordedRequest)).toEqual({
+      actor,
+      body: "{}",
+    });
     expect(requests[1]?.init.body).toBe(requests[0]?.init.body);
   });
 
   test("rejects at once with the abort, and is not sent again, when aborted during the wait", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      noRoute("GET", "/api/v1/projects"),
-      jsonResponse([{ key: "CORE", name: "Core" }]),
+      noRoute("GET", "/api/v1/issues/DSP-1/handoffs"),
+      jsonResponse([{ phase: "implement" }]),
     ]);
     const controller = new AbortController();
     const reason = new Error("a newer read replaced this one");
@@ -3299,7 +3137,7 @@ describe("a request a Dispatch process answers with no route", () => {
       { signal: controller.signal, sleep: wait }
     );
 
-    await expect(client.listProjects()).rejects.toBe(reason);
+    await expect(client.listHandoffs("DSP-1")).rejects.toBe(reason);
     expect(requests).toHaveLength(1);
   });
 });
@@ -3718,24 +3556,6 @@ describe("a path value that is empty", () => {
 });
 
 describe("write recipients negotiation", () => {
-  test("array writes accept both the negotiated wrapper and an older server's array", async () => {
-    for (const negotiated of [false, true]) {
-      const payload = negotiated
-        ? { value: [], write_recipients: { known: true, items: [], event_ids: [] } }
-        : [];
-      const { fetchImpl, requests } = fakeFetch([jsonResponse(payload)]);
-      const client = new DispatchClient(
-        "http://dispatch.test",
-        bearerCredential("secret"),
-        fetchImpl
-      );
-      expect(await client.syncArchitectureSources("CORE")).toEqual(payload);
-      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
-        'return=representation; include="dispatch-recipients"'
-      );
-    }
-  });
-
   test("bodiless writes accept a new representation and an older server's 204", async () => {
     for (const negotiated of [false, true]) {
       const payload = { value: null, write_recipients: { known: true, items: [], event_ids: [] } };
@@ -3840,8 +3660,8 @@ function answerWith(ask: SilentAsk | undefined, answer: unknown, status = "200 O
 }
 
 describe("a read that gets no answer is asked once more", () => {
-  const FIRST = [{ key: "FIRST" }];
-  const SECOND = [{ key: "SECOND" }];
+  const FIRST = listed("FIRST");
+  const SECOND = listed("SECOND");
   const BUSY = { code: "DATABASE_BUSY", error: "busy" };
   const firstText = JSON.stringify(FIRST);
 
@@ -3852,7 +3672,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
     expect(dispatch.armed()).toEqual([]);
     await until("the end of the first request", () => dispatch.asks[0]?.closed);
@@ -3867,7 +3687,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3882,7 +3702,7 @@ describe("a read that gets no answer is asked once more", () => {
       dispatch.asks[0]?.socket.end(sent);
       await dispatch.asked(2);
       answerWith(dispatch.asks[1], SECOND);
-      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(await settled("the read", read)).toEqual(SECOND.items as never);
       expect(dispatch.asks).toHaveLength(2);
     });
   }
@@ -3898,7 +3718,7 @@ describe("a read that gets no answer is asked once more", () => {
       expect(dispatch.armed().map((timer) => timer.ms)).toEqual([10_000]);
       socket?.write(byte);
     }
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     expect(dispatch.asks).toHaveLength(1);
     expect(dispatch.armed()).toEqual([]);
   });
@@ -3911,7 +3731,7 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(2);
     dispatch.asks[1]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
     answerWith(dispatch.asks[0], FIRST);
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     await until("the end of the second request", () => dispatch.asks[1]?.closed);
     expect(dispatch.asks).toHaveLength(2);
   });
@@ -3925,7 +3745,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[1]?.socket.destroy();
     await until("the end of the second request", () => dispatch.asks[1]?.closed);
     answerWith(dispatch.asks[0], FIRST);
-    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(await settled("the read", read)).toEqual(FIRST.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -3940,7 +3760,7 @@ describe("a read that gets no answer is asked once more", () => {
       dispatch.asks[1]?.socket.end(`${answerHead(2, status)}{}`);
       await until("the end of the second request", () => dispatch.asks[1]?.closed);
       answerWith(dispatch.asks[0], FIRST);
-      expect(await settled("the read", read)).toEqual(FIRST as never);
+      expect(await settled("the read", read)).toEqual(FIRST.items as never);
       expect(dispatch.asks).toHaveLength(2);
     }
   );
@@ -3966,7 +3786,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[0]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
     await until("the end of the first request", () => dispatch.asks[0]?.closed);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -4018,7 +3838,7 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(1);
     dispatch.asks[0]?.socket.destroy();
     await dispatch.asked(2);
-    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+    const missing = { code: "NO_ROUTE", error: "no route for GET /api/v2/projects" };
     answerWith(dispatch.asks[1], missing, "404 Not Found");
     await dispatch.asked(3);
     dispatch.asks[2]?.socket.destroy();
@@ -4128,7 +3948,7 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.asks[0]?.socket.destroy();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(await settled("the read", read)).toEqual(SECOND.items as never);
     expect(dispatch.asks).toHaveLength(2);
   });
 
@@ -4154,7 +3974,7 @@ describe("a read that gets no answer is asked once more", () => {
       cut(dispatch.asks[1]?.socket);
       await dispatch.asked(3);
       answerWith(dispatch.asks[2], SECOND);
-      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(await settled("the read", read)).toEqual(SECOND.items as never);
       expect(dispatch.asks.map((ask) => ask.credential)).toEqual([
         "DPoP proof-1",
         "DPoP proof-2",
@@ -4173,7 +3993,7 @@ describe("a read that gets no answer is asked once more", () => {
         secret: () => "secret",
       },
     });
-    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    const read = dispatch.client.readRoute("/api/v2/projects").catch((error: unknown) => error);
     await dispatch.asked(1);
     dispatch.silence();
     await dispatch.asked(2);
@@ -4215,11 +4035,11 @@ describe("a read that gets no answer is asked once more", () => {
       },
     });
     const read = (
-      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v1/projects")
+      typed ? dispatch.client.listProjects() : dispatch.client.readRoute("/api/v2/projects")
     ).catch((error: unknown) => error);
     if (typed) {
       await dispatch.asked(1);
-      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v1/projects" };
+      const missing = { code: "NO_ROUTE", error: "no route for GET /api/v2/projects" };
       answerWith(dispatch.asks[0], missing, "404 Not Found");
     }
     await driveFiveSends(dispatch, typed ? 1 : 0);
@@ -4248,7 +4068,7 @@ describe("a read that gets no answer is asked once more", () => {
         stale: () => {},
       },
     });
-    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    const read = dispatch.client.readRoute("/api/v2/projects").catch((error: unknown) => error);
     await driveFiveSends(dispatch);
     answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);

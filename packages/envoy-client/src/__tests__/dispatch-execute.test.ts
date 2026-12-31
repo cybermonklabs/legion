@@ -236,14 +236,14 @@ const createdIssueLines = [
 const architectureSourceUnavailableGuidance =
   "Could not check whether project LEGION has an architecture model: architecture source network error. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
-function noSources(): Response {
-  return new Response("[]", { headers: { "Content-Type": "application/json" } });
+function page(...items: readonly unknown[]): Response {
+  return response({ items, total: items.length, limit: 200, offset: 0 });
 }
 
 function projectNotFound(): Response {
-  return new Response(JSON.stringify({ code: "NOT_FOUND", error: "not found" }), {
+  return new Response(JSON.stringify({ code: "PROJECT_NOT_FOUND", error: "project not found" }), {
     status: 404,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/problem+json" },
   });
 }
 
@@ -271,15 +271,7 @@ function issueComponents(
   return { mode, ids, unknown, reason, inherited_from: inheritedFrom };
 }
 
-type ArchitectureSourceState =
-  | "one"
-  | "several"
-  | "none"
-  | "project-not-found"
-  | "fails"
-  | "older-none"
-  | "older-source-not-found"
-  | "older-one";
+type ArchitectureSourceState = "one" | "several" | "none" | "project-not-found" | "fails";
 
 async function createIssueWithComponents(
   components: IssueComponents,
@@ -300,37 +292,17 @@ async function createIssueWithComponents(
         201
       );
     }
-    if (target.pathname === "/api/v1/projects/LEGION/architecture-sources") {
-      if (source.startsWith("older-")) {
-        return response(
-          {
-            code: "NOT_FOUND",
-            error: `no route for GET ${target.pathname}`,
-            hint: "GET /api/v1 lists every route",
-          },
-          404
+    if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
+      if (source === "one") return page(architectureSource("LEGION"));
+      if (source === "several") {
+        return page(
+          architectureSource("LEGION"),
+          architectureSource("LEGION", "example-org/deployment")
         );
       }
-      if (source === "one") return response([architectureSource("LEGION")]);
-      if (source === "several") {
-        return response([
-          architectureSource("LEGION"),
-          architectureSource("LEGION", "example-org/deployment"),
-        ]);
-      }
-      if (source === "none") return noSources();
+      if (source === "none") return page();
       if (source === "project-not-found") return projectNotFound();
       throw new Error("architecture source network error");
-    }
-    if (target.pathname === "/api/v1/projects/LEGION/architecture-source") {
-      if (source === "older-none") return response(null);
-      if (source === "older-one") return response(architectureSource("LEGION"));
-      if (source === "older-source-not-found") {
-        return response(
-          { code: "SOURCE_NOT_FOUND", error: "no architecture source configured for LEGION" },
-          404
-        );
-      }
     }
     throw new Error(`unexpected request: ${target.pathname}`);
   };
@@ -2611,10 +2583,15 @@ describe("executeDispatchTool", () => {
     };
   }
 
+  const SYNC_ROUTE = "POST /api/v2/projects/CORE/architecture-syncs";
+
   function runArchitectureSync(args: Record<string, unknown>, answer: () => Response) {
     const requests: string[] = [];
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+      const route = `${init?.method ?? "GET"} ${new URL(String(url)).pathname}`;
+      requests.push(init?.body === undefined ? route : `${route} ${init.body}`);
+      if (route !== SYNC_ROUTE)
+        return response({ code: "NO_ROUTE", error: `no route for ${route}` }, 404);
       return answer();
     }) as typeof fetch;
     const result = executeDispatchTool({
@@ -2633,7 +2610,7 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_architecture_sync imports every source and answers one line per source", async () => {
     const { result, requests } = runArchitectureSync({ project: "CORE" }, () =>
-      response([
+      page(
         syncedSource(),
         syncedSource({
           repo: "acme/infra",
@@ -2656,12 +2633,13 @@ describe("executeDispatchTool", () => {
           last_commit: null,
           last_error: 'component id "api" is already a component of CORE from legion/arch',
           components: 1,
-        }),
-      ])
+        })
+      )
     );
     const answered = await result;
 
-    expect(requests).toEqual(["POST /api/v1/projects/CORE/architecture-sources/sync"]);
+    expect(requests).toEqual([SYNC_ROUTE]);
+    expect(answered.refused).toBe(true);
     expect(answered.text).toBe(
       [
         "Synced CORE architecture from legion/arch@main: commit c0ffee (2026-09-17T00:05:00Z).",
@@ -2701,11 +2679,12 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_architecture_sync --repo imports only that source", async () => {
     const { result, requests } = runArchitectureSync({ project: "CORE", repo: "acme/infra" }, () =>
-      response(syncedSource({ repo: "acme/infra", last_commit: "beef01" }))
+      page(syncedSource({ repo: "acme/infra", last_commit: "beef01" }))
     );
     const answered = await result;
 
-    expect(requests).toEqual(["POST /api/v1/projects/CORE/architecture-sources/acme/infra/sync"]);
+    expect(requests).toEqual([`${SYNC_ROUTE} {"repos":["acme/infra"]}`]);
+    expect(answered.refused).not.toBe(true);
     expect(answered.text).toBe(
       "Synced CORE architecture from acme/infra@main: commit beef01 (2026-09-17T00:05:00Z)."
     );
@@ -2718,15 +2697,17 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch_architecture_sync --repo reports a rejected model with that source's surviving commit", async () => {
     const { result } = runArchitectureSync({ project: "CORE", repo: "legion/arch" }, () =>
-      response(
+      page(
         syncedSource({
           last_sync_at: "2026-09-17T00:10:00Z",
           last_error: "api.md: duplicate component id",
         })
       )
     );
+    const answered = await result;
 
-    expect((await result).text).toBe(
+    expect(answered.refused).toBe(true);
+    expect(answered.text).toBe(
       [
         "Sync failed for CORE (legion/arch@main): api.md: duplicate component id",
         "The previous model of legion/arch stays up (commit c0ffee).",
@@ -2744,9 +2725,9 @@ describe("executeDispatchTool", () => {
     ],
     [
       { project: "CORE", repo: "acme/infra" },
-      "SOURCE_ACCESS",
-      409,
-      "the GitHub App cannot read acme/infra",
+      "SOURCE_INPUT",
+      400,
+      "a source is a repository, given as owner/name",
     ],
   ] as const)(
     "dispatch_architecture_sync %j exits with the server's %s",
@@ -2758,15 +2739,16 @@ describe("executeDispatchTool", () => {
   );
 
   test("dispatch_architecture_sync refuses a repo that is not owner/name before any request", async () => {
-    const { result, requests } = runArchitectureSync(
-      { project: "CORE", repo: "acme/infra/extra" },
-      () => response(syncedSource())
-    );
+    for (const repo of ["acme/infra/extra", "acme/", "/infra"]) {
+      const { result, requests } = runArchitectureSync({ project: "CORE", repo }, () =>
+        page(syncedSource())
+      );
 
-    await expect(result).rejects.toThrow(
-      "repo is not a repository: give it as owner/name, such as acme/infra."
-    );
-    expect(requests).toEqual([]);
+      await expect(result, repo).rejects.toThrow(
+        "repo is not a repository: give it as owner/name, such as acme/infra."
+      );
+      expect(requests, repo).toEqual([]);
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -2802,7 +2784,7 @@ describe("executeDispatchTool", () => {
       fetchImpl,
     });
 
-    expect(requests.map((request) => request.route)).toEqual(["POST /api/v1/projects"]);
+    expect(requests.map((request) => request.route)).toEqual(["POST /api/v2/projects"]);
     expect(requests[0]?.body).toMatchObject({
       key: "CORE",
       name: "Core",
@@ -2847,10 +2829,15 @@ describe("executeDispatchTool", () => {
     const requests: string[] = [];
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
-      return response([
-        { key: "CORE", name: "Core", open_asks: 2, created_at: "2026-09-01T00:00:00Z" },
-        { key: "OPS", name: "Ops", open_asks: 0, created_at: "2026-09-02T00:00:00Z" },
-      ]);
+      return page(
+        {
+          key: "CORE",
+          name: "Core",
+          created_at: "2026-09-01T00:00:00Z",
+          proven_sessions: false,
+        },
+        { key: "OPS", name: "Ops", created_at: "2026-09-02T00:00:00Z", proven_sessions: true }
+      );
     }) as typeof fetch;
 
     const result = await executeDispatchTool({
@@ -2865,8 +2852,8 @@ describe("executeDispatchTool", () => {
       fetchImpl,
     });
 
-    expect(requests).toEqual(["GET /api/v1/projects"]);
-    expect(result.text).toBe("CORE Core\nOPS Ops");
+    expect(requests).toEqual(["GET /api/v2/projects"]);
+    expect(result.text).toBe("CORE Core\nOPS Ops proven sessions on");
     expect(result.details).toEqual({
       projects: [
         { key: "CORE", name: "Core" },
@@ -2876,7 +2863,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_projects says there are none when Dispatch has no projects", async () => {
-    const fetchImpl = (async (): Promise<Response> => response([])) as unknown as typeof fetch;
+    const fetchImpl = (async (): Promise<Response> => page()) as unknown as typeof fetch;
 
     const result = await executeDispatchTool({
       tool: "dispatch_projects",
@@ -4844,8 +4831,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards force", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/projects/LEGION/architecture-sources") {
-        return noSources();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response(
@@ -4888,8 +4875,8 @@ describe("executeDispatchTool", () => {
     "dispatch_issue links the public dashboard and names the assignee %p",
     async (assignee, said) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        if (new URL(String(url)).pathname === "/api/v1/projects/LEGION/architecture-sources") {
-          return noSources();
+        if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+          return page();
         }
         return response(
           {
@@ -4941,7 +4928,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
       expect(requests).toEqual([
         "POST /api/v1/issues",
-        "GET /api/v1/projects/LEGION/architecture-sources",
+        "GET /api/v2/projects/LEGION/architecture-sources",
       ]);
     }
   );
@@ -4963,8 +4950,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v1/projects/LEGION/architecture-sources") {
-        return response([architectureSource("LEGION")]);
+      if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page(architectureSource("LEGION"));
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -4983,7 +4970,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(architectureComponentsGuidance);
     expect(requests).toEqual([
       "POST /api/v1/issues",
-      "GET /api/v1/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5023,7 +5010,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(createdIssueLines);
     expect(requests).toEqual([
       "POST /api/v1/issues",
-      "GET /api/v1/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5037,46 +5024,12 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       [
         createdIssueLines,
-        "Could not check whether project LEGION has an architecture model: NOT_FOUND: not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
+        "Could not check whether project LEGION has an architecture model: PROJECT_NOT_FOUND: project not found. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.",
       ].join("\n")
     );
     expect(requests).toEqual([
       "POST /api/v1/issues",
-      "GET /api/v1/projects/LEGION/architecture-sources",
-    ]);
-  });
-
-  test.each([
-    ["200 null", "older-none"],
-    ["a pre-#1522 404 SOURCE_NOT_FOUND", "older-source-not-found"],
-  ] as const)(
-    "does not guide a new issue when an older server answers its singular read %s",
-    async (_answer, source) => {
-      const { result, requests } = await createIssueWithComponents(
-        issueComponents("inherit", []),
-        source
-      );
-
-      expect(result.text).toBe(createdIssueLines);
-      expect(requests).toEqual([
-        "POST /api/v1/issues",
-        ...Array.from({ length: 4 }, () => "GET /api/v1/projects/LEGION/architecture-sources"),
-        "GET /api/v1/projects/LEGION/architecture-source",
-      ]);
-    }
-  );
-
-  test("guides a new issue when an older server's singular read answers a source", async () => {
-    const { result, requests } = await createIssueWithComponents(
-      issueComponents("inherit", []),
-      "older-one"
-    );
-
-    expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
-    expect(requests).toEqual([
-      "POST /api/v1/issues",
-      ...Array.from({ length: 4 }, () => "GET /api/v1/projects/LEGION/architecture-sources"),
-      "GET /api/v1/projects/LEGION/architecture-source",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5106,7 +5059,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v1/issues",
-      "GET /api/v1/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5120,7 +5073,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureSourceUnavailableGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v1/issues",
-      "GET /api/v1/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5136,8 +5089,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards initial labels", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/projects/LEGION/architecture-sources") {
-        return noSources();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5167,8 +5120,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an initial priority", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/projects/LEGION/architecture-sources") {
-        return noSources();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5196,8 +5149,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an assignee login", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/projects/LEGION/architecture-sources") {
-        return noSources();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5227,7 +5180,7 @@ describe("executeDispatchTool", () => {
     const requests: Array<{ readonly method: string; readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v1/projects/LEGION/architecture-sources") return noSources();
+      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
       const method = init?.method ?? "GET";
       if (method === "GET") {
         return response({
@@ -5296,8 +5249,8 @@ describe("executeDispatchTool", () => {
       components: issueComponents("inherit", []),
     };
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/projects/ACME/architecture-sources") {
-        return noSources();
+      if (new URL(String(url)).pathname === "/api/v2/projects/ACME/architecture-sources") {
+        return page();
       }
       const method = init?.method ?? "GET";
       if (method === "PATCH") bodies.push(JSON.parse(String(init?.body)));
@@ -5344,7 +5297,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v1/projects/LEGION/architecture-sources") return noSources();
+      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
       return response(olderIssue, pathname === "/api/v1/issues" ? 201 : 200);
     };
     const run = (tool: string, args: Record<string, unknown>) =>
@@ -17035,8 +16988,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v1/projects/TEST/architecture-sources") {
-        return noSources();
+      if (target.pathname === "/api/v2/projects/TEST/architecture-sources") {
+        return page();
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -17059,7 +17012,7 @@ describe("executeDispatchTool", () => {
     ).resolves.toMatchObject({ details: { issue: "TEST-1" } });
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/issues", "/api/v1/projects/TEST/architecture-sources"]);
+    ).toEqual(["/api/v1/issues", "/api/v2/projects/TEST/architecture-sources?limit=200&offset=0"]);
     expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
       project: "TEST",
       title: "External issue",

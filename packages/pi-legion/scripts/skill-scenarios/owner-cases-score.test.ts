@@ -143,8 +143,10 @@ const captured: CapturedRead[] = [
     markdown: "## Goal\n\nMARK-SPEC",
   }),
   capturedAnswer(plansRoute, {
-    project: "INFRA",
-    issues: [{ issue: "INFRA-4000", title: "MARK-PLANS" }],
+    items: [{ issue: "INFRA-4000", title: "MARK-PLANS" }],
+    total: 1,
+    limit: 20,
+    offset: 0,
   }),
 ];
 

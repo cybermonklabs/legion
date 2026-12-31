@@ -8,7 +8,6 @@ import type {
   Agent,
   AnswerAskInput,
   ApprovalRequestResponse,
-  ArchitectureSource,
   Artifact,
   ArtifactBlock,
   ArtifactReferences,
@@ -36,12 +35,10 @@ import type {
   CreateArtifactInput,
   CreateAskInput,
   CreateCommentInput,
-  CreatedProject,
   CreateIssueInput,
   CreateMessageInput,
   CreateProjectInput,
   CreateVersionInput,
-  CredentialPendingResponse,
   DeliveryRankDecision,
   DeliveryRankOrder,
   DeliveryRankOrderRequest,
@@ -99,8 +96,6 @@ import type {
   PremortemConvertInput,
   PremortemReport,
   Priorities,
-  Project,
-  ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -163,14 +158,20 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type ArchitectureSource,
   type ArtifactV2,
+  type CredentialPendingRow,
+  type FinishedIssue,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
+  type PageOfArchitectureSource,
   type PageOfArtifactV2,
+  type PageOfFinishedIssue,
+  type ProjectV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -196,6 +197,7 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
+import { everyRow, type ListPage } from "./whole-list";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const legacyWorkflowMerges = z.object({
@@ -217,18 +219,13 @@ const legacyWorkflowMerges = z.object({
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
 export type {
-  CredentialPendingResponse,
-  CredentialPendingRow,
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
 
-function ownerAndName(repo: string): [string, string] {
-  const [owner, name, ...rest] = repo.split("/");
-  if (!owner || !name || rest.length > 0) {
-    throw new Error(`repository must be owner/name, got ${JSON.stringify(repo)}`);
-  }
-  return [owner, name];
+export interface PlansWindow {
+  readonly from?: string | undefined;
+  readonly to?: string | undefined;
 }
 
 export interface ArtifactFileVersion {
@@ -2057,76 +2054,34 @@ export class DispatchClient {
     return this.#read(["api", "v2", "me", "inbox"], { state: "unread" }, read);
   }
 
-  async credentialPending(): Promise<CredentialPendingResponse | null> {
-    return this.#json("GET", ["api", "v1", "credential-requests"], undefined, { approver: "me" });
+  async credentialPending(): Promise<CredentialPendingRow[]> {
+    return this.#everyRow(["api", "v2", "credential-requests"], (row) => row.record_id);
   }
 
-  async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<CreatedProject>> {
-    return this.#write("POST", ["api", "v1", "projects"], WRITE_ROWS.createProject, input);
+  async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
+    return this.#write("POST", ["api", "v2", "projects"], WRITE_ROWS.createProject, input);
   }
 
-  async listProjects(): Promise<Project[]> {
-    return this.#json("GET", ["api", "v1", "projects"]);
+  async listProjects(): Promise<ProjectV2[]> {
+    return this.#everyRow(["api", "v2", "projects"], (row) => row.key);
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
-    try {
-      return await this.#json("GET", ["api", "v1", "projects", project, "architecture-sources"]);
-    } catch (error) {
-      if (!(error instanceof DispatchNoRouteError)) throw error;
-    }
-    try {
-      const source: ArchitectureSource | null = await this.#json("GET", [
-        "api",
-        "v1",
-        "projects",
-        project,
-        "architecture-source",
-      ]);
-      return source === null ? [] : [source];
-    } catch (error) {
-      if (
-        error instanceof DispatchServiceError &&
-        error.status === 404 &&
-        error.code === "SOURCE_NOT_FOUND"
-      ) {
-        return [];
-      }
-      throw error;
-    }
+    return this.#everyRow(
+      ["api", "v2", "projects", project, "architecture-sources"],
+      (row) => row.repo
+    );
   }
 
   async syncArchitectureSources(
-    project: string
-  ): Promise<ArchitectureSource[] | WriteValue<ArchitectureSource[]>> {
-    try {
-      return await this.#write(
-        "POST",
-        ["api", "v1", "projects", project, "architecture-sources", "sync"],
-        WRITE_ROWS.syncArchitectureSources
-      );
-    } catch (error) {
-      if (!(error instanceof DispatchNoRouteError)) throw error;
-    }
-    const source: WithWriteRecipients<ArchitectureSource> = await this.#write(
-      "POST",
-      ["api", "v1", "projects", project, "architecture-source", "sync"],
-      WRITE_ROWS.syncArchitectureSource
-    );
-    return source.write_recipients === undefined
-      ? [source]
-      : { value: [source], write_recipients: source.write_recipients };
-  }
-
-  async syncArchitectureSource(
     project: string,
-    repo: string
-  ): Promise<WithWriteRecipients<ArchitectureSource>> {
-    const [owner, name] = ownerAndName(repo);
+    repo?: string
+  ): Promise<WithWriteRecipients<PageOfArchitectureSource>> {
     return this.#write(
       "POST",
-      ["api", "v1", "projects", project, "architecture-sources", owner, name, "sync"],
-      WRITE_ROWS.syncArchitectureSource
+      ["api", "v2", "projects", project, "architecture-syncs"],
+      WRITE_ROWS.syncArchitectureSources,
+      repo === undefined ? undefined : { repos: [repo] }
     );
   }
 
@@ -3301,16 +3256,15 @@ export class DispatchClient {
     ]);
   }
 
-  async listProjectPlans(
+  async listFinishedIssues(project: string, window: PlansWindow): Promise<FinishedIssue[]> {
+    return this.#everyRow(["api", "v2", "projects", project, "plans"], (row) => row.issue, window);
+  }
+
+  async listFinishedIssuePage(
     project: string,
-    query: {
-      readonly since?: string | undefined;
-      readonly until?: string | undefined;
-      readonly planned_or_rated?: boolean | undefined;
-      readonly limit?: number | undefined;
-    } = {}
-  ): Promise<ProjectPlans> {
-    return this.#json("GET", ["api", "v1", "projects", project, "plans"], undefined, query);
+    query: PlansWindow & { readonly planned_or_rated?: true; readonly limit: number }
+  ): Promise<PageOfFinishedIssue> {
+    return this.#json("GET", ["api", "v2", "projects", project, "plans"], undefined, query);
   }
 
   async getIssueReferences(issue: string): Promise<IssueReferencesAnswer> {
@@ -3475,6 +3429,17 @@ export class DispatchClient {
       throw error;
     }
   }
+  #everyRow<Row>(
+    path: readonly string[],
+    keyOf: (row: Row) => string,
+    query: object = {}
+  ): Promise<Row[]> {
+    return everyRow(
+      (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
+      keyOf
+    );
+  }
+
   async #json<T>(
     request: JsonRequest,
     path: readonly string[],
@@ -3970,9 +3935,6 @@ export class DispatchClient {
     const headers: Record<string, string> = {
       Accept: accept,
       [IDEMPOTENCY_KEY_HEADER]: key,
-      ...(write.row === WRITE_ROWS.syncArchitectureSources
-        ? { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-        : {}),
     };
     if (body !== undefined) headers["Content-Type"] = body.type;
     const {

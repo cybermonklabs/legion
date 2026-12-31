@@ -3,7 +3,13 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
-import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
+import {
+  mapRecordedKeys,
+  plansRoute,
+  type RecordedPlansFiles,
+  readRecordedPlans,
+  recordedPlansPage,
+} from "./recorded-plans";
 import {
   ambiguousJsonMemberNames,
   type DispatchProxyLine,
@@ -52,7 +58,7 @@ const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ??
 function recordedPlans(
   answerFile: string,
   project: string
-): { readonly path: string; readonly body: string } {
+): { readonly path: string; readonly page: (query: URLSearchParams) => string } {
   let recording: RecordedPlansFiles;
   try {
     recording = readRecordedPlans(answerFile, project);
@@ -60,8 +66,12 @@ function recordedPlans(
     refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
   }
   return {
-    path: `/api/v1/projects/${encodeURIComponent(project)}/plans`,
-    body: mapKeys(recording.raw.toString("utf8"), recording.source.keyMap),
+    path: plansRoute(encodeURIComponent(project)),
+    page: (query) =>
+      mapKeys(
+        JSON.stringify(recordedPlansPage(recording.held.answer, query)),
+        recording.source.keyMap
+      ),
   };
 }
 
@@ -355,7 +365,9 @@ const server = Bun.serve({
         : await request.arrayBuffer();
     const response =
       plans !== undefined && request.method === "GET" && url.pathname === plans.path
-        ? new Response(plans.body, { headers: { "Content-Type": "application/json" } })
+        ? new Response(plans.page(url.searchParams), {
+            headers: { "Content-Type": "application/json" },
+          })
         : await forward(request, url, body);
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),

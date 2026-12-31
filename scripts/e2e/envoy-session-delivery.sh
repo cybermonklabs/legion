@@ -1272,7 +1272,7 @@ dispatch_agent() {
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
 answer_body() { printf '%s' "${1%$'\n'*}"; }
 
-answer=$(dispatch_user POST /api/v1/projects '{"key":"LIVE","name":"Live delivery"}')
+answer=$(dispatch_user POST /api/v2/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
 answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
