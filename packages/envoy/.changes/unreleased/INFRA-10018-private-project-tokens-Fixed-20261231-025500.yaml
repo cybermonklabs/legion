@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A token that names a private project writes nothing there when the person it acts for does not see the project, and no answer to its writes elsewhere names that project's issues. The refusal is the one for a project the token does not name. A CI run's results token, a Legion daemon's own token and a service's token write by the project they name, as before.
+  A token that names a private project writes nothing there when the person it acts for does not see the project. The refusal is the one for a project the token does not name. A CI run's results token, a Legion daemon's own token and a service's token write by the project they name, as before. The workflow of a visible issue names a private project's team only to those who see that project, and to that project's own daemon.
 time: 2026-12-31T02:55:00Z
 custom:
   Issue: INFRA-10018
