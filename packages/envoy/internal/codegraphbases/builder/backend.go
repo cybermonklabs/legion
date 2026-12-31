@@ -109,7 +109,19 @@ type parentStore interface {
 	Download(context.Context, string, string, int64, string, codegraphbases.Entry, string) (int64, error)
 }
 
-func installParent(ctx context.Context, store parentStore, req Request, scratch, engineStore string) (*codegraphbases.RunParent, int64, error) {
+type typedReason struct {
+	reason string
+	err    error
+}
+
+func (e *typedReason) Error() string { return e.reason }
+func (e *typedReason) Unwrap() error { return e.err }
+
+func installParent(ctx context.Context, store parentStore, req Request, scratch, engineStore string) (*codegraphbases.RunParent, []string, int64, error) {
+	indexName, err := codegraphbases.IndexObjectName(req.Repo, req.RepositoryID, req.Engine.Hash)
+	if err != nil {
+		return nil, nil, 0, err
+	}
 	regions := req.Buckets.Regions()
 	indexes := make([]codegraphbases.Index, len(regions))
 	errs := make([]error, len(regions))
@@ -123,13 +135,14 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 	}
 	reads.Wait()
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
-	var unverified []error
+	var roles, unread, failed, missing []error
+	var reasons []string
 	if !req.Test {
 		for _, region := range req.ProductionBuckets.Regions() {
 			if req.Buckets[region] == "" {
-				unverified = append(unverified, fmt.Errorf("%s parent index skipped because the bucket role is unverified", region))
+				roles = append(roles, fmt.Errorf("%s parent index skipped because the bucket role is unverified", region))
 			}
 		}
 	}
@@ -140,7 +153,12 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 	var candidates []parentCandidate
 	for i, index := range indexes {
 		if errs[i] != nil {
-			unverified = append(unverified, fmt.Errorf("%s parent index: %w", regions[i], errs[i]))
+			read := &typedReason{reason: "index-unreadable: gs://" + req.Buckets[regions[i]] + "/" + indexName, err: errs[i]}
+			if errors.Is(errs[i], codegraphbases.ErrIndexPartial) {
+				read.reason = "index-partial: gs://" + req.Buckets[regions[i]] + "/" + indexName
+			}
+			unread = append(unread, read)
+			reasons = append(reasons, read.reason)
 		}
 		for _, entry := range index.Entries {
 			if !withdrawn[entry.Generation] {
@@ -161,7 +179,6 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		return b.entry.PublishedAt.Compare(a.entry.PublishedAt)
 	})
 	transfers := make(map[string]context.Context, len(regions))
-	var missing []error
 	for _, candidate := range candidates {
 		transfer, ok := transfers[candidate.region]
 		if !ok {
@@ -171,50 +188,51 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			transfers[candidate.region] = transfer
 		}
 		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
+			return nil, nil, 0, ctx.Err()
 		}
 		if err := transfer.Err(); err != nil {
-			unverified = append(unverified, fmt.Errorf("%s parent %s download skipped: %w", candidate.region, candidate.entry.Generation, err))
+			failed = append(failed, fmt.Errorf("%s parent %s download skipped: %w", candidate.region, candidate.entry.Generation, err))
 			continue
 		}
 		stage, err := os.MkdirTemp(scratch, "parent-")
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		bucket := req.Buckets[candidate.region]
 		bytes, err := store.Download(transfer, bucket, req.Repo, req.RepositoryID, req.Engine.Hash, candidate.entry, stage)
 		if err != nil {
 			if clear := os.RemoveAll(stage); clear != nil {
-				return nil, 0, errors.Join(err, clear)
+				return nil, nil, 0, errors.Join(err, clear)
 			}
 			if ctx.Err() != nil {
-				return nil, 0, ctx.Err()
+				return nil, nil, 0, ctx.Err()
 			}
 			var local *os.PathError
 			if errors.As(err, &local) {
-				return nil, 0, err
+				return nil, nil, 0, err
 			}
 			cause := fmt.Errorf("%s parent %s: %w", candidate.region, candidate.entry.Generation, err)
 			if errors.Is(err, storage.ErrObjectNotExist) && transfer.Err() == nil {
 				missing = append(missing, cause)
 			} else {
-				unverified = append(unverified, cause)
+				failed = append(failed, cause)
 			}
 			continue
 		}
 		base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", candidate.entry.Generation)
 		if err := os.MkdirAll(filepath.Dir(base), 0700); err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		if err := os.Rename(stage, base); err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
-		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, bytes, nil
+		return &codegraphbases.RunParent{Generation: candidate.entry.Generation, Bucket: candidate.region}, reasons, bytes, nil
 	}
-	if len(unverified) != 0 {
-		return nil, 0, fmt.Errorf("could not verify parent absence: %w", errors.Join(append(unverified, missing...)...))
+	causes := slices.Concat(roles, unread, failed, missing)
+	if len(roles)+len(failed) != 0 || slices.ContainsFunc(unread, func(read error) bool { return !errors.Is(read, codegraphbases.ErrIndexPartial) }) {
+		return nil, nil, 0, errors.Join(append([]error{errors.New("could not verify parent absence")}, causes...)...)
 	}
-	return nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, missing...)...)}
+	return nil, nil, 0, &stageFailure{outcome: "parent-missing", err: errors.Join(append([]error{errors.New("no usable parent in either bucket")}, causes...)...)}
 }
 
 // addWithdrawals adds each generation the index withdraws, by either mark.
@@ -278,8 +296,9 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 	}
 	if j.kind == jobspec.Update {
 		if err := j.phase(ctx, "parent", func() error {
-			parent, bytes, err := installParent(ctx, b.store, b.request, b.scratch, input.Store)
+			parent, reasons, bytes, err := installParent(ctx, b.store, b.request, b.scratch, input.Store)
 			j.result.Parent = parent
+			j.indexReasons = reasons
 			j.result.Bytes += bytes
 			return err
 		}); err != nil {

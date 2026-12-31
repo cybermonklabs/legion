@@ -456,7 +456,7 @@ func TestInstallParentValidatesEachCandidate(t *testing.T) {
 				Predecessor: parent.Generation,
 			}
 			scratch, engineStore := t.TempDir(), t.TempDir()
-			got, downloaded, err := installParent(t.Context(), store, req, scratch, engineStore)
+			got, _, downloaded, err := installParent(t.Context(), store, req, scratch, engineStore)
 			db := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", parent.Generation, "codegraph.db")
 			if tc.wantParent {
 				if err != nil || got == nil || got.Generation != parent.Generation || got.Bucket != "us-west1" || downloaded != parent.Database.Size {
