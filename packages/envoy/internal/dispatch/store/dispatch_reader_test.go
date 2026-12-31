@@ -444,12 +444,13 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 // after the cutover, and the cutover grants nothing of what such a migration adds. So the migration
 // grants its columns itself where the role exists, as 20261223090100_event_recipients does, or a
 // later migration grants them. A deployed database that has not run the cutover runs such a
-// migration before it, and the cutover revokes every grant of the role before it grants its own
-// columns, so there the migration's columns stay readable only where the cutover names them or a
-// later migration grants them. A deployed database also keeps a column that only an earlier text of
-// an edited migration made, and a fresh database never shows it: grant it where it stands, and test
-// the grant on a database that holds the column. The cutover grants a table only where it stands,
-// so a release that first drops a table does not stop it.
+// migration before it, and the cutover revokes the role's privileges on every table and sequence of
+// schema public, and its default privileges, before it grants its own columns, so there the
+// migration's columns stay readable only where the cutover names them or a later migration grants
+// them. A deployed database also keeps a column that only an earlier text of an edited migration
+// made, and a fresh database never shows it: grant it where it stands, and test the grant on a
+// database that holds the column. The cutover grants a table only where it stands, so a release
+// that first drops a table does not stop it.
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
