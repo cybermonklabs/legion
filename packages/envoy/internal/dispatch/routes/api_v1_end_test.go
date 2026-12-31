@@ -94,6 +94,21 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	}
 }
 
+func TestAnEncodedSlashMovesNoPathIntoOrOutOfAPIV1(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	const under = "/api/v1/no-such-route/..%2F..%2Fv2/x"
+	ended := serveAt(handler, http.MethodGet, under)
+	requireCodedRefusal(t, under, ended, http.StatusGone, "API_V1_ENDED")
+	if link := ended.Header().Values("Link"); !slices.Equal(link, []string{v2IndexLink}) {
+		t.Errorf("GET %s carries Link %q, want the Link to /api/v2", under, link)
+	}
+	const outside = "/api%2Fv1/no-such-route"
+	unserved := serveAt(handler, http.MethodGet, outside)
+	requireCodedRefusal(t, outside, unserved, http.StatusNotFound, "NOT_FOUND")
+	requireNoAPIV1Headers(t, outside, unserved.Header())
+}
+
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
