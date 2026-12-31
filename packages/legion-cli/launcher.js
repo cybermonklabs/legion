@@ -11,29 +11,34 @@ const name = basename(launcherPath);
 const platform = `${process.platform}-${process.arch}`;
 const packageName = `@sjawhar/legion-cli-${platform}`;
 
-function installedBinary() {
+async function installedBinary(version) {
   const require = createRequire(launcherPath);
+  let manifest;
   try {
-    const manifest = require.resolve(`${packageName}/package.json`);
-    return join(dirname(manifest), "bin", name);
+    manifest = require.resolve(`${packageName}/package.json`);
   } catch (error) {
     if (error.code !== "MODULE_NOT_FOUND") throw error;
     return undefined;
   }
+  if (version !== undefined && (await Bun.file(manifest).json()).version !== version) return undefined;
+  return join(dirname(manifest), "bin", name);
 }
 
-async function releaseAsset() {
+async function readStamp() {
   let stamp;
   try {
     stamp = await Bun.file(join(dirname(launcherPath), "legion-cli.json")).json();
   } catch (error) {
-    if (error.code === "ENOENT" || error instanceof SyntaxError) return undefined;
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return {};
     throw error;
   }
   const version = stamp?.version;
-  const asset = stamp?.assets?.[platform];
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version))
-    return undefined;
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) return {};
+  return { version, asset: stamp?.assets?.[platform] };
+}
+
+function releaseAsset({ version, asset }) {
+  if (version === undefined) return undefined;
   if (typeof asset?.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(asset.sha256)) return undefined;
   const url = typeof asset.url === "string" ? URL.parse(asset.url) : null;
   if (url?.protocol !== "https:" && url?.protocol !== "http:") return undefined;
@@ -106,13 +111,13 @@ async function run(binary) {
 }
 
 try {
-  let binary = installedBinary();
+  const stamp = await readStamp();
+  let binary = await installedBinary(stamp.version);
   if (binary === undefined) {
-    const asset = await releaseAsset();
+    const asset = releaseAsset(stamp);
     if (asset === undefined) {
-      console.error(
-        `${name}: ${packageName} is missing; install ${packageName} alongside the plugin.`
-      );
+      const wanted = stamp.version === undefined ? packageName : `${packageName}@${stamp.version}`;
+      console.error(`${name}: ${wanted} is missing; install ${wanted} alongside the plugin.`);
       process.exit(127);
     }
     binary = await cachedBinary(asset);
