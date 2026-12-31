@@ -115,6 +115,7 @@ go_test(
         "document_socket_private_test.go",
         "document_socket_test.go",
         "document_window_tick_test.go",
+        "edit_after_resolved_ask_test.go",
         "edit_load_before_lock_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
