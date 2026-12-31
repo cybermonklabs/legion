@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -375,7 +375,7 @@
+@@ -385,7 +385,7 @@
  		if len(read) > 0 {
  			pos.seq, pos.at = read[0].Answer.Seq, read[0].At
  		}

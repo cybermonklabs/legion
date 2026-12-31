@@ -93,30 +93,32 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 		former []owed
 		known  int
 		want   int
+		again  int
 	}{
-		{"nothing stands", nil, 0, 2},
-		{"the first stands, nothing known", []owed{first}, 0, 2},
-		{"both stand, nothing known", []owed{first, second}, 0, 2},
-		{"the first stands and is known", []owed{first}, 1, 2},
-		{"both stand, the first is known", []owed{first, second}, 1, 2},
-		{"both stand and are known", []owed{first, second}, 2, 2},
-		{"a gap stands above both", []owed{first, second, gap(0)}, 3, 3},
-		{"a gap with the entry's own number stands above the first", []owed{first, gap(10)}, 2, 3},
-		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3},
-		{"a later stay stands above both", []owed{first, second, message(20, 2)}, 3, 3},
-		{"an earlier message stands", []owed{message(9, 1)}, 1, 3},
-		{"both stand under the log before", []owed{inOldLog(first), inOldLog(second)}, 2, 2},
+		{"nothing stands", nil, 0, 2, 0},
+		{"the first stands, nothing known", []owed{first}, 0, 2, 0},
+		{"both stand, nothing known", []owed{first, second}, 0, 2, 0},
+		{"the first stands and is known", []owed{first}, 1, 2, 0},
+		{"both stand, the first is known", []owed{first, second}, 1, 2, 0},
+		{"both stand and are known", []owed{first, second}, 2, 2, 0},
+		{"a gap stands above both", []owed{first, second, gap(0)}, 3, 3, 0},
+		{"a gap with the entry's own number stands above the first", []owed{first, gap(10)}, 2, 3, 0},
+		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3, 1, 0},
+		{"a later message and a later stay stand above both", []owed{first, second, message(11, 1), message(20, 4)}, 3, 4, 0, 0},
+		{"a later stay stands above both", []owed{first, second, message(20, 2)}, 3, 3, 0},
+		{"an earlier message stands", []owed{message(9, 1)}, 1, 3, 0},
+		{"both stand under the log before", []owed{inOldLog(first), inOldLog(second)}, 2, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := fmt.Sprintf("session-%d", i)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
 			w.Known(session, store(t, js, session, tc.former...)[tc.known], 0)
-			for _, word := range []owed{first, second} {
+			for i, word := range []owed{first, second, first, second} {
 				c, m := word()
-				c.Session = session
+				c.Session, c.Change = session, uint64(1+i/2*2)
 				if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Err != nil {
-					t.Errorf("the word %s: %+v", c.Body, got)
+					t.Errorf("the word %s of stay %d: %+v", c.Body, c.Change, got)
 				}
 			}
 			standing := held(t, reads, session)
@@ -128,8 +130,8 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 			}
 			a, _ := first()
 			b, _ := second()
-			if len(standing) != tc.want || words[a.MessageID] != 1 || words[b.MessageID] != 1 {
-				t.Fatalf("the mailbox holds %q, want %d entries with each project's word once", kinds(standing), tc.want)
+			if len(standing) != tc.want+2*tc.again || words[a.MessageID] != 1+tc.again || words[b.MessageID] != 1+tc.again {
+				t.Fatalf("the mailbox holds %q, want %d entries with each project's word once, and %d times more for the later stay", kinds(standing), tc.want+2*tc.again, tc.again)
 			}
 		})
 	}
@@ -281,7 +283,7 @@ func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
 		t.Fatalf("another session's copy: %+v", got)
 	}
-	if standing := held(t, reads, "session"); len(standing) != 1 || writes.Load() != 2 {
+	if standing := held(t, reads, "session"); len(standing) != 0 || writes.Load() != 2 {
 		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), writes.Load())
 	}
 	w.Known("session", 0, 0)
