@@ -1,9 +1,9 @@
 import { isRope } from "bun:jsc";
 import { describe, expect, jest, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandReceipt,
@@ -119,9 +119,7 @@ describe("an older plugin's command receipts", () => {
 
       jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS - 2);
       jest.useRealTimers();
-      await setImmediate();
-      for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
-      await setImmediate();
+      await collectGarbage();
 
       expect(first.deref()).toBeUndefined();
       expect(second.deref()).toBeDefined();

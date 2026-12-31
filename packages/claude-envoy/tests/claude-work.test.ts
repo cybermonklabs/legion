@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { setImmediate } from "node:timers/promises"
 import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WORK_LIMITS,
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
 } from "@legion/contracts"
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage"
 import { ClaudePlan, type PlanView } from "../src/claude-plan"
 import { ClaudeWork } from "../src/claude-work"
 
@@ -930,10 +930,7 @@ function answerRow(uuid: string, toolUseId: string, outcome: Row): Row {
 }
 
 async function collected(references: readonly WeakRef<object>[]): Promise<boolean[]> {
-  for (let turn = 0; turn < 3; turn += 1) {
-    await setImmediate()
-    Bun.gc(true)
-  }
+  await collectGarbage()
   return references.map((reference) => reference.deref() === undefined)
 }
 

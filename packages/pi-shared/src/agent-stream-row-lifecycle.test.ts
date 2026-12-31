@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
@@ -7,6 +6,7 @@ import {
   type AgentStreamFrame,
   agentStreamFramesSubject,
 } from "@legion/contracts";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { assistant, ids, materializedHistory, older, SESSION } from "../test/history-pages";
 import { type AgentStreamEvent, AgentStreamPublisher } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
@@ -158,19 +158,6 @@ function countedAssistant(timestamp: number, text: string) {
   return countedMessage({ role: "assistant", timestamp }, () => [{ text, type: "text" }]);
 }
 
-function clobberStack(depth: number): number {
-  const slots = [depth, depth + 1, depth + 2, depth + 3];
-  return depth === 0 ? 0 : (slots[depth % slots.length] ?? 0) + clobberStack(depth - 1);
-}
-
-async function collect(): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await setImmediate();
-    clobberStack(512);
-    Bun.gc(true);
-  }
-}
-
 interface LifetimeCase {
   readonly name: string;
   readonly ids: readonly string[];
@@ -317,7 +304,7 @@ test("T8 weak references distinguish a host held by the publisher from an unheld
   const { advance, stream } = fixture();
   const held = startAndUpdate(stream, advance);
   const unheld = countedAssistant(11, "never recorded").probe;
-  await collect();
+  await collectGarbage();
   expect(unheld.reference.deref()).toBeUndefined();
   expect(held.reference.deref()).toBeDefined();
   expect(message(stream.replay(SESSION).frames, "a10").message.streaming).toBe(true);
@@ -329,7 +316,7 @@ for (const lifetime of lifetimeCases) {
     const probes = await lifetime.apply(stream);
     const reads = probes.map((probe) => probe.reads.count);
     expect(reads.some((count) => count > 0)).toBe(true);
-    await collect();
+    await collectGarbage();
     for (const probe of probes) expect(probe.reference.deref()).toBeUndefined();
 
     expect(ids(stream.replay(SESSION).frames)).toEqual([...lifetime.ids]);
@@ -367,7 +354,7 @@ test("T18 a new streaming key finalizes the previous key and releases its host",
     },
   });
   stream.record(SUBJECT, assistant(11, "start B"), true);
-  await collect();
+  await collectGarbage();
   expect(first.reference.deref()).toBeUndefined();
   const finalizedReads = first.reads.count;
 
@@ -387,7 +374,7 @@ test("T18 resetting the conversation releases the live host without another star
   expect(message(stream.replay(SESSION).frames, "a10").message.streaming).toBe(true);
   const reads = live.reads.count;
   stream.resetConversation();
-  await collect();
+  await collectGarbage();
 
   expect(live.reference.deref()).toBeUndefined();
   expect(ids(stream.replay(SESSION).frames)).toEqual([]);
@@ -452,7 +439,7 @@ test("a cold tool part keeps no tool arguments after rendering even while the ho
   };
   stream.record(SUBJECT, { role: "assistant", timestamp: 10, content: [part] }, false);
   expect(reference?.deref()).toBeDefined();
-  await collect();
+  await collectGarbage();
   expect(reference?.deref()).toBeUndefined();
   expect(part.id).toBe("cold-arguments");
   expect(ids(stream.replay(SESSION).frames)).toEqual(["a10"]);
@@ -519,7 +506,7 @@ test("T18 a throwing finalize releases the borrowed host and reports once", asyn
   expect(probe.reference.deref()).toBeDefined();
   failing = true;
   stream.finishLive(SUBJECT);
-  await collect();
+  await collectGarbage();
   expect(failures).toEqual(["frame-size"]);
   expect(probe.reference.deref()).toBeUndefined();
   expect(ids(stream.replay(SESSION).frames)).toEqual([]);

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { setImmediate } from "node:timers/promises";
 import { readAgentStreamImagePiece } from "@legion/contracts";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { materializedHistory, publisher, SESSION } from "../test/history-pages";
 import type { AgentStreamPublisher } from "./agent-stream";
 
@@ -54,10 +54,7 @@ test("a committed picture stays readable until the transcript source can serve i
   const { cursor, source } = recordPicture(stream);
   const digest = createHash("sha256").update(PAYLOAD).digest("hex");
 
-  for (let turn = 0; turn < 3; turn += 1) {
-    await setImmediate();
-    Bun.gc(true);
-  }
+  await collectGarbage();
   expect(source.deref()).toBeUndefined();
   expect(await pictureDigest(stream, cursor)).toBe(digest);
 

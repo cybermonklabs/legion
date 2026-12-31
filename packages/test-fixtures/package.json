@@ -18,6 +18,10 @@
       "bun": "./src/cipher-exchange.ts",
       "default": "./src/cipher-exchange.ts"
     },
+    "./collect-garbage": {
+      "types": "./src/collect-garbage.ts",
+      "bun": "./src/collect-garbage.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"

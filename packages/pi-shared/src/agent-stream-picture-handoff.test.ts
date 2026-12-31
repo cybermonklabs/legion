@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { readAgentStreamImagePiece } from "@legion/contracts";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { materializedHistory, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher, agentStreamKey } from "./agent-stream";
 import { PICTURE_HOLD_BYTES } from "./agent-stream-images";
@@ -82,13 +83,6 @@ function recordPicture(stream: AgentStreamPublisher, index: number, size: number
   return { cursor: picture.cursor, source: new WeakRef(raw) };
 }
 
-async function collect(): Promise<void> {
-  for (let turn = 0; turn < 3; turn += 1) {
-    await setImmediate();
-    Bun.gc(true);
-  }
-}
-
 function expectedDigest(index: number, size: number): string {
   return createHash("sha256").update(pictureBytes(index, size)).digest("hex");
 }
@@ -124,7 +118,7 @@ test("one picture cursor answers after source collection and after transcript co
   const digest = expectedDigest(1, size);
   const { cursor, source } = recordPicture(stream, 1, size);
 
-  await collect();
+  await collectGarbage();
   expect(source.deref()).toBeUndefined();
   expect(await pictureDigest(stream, cursor)).toBe(digest);
   expect(fixture.transcriptReads).toBe(0);
@@ -147,7 +141,7 @@ test.each([
     const second = recordPicture(stream, 2, size);
     for (let index = 3; index <= count; index += 1) recordPicture(stream, index, size);
 
-    await collect();
+    await collectGarbage();
     expect(oldest.source.deref()).toBeUndefined();
     expect(await pictureDigest(stream, oldest.cursor)).toBe(expectedDigest(1, size));
     expect(holdBytes(stream)).toBe(count * size);
@@ -173,7 +167,7 @@ test("a picture larger than 6 MiB skips the hold without evicting a smaller pict
   const size = 48;
   const kept = recordPicture(stream, 1, size);
 
-  await collect();
+  await collectGarbage();
   expect(kept.source.deref()).toBeUndefined();
   expect(await pictureDigest(stream, kept.cursor)).toBe(expectedDigest(1, size));
 
@@ -200,7 +194,7 @@ test("a picture's original cursor survives replacement and repositioning of its 
   const digest = expectedDigest(1, size);
   const { cursor, source } = recordPicture(stream, 1, size);
 
-  await collect();
+  await collectGarbage();
   expect(source.deref()).toBeUndefined();
   expect(await pictureDigest(stream, cursor)).toBe(digest);
 
@@ -365,7 +359,7 @@ test.each([LIVE_THEN_READ, "a restored row whose source becomes readable"] as co
       transcript = [raw];
       stream.attachHistory(SESSION, source);
     }
-    await collect();
+    await collectGarbage();
     expect(holdBytes(stream)).toBe(0);
     const [picture] = replayToolResult(stream, raw.toolCallId).result.images ?? [];
     if (picture === undefined) throw new Error("The picture was not listed");

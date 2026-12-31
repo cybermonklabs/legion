@@ -1,9 +1,9 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { onPassClock, settle } from "../test/extension-harness";
 import {
   CHILD_HAD_MAIL_TWICE,
@@ -166,9 +166,7 @@ test("lets a message it took go when the duplicate window ends, though no copy o
 
     jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS);
     jest.useRealTimers();
-    await setImmediate();
-    for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
-    await setImmediate();
+    await collectGarbage();
 
     expect(taken.deref()).toBeUndefined();
     await host.inbox.close();

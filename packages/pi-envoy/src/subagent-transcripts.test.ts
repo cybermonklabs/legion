@@ -1,7 +1,6 @@
 import { describe, expect, jest, test } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
@@ -11,6 +10,7 @@ import {
 } from "@legion/contracts";
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { SessionSubagents, SessionWork } from "./agent-stream-work";
 import { SubagentTranscripts } from "./subagent-transcripts";
 
@@ -475,12 +475,6 @@ describe("a subagent's record in the session store", () => {
       return { ranges, store };
     }
 
-    async function collected(): Promise<void> {
-      await setImmediate();
-      for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
-      await setImmediate();
-    }
-
     test("keep no message of the record, so with the view open and the record held each body it read collects", async () => {
       const long = "p".repeat(1_500_000);
       const { key, sessions } = storedChild("Scout", [
@@ -504,7 +498,7 @@ describe("a subagent's record in the session store", () => {
         const shown = words((await read(children, cursor(key))).frames);
         expect(shown).toHaveLength(6);
         expect(shown.every((each) => each.startsWith("ppp"))).toBe(true);
-        await collected();
+        await collectGarbage();
         expect(transcripts.kept()).toBe(1);
         expect(children.kept()).toBe(1);
         expect(bodies.length).toBeGreaterThanOrEqual(6);

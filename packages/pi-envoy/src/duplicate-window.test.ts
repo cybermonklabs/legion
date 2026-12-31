@@ -8,8 +8,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { setImmediate } from "node:timers/promises";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { collectGarbage } from "@legion/test-fixtures/collect-garbage";
 import { DuplicateWindow } from "./duplicate-window";
 
 const AT = Date.UTC(2026, 11, 30, 12);
@@ -27,12 +27,6 @@ afterEach(() => {
   restoreClock();
   setSystemTime();
 });
-
-async function collected(): Promise<void> {
-  await setImmediate();
-  for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
-  await setImmediate();
-}
 
 function onFakeTimers(): void {
   restoreClock();
@@ -130,7 +124,7 @@ describe("a duplicate window", () => {
 
     jest.advanceTimersByTime(DELIVERY_DUPLICATE_WINDOW_MS - 1);
     jest.useRealTimers();
-    await collected();
+    await collectGarbage();
 
     expect(older.deref()).toBeUndefined();
     expect(newer.deref()).toBeDefined();
@@ -143,7 +137,7 @@ describe("a duplicate window", () => {
       window.set("key", true);
       return new WeakRef(window);
     })();
-    await collected();
+    await collectGarbage();
 
     expect(held.deref()).toBeUndefined();
   });
