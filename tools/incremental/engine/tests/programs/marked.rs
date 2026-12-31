@@ -106,6 +106,19 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
+        // Gives the file `what` to a shell. Each line `out:<path>` that it prints names that file as an output, and the other lines
+        // are its text. What it writes and does not name is no output.
+        "script" => {
+            let out = std::process::Command::new("/bin/sh").arg(what).output().expect("a shell");
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            let paths: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix("out:")).collect();
+            let rest: Vec<&str> = said.lines().filter(|line| !line.starts_with("out:")).collect();
+            incremental::clock::settle(&paths.iter().map(|path| PathBuf::from(*path)).collect::<Vec<_>>());
+            let mut outputs: serde_json::Map<String, Value> =
+                paths.iter().map(|path| ((*path).to_owned(), json!({"path": path}))).collect();
+            outputs.insert("found".to_owned(), json!({"text": rest.join("\n")}));
+            return Value::Object(outputs);
+        }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
             let made = format!("{what}.made");

@@ -175,6 +175,10 @@ A file or directory that a compile makes for itself under a random name is no in
 - An earlier version of this plug-in did not compare those bytes. A module whose own code opened a file that was there compiles once more for that.
   One whose code only loaded a library itself (`dlopen`) does not, since its record does not say that this library came from the module's own code.
   The library is compared from its next compile on. To have it compile now, change its source or withdraw its record (`incremental-engine withdraw`).
+- A file that compile-time code writes below the root, such as with `IO.FS.writeFile`, is no output of the module, and the engine keeps nothing of it.
+  Where the compile created or removed such a file, the read record that Lean writes for the compile has its path, and the plug-in gives it to the engine only so that a module that asks about that path is decided after this one (`Ran::touched`).
+  A write into a file that was there makes the module's record incomplete, so the module compiles each time.
+  Neither helps a module that reads the file: where the writer no longer writes it, the file stays, and its reader is kept on it; a build from nothing does not have it.
 
 **What it leaves out of the engine's optional words:**
 

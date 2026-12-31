@@ -5,6 +5,7 @@
 //! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
 use crate::accept;
+use crate::answers::Said;
 use crate::apart::apart;
 use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
@@ -32,7 +33,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -96,6 +97,8 @@ pub struct World {
     /// The path by which each directory on the way of another path was met first, by device and inode ([`World::met_as`]).
     met: RefCell<HashMap<(u64, u64), PathBuf>>,
     accepted: Vec<String>,
+    /// What the programs of the accepts that rest on an answer said ([`crate::answers`]).
+    said: Arc<Said>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
     /// The plug-in with its arguments.
@@ -967,6 +970,7 @@ impl World {
             first: RefCell::default(),
             met: RefCell::default(),
             accepted: Vec::new(),
+            said: Arc::default(),
             given: None,
             command: Vec::new(),
             hosts: RefCell::default(),
@@ -1441,6 +1445,13 @@ impl World {
         self
     }
 
+    /// Says what the programs said on which accepts rest ([`crate::answers`]): a text that such an accept takes has the
+    /// answer `accepted <digest>`, so a record with another one does not hold.
+    pub fn answering(mut self, said: Arc<Said>) -> Self {
+        self.said = said;
+        self
+    }
+
     /// Says how the plug-in is started: which variables it gets beside `PATH`, or `None` where it gets all, and its command.
     pub fn starting(mut self, given: Option<Vec<String>>, command: Vec<OsString>) -> Self {
         (self.given, self.command) = (given, command);
@@ -1471,9 +1482,16 @@ impl World {
         Ok(())
     }
 
-    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments. An
-    /// answer that already stands for a value with this key, as a host carries a run's answer into a record, stays as it is.
+    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments, and
+    /// with the answer of the program on which an accepted text rests ([`World::answering`]). An answer that already stands for a
+    /// value with this key, as a host carries a run's answer into a record, stays as it is.
     pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
+        if let (Question::Accepted(what), Answer::Found(text)) = (question, &answer)
+            && text == ACCEPTED
+            && let Some(said) = self.said_answer(what)?
+        {
+            return Ok(said);
+        }
         let (Some(name), Answer::Found(value)) = (hidden::name_of(question), &answer) else { return Ok(answer) };
         // Without an engine there is no store to have a key of, and nothing that it could be the same as.
         self.hide_with(Key::random)?;
@@ -1481,6 +1499,27 @@ impl World {
             if hidden.stands_for_a_value(name, value) { value.clone() } else { hidden.value(name, value) }
         });
         Ok(hidden.map_or(Answer::Unknown, Answer::Found))
+    }
+
+    /// The answer to an accepted text that rests on what a program of `--answers` said, as it goes into a store:
+    /// `accepted <digest>`, the digest made with the key ([`Hidden::answer`]); or unknown where the program gave none. `None`
+    /// where no line takes the text.
+    fn said_answer(&self, what: &str) -> Result<Option<Answer>> {
+        let Some(said) = self.said.answer(what) else { return Ok(None) };
+        let Answer::Found(text) = &said else { return Ok(Some(said)) };
+        let Some(digest) = text.strip_prefix(ACCEPTED).and_then(|rest| rest.strip_prefix(' ')) else {
+            return Ok(Some(said));
+        };
+        Ok(Some(Answer::Found(format!("{ACCEPTED} {}", self.answer_digest(digest)?))))
+    }
+
+    /// What stands in a store for the plain digest of a program's answer: one made with the key of `--key`, or with the
+    /// store's own key where the run has none, as for a variable ([`Hidden::answer`]).
+    pub fn answer_digest(&self, digest: &str) -> Result<String> {
+        // Without an engine there is no store to have a key of, and nothing that it could be the same as.
+        self.hide_with(Key::random)?;
+        let hidden = self.hidden.get().ok_or_else(|| Error::new("no key to hide the answer of a program with"))?;
+        Ok(hidden.answer(digest))
     }
 
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
@@ -1782,7 +1821,10 @@ impl World {
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
                 return Some(now);
             }
-            Question::Accepted(what) if accept::takes(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
+            Question::Accepted(what) if accept::takes(&self.accepted, what) => {
+                let said = self.said_answer(what).unwrap_or(Some(Answer::Unknown));
+                return Some(said.unwrap_or_else(|| Answer::Found(ACCEPTED.to_owned())));
+            }
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
