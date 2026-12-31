@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -89,7 +90,7 @@ func TestTreeWorkDoesNotGrowWithTheIssue(t *testing.T) {
 			handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), treeReadWorkKey{}, work)))
 		})
 		path := "/api/v2/issues/" + issue + "/tree?branch=" + url.QueryEscape(branch)
-		answer, _ := readAsAlice[branchPageTestAnswer](t, counted, path)
+		answer, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, counted, path)
 		var immediate int
 		for _, node := range answer.Nodes {
 			if node.Parent != nil && node.Parent.ID == branch {
