@@ -55,6 +55,7 @@ const (
 	situationPage   = "page"
 	situationWrite  = "write"
 	situationSilent = "silent"
+	situationReused = "reused"
 )
 
 const (
@@ -78,7 +79,7 @@ const (
 	silentHoldGoal     = holdGoal + 0.5
 	silentRequestGoal  = requestGoal + 1.5
 	repeats            = 4
-	editsBeforeACell   = 6
+	editsBeforeReuse   = 6
 	bareShapeSuffix    = "-no-statistics"
 	specShapeSuffix    = "-spec"
 	repeatNeeds        = 5 * time.Minute
@@ -717,7 +718,7 @@ func (r *editRig) reuseItsPlans(t *testing.T, document editedDocument, places ed
 	t.Helper()
 	place := places.change[len(places.change)-1]
 	changed := place.phrase + " again"
-	for number := range editsBeforeACell {
+	for number := range editsBeforeReuse {
 		op := model.EditOp{Op: "replace", Find: place.phrase, With: changed}
 		if number%2 == 1 {
 			op.Find, op.With = changed, place.phrase
@@ -747,7 +748,9 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if owner != nil {
 		owner.owns(t, rig.database, document)
 	}
-	rig.reuseItsPlans(t, document, places)
+	if cell.situation == situationReused {
+		rig.reuseItsPlans(t, document, places)
+	}
 	last := editsInACell
 	if cell.operation == editOften {
 		last = 1
@@ -868,7 +871,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		}
 		situations := []string{situationNone, situationPage, situationWrite}
 		if operation == editChange {
-			situations = append(situations, situationSilent)
+			situations = append(situations, situationSilent, situationReused)
 		}
 		for _, situation := range situations {
 			cell.situation = situation
