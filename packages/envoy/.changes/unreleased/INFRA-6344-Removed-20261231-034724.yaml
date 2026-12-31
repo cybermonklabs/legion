@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The listener's `envoy_private_projects_absent` gauge is gone from `/metrics`, and so are its log
+  lines `listener finds no synced list of private projects: it reads no project as private until
+  Dispatch writes one` and `listener found the bucket of private projects: it holds each broker
+  token to the private projects it names`: a listener no longer has an absent state for
+  `envoy_private_projects`. `envoy_private_projects_unknown` reads 0 once the listener holds a
+  list it may act on.
+time: 2026-12-31T03:47:24Z
+custom:
+    Issue: INFRA-6344

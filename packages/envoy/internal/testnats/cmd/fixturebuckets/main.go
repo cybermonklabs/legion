@@ -77,14 +77,11 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		return err
 	}
 	defer conn.Close()
-	provision, made := bustest.Provision, fmt.Sprint(bus.CopiedBuckets())
-	if *privateProjectsSynced {
-		provision, made = bustest.ProvisionSynced, fmt.Sprintf("%v, %s holding only %s", bus.CopiedBuckets(), bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
-	}
-	if err := provision(conn, *replicas); err != nil {
+	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
-	if *privateProjects || *ciEvidence {
+	made := fmt.Sprint(bus.CopiedBuckets())
+	if *privateProjects || *privateProjectsSynced || *ciEvidence {
 		js, err := conn.JetStream()
 		if err != nil {
 			return err
@@ -93,6 +90,12 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
 				return err
 			}
+		}
+		if *privateProjectsSynced {
+			if err := bustest.ProvisionSyncedPrivateProjects(js, *replicas); err != nil {
+				return err
+			}
+			made = fmt.Sprintf("%v, %s holding only %s", bus.CopiedBuckets(), bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 		}
 		if *ciEvidence {
 			if err := bustest.ProvisionCIEvidenceWithLimit(js, *replicas, *ciEvidenceMaxBytes); err != nil {

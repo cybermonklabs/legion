@@ -34,10 +34,6 @@ func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied, false)
 }
 
-func ProvisionSynced(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas, createCopied, true)
-}
-
 func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 	t.Helper()
 	return provision(testwait.Context(t), conn, replicas, createCopied, false, testnats.MaxWait(t))
@@ -55,12 +51,14 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
 }
 
-func provisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+func ProvisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	if err := ProvisionPrivateProjects(js, replicas); err != nil {
-		return err
+		return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
 	}
-	_, err := js.Publish(testnats.KVSubject(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), []byte(time.Now().UTC().Format(time.RFC3339Nano)))
-	return err
+	if _, err := js.Publish(testnats.KVSubject(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
+	}
+	return nil
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
@@ -129,8 +127,8 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 		}
 	}
 	if synced {
-		if err := provisionSyncedPrivateProjects(js, replicas); err != nil {
-			return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
+		if err := ProvisionSyncedPrivateProjects(js, replicas); err != nil {
+			return err
 		}
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {

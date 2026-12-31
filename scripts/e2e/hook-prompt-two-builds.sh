@@ -84,7 +84,18 @@ trap cleanup EXIT
 
 provision_in_archived_rig() {
   local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
-  if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
+  local line=$'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)'
+  if grep -Fxq "$line" "$work/base/$rig"; then
+    awk -v line="$line" '$0 == line {
+      print "\tprovision := testbuild.EnvoyBinary(t, \"./internal/testnats/cmd/fixturebuckets\")"
+      print "\tif output, err := exec.Command(provision, \"-url\", natsURL, \"-private-projects-synced\").CombinedOutput(); err != nil {"
+      print "\t\tt.Fatalf(\"fixturebuckets could not provision %s: %v\\n%s\", natsURL, err, output)"
+      print "\t}"
+      next
+    } { print }' "$work/base/$rig" >"$work/idle_rig_listener_test.go" ||
+      fail "could not give the archived idle listener rig the synced private-projects bucket"
+    mv -- "$work/idle_rig_listener_test.go" "$work/base/$rig" ||
+      fail "could not give the archived idle listener rig the synced private-projects bucket"
     return
   fi
   GIT_CEILING_DIRECTORIES=$work git -C "$work/base" apply - <<'PATCH' ||
@@ -95,7 +106,7 @@ diff --git a/packages/daemon/internal/daemon/idle_rig_listener_test.go b/package
  	t.Helper()
  	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 +	provision := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-+	if output, err := exec.Command(provision, "-url", natsURL).CombinedOutput(); err != nil {
++	if output, err := exec.Command(provision, "-url", natsURL, "-private-projects-synced").CombinedOutput(); err != nil {
 +		t.Fatalf("fixturebuckets could not provision %s: %v\n%s", natsURL, err, output)
 +	}
  	// The listener's HOME is also where it runs, and the only path the test writes under it is
