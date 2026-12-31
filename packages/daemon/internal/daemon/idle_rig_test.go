@@ -21,7 +21,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1017,8 +1016,8 @@ func (r *idleWakeRig) selectTaskPlans() {
 	}
 }
 
-// reportTask stands the role of issue as done with its task: the board holds the report its worker sends
-// (liveDispatch.reportTask), Dispatch's broker publishes its workflow.report.accepted event, and the daemon drops the
+// reportTask stands the role of issue as done with its task: the board holds the report its worker sends at the
+// issue's head (liveDispatch.reportTask) and publishes its events as Dispatch's broker does, and the daemon drops the
 // task's delivery. Only that report lets another delivery reach the worker: the claim keeps its task-launch delivery
 // for the life of the launch and refuses every other delivery while it does (supervise/delivery.go:396-397,
 // 1612-1614). The daemon reads the issue's workflow on each Dispatch notification of the issue (task_reconcile.go
@@ -1032,8 +1031,7 @@ func (r *idleWakeRig) reportTask(issue idleRigIssue) {
 		c, ok := r.claimsByToken()[token]
 		return ok && c.Pending != nil && idleRigNoUntakenTask(c, issue, issue.role) && claimHeldIn(c, supervise.StateIdle, r.api.stored(token))
 	})
-	receipt, event, eventID := r.board.reportTask(issue.key, string(issue.role))
-	r.publish("notifications.dispatch.issue."+issue.key+"."+report.Event, "dispatch", eventID, string(event))
+	receipt := r.board.reportTask(issue.key, string(issue.role), idleRigHead(issue.key))
 	idleRigEventually(r.t, fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID), func() bool {
 		c, ok := r.claimsByToken()[token]
 		return ok && c.Pending == nil
