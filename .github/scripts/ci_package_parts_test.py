@@ -558,13 +558,17 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def test_a_change_of_a_listener_with_controls_plans_a_part_for_them(self):
         listener, client, bus = 'packages/envoy/cmd/listener', 'packages/envoy-client', 'packages/envoy/internal/bus'
-        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, 'packages/envoy')]
+        dispatch = 'packages/envoy/cmd/dispatch'
+        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, dispatch, 'packages/envoy')]
         control = f'{listener}/faults/double_refusal_count.patch'
         controlled = [*main, control]
         for name, held, changed, want in (
             ('the listener has no control', main, [f'{listener}/1.go'], []),
             ('the change adds the first control', main, [control], ['controls', 'other']),
             ('the listener alone', controlled, [f'{listener}/2.go'], ['controls', 'other']),
+            ('both commands without controls', main, [f'{listener}/2.go', f'{dispatch}/2.go'], []),
+            ('both commands with controls', controlled, [f'{listener}/2.go', f'{dispatch}/2.go'],
+             ['dispatch', 'controls', 'other']),
             ('with the client and the bus', controlled, [f'{listener}/3.go', f'{client}/3.ts', f'{bus}/3.go'],
              ['tools', 'controls', 'other']),
             ('with the root too', controlled, [f'{listener}/4.go', f'{client}/4.ts', f'{bus}/4.go', '4.md'],
@@ -575,6 +579,13 @@ class PackagePartsCommandTest(unittest.TestCase):
             with self.subTest(name):
                 plan = self.command('plan', *self.merge_change(held, changed))
                 self.assertEqual(json.loads(plan or '[]'), want)
+
+    def test_dispatch_leaves_listener_controls_and_other_tests_apart(self):
+        control = '//packages/envoy/cmd/listener:control_first_seen_tomorrow'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        sibling = '//packages/envoy/cmd/dispatch-seed:test'
+        groups = {'dispatch': [DISPATCH], 'controls': [control], 'other': [sibling, listener]}
+        self.assertEqual(ROUTER['divide'](selection(groups), list(groups)), groups)
 
     def test_each_control_of_the_listener_runs_in_one_part(self):
         listener = 'packages/envoy/cmd/listener'
