@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index c855be33ac2d9ceba8c57a61b48bdad62ccfc5ba..749eff620de0614f0dcdb5fdcfde22f4f4ac1099 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -343,10 +343,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		}
+ 	} else {
+ 		placed, err := w.bootStore.TaskTeamTree(ctx, snapshot.Issue)
+-		if err != nil || placed == "" {
++		if err != nil {
+ 			return err
+ 		}
+-		tree = placed
++		tree = cmp.Or(placed, tree)
+ 	}
+ 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
+ 	if err != nil {

@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 40714df08dd..e30edca0ebf 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -844,11 +844,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	if productionInPod && !outsideTask {
+ 		startBinding = launch.BindingID
+ 	}
+-	if held := m.View().Claim; !outsideTask && held.Tree != tree && held.RunsNothing() {
+-		if err := m.Retree(ctx, tree); err != nil {
+-			return err
+-		}
+-	}
+ 	starting := withTaskLaunch(ctx, launchSpec)
+ 	if recoverNotice == nil {
+ 		err = m.StartTaskProcess(starting, startBinding, prepare)

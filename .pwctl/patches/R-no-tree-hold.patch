@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 40714df08dd..a4c7d722097 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -783,10 +783,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	}
+ 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+ 	launchAllowed := func(ctx context.Context) error {
+-		if err := w.taskLaunchHold(ctx, issue); err != nil {
+-			return err
+-		}
+-		return w.taskTreeHold(ctx, m.View().Claim)
++		return w.taskLaunchHold(ctx, issue)
+ 	}
+ 	confirm := func(ctx context.Context, roleType string) error {
+ 		actual := binding

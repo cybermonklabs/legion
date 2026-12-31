@@ -1,0 +1,34 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index c855be33ac2d9ceba8c57a61b48bdad62ccfc5ba..98849e4822a0e73c655ac644cd18c8e31a237e6c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -36,7 +36,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
+ 	if err != nil {
+ 		return err
+ 	}
+-	if pending || slot.Ready {
++	if pending || slot.Ready && !(slot.Attempt == "" && slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool { return child.Open })) {
+ 		if !pending {
+ 			var basis string
+ 			if len(slot.DependencyInputs) != 0 {
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 46ca7c656302e6557114093f0693310a3fc7249d..85345b2499692d0307efacc972737c4823064d54 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2366,6 +2366,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 			definitions[task.ID] = task
+ 		}
+ 	}
++	anyOpenChild := slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool { return child.Open })
+ 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(taskSlots))
+ 	for _, slot := range taskSlots {
+ 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+@@ -2374,7 +2375,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		task := definitions[slot.ID]
+ 		facts.Slots = append(facts.Slots, taskgraph.Slot{
+ 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
+-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
++			Ready: slot.Ready && !(anyOpenChild && slot.Attempt == ""), LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+ 			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
+ 		})
+ 		slots[slot.Key] = slot

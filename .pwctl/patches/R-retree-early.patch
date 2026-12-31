@@ -1,0 +1,27 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 40714df08dd..dee00e07b73 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -573,6 +573,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
+ 		}
+ 		defer unpin()
++	} else if held := m.View().Claim; !outsideTask && held.Tree != tree && held.RunsNothing() {
++		if err := m.Retree(ctx, tree); err != nil {
++			return err
++		}
+ 	}
+ 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
+ 		return err
+@@ -844,11 +848,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 	if productionInPod && !outsideTask {
+ 		startBinding = launch.BindingID
+ 	}
+-	if held := m.View().Claim; !outsideTask && held.Tree != tree && held.RunsNothing() {
+-		if err := m.Retree(ctx, tree); err != nil {
+-			return err
+-		}
+-	}
+ 	starting := withTaskLaunch(ctx, launchSpec)
+ 	if recoverNotice == nil {
+ 		err = m.StartTaskProcess(starting, startBinding, prepare)

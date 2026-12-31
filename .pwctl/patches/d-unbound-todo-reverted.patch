@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 46ca7c656302e6557114093f0693310a3fc7249d..5fa2691bb04d1c085f5ffc05dd66413dacb96c54 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -1171,14 +1171,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
+ 			return false, err
+ 		}
+ 	}
+-	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+-	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
+-		var superseded bool
+-		if superseded, err = intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision); err != nil {
+-			return false, err
+-		}
+-		sessionTodo = !superseded
+-	}
++	sessionTodo := snapshot.Parent != nil && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+ 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
+ 		return false, nil
+ 	}

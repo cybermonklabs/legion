@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index 1a32932ec29e8772077deaac2d60fa1e4787729f..7b1551a47e1ac20d7758d0c257e91ad46cda302f 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -1309,7 +1309,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
+ 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
+ 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, ReadmittedSeq: readmitted, TodoMove: summary.TodoMove(),
+ 	}
+-	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
++	if summary.Status == "todo" && handed && stored.Readmittable() {
+ 		if proven {
+ 			return a.readmit(ctx, tx, *stored, o, false)
+ 		}
