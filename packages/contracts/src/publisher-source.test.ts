@@ -36,9 +36,11 @@ test("each source with a lane of its own is a copy's publisher, and the vectors 
     expect.arrayContaining(own.map(([source]) => source))
   );
   for (const [source, prefixes] of lanes)
-    for (const lane of prefixes)
+    for (const lane of prefixes) {
+      const onLane = new RegExp(`^${lane.replaceAll(".", "\\.").replaceAll("*", "[^.]+")}`);
       expect(
-        vectors.some((v) => v.source === source && v.allowed && v.origin_subject.startsWith(lane)),
+        vectors.some((v) => v.source === source && v.allowed && onLane.test(v.origin_subject)),
         `${source} on ${lane}`
       ).toBe(true);
+    }
 });
