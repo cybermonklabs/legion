@@ -183,3 +183,17 @@ func armSettlement(service *Service, artifactID string) {
 	defer service.unlockState(artifactID, state)
 	service.scheduleSettleAfterLocked(artifactID, state, 0)
 }
+
+func storedLogOf(t *testing.T, service *Service, id string) storedLog {
+	t.Helper()
+	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
+	if err != nil {
+		t.Fatalf("read the stored rows of %s: %v", id, err)
+	}
+	return stored
+}
+
+func storedBytes(t *testing.T, service *Service, id string) int64 {
+	t.Helper()
+	return storedLogOf(t, service, id).bytes
+}

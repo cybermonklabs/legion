@@ -64,6 +64,7 @@ function connectionOf(artifact: string, reconnectDelay = 60_000): DocumentConnec
     callbacks: {
       deleteCount: undefined,
       onAdmission: () => {},
+      onBusy: () => {},
       onDeletedSinceOpened: () => {},
       onOutsideSchema: () => {},
       onPending: () => {},

@@ -102,6 +102,7 @@ go_library(
         "route_api_v1_artifacts_~test_quiesce+post.go",
         "route_api_v1_artifacts_~test_room-faults+get.go",
         "route_api_v1_artifacts_~test_room-faults+put.go",
+        "route_api_v1_artifacts_~test_room-limit+put.go",
         "route_api_v1_artifacts_~test_rooms+get.go",
         "route_api_v1_artifacts_~test_safe-delete+put.go",
         "route_api_v1_artifacts_~test_schema-rechecks+get.go",
