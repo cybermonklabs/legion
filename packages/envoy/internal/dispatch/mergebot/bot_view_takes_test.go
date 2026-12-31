@@ -561,12 +561,12 @@ func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
 		ownCI                     mergebot.OwnCI
 		wantRunning, wantUnread   bool
 	}{
-		{name: "running", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, wantRunning: true},
-		{name: "no waiting required check or issue result", passed: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}},
-		{name: "standing failure", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
-		{name: "standing failure beside waiting result", gateWaiting: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
-		{name: "unread own CI", ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, wantUnread: true},
-		{name: "fork", fork: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCIPassed}},
+		{name: "running", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Job: "ci", Why: "unfinished"}, wantRunning: true},
+		{name: "no waiting required check or issue result", passed: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Job: "ci", Why: "unfinished"}},
+		{name: "standing failure", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Job: "ci", Why: "failure"}},
+		{name: "standing failure beside waiting result", gateWaiting: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Job: "ci", Why: "failure"}},
+		{name: "unread own CI", ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread, Job: "ci"}, wantUnread: true},
+		{name: "fork", fork: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCIPassed, Job: "ci"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
