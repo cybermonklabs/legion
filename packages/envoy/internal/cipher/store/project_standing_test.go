@@ -361,6 +361,60 @@ func TestAnAnswerThatHidesNothingWaitsForALossThatIsUnderWay(t *testing.T) {
 	}
 }
 
+func TestALateYesShowsTheProjectToNobodyElse(t *testing.T) {
+	t.Parallel()
+	const ada, bob = "ada@example.com", "bob@example.com"
+	asked := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
+	for name, c := range map[string]struct {
+		public []string
+		loss   wire.AccessLoss
+		yes    string
+		shown  bool
+	}{
+		"private":                            {[]string{bob, ""}, wire.AccessLoss{Person: ada, Project: "OTHER"}, "private", false},
+		"public before this project is lost": {[]string{bob}, wire.AccessLoss{Project: "PUBP"}, "public", false},
+		"public before another one is lost":  {[]string{bob, ""}, wire.AccessLoss{Person: ada, Project: "OTHER"}, "public", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			ctx := t.Context()
+			counts := func(person string) accesscount.Counts {
+				counts, err := st.AccessCounts(ctx, accesscount.Question("PUBP", person))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return counts
+			}
+			for _, person := range c.public {
+				if err := st.KeepProjectStanding(ctx, person, "PUBP", store.ProjectStanding{Visibility: "public", Visible: true, AskedAt: asked}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := counts(ada)
+			c.loss.ID, c.loss.RecordedAt = uuid.NewString(), time.Now()
+			if err := oauthstore.New(st.Pool).EndLost(ctx, []wire.AccessLoss{c.loss}); err != nil {
+				t.Fatal(err)
+			}
+			late := store.ProjectStanding{Visibility: c.yes, Visible: true, AskedAt: asked.Add(2 * time.Second)}
+			if err := st.KeepProjectStanding(ctx, ada, "PUBP", late, before); !errors.Is(err, accesscount.ErrMoved) {
+				t.Errorf("a yes from before the loss ended with %v, want ErrMoved", err)
+			}
+			for person, want := range map[string]bool{ada: false, bob: c.shown, "": c.shown} {
+				if got, _, err := st.KeptProjectStanding(ctx, person, "PUBP"); err != nil || got.Visible != want {
+					t.Errorf("KeptProjectStanding(%q, PUBP) after the late yes = %+v, %v; want visible %t", person, got, err, want)
+				}
+			}
+			if err := st.KeepProjectStanding(ctx, bob, "PUBP", store.ProjectStanding{AskedAt: asked.Add(time.Second)}, counts(bob)); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := st.KeptProjectStanding(ctx, "", "PUBP"); err != nil || found && got.Visibility == "" || got.Visible != c.shown {
+				t.Errorf("KeptProjectStanding(no person, PUBP) after an older answer that there is no such project = %+v (found %t, %v); want visible %t, and that it exists", got, found, err, c.shown)
+			}
+		})
+	}
+}
+
 func TestALossAndANoSuchProjectNeverBlockEachOther(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()

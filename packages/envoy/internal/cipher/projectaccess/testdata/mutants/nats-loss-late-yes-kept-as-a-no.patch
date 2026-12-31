@@ -3,11 +3,11 @@
 # must fail: TestAYesThatALossOvertakesIsNotKept/the_person_loses_another_project
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -88,8 +88,7 @@
+@@ -95,8 +95,7 @@
  			return err
  		}
  		if moved {
--			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
+-			_, err := tx.Exec(ctx, keepThatItExistsSQL, project, standing.Visibility, standing.AskedAt)
 -			return err
 +			standing.Visible = false
  		}
