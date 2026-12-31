@@ -1,5 +1,5 @@
 import { PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type BarActionProps, PanelAction } from "./BarAction";
@@ -37,6 +37,11 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
     setEntry(null);
     if (display?.open === true) display.onOpenChange(false);
   };
+  const displayOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (display === undefined && displayOpen.current) setEntry(null);
+    displayOpen.current = display?.open === true;
+  });
   const trigger = useRef<HTMLButtonElement>(null);
   const parts = usePanelParts();
   const close = () => {

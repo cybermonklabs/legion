@@ -26,6 +26,7 @@ import {
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
+import { useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
@@ -331,6 +332,15 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
+  const listingPress = useReadPress(false, () => listingError?.refetch());
+  const epicsPress = useReadPress(false, () => ancestry.refetch());
+  const firstPress = useReadPress(false, () =>
+    Promise.all([
+      issues.refetch(),
+      userState.refetch(),
+      missingParents.length > 0 ? ancestry.refetch() : undefined,
+    ])
+  );
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -719,7 +729,7 @@ export function IssuesTable({
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
-                  onClick={() => void listingError.refetch()}
+                  onClick={listingPress.onClick}
                   variant="link"
                 >
                   Retry
@@ -731,7 +741,7 @@ export function IssuesTable({
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <Button onClick={() => void ancestry.refetch()} variant="link">
+                <Button onClick={epicsPress.onClick} variant="link">
                   Retry loading ancestors
                 </Button>
               </p>
@@ -833,14 +843,7 @@ export function IssuesTable({
       {failed ? (
         <p className={ERROR_LINE} role="alert">
           {ISSUES_NOT_LOADED}{" "}
-          <Button
-            onClick={() => {
-              void issues.refetch();
-              void userState.refetch();
-              if (missingParents.length) void ancestry.refetch();
-            }}
-            variant="link"
-          >
+          <Button onClick={firstPress.onClick} variant="link">
             Retry loading issues
           </Button>
         </p>

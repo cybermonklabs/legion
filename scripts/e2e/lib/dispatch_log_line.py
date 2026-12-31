@@ -4,11 +4,12 @@ packages/envoy/scripts/card_questions.py reads a server's log with it.
 A line takes one of three forms: slog's text line (time=... level=... msg="..." key=value, a value
 with a space quoted as Go quotes it), slog's JSON object (time, level, msg, then each attribute)
 and the JSON object of packages/envoy/internal/logging's NewCloudHandler (time, severity, message,
-then each attribute). The writers of one server do not share one form, so each reader takes every
-form. It takes and refuses the lines that packages/dispatch/scripts/dispatch-log-line.ts's logFields
-takes and refuses, and gives a line's fields in that shape: a line of slog's forms has its msg as
-message and its level as severity, named as Cloud Logging names it (slog's WARN is WARNING), and a
-text line's values are strings.
+then each attribute). This tree's server writes the last alone, which json_line_fields reads; an
+older build can write any of them, which line_fields reads. The two take and refuse the lines that
+packages/dispatch/scripts/dispatch-log-line.ts's jsonLogFields and logFields take and refuse, and
+give a line's fields in that shape: a line of slog's forms has its msg as message and its level as
+severity, named as Cloud Logging names it (slog's WARN is WARNING), and a text line's values are
+strings.
 """
 
 import json
@@ -22,8 +23,12 @@ TEXT_FIELD = re.compile(rf'(?:^| )([^ "=]+)=({TEXT_VALUE})')
 
 
 def json_line_fields(line):
-    """The fields of one line of this tree's own server, in any form, as line_fields reads them."""
-    return line_fields(line)
+    """The fields of one line of this tree's own server: a JSON object with a string severity and
+    message, as it is. None for any other line, one of slog's forms among them."""
+    fields = json_object(line)
+    if fields is None or not isinstance(fields.get("severity"), str) or not isinstance(fields.get("message"), str):
+        return None
+    return fields
 
 
 def line_fields(line):
@@ -34,15 +39,7 @@ def line_fields(line):
     write, a text line that writes a key twice, a JSON value that is no object and a line still
     being written among them."""
     if line.startswith("{"):
-        try:
-            fields = json.loads(line)
-        except ValueError:
-            return None
-        if not isinstance(fields, dict):
-            return None
-        if isinstance(fields.get("severity"), str) and isinstance(fields.get("message"), str):
-            return fields
-        return slog_fields(fields)
+        return json_line_fields(line) or slog_fields(json_object(line) or {})
     if not TEXT_LINE.fullmatch(line):
         return None
     # Go's dispatchlog.TextLine refuses a key written twice, so an attribute named msg cannot stand
@@ -53,6 +50,16 @@ def line_fields(line):
             return None
         fields[key] = go_quoted(value) if value.startswith('"') else value
     return slog_fields(fields)
+
+
+def json_object(line):
+    """The JSON object that a whole line is, or None."""
+    if not line.startswith("{"):
+        return None
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
 
 
 def slog_fields(fields):

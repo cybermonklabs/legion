@@ -9,7 +9,7 @@ interface ArtifactQueryState {
   error: unknown;
   isFetching: boolean;
   isPending: boolean;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 export interface ArtifactQueryStatesProps {
@@ -54,7 +54,7 @@ export function ArtifactQueryStates({
   return (
     <QueryError
       message={errorMessage}
-      onRetry={() => void query.refetch()}
+      onRetry={() => query.refetch()}
       retrying={query.isFetching}
     />
   );

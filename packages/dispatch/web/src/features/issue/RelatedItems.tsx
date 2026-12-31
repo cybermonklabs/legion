@@ -47,7 +47,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
     body = (
       <QueryError
         message="Could not check for related items."
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch()}
         retrying={query.isFetching}
       />
     );

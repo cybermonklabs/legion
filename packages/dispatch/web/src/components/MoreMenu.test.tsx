@@ -412,6 +412,28 @@ test("the keys of the View panel stay in it, and Escape shuts it, then the menu"
   }
 });
 
+test("an Escape held down shuts View alone, and the next Escape shuts More", async () => {
+  const user = userEvent.setup();
+  const view = render(<MoreWithView actions={[action("Mark all read")]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "View" }));
+    expect(screen.getByRole("dialog", { name: "View" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    for (let repeat = 0; repeat < 3; repeat += 1) {
+      const held = { bubbles: true, cancelable: true, key: "Escape", repeat: true };
+      act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", held)));
+    }
+    expect(screen.getByRole("menuitem", { name: "View" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a refused item takes the focus and says why, and a press on it does nothing and leaves the menu open", async () => {
   const user = userEvent.setup();
   const pressed = mock(() => {});

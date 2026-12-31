@@ -306,6 +306,48 @@ test("with the narrow display rule, the display menu is an item of More at 639 p
   }
 });
 
+test("a bar with filters and no search box takes the narrow form at 733 px, and with one the wide form", async () => {
+  const restore = layOutBar({ width: 733 });
+  const bar = {
+    actions: [pressAction("Mark all read", { more: true })],
+    narrowDisplayInMore: true,
+  };
+  const view = render(<Bar {...bar} search={undefined} />);
+  try {
+    const inRow = within(row());
+    expect(lineChips()).toEqual([]);
+    expect(inRow.queryByRole("button", { name: /more filter/ })).toBeNull();
+    expect(inRow.queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+
+    view.rerender(<Bar {...bar} />);
+    expect(lineChips()).toEqual(["Type: Question"]);
+    expect(inRow.getByRole("button", { name: "View" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a bar with no search box keeps the narrow form at 733 px while no filter is on", async () => {
+  const restore = layOutBar({ width: 733 });
+  const view = render(
+    <Bar
+      actions={[pressAction("Mark all read", { more: true })]}
+      narrowDisplayInMore
+      narrowings={[]}
+      search={undefined}
+    />
+  );
+  try {
+    expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("with the narrow display rule, an open display menu closes as the window narrows the bar and hands the focus to More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -333,6 +375,32 @@ test("with the narrow display rule, an open display menu closes as the window na
   } finally {
     view.unmount();
     restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("with the narrow display rule, a display menu open in More stays open as the bar widens, More closes, and Escape goes to the menu's own button", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 639 };
+  const restore = layOutBar(bar);
+  const view = render(
+    <Bar actions={[pressAction("Mark all read", { more: true })]} narrowDisplayInMore />
+  );
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    bar.width = 640;
+    sizes.resize();
+    expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    view.unmount();
     restore();
     sizes.restore();
   }
@@ -828,6 +896,39 @@ for (const { display, focus, name, resized } of [
   });
 }
 
+test("a window that widens the bar takes More away, and View, open in it, stays open with the focus, which goes nowhere on the way", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 390 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar actions={[]} narrowDisplayInMore />);
+  let restoreWindow = () => {};
+  const focused: EventTarget[] = [];
+  const note = ({ target }: Event) => {
+    if (target !== null) focused.push(target);
+  };
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    document.addEventListener("focusin", note);
+    bar.width = 1280;
+    restoreWindow = resizeWindow(window.innerWidth + 400);
+    sizes.resize();
+    expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    expect(focused).toEqual([document.activeElement as HTMLElement]);
+    await user.keyboard("{Escape}");
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    document.removeEventListener("focusin", note);
+    view.unmount();
+    restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("an action that moves into More at a viewport whose resize event is still to come hands the focus to More", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
@@ -1308,6 +1409,7 @@ test("Delete on a chip's link beside its remove control takes nothing off and fo
             remove,
           },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: 1,
@@ -1795,6 +1897,7 @@ test("a chip given a link is one chip of the line with its link, as the Inbox's 
           { label: "Type: Question", remove: () => undefined },
           { label: "Urgency: High", remove: () => undefined },
         ]}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
       />
     </MemoryRouter>
   );

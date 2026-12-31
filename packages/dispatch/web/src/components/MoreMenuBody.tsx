@@ -124,7 +124,8 @@ export function MoreMenuBody({
     const { event, reason } = details;
     const press = reason === "outside-press";
     const swiped = event.type.startsWith("touch") && !onAnchor(event.target);
-    if (reason === "focus-out" || (press && !swiped)) details.cancel();
+    const heldEscape = reason === "escape-key" && event instanceof KeyboardEvent && event.repeat;
+    if (heldEscape || reason === "focus-out" || (press && !swiped)) details.cancel();
     else shut({ preventScroll: press });
   };
   const pressedOutside = useRef(false);
