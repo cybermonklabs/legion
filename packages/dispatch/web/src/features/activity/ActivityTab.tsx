@@ -211,7 +211,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   )?.id;
 
   return (
-    <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8" ref={section}>
+    <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-16" ref={section}>
       {log.isRefetchError ? (
         <QueryError
           error={log.error}
