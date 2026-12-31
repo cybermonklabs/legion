@@ -173,11 +173,7 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = [
-        "cpu:4",
-        "x86_64",
-    ],
-    tools = ["omp"],
+    tags = ["cpu:4"],
 )
 
 bun_test(
