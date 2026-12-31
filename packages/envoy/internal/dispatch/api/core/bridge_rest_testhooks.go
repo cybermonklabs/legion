@@ -60,6 +60,8 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
+func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
+
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var IsUniqueViolationForTest = IsUniqueViolation
@@ -156,6 +158,8 @@ var ProofStoreFaultForTest = proofStoreFault
 
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
+var ReadHeadCIRecordsForTest = ReadHeadCIRecords
+
 var ReadJSONBodyForTest = ReadJSONBody
 
 type ReasoningEndForTest = ReasoningEnd
@@ -196,9 +200,20 @@ var SocketRouteForTest = SocketRoute
 
 type StatusChangeRefusalForTest = StatusChangeRefusal
 
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
 const TestHookTimeoutForTest = testHookTimeout
 
 type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
+
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed

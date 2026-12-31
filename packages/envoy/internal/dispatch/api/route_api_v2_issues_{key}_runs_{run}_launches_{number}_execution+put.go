@@ -53,7 +53,7 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject.Key(), input)
+		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.Issue, write.Run, number, write.writer.CallerProject, input)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return nil, errReportMissing

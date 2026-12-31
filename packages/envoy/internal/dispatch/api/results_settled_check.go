@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *server) resolveCheck(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (resolvedCheck, error) {
+func (s *server) resolveCheck(ctx context.Context, q core.Queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	check, err := s.resolveCheckRows(ctx, q, issueKey, caller, value)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -35,7 +35,7 @@ func (s *server) resolveCheck(ctx context.Context, q core.Queryer, issueKey stri
 	return check, nil
 }
 
-func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (resolvedCheck, error) {
+func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err

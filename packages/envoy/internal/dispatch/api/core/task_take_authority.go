@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/jackc/pgx/v5"
@@ -20,10 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TaskDependencyContext(ctx context.Context, callerProject ProjectTie) context.Context {
+func TaskDependencyContext(ctx context.Context, callerProject string) context.Context {
 	seen := ReferenceSeen(ctx)
 	return workflowstore.WithDependencyVisibility(ctx, func(project string, private bool) bool {
-		return seen(project) && (!private || callerProject.Allows(project))
+		return seen(project) && (!private || callerProject == "" || callerProject == project)
 	})
 }
 
@@ -41,7 +42,7 @@ func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue s
 	if err != nil {
 		return err
 	}
-	if private && !writer.CallerProject.Allows(project) {
+	if private && writer.CallerProject != "" && writer.CallerProject != project {
 		return OutsideProjectScopeError(writer.CallerProject)
 	}
 	return nil
@@ -142,7 +143,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			for _, pointer := range pointers {
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
-					return nil, Errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
 				}
 				cited[block.ID] = append(cited[block.ID], ref)
 			}
@@ -435,7 +436,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 		return nil
 	}
 	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
+		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject == held.TeamProject {
 		return nil
 	}
 	return Errorf(apicode.RunReportForbidden, "only the plan holder's current architect can write the plan")

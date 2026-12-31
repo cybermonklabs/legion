@@ -145,7 +145,7 @@ func (s *server) planStatusChangeOn(
 	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
 	callerProject := writer.CallerProject
 	var credential access.Credential
-	if callerProject.Tied() {
+	if callerProject != "" {
 		credential = core.ListedCredential(ctx, callerProject)
 		project, private, err := core.IssueProject(ctx, q, key)
 		if err != nil {
@@ -202,7 +202,7 @@ func visibleStatusChangeSteps(
 	viewer, _ := core.ViewerFrom(ctx)
 	hides := core.ViewerHidesRows(ctx)
 	var keys []string
-	if callerProject.Tied() || hides {
+	if callerProject != "" || hides {
 		keys = read.Walked()
 	} else {
 		keys = make([]string, 0, len(steps))
@@ -215,10 +215,10 @@ func visibleStatusChangeSteps(
 		return nil, core.IssueWritePlan{}, err
 	}
 	var leftOut map[string]bool
-	if callerProject.Tied() || hides {
+	if callerProject != "" || hides {
 		leftOut = read.LeftOut(func(key string) bool {
 			row := rows[key]
-			return callerProject.Tied() && !access.CredentialCovers(credential, row.Project, row.Private) ||
+			return callerProject != "" && !access.CredentialCovers(credential, row.Project, row.Private) ||
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}

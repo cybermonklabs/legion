@@ -53,7 +53,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	project, err := s.CallerProject(r)
+	project, _, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -66,7 +66,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: project}
 	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
-		return teamProject == answer.TaskWorkflow.Project || project.Is(teamProject) || seen(teamProject)
+		return teamProject == answer.TaskWorkflow.Project || teamProject == project || seen(teamProject)
 	}
 	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.Deps.Store.Pool, nil, visibleTeam); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -214,7 +214,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(personAllowed && writer.Credential.IsPerson()) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject) && !(personAllowed && writer.Credential.IsPerson()) {
 		s.WriteHandlerError(w, r, errReportDaemon)
 		return
 	}
@@ -234,7 +234,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	defer tx.Rollback(ctx)
 	owners := taskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
-		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
+		if core.LegionProjectOf(team.issue) != writer.CallerProject {
 			s.WriteHandlerError(w, r, errTaskTeamIssue)
 			return
 		}
@@ -355,7 +355,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, func() error {
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject, input, authority, func() error {
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
@@ -388,13 +388,13 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWr
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
-	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
+	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	attempt := workflow.Attempt(slot.Attempt)
 	if plan == "" || !workflow.Open || slot.Ready || slot.ClosedAt != nil || slot.Cancelled || attempt == nil || !attempt.Current || attempt.ID != id ||
-		!writer.CallerProject.Is(attempt.TeamProject) || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
+		attempt.TeamProject != writer.CallerProject || attempt.TeamIssue != input.TeamIssue || attempt.TeamRun != input.TeamRun ||
 		attempt.Authority.TeamPlanAttempt != plan {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
@@ -441,7 +441,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 		input := core.V2Body[report.TaskCloseInput](r)
 		var release string
 		if input.ReleaseID != "" {
-			if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+			if !writer.ProvesProjectDaemon(writer.CallerProject) {
 				return nil, false, errReportDaemon
 			}
 			var err error
@@ -637,7 +637,7 @@ func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunR
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
+	if attempt.TeamIssue != "" && writer.CallerProject != attempt.TeamProject {
 		return core.ErrReportSession
 	}
 	if session == "" && team == "" && binding == "" {

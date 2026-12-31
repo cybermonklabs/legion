@@ -23,14 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func planIssueVisible(ctx context.Context, tx pgx.Tx, caller core.ProjectTie) func(string) (bool, error) {
+func planIssueVisible(ctx context.Context, tx pgx.Tx, caller string) func(string) (bool, error) {
 	return func(issue string) (bool, error) {
 		visible, err := core.IssuesVisibleTo(ctx, tx, caller, []string{issue})
 		return visible[issue], err
 	}
 }
 
-func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, previous, candidate *workflowstore.Plan) error {
+func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, previous, candidate *workflowstore.Plan) error {
 	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
 	visible := planIssueVisible(ctx, tx, caller)
 	children := make(map[string]bool)
@@ -249,7 +249,7 @@ func issuesNewToTasks(previous, plan *workflowstore.Plan) []string {
 }
 
 type planLock struct {
-	caller core.ProjectTie
+	caller string
 	plan   workflowstore.Plan
 	carry  func(held *workflowstore.Plan, tasks []workflowstore.PlanTask)
 }

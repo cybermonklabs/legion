@@ -391,7 +391,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil || !found {
 		return "", err
 	}
-	if writer.CallerProject.Tied() && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
+	if writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), standing.project, standing.private) {
 		return "", nil
 	}
 	if !isPriorityZero(standing.resolved) {

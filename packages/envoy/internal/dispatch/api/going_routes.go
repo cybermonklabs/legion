@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,12 +97,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, err := s.CallerProject(r)
+	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if covers.Tied() && project != "" {
+	if scoped && project != "" {
 		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -112,7 +113,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(covers.Credential(viewer.Restricted), project, private) {
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
@@ -162,7 +163,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
 		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
+			slog.Warn("dispatch going: store the card's ending", append([]any{"request", request.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	hold := s.holdShortCard(answering, cancel, request)

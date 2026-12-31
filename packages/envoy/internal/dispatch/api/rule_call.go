@@ -19,7 +19,7 @@ func (s *server) callerOf(r *http.Request) (core.RuleCaller, error) {
 	if _, caller.Broker, err = s.BrokerCredentialActor(r); err != nil {
 		return core.RuleCaller{}, err
 	}
-	if caller.Project, err = s.CallerProject(r); err != nil {
+	if caller.Project, _, err = s.CallerProject(r); err != nil {
 		return core.RuleCaller{}, err
 	}
 	if caller.Session, _, err = s.CallerSession(r); err != nil {

@@ -3,8 +3,6 @@
 package core
 
 import (
-	"context"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,12 +20,6 @@ var ArtifactMetadataForTest = ArtifactMetadata
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult
-}
-
-type CheckStateSubjectFieldsForTest struct {
-	Head         string
-	PullRequests []checkStatePullRequest
-	Repo         string
 }
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
@@ -52,21 +44,17 @@ const KindComputationForTest = KindComputationForAPI
 
 var LoadMessageDeliveryAttemptForTest = LoadMessageDeliveryAttempt
 
+type GoingMutationKeyForTest = goingMutationKey
+
 func NewCheckStateCIForTest(f CheckStateCIFieldsForTest) *CheckStateCI {
 	return &CheckStateCI{Ci: f.Ci, Result: f.Result}
-}
-
-func NewCheckStateSubjectForTest(f CheckStateSubjectFieldsForTest) *CheckStateSubject {
-	return &CheckStateSubject{Head: f.Head, PullRequests: f.PullRequests, Repo: f.Repo}
 }
 
 var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
-func TaskDependencyContextForTest(ctx context.Context, callerProject string) context.Context {
-	return TaskDependencyContext(ctx, TiedTo(callerProject))
-}
+var TaskDependencyContextForTest = TaskDependencyContext
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 

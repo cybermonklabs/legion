@@ -66,9 +66,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		Handler:                (&server{Server: s}).createIssueV2,
-		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
-		Resource:               "issues", Kind: core.KindCollectionForAPI, Key: "{key}",
+		Handler:  (&server{Server: s}).createIssueV2,
+		Resource: "issues", Kind: core.KindCollectionForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateIssueInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
@@ -85,12 +84,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectInBodyForAPI,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
 			dependencyLoopRefusal, dependencyTreesRefusal, graphMovedRefusal, issueRefInvalidRefusal,
-			parentStatusConflictRefusal,
+			core.ParentStatusConflictRefusal, core.DocumentServiceDownRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},
 			apicode.Refusal{Condition: apicode.TitleNearCopy, Code: apicode.PossibleDuplicate},
 			apicode.Refusal{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
 		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

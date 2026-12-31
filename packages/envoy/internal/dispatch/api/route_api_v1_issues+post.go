@@ -65,9 +65,8 @@ var routePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).createIssue(arg0, arg1)
 	},
-	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
-	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
-	WriteClass:             core.ScopeProjectInBodyForAPI,
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
+	WriteClass: core.ScopeProjectInBodyForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.Issue{}, Request: core.CreateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Issue{}}},

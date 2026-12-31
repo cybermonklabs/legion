@@ -46,10 +46,6 @@ func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
 	token := commandBarRun(func(a *model.Actor) {
 		a.Act, a.Credential.TokenID = &model.ActorAct{TokenID: "a-token", Scopes: model.Scopes}, "a-token"
 	})
-	lost := commandBarRun(func(a *model.Actor) {
-		a.Act, a.Credential.TokenID = &model.ActorAct{TokenID: "a-token", Scopes: model.Scopes}, "a-token"
-		a.Credential.LostProjects = true
-	})
 	for _, pair := range []struct {
 		name  string
 		a, b  model.Actor
@@ -58,7 +54,6 @@ func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
 		{"a run and its person", run, cookie(alice), true},
 		{"a run and a personal token without a list", run, token, false},
 		{"a run on a personal token and that token", onToken, token, true},
-		{"a token that lost its list and one that never had any", lost, token, false},
 		{"a run and the run with no credential", run, commandBarRun(func(a *model.Actor) { a.Credential = nil }), false},
 	} {
 		if got := ResolvesAlike(pair.a, pair.b); got != pair.alike {

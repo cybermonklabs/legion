@@ -90,8 +90,8 @@ func (s *Server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	if err != nil {
 		return false
 	}
-	named, err := s.CallerProject(r)
-	return err == nil && proved && session == actor.ID && named.Tied() && named.Is(project) && s.CallerHoldsScope(r, model.ScopeLegionStatus)
+	named, ok, err := s.CallerProject(r)
+	return err == nil && proved && session == actor.ID && ok && named == project && s.CallerHoldsScope(r, model.ScopeLegionStatus)
 }
 
 func OwnDaemonCaller(caller model.Actor, daemon string) bool {
