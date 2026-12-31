@@ -9,7 +9,7 @@ body: |-
     `ANTHROPIC_CUSTOM_HEADERS` of its environment on the two routes that Legion holds, the
     deployment's `model_key_command` and `ANTHROPIC_API_KEY`, and no line on a role's own route;
     Legion removes each `x-litellm-tags` line that the role brings and keeps its other lines.
-    A launch whose `LEGION_ISSUE` is not an issue key sends no tag.
+    On those two routes, a launch whose `LEGION_ISSUE` is not an issue key sends no tag.
 time: 2026-12-31T00:16:01Z
 custom:
     Issue: INFRA-9380
