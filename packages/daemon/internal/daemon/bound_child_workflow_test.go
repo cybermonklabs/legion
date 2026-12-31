@@ -179,7 +179,7 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
-	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
 		return work.applyTaskSnapshot(ctx, current, client, nil)
 	})
 	if err != nil {
