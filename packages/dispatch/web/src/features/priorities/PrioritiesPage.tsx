@@ -14,6 +14,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { armBarFor } from "../../components/narrow-bar";
+import { PageTitle } from "../../components/PageHeader";
 import { QueryError } from "../../components/QueryError";
 import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -24,7 +25,6 @@ import {
   useAddressUpdate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { type IssueListing, useListingRead } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -163,7 +163,7 @@ export function PrioritiesPage(): ReactNode {
       <QueryError
         error={priorities.error}
         message="Could not load the priorities."
-        onRetry={() => void priorities.refetch()}
+        onRetry={() => priorities.refetch()}
         retrying={priorities.isFetching}
       />
     );
@@ -183,9 +183,7 @@ export function PrioritiesPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
-        <h1 className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Priorities
-        </h1>
+        <PageTitle className="md:shrink-0">Priorities</PageTitle>
         <div className="min-w-0 max-w-full">
           <Tabs
             activeTab={tab}
@@ -208,31 +206,30 @@ export function PrioritiesPage(): ReactNode {
         "order",
         rows.length === 0 ? (
           <EmptyState
-            action={
-              canWrite ? (
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <NewPriority
-                    onAdd={(landed) => {
-                      owedLandings.current += 1;
-                      const since = landingDrops.current;
-                      void landed.then((took) => {
-                        if (!took && landingDrops.current === since) owedLandings.current -= 1;
-                      });
-                    }}
-                    onGone={(heldFocus) => {
-                      if (heldFocus && owedLandings.current > 0) {
-                        pendingLanding.current = new AbortController();
-                      }
-                      owedLandings.current = 0;
-                      landingDrops.current += 1;
-                    }}
-                  />
-                </div>
-              ) : undefined
-            }
             label="Priorities empty state"
             message={body.empty ?? "No priority has been written yet."}
-          />
+          >
+            {canWrite ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <NewPriority
+                  onAdd={(landed) => {
+                    owedLandings.current += 1;
+                    const since = landingDrops.current;
+                    void landed.then((took) => {
+                      if (!took && landingDrops.current === since) owedLandings.current -= 1;
+                    });
+                  }}
+                  onGone={(heldFocus) => {
+                    if (heldFocus && owedLandings.current > 0) {
+                      pendingLanding.current = new AbortController();
+                    }
+                    owedLandings.current = 0;
+                    landingDrops.current += 1;
+                  }}
+                />
+              </div>
+            ) : undefined}
+          </EmptyState>
         ) : (
           <Suspense fallback={<LoadingSkeleton label="Loading priorities" />}>
             <PrioritiesTable onReady={onOrderReady} rows={rows} />

@@ -58,3 +58,42 @@ test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alo
     ["Enter", false],
   ]);
 });
+
+for (const [hold, own] of Object.entries({
+  "aria-disabled": { "aria-disabled": true },
+  readOnly: { readOnly: true },
+} as const)) {
+  test(`a checkbox held by ${hold} takes no press, and Enter on it sends no form`, async () => {
+    const calls: string[] = [];
+    const form = (props: typeof own | object) => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          calls.push("submit");
+        }}
+      >
+        <Checkbox
+          {...props}
+          label="Notify"
+          labelHidden
+          onCheckedChange={() => calls.push("changed")}
+          onClick={() => calls.push("pressed")}
+        />
+        <button type="submit">Save</button>
+      </form>
+    );
+    const { rerender } = render(form(own));
+    const box = screen.getByRole("checkbox", { name: "Notify" });
+    const enter = async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+      await Promise.resolve();
+    };
+    fireEvent.click(box);
+    await enter();
+    expect(calls).toEqual([]);
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    rerender(form({}));
+    await enter();
+    expect(calls, "Enter on the checkbox once it is free").toEqual(["submit"]);
+  });
+}
