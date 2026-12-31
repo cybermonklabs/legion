@@ -2193,6 +2193,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
 		return m.fenceRequest("ready_for_update", ev.Generation, ev.Session)
+	case NewTriesSpent:
+		if ev.Generation != m.claim.Generation {
+			m.dropStale("NewTriesSpent", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
 	case CompactEnded:
 		if !m.ownsCompaction(ev.Generation) {
 			if lost := m.lostCompaction; lost != nil && lost.generation == ev.Generation {
@@ -4516,6 +4521,8 @@ func claimOf(ev Event) claim.Token {
 	case PodSessionTaken:
 		return ev.Claim
 	case SessionConflict:
+		return ev.Claim
+	case NewTriesSpent:
 		return ev.Claim
 	}
 	return ""

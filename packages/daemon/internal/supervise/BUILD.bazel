@@ -19,6 +19,7 @@ go_library(
         "gate.go",
         "lifecycle.go",
         "machine.go",
+        "newtries.go",
         "outcome.go",
         "owed.go",
         "pause.go",

@@ -340,7 +340,7 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 		line.Error = &shimwire.LauncherTurnError{
 			Code: end.Error.Code, Message: end.Error.Message, Retryable: end.Error.Retryable, RetryAt: end.Error.RetryAt,
 		}
-		line.NextTry = end.NextTry
+		line.NextTry, line.LastTry = end.NextTry, end.LastTry
 	}
 	return line
 }
