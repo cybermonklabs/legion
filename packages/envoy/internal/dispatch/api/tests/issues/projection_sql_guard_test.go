@@ -143,6 +143,16 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 			return nil
 		},
 	})
+	recordProjectionObservation("report", sql, "", err)
+	for _, write := range out.writes {
+		recordProjectionObservation("write", sql, fmt.Sprintf("%#v", write), nil)
+	}
+	for _, dynamic := range out.dynamicResolved {
+		recordProjectionObservation("dynamic", sql, fmt.Sprintf("%#v", dynamic), nil)
+	}
+	for _, unresolved := range out.unresolved {
+		recordProjectionObservation("unresolved", sql, unresolved, nil)
+	}
 	return out, err
 }
 
@@ -728,6 +738,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
 		}
+		recordProjectionObservation("migration", entry.Name(), string(body), nil)
 		if couldWriteAProjection(string(body)) {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
 			texts = append(texts, string(body))
@@ -884,6 +895,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		}
 	}
 	for _, r := range routines {
+		recordProjectionObservation("routine", r.label, fmt.Sprintf("%#v", r), nil)
 		checkRoutine("stored function", r)
 	}
 	routineSQLChecked := sqlChecked
@@ -891,6 +903,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
 	}
 	for _, tr := range triggers {
+		recordProjectionObservation("trigger", tr.label, fmt.Sprintf("%#v", tr), nil)
 		checkRoutine("trigger", tr)
 	}
 	t.Logf("%d total schema routines (%d SQL/PLpgSQL checked, extension C entry points=%v, extension internal aggregates=%v), %d non-internal triggers (%d SQL/PLpgSQL) checked, %d dynamic commands accounted",
