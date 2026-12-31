@@ -220,13 +220,17 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		i.afterCalledAt()
 	}
 	for {
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
+			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			flight, err := i.flight(ctx, project, repo)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
 		if i.afterFlightTaken != nil {
@@ -237,7 +241,8 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
