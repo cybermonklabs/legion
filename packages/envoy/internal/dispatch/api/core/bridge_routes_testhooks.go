@@ -246,6 +246,8 @@ var ServerOwedBlockTextForTest = (*Server).owedBlockText
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
 var ServerRunTestHookForTest = (*Server).runTestHook
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
