@@ -39,6 +39,16 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			},
 		},
 		{
+			name: "issuer callback description under a registered code", status: http.StatusBadRequest, code: "AUTH_PARAMS_INVALID", upstream: callbackText,
+			callback: func(t *testing.T, rig *signInRig) *httptest.ResponseRecorder {
+				t.Helper()
+				q := url.Values{"error": {"access_denied"}, "error_description": {callbackText + ": " + canary}}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+q.Encode(), nil))
+				return response
+			},
+		},
+		{
 			name: "issuer refused the exchange", status: http.StatusBadGateway, code: "SIGNIN_FAILED", upstream: exchangeText,
 			callback: func(t *testing.T, rig *signInRig) *httptest.ResponseRecorder {
 				t.Helper()

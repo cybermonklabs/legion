@@ -25,8 +25,12 @@ if (misnamed.length > 0) {
 }
 
 function render(): string {
+  const ofTheCall = problemTypes
+    .filter(({ status }) => status === "*")
+    .map(({ code }) => `\`${code}\``)
+    .join(", ");
   const lines = [
-    "Dispatch refuses a `/api/v2` call with a problem (RFC 9457), served as `application/problem+json`. Its `type` is the address of the code's entry on this page, its `status` is the HTTP status, its `title` is that status's text, and its `detail` equals its `error`. The status of `ANSWER_NOT_KEPT` and of `RUM_INTAKE_REFUSED` changes from call to call, so each has a title of its own. After those members come the `code` and the `error` that every Dispatch refusal carries, and any other member the code adds. A client branches on `code` and shows `error` to a person.",
+    `Dispatch refuses a \`/api/v2\` call with a problem (RFC 9457), served as \`application/problem+json\`. Its \`type\` is the address of the code's entry on this page, its \`status\` is the HTTP status, its \`title\` is that status's text, and its \`detail\` equals its \`error\`. A code whose status changes from call to call (${ofTheCall}) has a title of its own. After those members come the \`code\` and the \`error\` that every Dispatch refusal carries, and any other member the code adds. A client branches on \`code\` and shows \`error\` to a person.`,
     "",
     "Some `/api/v2` refusals keep `{code, error}` under `application/json`: [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names them.",
     "",

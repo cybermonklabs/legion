@@ -529,6 +529,12 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 		if thing == "refused-after-write" {
 			commitItsStep(t, rig, r)
 		}
+		if thing == "refused-plainly" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"REFUSED","error":"The write is refused."}`))
+			return
+		}
 		size, err := strconv.Atoi(r.URL.Query().Get("size"))
 		if err != nil {
 			t.Error(err)
@@ -553,6 +559,10 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	}
 	const earlier = `[{"key":"first","state":"answered","status":201}]`
 	const withItsOwn = `[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`
+	plain := send("refused-plainly", "plain", 0)
+	if members := apitest.DecodeBody[map[string]json.RawMessage](t, plain); plain.Code != http.StatusConflict || len(members) != 3 || string(members["steps"]) != earlier {
+		t.Errorf("a refusal in the plain form: %d %s, want 409 with code, error and the steps %s", plain.Code, plain.Body, earlier)
+	}
 	for _, row := range []struct {
 		thing, key string
 		size       int
