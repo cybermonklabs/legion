@@ -59,7 +59,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_consumer_repairs":   "STORE",
 	"KV_envoy_session_records":    "STORE",
 	"KV_envoy_context_records":    "STORE",
-	"KV_envoy_session_marks":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"ENVOY_CONTROL":               "STORE",
 }
@@ -1764,19 +1763,6 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
 }
 
-func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
-	t.Parallel()
-	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
-	first := declared(t, StepFirstHold, Inputs{})
-	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-	}
-	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
-	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
-	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
-}
-
 func storeCalls(stream string) []string {
 	calls := []string{
 		fmt.Sprintf(natsserver.JSApiRequestNextT, stream, "*"), fmt.Sprintf(natsserver.JSApiConsumerResetT, stream, "*"),
@@ -1837,12 +1823,12 @@ func TestImportsReachingFindsAWildcardImport(t *testing.T) {
 	for _, subject := range []string{
 		"$JS.API.STREAM.LEADER.STEPDOWN.*", "$JS.API.STREAM.PEER.REMOVE.*", "$JS.API.STREAM.PEER.EVACUATE.*",
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.*.>", "$JS.API.CONSUMER.PEER.REMOVE.*.*", "$JS.API.CONSUMER.PEER.EVACUATE.*.*",
-		"$JS.API.CONSUMER.PEER.REMOVE.KV_envoy_session_marks.c1", "$JS.API.CONSUMER.PEER.EVACUATE.KV_envoy_session_marks.c1",
+		"$JS.API.CONSUMER.PEER.REMOVE.ENVOY_CONTROL.c1", "$JS.API.CONSUMER.PEER.EVACUATE.ENVOY_CONTROL.c1",
 		"$JS.API.ACCOUNT.STREAM.MOVE.*.*", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.*.*",
-		"$JS.API.ACCOUNT.STREAM.MOVE.STORE.KV_envoy_session_marks", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.STORE.KV_envoy_session_marks",
+		"$JS.API.ACCOUNT.STREAM.MOVE.STORE.ENVOY_CONTROL", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.STORE.ENVOY_CONTROL",
 	} {
 		want := []ServiceImport{{Subject: subject, From: "STORE"}}
-		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "KV_envoy_session_marks")
+		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "ENVOY_CONTROL")
 		require.Equal(t, want, services, subject)
 		require.Empty(t, streams, subject)
 	}
