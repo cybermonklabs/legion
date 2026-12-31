@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,7 +180,7 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 				requireIntentPendingAndClaimed(t, database, message.ID)
 				retries, failure := index+1, notQueuedForGhost+"queue publish: "+unanswered.Error()
 				if row.cutoff {
-					retries, failure = 0, ""
+					retries, failure = 0, contracts.NoLiveSession+" ghost"
 				}
 				if intent := testserver.IntentOfPost(t, database, message.ID); intent.FirstTriedAt == nil || intent.AttemptCount != retries ||
 					(intent.NextAttemptAt == nil) != row.cutoff || core.DerefForTest(intent.LastError) != failure {
@@ -219,6 +220,58 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 				assertQueuedEnvelope(t, envelope, "ghost", message, 1, "steer")
 			}
 		})
+	}
+}
+
+// An exit that stops a try before its listener send leaves no answer to record, so a first-try
+// stamp that an earlier process left with no answer stays an unconfirmed send: the try at the exit
+// records no failure, no retry and no next try, and the next try's "no live session" answer defers
+// it again with nothing recorded and nothing queued.
+func TestAnExitCutoffBeforeTheListenerAnswersLeavesTheFirstTryUnconfirmed(t *testing.T) {
+	t.Parallel()
+	listener, sends := sendFindsNoSessionListener(t)
+	var publishes atomic.Int32
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+		AgentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+			publishes.Add(1)
+			return false, nil
+		}),
+	})
+	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
+	}, "alice"))
+	apitest.SeedExec(t, database, "leave the first-try stamp of a process that ended before any answer", `
+		update delivery_intents set first_tried_at = now() - interval '1 second'
+		where post_kind = 'message' and post_id = $1 and first_tried_at is null`, message.ID)
+	intent := testserver.IntentOfPost(t, database, message.ID)
+	if intent.FirstTriedAt == nil || intent.AttemptCount != 0 || intent.LastError != nil {
+		t.Fatalf("UNKNOWN: the seeded intent is %+v, want a first-try stamp with no failure", intent)
+	}
+	_, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{
+		Deadline: func() time.Time { return time.Now().Add(-time.Second) },
+	})
+	if !errors.Is(err, model.ErrFencePassed) {
+		t.Fatalf("the try at the exit answered %v, want %v", err, model.ErrFencePassed)
+	}
+	if sent := len(sends()); sent != 0 || publishes.Load() != 0 {
+		t.Fatalf("the try at the exit made %d sends and %d publishes, want none", sent, publishes.Load())
+	}
+	stored := testserver.IntentOfPost(t, database, message.ID)
+	if stored.State != model.IntentPending || stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(*intent.FirstTriedAt) ||
+		stored.AttemptCount != 0 || stored.LastError != nil || stored.NextAttemptAt != nil {
+		t.Fatalf("the try at the exit left %+v, want the earlier stamp kept with no failure, retry or next try", stored)
+	}
+
+	if err := testserver.RelayOnce(t, served, database, message.ID); err != nil {
+		t.Fatalf("the next try: %v", err)
+	}
+	if sent := len(sends()); sent != 1 || publishes.Load() != 0 {
+		t.Fatalf("the next try made %d sends and %d publishes, want one send and no publish", sent, publishes.Load())
+	}
+	stored = testserver.IntentOfPost(t, database, message.ID)
+	if stored.State != model.IntentPending || stored.AttemptCount != 0 || stored.LastError != nil || stored.NextAttemptAt == nil {
+		t.Fatalf("the next try left %+v, want it deferred with nothing recorded, as an unconfirmed send", stored)
 	}
 }
 
