@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -1584,8 +1584,7 @@
+@@ -1532,8 +1532,7 @@
  	c.subscriptionsMu.Lock()
  	if subscription.active == sub {
  		if c.Conn == conn && reconnectsOf(conn) == reconnects {

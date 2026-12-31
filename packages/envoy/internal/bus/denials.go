@@ -330,9 +330,7 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		case <-signal:
 			signal = owner.refusalSignal()
 			denial := denied(sentAt)
-			if read := owner.signalledRecordRead; read != nil {
-				read(denial)
-			}
+			owner.signalledRecordReadForTest(denial)
 			if denial != nil {
 				owner.backOffBucketRefusal(denial)
 				if release != nil {
