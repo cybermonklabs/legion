@@ -21,6 +21,8 @@ const WIDTHS = [1440, 390] as const;
 type Width = (typeof WIDTHS)[number];
 const RAPID_REPEATS = 20;
 const SLOW_REPEATS = 5;
+/** "card": the Inbox card of #17046 draws the version and holds the buttons. "old-head": production's reading-pane head does, and Request changes opens a dialog. */
+const PROFILE: "card" | "old-head" = "card";
 
 interface Spot {
   readonly x: number;
@@ -32,6 +34,8 @@ interface WrState {
   answered: number;
   readonly askId: string;
   readonly button: string;
+  readonly buttonScope: string;
+  readonly scope: string;
   readonly drawn: Record<"head" | "picker" | "question", Record<string, number>>;
   readonly events: Record<string, unknown>[];
   oldSpot?: Spot;
@@ -43,53 +47,129 @@ declare global {
   }
 }
 
-const ACTIONS = {
-  approve: {
-    button: "Approve",
-    prepare: async (_page: Page, _card: Locator): Promise<void> => undefined,
-  },
-  changes: {
-    button: "Send request for changes",
-    prepare: async (page: Page, card: Locator): Promise<void> => {
-      await card.getByRole("button", { exact: true, name: "Request changes" }).click();
-      await card.getByRole("textbox", { name: "Reason (required)" }).click();
-      await page.keyboard.type(WORDS);
+interface Profile {
+  readonly button: string;
+  /** Where the version is drawn; the instrument reads the first visible match. */
+  readonly scope: (askId: string) => string;
+  /** Where the button stands. */
+  readonly buttonScope: (askId: string) => string;
+  /** Real clicks and typing up to the press; returns the button to press. */
+  readonly prepare: (page: Page, scope: Locator) => Promise<Locator>;
+}
+
+const CARD = (askId: string) => `[data-ask-card="${askId}"]`;
+const OLD_HEAD = () => 'header:has([aria-label="Documents of this request"])';
+
+async function openOldHead(page: Page): Promise<void> {
+  const more = page.locator("[data-inbox-reading-row]").getByRole("button", { exact: true, name: "More" });
+  if ((await more.count()) > 0 && (await more.isVisible()) && (await more.getAttribute("aria-expanded")) !== "true") {
+    await more.click();
+  }
+}
+
+const PROFILES: Record<"card" | "old-head", Record<"approve" | "changes", Profile>> = {
+  card: {
+    approve: {
+      button: "Approve",
+      buttonScope: CARD,
+      prepare: async (_page, card) => card.getByRole("button", { exact: true, name: "Approve" }),
+      scope: CARD,
+    },
+    changes: {
+      button: "Send request for changes",
+      buttonScope: CARD,
+      prepare: async (page, card) => {
+        await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+        await card.getByRole("textbox", { name: "Reason (required)" }).click();
+        await page.keyboard.type(WORDS);
+        return card.getByRole("button", { exact: true, name: "Send request for changes" });
+      },
+      scope: CARD,
     },
   },
-} as const;
+  "old-head": {
+    approve: {
+      button: "Approve",
+      buttonScope: OLD_HEAD,
+      prepare: async (page, head) => {
+        await openOldHead(page);
+        return head.getByRole("button", { exact: true, name: "Approve" });
+      },
+      scope: OLD_HEAD,
+    },
+    changes: {
+      button: "Request changes",
+      buttonScope: () => "[role=dialog]",
+      prepare: async (page, head) => {
+        await openOldHead(page);
+        await head.getByRole("button", { exact: true, name: "Request changes" }).click();
+        const dialog = page.getByRole("dialog", { name: "Request changes" });
+        await dialog.getByLabel("Reason").click();
+        await page.keyboard.type(WORDS);
+        return dialog.getByRole("button", { exact: true, name: "Request changes" });
+      },
+      scope: OLD_HEAD,
+    },
+  },
+};
+const ACTIONS = PROFILES[PROFILE];
 type Action = keyof typeof ACTIONS;
 
 type Timing =
   | { readonly kind: "at-409"; readonly name: string; readonly repeats: number }
   | { readonly kind: "after-drawn"; readonly ms: number; readonly name: string; readonly repeats: number }
-  | { readonly kind: "down-v4-up-v5"; readonly name: string; readonly repeats: number };
+  | { readonly kind: "down-v4-up-v5"; readonly name: string; readonly repeats: number }
+  /** One press only, 1.5 s after version 5 is drawn: the control, a meant press that must be stored for version 5. */
+  | { readonly kind: "meant-only"; readonly name: string; readonly repeats: number };
 
 const TIMINGS: readonly Timing[] = [
   { kind: "at-409", name: "at-409", repeats: RAPID_REPEATS },
   ...[50, 150, 300, 600].map((ms) => ({ kind: "after-drawn" as const, ms, name: `v5+${ms}ms`, repeats: RAPID_REPEATS })),
   ...[1300, 3000].map((ms) => ({ kind: "after-drawn" as const, ms, name: `v5+${ms}ms`, repeats: SLOW_REPEATS })),
   { kind: "down-v4-up-v5", name: "down-v4-up-v5", repeats: RAPID_REPEATS },
+  { kind: "meant-only", name: "meant-only", repeats: SLOW_REPEATS },
 ];
 const INPUTS = ["old-place", "new-place", "enter"] as const;
 type Input = (typeof INPUTS)[number];
 
 /** Runs in the page before the app: capture listeners, a wrapped fetch and a frame loop, all on performance.now(). */
-function instrument({ askId, button }: { askId: string; button: string }): void {
+function instrument({
+  artifact,
+  askId,
+  button,
+  buttonScope,
+  scope,
+}: {
+  artifact: string;
+  askId: string;
+  button: string;
+  buttonScope: string;
+  scope: string;
+}): void {
   if (window.__wr !== undefined) return;
   const state: WrState = {
     answered: 0,
     askId,
     button,
+    buttonScope,
     drawn: { head: {}, picker: {}, question: {} },
     events: [],
+    scope,
   };
   window.__wr = state;
   const now = () => Math.round(performance.now() * 10) / 10;
-  const visibleCard = (): HTMLElement | null => {
-    for (const element of Array.from(document.querySelectorAll<HTMLElement>(`[data-ask-card="${askId}"]`))) {
+  const visible = (selector: string): HTMLElement | null => {
+    for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
       if (element.getClientRects().length > 0) return element;
     }
     return null;
+  };
+  /** The first visible match that draws a version; else the first visible match. */
+  const visibleCard = (): HTMLElement | null => {
+    const shown = Array.from(document.querySelectorAll<HTMLElement>(scope)).filter(
+      (element) => element.getClientRects().length > 0
+    );
+    return shown.find((element) => /spec\.md\s+v\d/.test(element.innerText)) ?? shown[0] ?? null;
   };
   const pickerOf = (card: HTMLElement): string => {
     for (const element of Array.from(card.querySelectorAll<HTMLElement>("[role=combobox], select"))) {
@@ -104,7 +184,7 @@ function instrument({ askId, button }: { askId: string; button: string }): void 
   const read = () => {
     const card = visibleCard();
     if (card === null) return { head: "-", picker: "-", question: "-", refusal: "" };
-    const text = card.innerText;
+    const text = card.innerText.replace(/\s+/g, " ");
     return {
       head: /spec\.md v\d+/.exec(text)?.[0] ?? "-",
       picker: pickerOf(card),
@@ -130,7 +210,7 @@ function instrument({ askId, button }: { askId: string; button: string }): void 
       control.getAttribute("aria-disabled") === "true" || (control instanceof HTMLButtonElement && control.disabled)
         ? " off"
         : "";
-    const inCard = node.closest(`[data-ask-card="${askId}"]`) !== null ? " in card" : "";
+    const inCard = node.closest(scope) !== null ? " in scope" : node.closest(buttonScope) !== null ? " in button scope" : "";
     return `${control.tagName.toLowerCase()} "${name}"${off}${inCard}`;
   };
   const buttonState = (card: HTMLElement | null): string => {
@@ -170,7 +250,8 @@ function instrument({ askId, button }: { askId: string; button: string }): void 
       true
     );
   }
-  const answerPath = new RegExp(`/api/v1/asks/${askId}/answer$`);
+  // The Inbox card answers the ask; production's head sends Request changes as a review of the document.
+  const answerPath = new RegExp(`/api/v1/(asks/${askId}/answer|artifacts/${artifact}/reviews)$`);
   const original = window.fetch.bind(window);
   let sequence = 0;
   window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -224,7 +305,7 @@ function instrument({ askId, button }: { askId: string; button: string }): void 
     note("question", drawn.question, /version (\d+)/, t);
     const atOld =
       state.oldSpot === undefined ? "" : describe(document.elementFromPoint(state.oldSpot.x, state.oldSpot.y));
-    const buttonAt = buttonState(visibleCard());
+    const buttonAt = buttonState(visible(buttonScope));
     const key = JSON.stringify([drawn, buttonAt, atOld]);
     if (key !== last) {
       last = key;
@@ -278,6 +359,25 @@ async function tabTo(page: Page, name: string): Promise<number> {
   return -1;
 }
 
+async /** Waits until `ms` after the head first drew version 5, by the page's clock. */
+async function waitDrawnPlus(page: Page, ms: number, notes: string[]): Promise<void> {
+  const left = await page.evaluate((after) => {
+    const at = window.__wr?.drawn.head["5"];
+    return at === undefined ? 0 : at + after - performance.now();
+  }, ms);
+  if (left > 40) await page.waitForTimeout(left - 30);
+  await page
+    .waitForFunction(
+      (after) => {
+        const at = window.__wr?.drawn.head["5"];
+        return at === undefined || performance.now() >= at + after - 6;
+      },
+      ms,
+      { polling: 2, timeout: 10_000 }
+    )
+    .catch(() => notes.push("the wait for the press time ran out"));
+}
+
 async function pressAt(page: Page, width: Width, spot: Spot): Promise<void> {
   if (width === 390) await page.touchscreen.tap(spot.x, spot.y);
   else await page.mouse.click(spot.x, spot.y);
@@ -305,12 +405,26 @@ async function mark(page: Page, label: string, extra: Record<string, unknown> = 
   );
 }
 
-function waitIn(page: Page, check: string, timeout: number): Promise<boolean> {
-  return page
-    .waitForFunction(check, null, { polling: "raf", timeout })
-    .then(() => true)
-    .catch(() => false);
+/** Waits in the page, checking each frame; a timeout or an error is written to notes with its first line. */
+async function waitIn<T>(
+  page: Page,
+  check: (arg: T) => boolean,
+  arg: T,
+  timeout: number,
+  notes: string[],
+  what: string
+): Promise<boolean> {
+  try {
+    await page.waitForFunction(check, arg, { polling: "raf", timeout });
+    return true;
+  } catch (error) {
+    notes.push(`${what}: ${String(error).split("\n")[0]?.slice(0, 160)}`);
+    return false;
+  }
 }
+
+const drewHead = (version: string) => window.__wr?.drawn.head[version] !== undefined;
+const answeredAtLeast = (count: number) => (window.__wr?.answered ?? 0) >= count;
 
 for (const width of WIDTHS) {
   // SLOW(>=2s): each case makes its requests, presses real controls at set times after version 5 is drawn and reads the database back.
@@ -325,6 +439,7 @@ for (const width of WIDTHS) {
       for (const input of INPUTS) {
         for (const timing of TIMINGS) {
           if (input === "enter" && timing.kind === "down-v4-up-v5") continue;
+          if (input === "new-place" && timing.kind === "meant-only") continue;
           for (let rep = 1; rep <= timing.repeats; rep += 1) {
             const nn = String(rep).padStart(2, "0");
             test(`vm w${width} ${action} ${input} ${timing.name} #${nn}`, async ({ page }) => {
@@ -341,20 +456,30 @@ for (const width of WIDTHS) {
 async function run(page: Page, width: Width, action: Action, input: Input, timing: Timing, rep: number): Promise<void> {
   const notes: string[] = [];
   const { artifact, askId, startVersion } = await versionFour();
-  const name = ACTIONS[action].button;
-  const answerPath = `/api/v1/asks/${askId}/answer`;
+  const profile = ACTIONS[action];
+  const name = profile.button;
+  const writePaths = [`/api/v1/asks/${askId}/answer`, `/api/v1/artifacts/${artifact}/reviews`];
   let nodeAnswerPosts = 0;
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === answerPath) nodeAnswerPosts += 1;
+    if (request.method() === "POST" && writePaths.includes(new URL(request.url()).pathname)) nodeAnswerPosts += 1;
   });
   const cdp = width === 390 && timing.kind === "down-v4-up-v5" ? await page.context().newCDPSession(page) : null;
-  await page.addInitScript(instrument, { askId, button: name });
+  await page.addInitScript(instrument, {
+    artifact,
+    askId,
+    button: name,
+    buttonScope: profile.buttonScope(askId),
+    scope: profile.scope(askId),
+  });
   await page.goto("/");
   await selectRow(page, askId);
-  const card = page.locator(`[data-ask-card="${askId}"]`).first();
-  if (!(await waitIn(page, "window.__wr?.drawn.head['4'] !== undefined", 10_000))) notes.push("the head never drew v4");
-  await ACTIONS[action].prepare(page, card);
-  const button = card.getByRole("button", { exact: true, name });
+  const card = page.locator(profile.scope(askId)).first();
+  const button = await profile.prepare(page, card);
+  await waitIn(page, drewHead, "4", 10_000, notes, "the head never drew v4");
+  // The card holds its buttons until it has read the ask; a press before that is refused in the page.
+  await expect(button).toBeVisible();
+  await expect(button).not.toHaveAttribute("aria-disabled", "true");
+  await expect(button).toBeEnabled();
   // A programmatic scroll so the button is on screen before the first press; no other input is programmatic.
   await button.scrollIntoViewIfNeeded();
   const firstSpot = await centreOf(button, 5_000);
@@ -365,43 +490,35 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   const tabs = input === "enter" ? await tabTo(page, name) : -1;
   if (input === "enter" && tabs < 0) throw new Error(`Tab never reached ${name}`);
   const stamp5 = await versionFive(artifact, askId);
-  await mark(page, "first press", { stamp5 });
+  const drawnFive = (what: string) => waitIn(page, drewHead, "5", 10_000, notes, what);
+  if (timing.kind === "meant-only") {
+    await drawnFive("v5 not drawn in 10 s; the meant press was made anyway");
+    await waitDrawnPlus(page, 1_500, notes);
+  }
+  // The meant press goes where the button stands once version 5 has been drawn for 1.5 s.
+  const pressSpot =
+    timing.kind === "meant-only" && input !== "enter" ? ((await centreOf(button, 1_000)) ?? firstSpot) : firstSpot;
+  await mark(page, "first press", { pressSpot, stamp5 });
   if (input === "enter") await page.keyboard.press("Enter");
-  else await pressAt(page, width, firstSpot);
-  if (!(await waitIn(page, "(window.__wr?.answered ?? 0) >= 1", 10_000))) notes.push("the first press got no answer in 10 s");
+  else await pressAt(page, width, pressSpot);
+  await waitIn(page, answeredAtLeast, 1, 10_000, notes, "the first press got no answer in 10 s");
 
-  const drawnFive = () => waitIn(page, "window.__wr?.drawn.head['5'] !== undefined", 10_000);
   let secondSpot: Spot | null = null;
   const placeNow = async (): Promise<Spot | null> =>
     input === "old-place" ? firstSpot : await centreOf(button, 300);
   if (timing.kind === "after-drawn") {
-    if (!(await drawnFive())) notes.push("v5 not drawn in 10 s; pressed anyway");
-    const left = await page.evaluate(
-      (ms) => {
-        const at = window.__wr?.drawn.head["5"];
-        return at === undefined ? 0 : at + ms - performance.now();
-      },
-      timing.ms
-    );
-    if (left > 40) await page.waitForTimeout(left - 30);
-    await page
-      .waitForFunction(
-        (ms) => {
-          const at = window.__wr?.drawn.head["5"];
-          return at === undefined || performance.now() >= at + ms - 6;
-        },
-        timing.ms,
-        { polling: 2, timeout: 10_000 }
-      )
-      .catch(() => notes.push("the wait for the press time ran out"));
+    await drawnFive("v5 not drawn in 10 s; pressed anyway");
+    await waitDrawnPlus(page, timing.ms, notes);
   }
-  if (timing.kind === "down-v4-up-v5") {
+  if (timing.kind === "meant-only") {
+    // No second press.
+  } else if (timing.kind === "down-v4-up-v5") {
     secondSpot = await placeNow();
     if (secondSpot === null) {
       notes.push(`no ${name} button to press after the 409`);
     } else {
       const up = await pointerDown(page, width, cdp, secondSpot);
-      if (!(await drawnFive())) notes.push("v5 not drawn in 10 s; pointer lifted anyway");
+      await drawnFive("v5 not drawn in 10 s; pointer lifted anyway");
       await up();
     }
   } else if (input === "enter") {
@@ -414,13 +531,13 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
   const posted = await page.evaluate(
     () => window.__wr?.events.filter((event) => event.k === "write" && event.answer === true).length ?? 0
   );
-  if (posted >= 2) await waitIn(page, "(window.__wr?.answered ?? 0) >= 2", 10_000);
+  if (posted >= 2) await waitIn(page, answeredAtLeast, 2, 10_000, notes, "the second write got no answer in 10 s");
   else await page.waitForTimeout(2_500);
   await page.waitForTimeout(1_200);
   const reviews = JSON.parse(
     (
       await sql(
-        `select coalesce(json_agg(json_build_object('id', id, 'version', version, 'state', state, 'created_at', created_at) order by created_at)::text, '[]') from artifact_reviews where ask_id = '${askId}'`
+        `select coalesce(json_agg(json_build_object('id', id, 'ask_id', ask_id, 'version', version, 'state', state, 'created_at', created_at) order by created_at)::text, '[]') from artifact_reviews where ask_id = '${askId}' or artifact_id = '${artifact}'`
       )
     ).trim()
   ) as unknown[];
@@ -451,6 +568,7 @@ async function run(page: Page, width: Width, action: Action, input: Input, timin
       nodeAnswerPosts,
       notes,
       probe: "version-moved",
+      profile: PROFILE,
       rep,
       reviews,
       secondSpot,
