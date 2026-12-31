@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/roleframe",
     ],
 )
@@ -20,6 +21,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
         "@com_github_stretchr_testify//require",
     ],
 )

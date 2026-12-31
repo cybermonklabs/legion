@@ -3,7 +3,7 @@
 # must fail: TestWhatIsLeftOfACIEvent
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -75,7 +75,7 @@
+@@ -74,7 +74,7 @@
  	case ended:
  		return nil, native.SessionReadOneStatusEnded, nil
  	}

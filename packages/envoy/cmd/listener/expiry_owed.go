@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
@@ -27,17 +27,8 @@ func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Du
 	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
 		return true
 	}
-	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)
-	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
-		return false
-	}
-	var envelope contracts.Envelope
-	if json.Unmarshal(stored.Data, &envelope) != nil || envelope.Topic != stored.Subject {
-		return false
-	}
-	envelope.Topic = canonical
-	_, reference := contracts.DecodeGitHubCICopyReference(canonical, envelope)
-	return reference
+	_, found := cicopy.ReferenceIn(m.cfg.repositoryRenames, stored.Subject, stored.Data)
+	return found == cicopy.Good
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {

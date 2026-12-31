@@ -3,7 +3,7 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -118,7 +118,7 @@
+@@ -117,7 +117,7 @@
  		return "", false, nil
  	case found != chains.Here:
  		return "", false, &lists.TryAgain{Why: "the copy that names the event is unread"}

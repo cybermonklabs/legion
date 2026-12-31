@@ -116,19 +116,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	const alias = "notifications.github.acme.old-widgets.ci.workflow_job.completed"
-	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "delivery", EventID: "raw", TraceID: "trace"}
-	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
-		t.Fatal(err)
-	}
-	raw, ok := contracts.GithubCICopy(input, []byte(body))
-	if !ok {
-		t.Fatal("fixture has no copy")
-	}
-	delivery := raw
-	delivery.Topic = alias
-	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
 	store := func(item contracts.Envelope) *natsgo.RawStreamMsg {
 		t.Helper()
 		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
@@ -141,18 +129,46 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		}
 		return held
 	}
-	copy := store(raw)
-	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
-	third := store(raw)
+	type delivered struct {
+		body  string
+		input contracts.GithubEnvelopeInput
+		copy  contracts.Envelope
+	}
+	deliveryOf := func(repository string) delivered {
+		t.Helper()
+		d := delivered{
+			body:  `{"action":"completed","repository":{"full_name":"` + repository + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`,
+			input: contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "delivery", EventID: "raw", TraceID: "trace"},
+		}
+		if err := json.Unmarshal([]byte(d.body), &d.input.Body); err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		if d.copy, ok = contracts.GithubCICopy(d.input, []byte(d.body)); !ok {
+			t.Fatal("fixture has no copy")
+		}
+		return d
+	}
+	storeAt := func(topic string, event contracts.Envelope) uint64 {
+		t.Helper()
+		event.Topic = topic
+		return store(event).Sequence
+	}
+	present, before := deliveryOf("acme/widgets"), deliveryOf("acme/old-widgets")
+	copied := storeAt("envoy.ci.copies.acme.widgets.workflow_job.completed", present.copy)
+	third := storeAt("envoy.ci.copies.acme.third.workflow_job.completed", present.copy)
+	copiedBefore := storeAt("envoy.ci.copies.acme.old-widgets.workflow_job.completed", before.copy)
 	for _, row := range []struct {
 		name, renames string
+		delivery      delivered
 		seq           uint64
-		ok            bool
+		ok, edge      bool
 	}{
-		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true},
-		{"unconfigured alias", "", copy.Sequence, false},
-		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false},
-		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, false},
+		{"configured alias", "acme/old-widgets=acme/widgets", present, copied, true, true},
+		{"unconfigured alias", "", present, copied, false, false},
+		{"different alias target", "acme/old-widgets=acme/else", present, copied, false, false},
+		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", present, third, false, false},
+		{"stored before the repository got its present name", "acme/old-widgets=acme/widgets", before, copiedBefore, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			renames, err := ghrename.Parse(row.renames)
@@ -160,10 +176,12 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			relays := sessionRelays{cfg: listenerDeliveryHandlerConfig{client: rig.harness.client, repositoryRenames: renames}}
-			receipt, err := contracts.GitHubCIReceiptForCopy(input, row.seq, testCopyEpoch(t, js))
+			receipt, err := contracts.GitHubCIReceiptForCopy(row.delivery.input, row.seq, testCopyEpoch(t, js))
 			if err != nil {
 				t.Fatal(err)
 			}
+			delivery := row.delivery.copy
+			delivery.Topic = alias
 			ref := store(contracts.GitHubCICopyReference(delivery, receipt))
 			got, ok, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
 			if err != nil || ok != row.ok {
@@ -173,7 +191,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				return
 			}
 			var resolved contracts.Envelope
-			if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != body || resolved.Topic != alias {
+			if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != row.delivery.body || resolved.Topic != alias {
 				t.Fatalf("resolved alias = %+v, %v", resolved, err)
 			}
 			now := ref.Time
@@ -184,8 +202,8 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if verdict := edgeFrameVerdict(repositories, []string{"ALIAS"}, storedScope("ses_test", alias, got.Data)); verdict.action != frameDrop {
 				t.Fatalf("a session with only alias project access received the private copy: %+v", verdict)
 			}
-			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); verdict.action != framePass {
-				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
+			if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", alias, got.Data)); (verdict.action == framePass) != row.edge {
+				t.Fatalf("the canonical project's verdict on the mapped alias = %+v, want passed=%t", verdict, row.edge)
 			}
 		})
 	}

@@ -3,7 +3,7 @@
 # must fail: TestWhatIsLeftOfACIEvent
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -113,7 +113,7 @@
+@@ -112,7 +112,7 @@
  	entry, found, ended, err := o.copyAt(ctx, o.store, own, at, o.asked.Seq)
  	switch {
  	case err != nil || ended:

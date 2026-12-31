@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1466,7 +1467,12 @@ func TestALossIsToldWhereTheSessionsRecordIsStoredInChunks(t *testing.T) {
 
 func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
 	t.Helper()
-	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	return expiryCIMailOf(t, "acme/widgets")
+}
+
+func expiryCIMailOf(t *testing.T, repository string) (contracts.Envelope, contracts.Envelope) {
+	t.Helper()
+	body := `{"action":"completed","repository":{"full_name":"` + repository + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d1", EventID: "copy", TraceID: "trace"}
 	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
 		t.Fatal(err)
@@ -1485,8 +1491,13 @@ func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
 
 func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	t.Parallel()
-	const repository, ci = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets.ci.>"
+	const repository, ci, formerCI = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets.ci.>", "notifications.github.acme.old-widgets.ci.>"
 	reference, receipt := expiryCIMail(t)
+	before, _ := expiryCIMailOf(t, "acme/old-widgets")
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name  string
 		topic string
@@ -1495,11 +1506,13 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	}{
 		{"a full CI message and a repository's wildcard", repository, receipt, false},
 		{"a CI copy's reference and the repository's CI topic", ci, reference, false},
+		{"a CI copy's reference from before the repository got its present name", formerCI, before, false},
 		{"a full CI message and the repository's CI topic", ci, receipt, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t, row.topic)
+			rig.relays.cfg.repositoryRenames = renames
 			lost := rig.storeRaw(t, row.item.Topic, marshalListenerEnvelope(t, row.item))
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)

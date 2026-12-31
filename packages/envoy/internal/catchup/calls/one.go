@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -90,10 +89,10 @@ func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, err
 	if err != nil {
 		return nil, "", err
 	}
-	if !is || owed != "" && found.eventID != owed {
+	if !is || owed != "" && found.EventID != owed {
 		return nil, nothing, nil
 	}
-	if sees, err := o.sees(viewer, found.subject, stored.Data); err != nil || sees == nil {
+	if sees, err := o.sees(viewer, found.Present, stored.Data); err != nil || sees == nil {
 		return nil, native.SessionReadOneStatusNotForYou, err
 	}
 	return o.event(ctx, viewer, stored, found)
@@ -125,10 +124,10 @@ func (o *oneCall) owed(ctx context.Context, own lists.State, viewer copies.Viewe
 	if err != nil || !is {
 		return "", false, err
 	}
-	if sees, err := o.sees(viewer, reference.subject, []byte(entry.Body.Body)); err != nil || sees == nil {
+	if sees, err := o.sees(viewer, reference.Present, []byte(entry.Body.Body)); err != nil || sees == nil {
 		return "", false, err
 	}
-	return reference.eventID, false, nil
+	return reference.EventID, false, nil
 }
 
 func follows(own lists.State, names ...string) bool {
@@ -179,32 +178,12 @@ func (o *oneCall) twice(ctx context.Context, unread string, read func() (bus.Str
 	return value, true, nil
 }
 
-type reference struct {
-	contracts.GitHubCIReceipt
-	eventID string
-	subject string
-}
-
-func (o *oneCall) referenceIn(subject string, data []byte) (reference, bool, error) {
-	var envelope contracts.Envelope
-	present := o.settings.Renames.CanonicalTopic(subject)
-	if contracts.GitHubCICopyReferenceStreamSubject(present) == "" || json.Unmarshal(data, &envelope) != nil || envelope.Topic != subject {
-		return reference{}, false, nil
+func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bool, error) {
+	reference, found := cicopy.ReferenceIn(o.settings.Renames, subject, data)
+	if found == cicopy.FormerUnknown {
+		return cicopy.Reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
 	}
-	envelope.Topic = present
-	if receipt, is := contracts.DecodeGitHubCICopyReference(present, envelope); is {
-		return reference{GitHubCIReceipt: receipt, eventID: envelope.EventID, subject: present}, true, nil
-	}
-	var receipt contracts.GitHubCIReceipt
-	if json.Unmarshal([]byte(envelope.Payload), &receipt) != nil {
-		return reference{}, false, nil
-	}
-	owner, name, _ := strings.Cut(receipt.Repository.FullName, "/")
-	envelope.Topic = contracts.GithubSubject(owner, name, strings.SplitN(present, ".", 5)[4])
-	if _, is := contracts.DecodeGitHubCICopyReference(envelope.Topic, envelope); is {
-		return reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
-	}
-	return reference{}, false, nil
+	return reference, found == cicopy.Good, nil
 }
 
 func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byte, error) {
@@ -219,12 +198,12 @@ func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byt
 	return nil, nil
 }
 
-func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found reference) (*native.SessionMailCopy, string, error) {
+func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found cicopy.Reference) (*native.SessionMailCopy, string, error) {
 	raw, stands, err := o.twice(ctx, "the CI event is unread in its store", func() (bus.StreamValue, error) { return o.store.ReadCIEvent(ctx, found.RawSequence) })
 	if err != nil {
 		return nil, "", err
 	}
-	event, is := cicopy.Event(found.GitHubCIReceipt, found.subject, stored.StoredAt, raw)
+	event, is := found.Event(stored.StoredAt, raw)
 	if !stands || !is {
 		return nil, native.SessionReadOneStatusEnded, nil
 	}
@@ -233,7 +212,7 @@ func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.St
 	if err != nil {
 		return nil, "", err
 	}
-	if text, err = o.sees(viewer, found.subject, text); err != nil || text == nil {
+	if text, err = o.sees(viewer, found.Present, text); err != nil || text == nil {
 		return nil, native.SessionReadOneStatusNotForYou, err
 	}
 	var header nats.Header

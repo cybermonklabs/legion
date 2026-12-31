@@ -3,7 +3,7 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -107,7 +107,7 @@
+@@ -106,7 +106,7 @@
  		return "", false, &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
  	}
  	at, reads, err := o.mailboxOf(ctx, o.store, own, o.asked.Session)

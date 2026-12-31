@@ -47,7 +47,12 @@ func forFullMembers(c *Calls) {
 
 func (s ciRig) stores(delivery, note string) (body string, raw uint64, reference contracts.Envelope) {
 	s.t.Helper()
-	body = `{"action":"completed","note":"` + note + `","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	return s.storesFor("acme/widgets", delivery, note)
+}
+
+func (s ciRig) storesFor(repository, delivery, note string) (body string, raw uint64, reference contracts.Envelope) {
+	s.t.Helper()
+	body = `{"action":"completed","note":"` + note + `","repository":{"full_name":"` + repository + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-1"}
 	require.NoError(s.t, json.Unmarshal([]byte(body), &input.Body))
 	event, is := contracts.GithubCICopy(input, []byte(body))
@@ -185,8 +190,9 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	otherLog.LogID = "log-b." + lossValue
 	s.says("not_for_you", owed, otherLog)
 
+	const formerSubject = "notifications.github.acme.old-widgets.ci.workflow_job.completed"
 	_, _, reference = s.stores("delivery-former", "former")
-	reference.Topic = "notifications.github.acme.old-widgets.ci.workflow_job.completed"
+	reference.Topic = formerSubject
 	former := s.owes(owed, reference)
 	_, err = s.one(s.replica, owed, former)
 	require.ErrorAs(t, err, &again)
@@ -194,11 +200,15 @@ func TestWhatIsLeftOfACIEvent(t *testing.T) {
 	s.says("not_for_you", follower, byList(former))
 	s.calls.settings.Renames, err = ghrename.Parse("acme/old-widgets=acme/widgets")
 	require.NoError(t, err)
-	require.Equal(t, "notifications.github.acme.old-widgets.ci.workflow_job.completed", s.says("message", owed, former).OriginSubject)
+	require.Equal(t, formerSubject, s.says("message", owed, former).OriginSubject)
+	_, _, reference = s.storesFor("acme/old-widgets", "delivery-before", "before the rename")
+	before := s.owes(owed, reference)
+	require.Equal(t, formerSubject, s.says("message", owed, before).OriginSubject)
 	const formerFollower = "ses_o"
 	s.follows(formerFollower, "notifications.github.acme.old-widgets.ci.>")
 	for _, session := range []string{follower, formerFollower} {
 		require.Equal(t, former.LogSeq, s.says("message", session, byList(former)).LogSeq)
+		require.Equal(t, before.LogSeq, s.says("message", session, byList(before)).LogSeq)
 	}
 
 	kept := s.holds(owed, nil)

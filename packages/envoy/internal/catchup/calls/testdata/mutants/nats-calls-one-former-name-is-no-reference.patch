@@ -3,12 +3,12 @@
 # must fail: TestWhatIsLeftOfACIEvent
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -202,7 +202,7 @@
- 	owner, name, _ := strings.Cut(receipt.Repository.FullName, "/")
- 	envelope.Topic = contracts.GithubSubject(owner, name, strings.SplitN(present, ".", 5)[4])
- 	if _, is := contracts.DecodeGitHubCICopyReference(envelope.Topic, envelope); is {
--		return reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
-+		return reference{}, false, nil
+@@ -181,7 +181,7 @@
+ func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bool, error) {
+ 	reference, found := cicopy.ReferenceIn(o.settings.Renames, subject, data)
+ 	if found == cicopy.FormerUnknown {
+-		return cicopy.Reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
++		return cicopy.Reference{}, false, nil
  	}
- 	return reference{}, false, nil
+ 	return reference, found == cicopy.Good, nil
  }

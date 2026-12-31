@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The listener delivers a CI event that was stored before its repository got its present name, where
+  `ENVOY_GITHUB_REPOSITORY_RENAMES` names both. Before, it dropped such an event without a word, since it
+  compared the event's own repository with the present name alone. The read service's call `read` reads
+  these events by the same rule. Where one expires unread, the session is no longer told of the loss, as with
+  every other CI event for which its receipt stands. An edge listener still withholds such an event, since it
+  judges a GitHub event by the repository that the event itself names, and its project has the present name.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-8632

@@ -3,7 +3,7 @@
 # must fail: TestWhoMayReadACIEventByItsNumber
 --- a/packages/envoy/internal/catchup/calls/one.go
 +++ b/packages/envoy/internal/catchup/calls/one.go
-@@ -216,7 +216,7 @@
+@@ -195,7 +195,7 @@
  	case visible.NotNow:
  		return nil, &lists.TryAgain{Why: "the right to a CI event is unread", Err: verdict.Err}
  	}
@@ -11,4 +11,4 @@
 +	return text, nil
  }
  
- func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found reference) (*native.SessionMailCopy, string, error) {
+ func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found cicopy.Reference) (*native.SessionMailCopy, string, error) {
