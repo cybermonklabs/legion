@@ -261,11 +261,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
-		// The approval decode rule: create trigger and enable always trigger on asks, which no read
-		// waits on; a check would take ACCESS EXCLUSIVE.
-		"20261231031951_asks_approval_decodes": {
-			"asks": {"ShareRowExclusiveLock"},
-		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
