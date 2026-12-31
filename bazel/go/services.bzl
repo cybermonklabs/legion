@@ -150,8 +150,27 @@ SERVICES = {
             "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
             "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1.native}",
             "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+            "TELEMETRY_REPLICA_SERVICE_1": "@@//bazel/clickhouse:replica_1",
+            "TELEMETRY_REPLICA_SERVICE_2": "@@//bazel/clickhouse:replica_2",
         },
         data = [],
+    ),
+    # Two replicas and their Keeper restored from the state a live migration of two replicas left
+    # (//bazel/clickhouse:replicas_state_migrated), with the digest of a second such migration for
+    # the restored pair to be compared with.
+    "clickhouse_replicas_migrated": struct(
+        label = "//bazel/clickhouse:replicas_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated on two replicas",
+            "TELEMETRY_REPLICAS_LIVE_DIGEST": "$(rlocationpath //bazel/clickhouse:replicas_live_digest)",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2_migrated.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2_migrated.native}",
+            "TELEMETRY_REPLICA_SERVICE_1": "@@//bazel/clickhouse:replica_1_migrated",
+            "TELEMETRY_REPLICA_SERVICE_2": "@@//bazel/clickhouse:replica_2_migrated",
+        },
+        data = ["//bazel/clickhouse:replicas_live_digest"],
     ),
     "clickhouse_volume": struct(
         label = "//bazel/clickhouse:server_volume",

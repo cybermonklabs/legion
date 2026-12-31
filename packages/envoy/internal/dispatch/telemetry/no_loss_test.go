@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,35 +73,19 @@ type storeFixture int
 const (
 	// liveMigration resets the store and applies every migration to the two live replicas.
 	liveMigration storeFixture = iota
-	// keptLiveMigration keeps, with every row but the migration ledger removed, the two replicas
-	// an earlier case of this process migrated live; when no earlier case did, it migrates the two
-	// live replicas itself, as liveMigration does.
-	keptLiveMigration
+	// restoredMigration starts from the two replicas and their Keeper that the target's
+	// clickhouse_replicas_migrated service restores from the state a live migration of two replicas
+	// left (//bazel/clickhouse:replicas_state_migrated), emptied of every row but the migration
+	// ledger when an earlier case of this process started the store.
+	restoredMigration
 )
+
+// restoredState is the TELEMETRY_CLICKHOUSE_STATE the clickhouse_replicas_migrated service gives.
+const restoredState = "migrated on two replicas"
 
 func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	t.Helper()
-	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
-		t.Fatalf("the two-replica cases migrate the live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: their target must use the clickhouse_replicas service, which restores no state", state)
-	}
-	migrations, err := telemetry.EmbeddedSchema()
-	if err != nil {
-		t.Fatalf("load the schema's migrations: %v", err)
-	}
-	options := telemetrytest.EnvOptions()
-	options.Replicas = 2
-	options.KeepSchema = fixture == keptLiveMigration
-	options.Migrations = len(migrations)
-	store := telemetrytest.Start(t, options)
-	applied := store.MigrateSchema(t)
-	switch {
-	case len(applied) == len(migrations):
-		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
-	case fixture == keptLiveMigration && len(applied) == 0:
-		t.Logf("this case keeps the two replicas an earlier case of this process migrated live, with every row but the migration ledger removed")
-	default:
-		t.Fatalf("this case runs on two replicas migrated live, by it or by an earlier case of this process, but the store applied %d of the %d migrations: %v", len(applied), len(migrations), applied)
-	}
+	store := startTwoReplicas(t, fixture)
 	for _, server := range store.Servers() {
 		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
 	}
@@ -113,6 +98,77 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
 	return store
+}
+
+// startTwoReplicas starts the two replicas of fixture and runs the migrations on them: a live
+// migration applies every one, and the restored pair, migrated live when its state was built,
+// applies none. Then it checks that each replica is ready and holds the embedded schema's ledger.
+// A live migration's case refuses a restored store, and the restored pair's case a store that its
+// target's services did not restore from that state.
+func startTwoReplicas(t *testing.T, fixture storeFixture) *telemetrytest.Store {
+	t.Helper()
+	state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE")
+	switch {
+	case fixture == liveMigration && state != "":
+		t.Fatalf("this case migrates the two live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: its target must use the clickhouse_replicas service, which restores no state", state)
+	case fixture == restoredMigration && state != restoredState:
+		t.Fatalf("this case runs on the two replicas restored from a live migration of both, but TELEMETRY_CLICKHOUSE_STATE is %q, want %q: its target must use the clickhouse_replicas_migrated service", state, restoredState)
+	}
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatalf("load the schema's migrations: %v", err)
+	}
+	options := telemetrytest.EnvOptions()
+	options.Replicas = 2
+	options.KeepSchema = fixture == restoredMigration
+	options.Migrations = len(migrations)
+	store := telemetrytest.Start(t, options)
+	applied := store.MigrateSchema(t)
+	switch {
+	case fixture == liveMigration && len(applied) == len(migrations):
+		t.Logf("this case applied all %d migrations to the two live replicas", len(applied))
+	case fixture == restoredMigration && len(applied) == 0:
+		t.Logf("this case runs on the two replicas restored from a live migration of both, which apply none of the %d migrations", len(migrations))
+	default:
+		t.Fatalf("this case runs on two replicas migrated live, by it or when the restored state was built, but the store applied %d of the %d migrations: %v", len(applied), len(migrations), applied)
+	}
+	requireReplicasReady(t, store)
+	var ledger strings.Builder
+	for _, migration := range migrations {
+		identity := migration.RecordedIdentity()
+		fmt.Fprintf(&ledger, "%d\t%s\t%s\t%s\n", migration.Version, identity.Name, identity.Checksum, migration.Checksum)
+	}
+	for _, server := range store.Servers() {
+		held := store.QueryOn(t, server, telemetrytest.Admin, "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version")
+		if held+"\n" != ledger.String() {
+			t.Fatalf("%s's migration ledger is not the embedded schema's %d migrations, each with its file's name and checksum:\n%s\nwant:\n%s", server, len(migrations), held, ledger.String())
+		}
+	}
+	t.Logf("each replica's migration ledger holds the embedded schema's %d migrations, each with its file's name and checksum", len(migrations))
+	return store
+}
+
+// requireReplicasReady fails the case unless each replica lists every replicated table of events
+// in system.replicas as writable, with 2 active replicas of 2 and an empty replication queue, and
+// holds no detached part of events and no events_broken database, which a recovery of a replica
+// that moved its tables aside makes. A replica that starts from a copy of its data recovers its
+// events database from Keeper first, so the check waits for the tables, until the case's deadline.
+func requireReplicasReady(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const replicas = "SELECT count(), countIf(is_readonly), countIf(active_replicas != 2), countIf(total_replicas != 2), sum(queue_size) FROM system.replicas WHERE database = 'events'"
+	for _, server := range store.Servers() {
+		read := testwait.Until(t, server+" to list every replicated table of events as writable, on 2 active replicas of 2, with an empty queue", func() (string, bool) {
+			read := store.QueryOn(t, server, telemetrytest.Admin, replicas)
+			tables, rest, _ := strings.Cut(read, "\t")
+			return read, tables != "0" && rest == "0\t0\t0\t0"
+		})
+		aside := store.QueryOn(t, server, telemetrytest.Admin, "SELECT (SELECT count() FROM system.detached_parts WHERE database = 'events') + (SELECT count() FROM system.databases WHERE name LIKE 'events\\_broken%')")
+		if aside != "0" {
+			t.Fatalf("%s holds %s detached parts of events or events_broken databases", server, aside)
+		}
+		tables, _, _ := strings.Cut(read, "\t")
+		t.Logf("%s lists its %s replicated tables of events as writable, on 2 active replicas of 2, with empty queues, and holds no detached part of events and no events_broken database", server, tables)
+	}
 }
 
 // eventsTables is the number of tables of events, but the migration ledger, that the migrations
@@ -846,8 +902,168 @@ func (m ciMessage) row() string {
 	return strings.Join([]string{m.subject, m.delivery, m.eventID, m.md5}, "\t")
 }
 
+// requiredAspects are the aspects of which the schema makes lines in each replica: a comparison
+// that found no line of one of them on a side compared nothing, which is UNKNOWN, not equal.
+var requiredAspects = []string{
+	telemetrytest.AspectTables, telemetrytest.AspectColumns, telemetrytest.AspectUsers, telemetrytest.AspectRoles,
+	telemetrytest.AspectGrants, telemetrytest.AspectProfileElements, telemetrytest.AspectDatabaseKeeper,
+	telemetrytest.AspectReplicaKeeper, telemetrytest.AspectLedger,
+}
+
+// TestRestoredReplicasEqualLiveMigration compares the two replicas the two_replicas target's
+// services restore from //bazel/clickhouse:replicas_state_migrated with the digest of two other
+// replicas, migrated live in an action of their own (//bazel/clickhouse:replicas_live_digest),
+// aspect by aspect (telemetrytest.Aspects): each object of events with its whole
+// create_table_query, each column, each access entity with its settings and constraints, Keeper's
+// metadata of the events database and of each replicated table's replica, with its part set, and
+// the migration ledger. It runs first in its process: a later case starts from a store an earlier
+// one emptied.
+func TestRestoredReplicasEqualLiveMigration(t *testing.T) {
+	store := startTwoReplicas(t, restoredMigration)
+	if !store.Restored() {
+		t.Fatal("this case compares the pair as the services restored it, but an earlier case of this process started the store and emptied it: it must run first, as it does in the two_replicas target")
+	}
+	runfile := os.Getenv("TELEMETRY_REPLICAS_LIVE_DIGEST")
+	if runfile == "" {
+		t.Fatal("TELEMETRY_REPLICAS_LIVE_DIGEST is unset: the clickhouse_replicas_migrated service names the digest of two replicas migrated live, //bazel/clickhouse:replicas_live_digest")
+	}
+	text, err := os.ReadFile(filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile)))
+	if err != nil {
+		t.Fatalf("read the digest of two replicas migrated live: %v", err)
+	}
+	var live telemetrytest.StoreDigest
+	if err := json.Unmarshal(text, &live); err != nil {
+		t.Fatalf("decode the digest of two replicas migrated live: %v", err)
+	}
+	restored := store.Digest(t)
+	servers := store.Servers()
+	if names := slices.Sorted(maps.Keys(live)); !slices.Equal(names, slices.Sorted(slices.Values(servers))) {
+		t.Fatalf("the live digest holds the replicas %v, and the restored store runs %v", names, servers)
+	}
+	aspects := slices.Sorted(slices.Values(telemetrytest.Aspects))
+	for _, server := range servers {
+		want, got := live[server], restored[server]
+		if held := slices.Sorted(maps.Keys(want)); !slices.Equal(held, aspects) {
+			t.Fatalf("the live digest of %s holds the aspects %v, want %v", server, held, aspects)
+		}
+		if held := slices.Sorted(maps.Keys(got)); !slices.Equal(held, aspects) {
+			t.Fatalf("the restored digest of %s holds the aspects %v, want %v", server, held, aspects)
+		}
+		for _, aspect := range telemetrytest.Aspects {
+			t.Logf("%s, %s: compared %d restored lines (sha256 %s) with %d live lines (sha256 %s)", server, aspect, len(got[aspect]), telemetrytest.Fingerprint(got[aspect]), len(want[aspect]), telemetrytest.Fingerprint(want[aspect]))
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectTables); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectColumns); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectUsers); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectRoles); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectRoleGrants); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectGrants); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectProfiles); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectProfileElements); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectRowPolicies); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectQuotas); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectQuotaLimits); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectDatabaseKeeper); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectReplicaKeeper); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		if diff := aspectDiff(want, got, telemetrytest.AspectLedger); diff != "" {
+			t.Errorf("%s: %s", server, diff)
+		}
+		// Both sides lose a view's DEFINER clause when its migration lacks one, so the comparison
+		// cannot see that: a view made without it is stored with no SQL SECURITY, and on two
+		// replicas runs as the login that inserts or reads rather than the schema login.
+		views, undefined := 0, []string{}
+		for _, line := range got[telemetrytest.AspectTables] {
+			name, rest, _ := strings.Cut(line, "\t")
+			engine, query, _ := strings.Cut(rest, "\t")
+			if engine == "View" || engine == "MaterializedView" {
+				views++
+				if !strings.Contains(query, " DEFINER = legion_schema SQL SECURITY DEFINER ") {
+					undefined = append(undefined, name)
+				}
+			}
+		}
+		if views == 0 || len(undefined) > 0 {
+			t.Errorf("%s: of its %d views of events (none is UNKNOWN), these are not stored with DEFINER = legion_schema SQL SECURITY DEFINER: %v", server, views, undefined)
+		}
+		t.Logf("%s: each of its %d views of events is stored with DEFINER = legion_schema SQL SECURITY DEFINER unless named above", server, views)
+	}
+}
+
+// aspectDiff describes how aspect differs between a replica's live and restored digests, or
+// answers "" when they hold the same lines. A required aspect with no line on a side is UNKNOWN.
+func aspectDiff(live, restored telemetrytest.ReplicaDigest, aspect string) string {
+	want, got := slices.Sorted(slices.Values(live[aspect])), slices.Sorted(slices.Values(restored[aspect]))
+	if slices.Contains(requiredAspects, aspect) && (len(want) == 0 || len(got) == 0) {
+		return fmt.Sprintf("UNKNOWN: %s holds %d lines in the restored pair and %d in the live one, and the schema makes some, so the comparison compared nothing", aspect, len(got), len(want))
+	}
+	if slices.Equal(want, got) {
+		return ""
+	}
+	return fmt.Sprintf("the %s differ: the restored pair holds %d lines and the live one %d; only in the live one: %s; only in the restored one: %s", aspect, len(got), len(want), shownLines(linesNotIn(want, got)), shownLines(linesNotIn(got, want)))
+}
+
+// linesNotIn is each line of from, a sorted list, that sorted other does not hold as often.
+func linesNotIn(from, other []string) []string {
+	var missing []string
+	j := 0
+	for _, line := range from {
+		for j < len(other) && other[j] < line {
+			j++
+		}
+		if j < len(other) && other[j] == line {
+			j++
+			continue
+		}
+		missing = append(missing, line)
+	}
+	return missing
+}
+
+func shownLines(lines []string) string {
+	if len(lines) == 0 {
+		return "none"
+	}
+	shown := make([]string, 0, 6)
+	for _, line := range lines[:min(len(lines), 5)] {
+		if len(line) > 600 {
+			line = line[:600] + "..."
+		}
+		shown = append(shown, strconv.Quote(line))
+	}
+	if len(lines) > 5 {
+		shown = append(shown, fmt.Sprintf("and %d more", len(lines)-5))
+	}
+	return strings.Join(shown, "; ")
+}
+
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration)
+	store := twoReplicaStore(t, restoredMigration)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)
@@ -949,7 +1165,7 @@ func TestNoLossCICases(t *testing.T) {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t, keptLiveMigration)
+	store := twoReplicaStore(t, restoredMigration)
 	servers := store.Servers()
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)

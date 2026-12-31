@@ -5,6 +5,11 @@ runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir=$(mktemp -d "${TEST_TMPDIR:?}/clickhouse-keeper.XXXXXX")
 export CLICKHOUSE_KEEPER_LOG="$dir/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/snapshots"
+if [[ -n ${KEEPER_STATE:-} ]]; then
+  cp -R -- "$runfiles/$KEEPER_STATE/snapshots" "$CLICKHOUSE_KEEPER_SNAPSHOTS"
+  cp -- "$runfiles/$KEEPER_STATE/state" "$dir/state"
+  chmod -R u+w -- "$CLICKHOUSE_KEEPER_SNAPSHOTS" "$dir/state"
+fi
 mkdir "$dir/conf.d"
 cp "$runfiles/$KEEPER_CONFIG" "$dir/keeper.xml"
 cat > "$dir/conf.d/zz-service.xml" <<'XML'

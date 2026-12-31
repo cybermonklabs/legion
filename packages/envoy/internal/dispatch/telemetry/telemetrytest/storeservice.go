@@ -28,16 +28,24 @@ func serviceReplicas(t testing.TB, options Options) []Server {
 	}
 }
 
+// serviceReplicaRequest asks the service controller to act on the service that runs the replica
+// name: the one TELEMETRY_REPLICA_SERVICE_1 or TELEMETRY_REPLICA_SERVICE_2 names, which the
+// test's replica services (bazel/go/services.bzl) set, since the replicas that start empty and the
+// ones that start from the migrated state are services of their own.
 func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 	t.Helper()
-	var service string
+	var variable string
 	switch name {
 	case "clickhouse-1":
-		service = "@@//bazel/clickhouse:replica_1"
+		variable = "TELEMETRY_REPLICA_SERVICE_1"
 	case "clickhouse-2":
-		service = "@@//bazel/clickhouse:replica_2"
+		variable = "TELEMETRY_REPLICA_SERVICE_2"
 	default:
 		t.Fatalf("no managed ClickHouse replica named %q", name)
+	}
+	service := os.Getenv(variable)
+	if service == "" {
+		t.Fatalf("%s is unset, so the service that runs the replica %s is unknown: the test's replica services in bazel/go/services.bzl set it", variable, name)
 	}
 	params := url.Values{"service": {service}}
 	if signal != "" {

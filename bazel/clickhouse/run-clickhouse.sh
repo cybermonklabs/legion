@@ -11,6 +11,10 @@ export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 export CLICKHOUSE_WATCHDOG_ENABLE=0
 mkdir -p "$dir/config.d" "$dir/users.d"
+if [[ -n ${CLICKHOUSE_REPLICA_STATE:-} && ! -e $CLICKHOUSE_DATA ]]; then
+  cp -R -- "$runfiles/$CLICKHOUSE_REPLICA_STATE/data" "${CLICKHOUSE_DATA%/}"
+  chmod -R u+w -- "$CLICKHOUSE_DATA"
+fi
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"

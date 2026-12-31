@@ -139,7 +139,22 @@ After eight seconds the launcher tells the readers to stop and gives them one se
 The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
-The two replicas start empty too; a later `Start` that sets `KeepSchema` keeps their schema only when an earlier test of the same binary reset both replicas and its first migration then applied as many migrations as `Options.Migrations` gives, each replica's ledger held exactly those versions, and each replica's uptime, read before and after the migration, showed no start again; `MigrateSchema` fails the test when one of those checks fails.
+The `clickhouse_replicas` service starts two empty replicas and their Keeper, and `TestNoLoss` and `TestNoLossControls` reset both replicas and apply every migration to them while both run.
+The `clickhouse_replicas_migrated` service, which the `telemetry_containers_two_replicas_test` target uses, starts two replicas and their Keeper from `//bazel/clickhouse:replicas_state_migrated` instead.
+That action starts a Keeper and two replicas with the services' own launchers, resets the store and applies every migration to the two live replicas, as `TestNoLoss` does.
+It fails unless each replica's ledger then records each schema file's version with that file's sha256, and the rule lists the schema files as its inputs.
+Then it stops both replicas and Keeper and keeps Keeper's snapshot and state file and each replica's `events` database.
+Each replica service copies its part of that state at its first start only, so a restart in a test keeps the replica's data.
+A second action, `//bazel/clickhouse:replicas_live_digest`, migrates two other live replicas in the same way and writes their digest (`telemetrytest.DigestStore`).
+`TestRestoredReplicasEqualLiveMigration` runs first in the target and compares the restored pair with that digest, aspect by aspect.
+The digest holds each object of `events` with its whole `create_table_query`, each column, each access entity with its settings and constraints, Keeper's metadata of the `events` database and of each replicated table's replica, and the migration ledger.
+For each replicated table, the digest also holds each partition's span of the block numbers that Keeper lists for that replica, which merges keep.
+It leaves out the parts of a table that a refreshable view appends to, because each refresh adds a part on the view's own clock.
+A migration that makes a view without its `DEFINER` clause changes both sides alike, so the case also fails unless each view of `events` is stored with `DEFINER = legion_schema SQL SECURITY DEFINER`.
+Each case of that target checks that each replica lists every replicated table of `events` as writable, with 2 active replicas of 2 and an empty queue, and that each replica's ledger holds exactly the embedded schema's migrations.
+The later cases keep the restored schema and empty every table that holds rows (`KeepSchema`).
+A case of a live migration refuses a store with `TELEMETRY_CLICKHOUSE_STATE` set, and a case of the restored pair refuses a store without the value `migrated on two replicas`.
+The parts of `TestNoLoss` and `TestNoLossControls` take `//bazel/clickhouse:replicas_state_build` as data, so a change to how the state is built runs them too.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Four tests apply all of them on purpose.
 `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.

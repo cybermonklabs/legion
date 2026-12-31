@@ -2,7 +2,7 @@ load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load(":state.bzl", "clickhouse_state")
+load(":state.bzl", "clickhouse_replicas_digest", "clickhouse_replicas_state", "clickhouse_state")
 
 alias(
     name = "clickhouse",
@@ -108,6 +108,57 @@ itest_service(
     so_reuseport_aware = False,
 )
 
+clickhouse_replicas_state(
+    name = "replicas_state_migrated",
+    migrations = ["//packages/envoy/internal/dispatch/telemetry:files_schema_up"],
+)
+
+clickhouse_replicas_digest(
+    name = "replicas_live_digest",
+    migrations = ["//packages/envoy/internal/dispatch/telemetry:files_schema_up"],
+    visibility = ["//visibility:public"],
+)
+
+# What builds replicas_state_migrated and replicas_live_digest besides the migrations, which the test
+# binary embeds: a test of two replicas migrated live depends on it too, so a change that runs the
+# tests of the restored pair also runs those tests.
+filegroup(
+    name = "replicas_state_build",
+    srcs = [
+        "run-clickhouse.sh",
+        "run-keeper.sh",
+        "state.bzl",
+        _STATE_TOOL,
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+itest_service(
+    name = "keeper_migrated",
+    data = [
+        ":clickhouse",
+        ":replicas_state_migrated",
+        _FIXTURE + "keeper.xml",
+    ],
+    env = {
+        "CLICKHOUSE": "$(rlocationpath :clickhouse)",
+        "CLICKHOUSE_KEEPER_PORT": named_port(":keeper_migrated", "client"),
+        "CLICKHOUSE_RAFT_PORT": named_port(":keeper_migrated", "raft"),
+        "KEEPER_CONFIG": "$(rlocationpath %skeeper.xml)" % _FIXTURE,
+        "KEEPER_STATE": "$(rlocationpath :replicas_state_migrated)/keeper",
+    },
+    exe = ":run_keeper",
+    health_check = ":keeper_ready",
+    health_check_args = [named_port(":keeper_migrated", "client")],
+    health_check_timeout = "60s",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "raft",
+    ],
+    so_reuseport_aware = False,
+)
+
 clickhouse_state(
     name = "state_migrated",
     memory = "858993459",
@@ -155,7 +206,7 @@ clickhouse_state(
         data = _SERVER_DATA + ([
             state,
             _STATE_TOOL,
-        ] if state else []),
+        ] if state else []) + ([":replicas_state_migrated"] if restored else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -171,7 +222,7 @@ clickhouse_state(
                 ":" + name,
                 "interserver",
             ),
-            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(
+            "CLICKHOUSE_KEEPER_PORT": named_port(keeper, "client") if replica else named_port(
                 ":" + name,
                 "keeper",
             ),
@@ -188,7 +239,9 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}),
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({
+            "CLICKHOUSE_REPLICA_STATE": "$(rlocationpath :replicas_state_migrated)/" + replica,
+        } if restored else {}),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
@@ -209,7 +262,7 @@ clickhouse_state(
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
-        deps = [":keeper"] if replica else [],
+        deps = [keeper] if replica else [],
     )
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
@@ -226,8 +279,12 @@ clickhouse_state(
         ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
+        ("replica_1_migrated", "858993459", "clickhouse-1", "", ""),
+        ("replica_2_migrated", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
     ]
+    for restored in [name.endswith("_migrated") and replica != ""]
+    for keeper in [":keeper_migrated" if restored else ":keeper"]
 ]
 
 itest_service_group(
@@ -236,6 +293,17 @@ itest_service_group(
     services = [
         ":replica_1",
         ":replica_2",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Two replicas that each start from their part of replicas_state_migrated, with keeper_migrated.
+itest_service_group(
+    name = "replicas_migrated",
+    hygienic = False,
+    services = [
+        ":replica_1_migrated",
+        ":replica_2_migrated",
     ],
     visibility = ["//visibility:public"],
 )

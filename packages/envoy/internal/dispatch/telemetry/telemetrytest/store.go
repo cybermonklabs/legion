@@ -100,6 +100,9 @@ type Store struct {
 	managedReplicas bool
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
+	// restored holds whether this Start was the first of its process on a prebuilt store, which it
+	// found as the target's services restored it.
+	restored bool
 	// migrations is Options.Migrations.
 	migrations int
 
@@ -158,7 +161,8 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
 	reset := false
-	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
+	first := !prebuiltLeased.Swap(true)
+	if options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -166,7 +170,7 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
-	} else if options.KeepSchema && (options.prebuilt || replicated && liveMigrated.Load()) {
+	} else if options.KeepSchema && options.prebuilt {
 		if err := emptyStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +182,8 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, reset: reset, migrations: options.Migrations}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, reset: reset, restored: options.prebuilt && first,
+		migrations: options.Migrations}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -187,12 +192,9 @@ func Start(t testing.TB, options Options) *Store {
 
 var prebuiltLeased atomic.Bool
 
-// liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
-// and its first migration applied Options.Migrations migrations while each replica ran: MigrateSchema
-// checks the count, each replica's ledger and each replica's uptime before and after the migration,
-// and fails the case when one differs. A later Start of the two replicas with KeepSchema then keeps
-// that schema, emptied of rows, rather than reset it.
-var liveMigrated atomic.Bool
+// Restored answers whether this store is the prebuilt one as the target's services restored it:
+// the first Start of its process on a prebuilt store, which neither emptied nor reset it.
+func (s *Store) Restored() bool { return s.restored }
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
 	for _, statement := range []string{
@@ -244,7 +246,6 @@ func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
-	liveMigrated.Store(false)
 	for _, server := range servers {
 		client := telemetry.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
@@ -520,7 +521,6 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		}
 	}
 	t.Logf("the two replicas ran from before the migration to after it (uptimes %v s before it and %v s after it), and each one's ledger holds the %d versions it applied", uptimes(started), uptimes(ended), len(applied))
-	liveMigrated.Store(true)
 	return applied
 }
 

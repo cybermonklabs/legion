@@ -706,6 +706,7 @@ TWO_REPLICA_PARTS = {
         "TestNoLossControls",
     ],
     "telemetry_containers_two_replicas_test": [
+        "TestRestoredReplicasEqualLiveMigration",
         "TestNoLossCICases",
         "TestTwoReplicaRig",
     ],
@@ -953,10 +954,15 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
             anchored(cases),
         ],
         case_caps = _PART_CASE_CAPS.get(name),
-        data = ["REFERENCE.md"],
+        # The restored pair's build (//bazel/clickhouse:replicas_state_build) is data of every part,
+        # so a change to it runs the equivalence check and the tests of two replicas migrated live.
+        data = [
+            "REFERENCE.md",
+            "//bazel/clickhouse:replicas_state_build",
+        ],
         deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [
-            "clickhouse_replicas",
+            "clickhouse_replicas_migrated" if name == "telemetry_containers_two_replicas_test" else "clickhouse_replicas",
             "nats_event_store",
         ],
         shared = True,
@@ -972,4 +978,11 @@ filegroup(
     name = "files_schema_all",
     srcs = glob(["schema/**"]),
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "files_schema_up",
+    srcs = glob(["schema/*.up.sql"]),
+    visibility = ["//bazel/clickhouse:__pkg__"],
 )

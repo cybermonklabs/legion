@@ -9,6 +9,7 @@ go_library(
         "github_rate.go",
         "github_use.go",
         "reader.go",
+        "replicastate.go",
         "store.go",
         "storeservice.go",
     ],
