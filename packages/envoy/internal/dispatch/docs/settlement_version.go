@@ -223,9 +223,9 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 
 func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
 	s := st.service
-	opened := slices.Sorted(maps.Keys(st.reconciliation.opened))
+	opened := mentions.QuestionsNamed(maps.Keys(st.reconciliation.opened))
 	deferred := len(offsets) > s.blockIndexBound
-	if len(opened) == 0 || written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
+	if opened.Len() == 0 || written != nil && !deferred || !mentions.CitesQuestion(markdown, s.origins, opened) {
 		return nil, false, nil
 	}
 	var stated []graphstore.Uncaused

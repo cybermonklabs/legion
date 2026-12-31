@@ -1,6 +1,7 @@
 package mentions
 
 import (
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 
 type Resolver interface {
 	Issues(keys []string) (map[string]bool, error)
-	Questions() (map[string]text.Ref, error)
+	Questions() (Questions, error)
 	Items(prefixes []Prefix) (map[int]string, error)
 }
 
@@ -43,7 +44,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			return nil, err
 		}
 	}
-	var questions map[string]text.Ref
+	var questions Questions
 	if hasID {
 		var err error
 		if questions, err = r.Questions(); err != nil {
@@ -51,7 +52,6 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 		}
 	}
 
-	names := newQuestionNames(questions)
 	resolved := make([]text.Located, 0, len(candidates))
 	for _, item := range candidates {
 		if item.key != "" {
@@ -64,7 +64,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			}
 			continue
 		}
-		if ref, count := names.named(item.id); count == 1 {
+		if ref, count := questions.named(item.id); count == 1 {
 			resolved = append(resolved, text.Located{
 				Ref:    ref,
 				Offset: item.offset,
@@ -88,11 +88,11 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	return append(merged, resolved...), nil
 }
 
-// CitesQuestion says whether body writes a `#id`, outside code, that leads to one of the questions names,
-// or would if that question had no other beside it: a short name that two of them begin with counts,
-// though it leads to neither.
-func CitesQuestion(body string, origins text.Origins, names []string) bool {
-	if len(names) == 0 {
+// CitesQuestion says whether body writes a `#id`, outside code, that leads to one of questions, or would
+// if that question had no other beside it: a short name that two of them begin with counts, though it
+// leads to neither.
+func CitesQuestion(body string, origins text.Origins, questions Questions) bool {
+	if questions.Len() == 0 {
 		return false
 	}
 	spans := text.ReferenceSpans(body)
@@ -100,23 +100,12 @@ func CitesQuestion(body string, origins text.Origins, names []string) bool {
 	if !hasID {
 		return false
 	}
-	refs := make(map[string]text.Ref, len(names))
-	for _, name := range names {
-		refs[name] = text.Ref{}
-	}
-	questions := newQuestionNames(refs)
-	leads := map[string]bool{}
 	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
 		if item.key != "" {
 			return true
 		}
-		leading, asked := leads[item.id]
-		if !asked {
-			_, count := questions.named(item.id)
-			leading = count > 0
-			leads[item.id] = leading
-		}
-		return !leading
+		_, count := questions.named(item.id)
+		return count == 0
 	})
 	if len(cited) == 0 {
 		return false
@@ -251,7 +240,10 @@ func isHexByte(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
-type questionNames struct {
+// Questions holds the questions of a document by their names, ready for any number of lookups: it sorts
+// the names once, at the first lookup that needs their order. Make one for a whole pass over many texts, so
+// that the sort is paid once and not for each text. The zero value holds no question.
+type Questions struct {
 	refs   map[string]text.Ref
 	sorted func() []questionName
 }
@@ -261,8 +253,9 @@ type questionName struct {
 	ref    text.Ref
 }
 
-func newQuestionNames(refs map[string]text.Ref) questionNames {
-	return questionNames{refs: refs, sorted: sync.OnceValue(func() []questionName {
+// NewQuestions holds refs, what each name leads to. The caller leaves the map as it is from then on.
+func NewQuestions(refs map[string]text.Ref) Questions {
+	return Questions{refs: refs, sorted: sync.OnceValue(func() []questionName {
 		names := make([]questionName, 0, len(refs))
 		for name, ref := range refs {
 			names = append(names, questionName{folded: strings.ToLower(name), ref: ref})
@@ -272,7 +265,19 @@ func newQuestionNames(refs map[string]text.Ref) questionNames {
 	})}
 }
 
-func (q questionNames) named(id string) (text.Ref, int) {
+// QuestionsNamed holds names alone, for CitesQuestion, which asks no name where it leads.
+func QuestionsNamed(names iter.Seq[string]) Questions {
+	refs := map[string]text.Ref{}
+	for name := range names {
+		refs[name] = text.Ref{}
+	}
+	return NewQuestions(refs)
+}
+
+// Len is the number of questions that q holds.
+func (q Questions) Len() int { return len(q.refs) }
+
+func (q Questions) named(id string) (text.Ref, int) {
 	values := []string{id}
 	if shortened := strings.TrimRight(id, "_-"); shortened != id && shortened != "" {
 		values = append(values, shortened)
@@ -290,8 +295,8 @@ func (q questionNames) named(id string) (text.Ref, int) {
 	return text.Ref{}, 0
 }
 
-func (q questionNames) beginning(value string) (text.Ref, int) {
-	if !IsIDPrefix(value) {
+func (q Questions) beginning(value string) (text.Ref, int) {
+	if q.Len() == 0 || !IsIDPrefix(value) {
 		return text.Ref{}, 0
 	}
 	value = strings.ToLower(value)

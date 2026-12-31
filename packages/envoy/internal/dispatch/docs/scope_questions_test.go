@@ -525,6 +525,43 @@ func TestAnAskWhoseOptionOrAnswerNamesAChangedQuestionIsReadAgain(t *testing.T) 
 	}
 }
 
+func TestAnAskWithThousandsOfOptionsIsSettledInOneLook(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig, asks := newScopeRig(t, "q1")
+	var ask string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, options, state)
+		select 'CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?',
+			jsonb_agg(jsonb_build_object('label', case n when 3000 then '#q1' else '#ffff' || lpad(n::text, 4, '0') end) order by n), 'open'
+		from generate_series(1, 3000) n
+		returning id::text`).Scan(&ask); err != nil {
+		t.Fatalf("store the ask: %v", err)
+	}
+	reconcileBlockIndex(t, rig.service, "")
+	links := func() (to []string) {
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(to_id), '{}') from ask_block_refs where ask_id = $1::uuid and to_kind = 'ask'`, ask).Scan(&to); err != nil {
+			t.Fatalf("read the links of the ask's options: %v", err)
+		}
+		return to
+	}
+	if to := links(); !slices.Equal(to, []string{asks["q1"]}) {
+		t.Fatalf("the options lead to %v while the spec holds q1, want %s", to, asks["q1"])
+	}
+
+	added := make([]string, 20_000)
+	for i := range added {
+		added[i] = fmt.Sprintf("n%d", i)
+	}
+	rig.writeVersion(specWith(added...))
+	rig.takeMark()
+
+	if to := links(); len(to) != 0 {
+		t.Fatalf("the options lead to %v once q1 is gone, want nowhere", to)
+	}
+}
+
 func TestAnAskOfASettledQuestionReachesItsComment(t *testing.T) {
 	t.Parallel()
 	rig, asks := newScopeRig(t, "q1")

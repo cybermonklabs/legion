@@ -664,9 +664,9 @@ func (p *questionProbe) Issues(keys []string) (map[string]bool, error) {
 	return nil, nil
 }
 
-func (p *questionProbe) Questions() (map[string]text.Ref, error) {
+func (p *questionProbe) Questions() (mentions.Questions, error) {
 	p.asked = true
-	return nil, nil
+	return mentions.Questions{}, nil
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }

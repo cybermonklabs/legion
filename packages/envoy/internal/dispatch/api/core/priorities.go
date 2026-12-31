@@ -1,7 +1,6 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
@@ -15,6 +14,6 @@ func (EveryKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
 	return issues, nil
 }
 
-func (EveryKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (EveryKeyIsAnIssue) Questions() (mentions.Questions, error) { return mentions.Questions{}, nil }
 
 func (EveryKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

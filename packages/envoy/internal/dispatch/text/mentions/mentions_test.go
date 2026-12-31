@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,8 +28,8 @@ func (r mapResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (r mapResolver) Questions() (map[string]text.Ref, error) {
-	return r.questions, nil
+func (r mapResolver) Questions() (Questions, error) {
+	return NewQuestions(r.questions), nil
 }
 
 func (r mapResolver) Items(prefixes []Prefix) (map[int]string, error) {
@@ -67,10 +68,10 @@ func (r *countingResolver) Issues(keys []string) (map[string]bool, error) {
 	return r.mapResolver.Issues(keys)
 }
 
-func (r *countingResolver) Questions() (map[string]text.Ref, error) {
+func (r *countingResolver) Questions() (Questions, error) {
 	r.questionCalls++
 	if r.err != nil {
-		return nil, r.err
+		return Questions{}, r.err
 	}
 	return r.mapResolver.Questions()
 }
@@ -397,9 +398,25 @@ func TestCitesQuestionAsksForEachNameAlone(t *testing.T) {
 		{"See `#q1` and #q1.", []string{"q1"}, true},
 		{"See CORE-1 and dispatch://CORE-1/spec#q1.", []string{"q1"}, false},
 	} {
-		if got := CitesQuestion(row.body, text.Origins{}, row.names); got != row.want {
+		if got := CitesQuestion(row.body, text.Origins{}, QuestionsNamed(slices.Values(row.names))); got != row.want {
 			t.Errorf("CitesQuestion(%q, %q) = %t, want %t", row.body, row.names, got, row.want)
 		}
+	}
+}
+
+type resolverOfNoDocument struct{ mapResolver }
+
+func (resolverOfNoDocument) Questions() (Questions, error) { return Questions{}, nil }
+
+func TestTheZeroQuestionsAnswerAShortName(t *testing.T) {
+	t.Parallel()
+	const body = "See #ffff0001 and #q1."
+	located, err := Mentions(body, text.NewOrigins("https://dispatch.test"), resolverOfNoDocument{grammarResolver()})
+	if err != nil || len(located) != 0 {
+		t.Errorf("Mentions(%q) with no question = %#v, %v, want none", body, located, err)
+	}
+	if CitesQuestion(body, text.Origins{}, Questions{}) {
+		t.Errorf("CitesQuestion(%q) with no question = true, want false", body)
 	}
 }
 
@@ -414,6 +431,7 @@ func TestCitesQuestionStaysQuickOverManyWordsAndNames(t *testing.T) {
 	}
 	const idleTransactionLimit = 15 * time.Second
 	names := append(numbered(500, "q%d"), numbered(20_000, "1a2b3c4d-%05d")...)
+	questions := QuestionsNamed(slices.Values(names))
 	for name, body := range map[string]string{
 		"one word many times":    strings.Repeat("#z ", 100_000),
 		"many words":             "#w" + strings.Join(numbered(40_000, "%05d"), " #w"),
@@ -423,7 +441,7 @@ func TestCitesQuestionStaysQuickOverManyWordsAndNames(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			answer := make(chan bool, 1)
-			go func() { answer <- CitesQuestion(body, text.Origins{}, names) }()
+			go func() { answer <- CitesQuestion(body, text.Origins{}, questions) }()
 			select {
 			case cited := <-answer:
 				if cited {
@@ -432,7 +450,7 @@ func TestCitesQuestionStaysQuickOverManyWordsAndNames(t *testing.T) {
 			case <-time.After(idleTransactionLimit):
 				t.Fatalf("%d bytes against %d names take longer than the %s that a transaction may sit idle", len(body), len(names), idleTransactionLimit)
 			}
-			if !CitesQuestion(body+" #q499", text.Origins{}, names) {
+			if !CitesQuestion(body+" #q499", text.Origins{}, questions) {
 				t.Error("the body cites the last name, and the answer is no")
 			}
 		})

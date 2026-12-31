@@ -26,7 +26,7 @@ const ScopeVersionBound = 64
 // read, and is empty where only the changed names count.
 type ScopeChange struct {
 	WholeBecause string
-	names        []string
+	changed      mentions.Questions
 
 	document string
 	version  int
@@ -79,7 +79,7 @@ func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeCha
 			return ScopeChange{}, err
 		}
 	}
-	change.names = slices.Sorted(maps.Keys(changed))
+	change.changed = mentions.QuestionsNamed(maps.Keys(changed))
 	return change, nil
 }
 
@@ -128,7 +128,7 @@ func noteDifferencesBetween(ctx context.Context, q store.Queryer, changed map[st
 }
 
 func (c ScopeChange) Empty() bool {
-	return c.WholeBecause == "" && len(c.names) == 0
+	return c.WholeBecause == "" && c.changed.Len() == 0
 }
 
 // Reaches says whether a source that is stored now can point elsewhere.
@@ -146,7 +146,7 @@ func (c ScopeChange) reachesAny(texts []string, origins text.Origins) bool {
 		if c.WholeBecause != "" {
 			return holdsQuestionCandidate(body, origins)
 		}
-		return mentions.CitesQuestion(body, origins, c.names)
+		return mentions.CitesQuestion(body, origins, c.changed)
 	})
 }
 
