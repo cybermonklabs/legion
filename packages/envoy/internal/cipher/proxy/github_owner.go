@@ -206,9 +206,6 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	if s.githubCalls != nil {
 		s.githubCalls.count(call, request, answer.StatusCode)
 	}
-	if s.upstreamAnswered != nil {
-		s.upstreamAnswered(request)
-	}
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, read)

@@ -10,4 +10,4 @@
 +	if false && s.githubCalls != nil {
  		s.githubCalls.count(call, request, answer.StatusCode)
  	}
- 	if s.upstreamAnswered != nil {
+ 	read := io.LimitReader(answer.Body, maxOwnerAnswer)

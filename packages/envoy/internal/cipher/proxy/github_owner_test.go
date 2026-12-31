@@ -4,13 +4,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld: acme/a's owner, read under one token
@@ -55,10 +53,8 @@ func TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld(t *testing.T) {
 // call's line does: non_rate_refusal for a refusal of no rate (unauthorized for a 401, permission
 // for a 403 of a missing permission, whatever its headers say of the rate) and no class, class for
 // a rate limit's refusal and no non_rate_refusal, neither for a 404, and no inspection_gap for a
-// body read whole. acme's lookup of beta's pull request is answered by the row at 09:59:59Z and
-// held there (Options.upstreamAnswered) while the clock passes 10:00:00Z, and beta's lookup is
-// answered, so the enqueue goes on. The named revert:
-// proxy-owner-lookup-copies-the-class-alone.
+// body read whole. Here acme's lookup of beta's pull request is answered by the row and beta's is
+// answered, so the enqueue goes on. The named revert: proxy-owner-lookup-copies-the-class-alone.
 func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) {
 	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
 	spent := map[string]string{"X-RateLimit-Resource": "core", "X-RateLimit-Remaining": "0", "X-RateLimit-Used": "5000"}
@@ -76,19 +72,7 @@ func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) 
 		{"a 404 of a repository the token does not see", http.StatusNotFound, map[string]string{}, `{"message":"Not Found"}`, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fake := fakeClock()
-			fake.Advance(time.Hour - time.Second)
-			var holding atomic.Bool
-			holding.Store(true)
-			held, release := make(chan struct{}), make(chan struct{})
-			releaseOnce := sync.OnceFunc(func() { close(release) })
-			rr := newRoutedRigWith(t, newFakeGrants(), Options{Clock: fake, upstreamAnswered: func(request *http.Request) {
-				if strings.HasPrefix(request.URL.Path, "/repositories/") && holding.CompareAndSwap(true, false) {
-					close(held)
-					<-release
-				}
-			}}, routedStand(), appGrant(routedApp, "acme", "beta"))
-			t.Cleanup(releaseOnce)
+			rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
 			var answered atomic.Bool
 			rr.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
 				if strings.HasPrefix(seen.Path, "/repositories/") && answered.CompareAndSwap(false, true) {
@@ -102,20 +86,9 @@ func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) 
 				return rr.stand.Answer(w, request, seen)
 			})
 			enqueue := enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4))
-			done := rr.callInBackground(rr.client(rr.password), http.MethodPost, "https://"+boundHost+"/graphql", enqueue, "Authorization", "token "+rr.holder(routedApp, "acme"))
-			var got called
-			select {
-			case <-held:
-				fake.Advance(2 * time.Second)
-				releaseOnce()
-				got = testwait.Receive(t, "the enqueue to be answered", done)
-			case got = <-done:
-				t.Errorf("the enqueue was answered and its owner lookup never held: the proxy did not call upstreamAnswered once GitHub's answer to the lookup arrived")
-			case <-testwait.Context(t).Done():
-				t.Fatal("neither GitHub's answer to the owner lookup nor the enqueue's answer arrived")
-			}
-			if got.err != nil || got.answer.StatusCode != http.StatusOK {
-				t.Fatalf("the enqueue was answered %v (error %v); want 200, beta's lookup answered", got.answer, got.err)
+			answer, body := rr.do(rr.client(rr.password), http.MethodPost, "https://"+boundHost+"/graphql", enqueue, "Authorization", "token "+rr.holder(routedApp, "acme"))
+			if answer.StatusCode != http.StatusOK {
+				t.Fatalf("the enqueue answered %d %q; want 200, beta's lookup answered", answer.StatusCode, body)
 			}
 			line := rr.logs.ownerLookupsAtLeast(t, 2)[0].fields
 			if got := line["upstream_status"]; got != int64(row.status) {

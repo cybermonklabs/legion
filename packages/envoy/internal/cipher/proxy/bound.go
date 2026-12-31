@@ -137,8 +137,6 @@ type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
 	github bool
-	// answered is Server.upstreamAnswered, a test's seam; nil does nothing.
-	answered func(*http.Request)
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -148,9 +146,6 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		if t.github {
 			graphQL := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/graphql")
 			t.result.rate = readGitHubAnswer(answer, graphQL)
-		}
-		if t.answered != nil {
-			t.answered(r)
 		}
 	}
 	return answer, err
@@ -807,7 +802,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		lined.slot = ""
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
+	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
 		// request is handled for, its name and the installation of the slot whose token it

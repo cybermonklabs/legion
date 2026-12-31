@@ -263,13 +263,6 @@ type Options struct {
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
-	// upstreamAnswered is a test's seam, nil in every proxy the broker builds: called with each
-	// request to a bound host once its service's answer has arrived and the proxy has read its
-	// status and headers, before any of it reaches the command (boundStatusTransport), and with
-	// each owner lookup's GET /repositories/{id} once GitHub's answer to it has arrived, before its
-	// body is read (askRepositoryOwner), so a row can hold the call in that window. Nil does
-	// nothing.
-	upstreamAnswered func(*http.Request)
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
@@ -319,8 +312,6 @@ type Server struct {
 	azureAuthority string
 	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
-	// upstreamAnswered is Options.upstreamAnswered.
-	upstreamAnswered func(*http.Request)
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -433,25 +424,24 @@ type decryptedKey struct{}
 // New builds the proxy. Nothing is bound and nothing is served until Serve.
 func New(o Options) *Server {
 	s := &Server{
-		grants:           o.Grants,
-		hold:             o.Hold,
-		ca:               o.CA,
-		idle:             o.Idle,
-		watch:            o.Watch,
-		log:              o.Log,
-		answers:          o.Answers,
-		dial:             o.Dial,
-		clock:            o.Clock,
-		dpopKey:          o.DPoPKey,
-		resolve:          o.Resolve,
-		clusterRanges:    o.ClusterRanges,
-		dialAllow:        o.DialAllow,
-		keepValues:       o.KeepValues,
-		noKind:           o.NoKind,
-		upstreamAnswered: o.upstreamAnswered,
-		innerLn:          newChanListener(),
-		grantReadBound:   wire.ReleaseDeadline,
-		open:             map[io.Closer]struct{}{},
+		grants:         o.Grants,
+		hold:           o.Hold,
+		ca:             o.CA,
+		idle:           o.Idle,
+		watch:          o.Watch,
+		log:            o.Log,
+		answers:        o.Answers,
+		dial:           o.Dial,
+		clock:          o.Clock,
+		dpopKey:        o.DPoPKey,
+		resolve:        o.Resolve,
+		clusterRanges:  o.ClusterRanges,
+		dialAllow:      o.DialAllow,
+		keepValues:     o.KeepValues,
+		noKind:         o.NoKind,
+		innerLn:        newChanListener(),
+		grantReadBound: wire.ReleaseDeadline,
+		open:           map[io.Closer]struct{}{},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
