@@ -16,7 +16,7 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import {
   agentMessagesQuery,
   askThreadQuery,
@@ -27,6 +27,7 @@ import {
   userAgentStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   Comment,
@@ -114,8 +115,11 @@ function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-function seeded(rows: readonly MyReplyRow[]): QueryClient {
-  const client = new QueryClient({
+function seeded(
+  rows: readonly MyReplyRow[],
+  Client: typeof QueryClient | typeof DispatchQueryClient = QueryClient
+): QueryClient {
+  const client = new Client({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -716,6 +720,109 @@ test.each(["comment", "message", "ask"] as const)(
     }
   }
 );
+
+const THREAD_NOT_REFRESHED = "Could not refresh this thread. Showing what was last loaded.";
+
+async function heldCommentThread() {
+  const narrow = widenToReadingPane();
+  const viewport = installIntersectionObserver();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getCredentialPending", { pending: [] });
+  spy("getIssueSubscribers", []);
+  const reads = threadReads("comment");
+  restores.push(reads.read);
+  reads.read.mockResolvedValue(reads.first as never);
+  const client = seeded(
+    [
+      replyRow("thread-1", {
+        issue: { key: "CORE-1", title: "Fix the thing" },
+        kind: "comment",
+        read_through: READ_BEFORE,
+        ref: "/issues/CORE-1/comments/thread-1",
+        reply: {
+          author: reads.seen.author,
+          created_at: reads.seen.created_at,
+          first_line: reads.seen.body,
+          id: reads.seen.id,
+          kind: "reply",
+        },
+        subject: "The retry budget",
+        unread_count: 1,
+      }),
+    ],
+    DispatchQueryClient
+  );
+  renderInbox(client);
+  const pane = await screen.findByTestId("inbox-pane");
+  const line = await footLine(pane);
+  await waitFor(() => expect(line).toHaveTextContent("Agreed."));
+  expect(line).toHaveAttribute("aria-expanded", "false");
+  return {
+    client,
+    done: () => {
+      viewport.restore();
+      cleanup();
+      narrow();
+    },
+    pane,
+    reads,
+  };
+}
+
+test("a held thread whose refresh fails says so above its first post, keeps its line folded on the last loaded reply, and Retry loads it again", async () => {
+  const { client, done, pane, reads } = await heldCommentThread();
+  try {
+    const before = (await footLine(pane)).textContent;
+    reads.read.mockRejectedValue(new ApiError(503, { error: "down" }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: reads.key });
+    });
+    const note = await within(pane).findByText(THREAD_NOT_REFRESHED);
+    const thread = pane.querySelector('[data-inbox-thread="thread-1"]');
+    const post = pane.querySelector('[data-inbox-reply="thread-1"]');
+    if (thread === null || post === null) throw new Error("the thread or its first post is gone");
+    expect(thread.contains(note), "the note is in the thread").toBe(true);
+    expect(
+      note.compareDocumentPosition(post) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the first post comes after the note"
+    ).toBeTruthy();
+    expect(
+      [...thread.querySelectorAll("[data-inbox-reply], [data-foot-line]")].filter(
+        (part) => part.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING
+      ),
+      "no post and no line before the note"
+    ).toEqual([]);
+    const line = await footLine(pane);
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(line.textContent, "the line keeps the last loaded reply and count").toBe(before);
+
+    reads.read.mockResolvedValue(reads.both as never);
+    await act(async () =>
+      within(pane).getByRole("button", { name: "Retry loading this thread" }).click()
+    );
+    await waitFor(() => expect(pane).not.toHaveTextContent(THREAD_NOT_REFRESHED));
+    await waitFor(() => expect(footLine(pane)).resolves.toHaveTextContent(LATER_WORDS));
+  } finally {
+    done();
+  }
+});
+
+test("a held thread that is gone at a later read draws no line at the foot and no reply box", async () => {
+  const { client, done, pane, reads } = await heldCommentThread();
+  try {
+    expect(within(pane).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+    reads.read.mockRejectedValue(new ApiError(404, { error: "not found" }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: reads.key });
+    });
+    await within(pane).findByText("Could not load this thread.");
+    expect(pane.querySelector("[data-foot-line]"), "no line at the foot").toBeNull();
+    expect(pane.querySelector("[data-held-foot]"), "no held foot").toBeNull();
+    expect(within(pane).queryByRole("textbox", { name: "Reply" }), "no reply box").toBeNull();
+  } finally {
+    done();
+  }
+});
 
 test("an Agent thread marks the unread replies on screen at the dwell, and a later one after its own dwell", async () => {
   const viewport = installIntersectionObserver();
