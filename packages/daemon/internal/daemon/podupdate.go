@@ -529,6 +529,9 @@ func readReplacement(live []supervise.Claim, round string, clock roundClock) rep
 // team slot (its locator names the task's repository). The outside team keeps working on its attempts,
 // so such a process holds the pod past the round's bound, until it ends.
 func outsideTaskHolds(group []supervise.Claim, round string) []string {
+	if round != "" {
+		return nil
+	}
 	var held []string
 	for _, c := range group {
 		if inRoundPod(c, round) && c.Locator.Sandbox.TaskRepository != "" && c.ProcessEndedAt().IsZero() && !supervise.ClaimOver(&c) {
