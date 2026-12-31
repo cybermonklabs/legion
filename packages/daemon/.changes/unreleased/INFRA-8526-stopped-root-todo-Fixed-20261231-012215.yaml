@@ -3,9 +3,11 @@ body: |-
   A root that a person stopped and then set back to todo starts again. Before, a listing that read
   the root past a later edit while the stop held took that later revision, so the todo's own event
   counted as outdated and the root stayed done with no stop. The listing now leaves a stopped root's
-  todo to its own event, as it already did for a child. When the listing cannot read the root's
-  event log, the issue reconcile reads the root again at the next paced retry, and an event that the
-  issue worker could not apply is offered again.
+  todo to its own event, as it already did for a child. For a stopped root with no parent, when the
+  listing cannot read the root's event log, the issue reconcile reads the root again at the next paced
+  retry, and an event that the issue worker could not apply is offered again. A stopped root whose
+  record names a parent takes the child's path: after a failed read it gets a snapshot reload, and a
+  later listing reads its event log again.
 
   A stop that a person made is no longer lost when the daemon first missed it, also when a session
   had stopped the issue before them, and an older todo that arrives late does not clear it.

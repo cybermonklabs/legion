@@ -221,41 +221,31 @@ func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int
 	return d.backlogStopDispatch.IssueEvent(ctx, key, id)
 }
 
-type slowWarningHandler struct {
-	slog.Handler
-	message string
-}
-
-func (h slowWarningHandler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Message == h.message {
-		time.Sleep(300 * time.Millisecond)
-	}
-	return h.Handler.Handle(ctx, r)
-}
-
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
 // (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
 // after it. A root stopped before it ever had a handout gets no todo from a snapshot reload:
 // recoverTaskRootReopen reads no history for it. So when the listing cannot read the root's event
 // log, the issue reconcile must decide the root again, and when the issue worker cannot read the
-// stored todo back, the same event must be offered again: each once the paced retry is due
-// (runIssueReconciliation), with no other listing. A root that had a handout resumes the same way.
-// The queue forgets the issue before the failed replay is kept, so the test waits until the retry is
-// owed, or has run already. The root resumes once, and the late notifications change nothing. The
-// controls have no failed read.
+// stored todo back, the same event must be offered again: each when the test runs the owed retry, as
+// runIssueReconciliation does once it is due, with no other listing. A root that had a handout resumes
+// the same way. The queue forgets the issue before the failed replay is kept, so the test waits until
+// the retry is owed, or has run already. One row holds the issue worker's warning about the failed
+// replay (pausingHandler) until the test has seen the queue forget the root with no replay kept, and
+// fails if that warning never comes. The root resumes once, and the late notifications change nothing.
+// The controls have no failed read.
 func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		history, read int
-		slowWarning   bool
+		holdWarning   bool
 		handout       bool
 	}{
 		{name: "control: every read answers"},
 		{name: "the listing cannot read the root's event log", history: 1},
 		{name: "the issue worker cannot read the stored todo back", read: 1},
-		{name: "the issue worker cannot read the stored todo back and warns slowly", read: 1, slowWarning: true},
+		{name: "the issue worker cannot read the stored todo back and its warning is held", read: 1, holdWarning: true},
 		{name: "control: a root that had a handout, every read answers", handout: true},
 		{name: "a root that had a handout: the listing cannot read its event log", history: 1, handout: true},
 		{name: "a root that had a handout: the issue worker cannot read the stored todo back", read: 1, handout: true},
@@ -280,11 +270,32 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
 			failing := &failingRootDispatch{backlogStopDispatch: rig.client, todo: 1000 + todo.Seq, history: tc.history, read: tc.read}
 			rig.w.dispatch = failing
-			if tc.slowWarning {
-				rig.w.log = slog.New(slowWarningHandler{Handler: rig.w.log.Handler(), message: "could not replay an event a listing left to the issue worker"})
+			release := func() {}
+			var reached chan struct{}
+			if tc.holdWarning {
+				reached = make(chan struct{})
+				held, once := make(chan struct{}), &sync.Once{}
+				release = func() { once.Do(func() { close(held) }) }
+				t.Cleanup(release)
+				rig.w.log = slog.New(&pausingHandler{Handler: rig.w.log.Handler(), msg: "could not replay an event a listing left to the issue worker",
+					reached: reached, release: held, once: &sync.Once{}})
 			}
 			rig.pass(t)
 			queue := rig.w.taskIssues
+			if tc.holdWarning {
+				select {
+				case <-reached:
+				case <-time.After(time.Minute):
+					t.Fatalf("the issue worker logged no failed replay of %s within a minute, so the row holds nothing", backlogStopRoot)
+				}
+				testwait.Eventually(t, "the queue to have forgotten "+backlogStopRoot+" with its failed replay not yet kept", func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					_, working := queue.issues[backlogStopRoot]
+					return !working && len(queue.retryReplays) == 0
+				})
+				release()
+			}
 			if tc.history+tc.read > 0 {
 				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry, or retried already", func() bool {
 					if queue.owesRetry() || rig.w.owesIssueReconcile() {
@@ -343,8 +354,7 @@ func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *test
 			r := newXPRig(t, xpShape{})
 			r.stop(r.notice(), false)
 			todo := r.todo()
-			edit := r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": "retitled in Dispatch", "status": "todo",
-				"rank": "Y", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"title"}, "parent": xpParent})
+			edit := r.update("retitled in Dispatch", "title")
 			edit.Lifecycle = false
 			resumedOnce := func(when string) {
 				t.Helper()
@@ -365,7 +375,7 @@ func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *test
 				if err := r.w.reconcileTaskAdmission(t.Context(), summaries, false); err != nil {
 					t.Fatalf("the listing of %s at %d: %v", xpRoot, edit.Revision, err)
 				}
-				(&gcRig{t: t, queue: r.queue}).settle()
+				r.settle()
 				r.pass()
 				resumedOnce("after a listing past both and before their notifications")
 			}
@@ -374,6 +384,16 @@ func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *test
 			resumedOnce("after the notifications")
 		})
 	}
+}
+
+func (r *xpRig) update(title string, changed ...string) intake.IssueHint {
+	return r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": title, "status": "todo", "rank": "Y",
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": changed, "parent": xpParent})
+}
+
+func (r *xpRig) settle() {
+	r.t.Helper()
+	(&gcRig{t: r.t, queue: r.queue}).settle()
 }
 
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
