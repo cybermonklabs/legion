@@ -37,7 +37,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Remove a label from `KNOWN_FAILURES` with its repair.
   That change's own run still omits the label, because the comparison base's list holds it, so run that test by hand, for example `bazel test <label>`, and give the result in the pull request.
   When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
-  While `KNOWN_FAILURES` lists such a check, a change that removes or renames it fails the check: first merge a selector that no longer adds it to every pull request.
+  While `KNOWN_FAILURES` lists such a check, a change that removes or renames it, or turns it into a rule that is not a test, fails the check: first merge a selector that no longer adds it to every pull request.
 
 - For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
@@ -204,6 +204,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   In the output of a test that fails on both schemas, it refuses any other unindented line, even one that is the same on both schemas.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
+
+- When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
+  If Alpine has removed a pinned APK, supply an HTTPS `archive_url` for a gzip tar archive with the original APK bytes at `files/<sha256>`.
+  The publisher verifies each APK against the lock and tags a manifest that retains every digest.
+  Check the mirror with `python3 .github/scripts/alpine-tools-mirror.py check` before merging the lock.
 
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
   Leave `publish` off to build and scan the archives without creating a release.

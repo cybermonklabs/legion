@@ -25,7 +25,9 @@ func BodyTypes(body RequestBodyForAPI) []reflect.Type {
 }
 
 func AddressesSessions(body RequestBodyForAPI) bool {
-	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
+	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool {
+		return typ.Implements(sessionAddressingType) || reflect.PointerTo(typ).Implements(sessionAddressingType)
+	})
 }
 
 func MemberValue(raw json.RawMessage) string {

@@ -1,0 +1,3 @@
+v1 v2 CARRY_BY_IMPLEMENTER 409, v1 CARRY_BY_IMPLEMENTER 409	409	application/json	{}	{"code":"CARRY_BY_IMPLEMENTER","error":"m"}
+v2 problem v2 CARRY_BY_IMPLEMENTER 409, v1 CARRY_BY_IMPLEMENTER 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#carry_by_implementer","title":"Conflict","status":409,"detail":"m","code":"CARRY_BY_IMPLEMENTER","error":"m"}
+v2 v2 CARRY_BY_IMPLEMENTER 409, v1 CARRY_BY_IMPLEMENTER 409	409	application/json	{}	{"code":"CARRY_BY_IMPLEMENTER","error":"m"}

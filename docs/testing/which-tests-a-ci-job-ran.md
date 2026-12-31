@@ -52,6 +52,7 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
 It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
 If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
 If Bazel failed the target, the step names such a report and does not judge it.
 This step fails the job on its own, and does not change the result of `Build and test`.
@@ -68,6 +69,9 @@ On a staging push or an unsplit pull request, `ci` publishes the record.
 On a split pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
+Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.
+It holds the same `part.json` and, for a nonempty list, a `bep.json` with only the events and fields that `.github/scripts/ci-package-results.py` reads.
+That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
 To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
