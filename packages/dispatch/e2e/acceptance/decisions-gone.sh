@@ -485,6 +485,9 @@ step_admission() {
         "presetPath(seeded.key, ${quoted_word})" "presetPath(issue.key, ${quoted_word})" \
         "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx)
+      ! word_only_in "$text" "presetPath(issue.key, ${quoted_word})" ||
+        printf 'test material: the Decisions filter of the issue page'"'"'s address' ;;
     packages/dispatch/e2e/decision-change-key.e2e.ts)
       [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
@@ -767,6 +770,8 @@ plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
   "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"
 plant_step packages/dispatch/e2e/issue-page-q.e2e.ts \
   "await registerGate(page, { steps: [$planted_word] }, presetPath(issue.key, $planted_word));"
+plant_step packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx \
+  "shellAt(\`\${presetPath(issue.key, $planted_word)}?issue_page=new\`, { steps: [$planted_word] });"
 plant_step packages/contracts/src/dispatch-api-documents.ts \
   "export const PlantedRoles = z.enum([${dq}verification${dq}, ${dq}plan${dq}, $planted_word]);"
 plant_step packages/contracts/src/dispatch-api-history.ts \
