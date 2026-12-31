@@ -272,7 +272,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
       markdown={turn.body}
       preservePaintedNodes
       source={
-        read ? textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument) : turn.source
+        read
+          ? textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument, turn.author.kind)
+          : turn.source
       }
       surface="inbox-thread-turn"
       tree={turn.tree}

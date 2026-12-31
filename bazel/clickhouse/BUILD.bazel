@@ -117,6 +117,12 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_public_views_events_quota",
+    before = "20261230113000",
+    memory = "858993459",
+)
+
+clickhouse_state(
     name = "state_before_unknown_intervals",
     before = "20261222150227",
     memory = "858993459",
@@ -222,6 +228,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
+        ("server_before_public_views_events_quota", "858993459", "", ":state_before_public_views_events_quota", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("server_before_phase_session_end", "858993459", "", ":state_before_phase_session_end", "24"),
