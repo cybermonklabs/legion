@@ -86,9 +86,12 @@ type noticeRoute struct {
 
 type treeSnapshot struct {
 	noticeRoute
-	earlier   []record.OutboxRow
-	phaseRead *closeWaitRead
-	goalPlan  record.PlanVersion
+	earlier []record.OutboxRow
+	// failsForItself holds the earlier notice rows marked as failing for what they hold
+	// (noticeFailsForItself), which the notices behind them do not wait for.
+	failsForItself map[int64]bool
+	phaseRead      *closeWaitRead
+	goalPlan       record.PlanVersion
 }
 
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -154,6 +157,9 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
+			return err
+		}
+		if tree.failsForItself, err = noticesFailingForThemselves(ctx, tx, tree.earlier); err != nil {
 			return err
 		}
 		if payload.CatchUp == nil || row.FirstPublish != nil {
@@ -254,9 +260,14 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // earlierNoticeFor finds the earliest notice row before tree's own that its architect is told first.
 // A task end whose close is freed is not waited for: the first attempt that did not deliver it, or
 // its bound, freed it (keepTaskEnd), so it holds no close and is retried on its own, maybe for good,
-// like a message the listener refuses as too large; the notices behind it go on.
+// like a message the listener refuses as too large; the notices behind it go on. A notice marked as
+// failing for what it holds (noticeFailsForItself) is not waited for either: it is retried on its
+// own, and the notices behind it go on.
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
+		if tree.failsForItself[other.ID] {
+			continue
+		}
 		payload, err := record.DecodeOutboxPayload(other)
 		if err != nil {
 			continue
