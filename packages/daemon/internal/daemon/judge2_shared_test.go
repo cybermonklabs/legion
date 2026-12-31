@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -250,4 +252,28 @@ func TestJudge2SharedAStopBetweenTheTwoRunsOfAStart(t *testing.T) {
 		}
 	}
 	t.Fatal("the architect runs again and never heard the words of its last start")
+}
+
+// TestJudge2SharedWordsThatAnOlderDaemonSent: a message without the new field was sent by an older daemon, which ended
+// before it recorded that. The next daemon sends it again. Envoy drops the repeat only under the older daemon's key.
+func TestJudge2SharedWordsThatAnOlderDaemonSent(t *testing.T) {
+	t.Parallel()
+	r := j2NewShared(t, true)
+	before := len(r.sent)
+	r.inTx(func(tx pgx.Tx) error {
+		row, err := record.NewOutboxRow(pathRoot, record.AgentMessage{Role: claim.RoleArchitect, Claim: r.token, Start: true, Text: "Go on with step two."}, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(r.ctx, tx, row)
+	})
+	stored := r.held(ofKind(record.OutboxKindAgentMessage))[0].id
+	row, _, _ := rowUnder(t, r.pool, stored)
+	r.runs(record.OutboxKindAgentMessage)
+	if len(r.sent) != before+1 {
+		t.Fatalf("UNKNOWN: %d messages went out, want one", len(r.sent)-before)
+	}
+	if key, older := r.sent[before].IdempotencyKey, record.OutboxPublishKey(row.ID, row.CreatedAt); key != older {
+		t.Fatalf("the words go out under the key %s, and the daemon of #17777 sent them under %s: the agent reads them twice", key, older)
+	}
 }
