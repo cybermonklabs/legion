@@ -60,7 +60,9 @@ When the last connection closes, SQLite removes the WAL index, and the next conn
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
-Timeline marker requests return 403 `access_denied` while an issue has a recorded withdrawal, including when the request continues a saved page.
+Every route that serves rows of a selection returns 403 `access_denied` while a recorded withdrawal covers a project in the selection: the main process reads the holds for the selection's scope before a worker reads and again before it returns the rows, and returns 503 `access_unverified` when it cannot read them.
+Routes that serve no project rows, such as the preview, the experiment list and the change-effect reads, do not check.
+Timeline marker requests also return 403 `access_denied` while the requested issue has a recorded withdrawal, including when the request continues a saved page.
 For an issue that moved projects, the reader checks both its saved project and the project that supplied each certified mark.
 Marker continuations bind the caller and the issue's withdrawal revision, so a continuation from before a withdrawal returns 409 `stale_generation` after access is restored.
 When a trusted grant authority is configured, the main process checks the caller, scope and issue before the worker reads and again before returning rows.

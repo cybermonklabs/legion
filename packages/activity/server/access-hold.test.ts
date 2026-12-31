@@ -357,6 +357,23 @@ test("Check-in of another project names no held project's issue as a merge's cre
   }
 });
 
+// Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, or lists it for
+// a route that serves no project rows.
+test("the OpenAPI document lists a 403 for each route that a hold refuses, and for no route without project rows", async () => {
+  const { paths } = JSON.parse((await call("/api/openapi.json", {})).text) as {
+    paths: Record<string, Record<string, { responses: Record<string, unknown> }>>;
+  };
+  const lists403 = (path: string, method = "get") =>
+    paths[path]?.[method]?.responses[403] !== undefined;
+  const refused = [...cases.map(({ path }) => path), "/api/ask"];
+  expect(refused.filter((path) => !lists403(path, path === "/api/ask" ? "post" : "get"))).toEqual(
+    []
+  );
+  const withoutRows = ["/api/preview", "/api/experiment/list", "/api/change-effect/cases"];
+  expect(withoutRows.filter((path) => !paths[path]?.get)).toEqual([]);
+  expect(withoutRows.filter((path) => lists403(path))).toEqual([]);
+});
+
 test("a fresh Ask in a scope that includes a held project is refused before any job starts", async () => {
   const body = { question: "How many issues are in scope?" };
   holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);

@@ -17,6 +17,8 @@ Authenticated Activity responses carry `Activity-Revision`, so read `/api/openap
 
 Each response has a `receipt`. In a briefing, report its scope, window and generation. Read `receipt.coverage` before you report a zero or an empty list. If a source could not read the data, report the result as unknown, not as zero. `receipt.dataThrough` is the exclusive end of the snapshot's read window. `receipt.window` is the part of your selection that was read. Check each source's `state` in `receipt.coverage`: complete, partial or unknown. A source's `through` is a separate value from its completeness.
 
+A route that returns rows of the selected work returns 403 `access_denied` and no rows while a recorded withdrawal covers a project in the selection: the project, all projects, a project of a root issue or one of its descendants, or a project of an issue that a selected experiment's sessions link to. Select other work, or read again after access is restored. Any route can return 503 `access_unverified` when Activity cannot check current access; the result is unknown. Read the code, not the message, to tell these from other failures. The OpenAPI schema lists the 403 for each route that checks.
+
 ## Read the timeline
 
 Start with `GET /api/timeline/summary` for totals, or `GET /api/timeline` for the first issue page and its activity buckets:
@@ -146,7 +148,6 @@ A filter chosen by the model leaves the all-projects scope in force.
 A fresh all-projects answer can use a certified snapshot of the remaining public projects when its selected issues have no matching active withdrawal.
 After access is restored, a saved answer from before the withdrawal returns 409 `stale_generation`.
 If Activity cannot check current access, the request returns 503 `access_unverified` without revealing the saved answer.
-Any route can return 503 `access_unverified` when Activity cannot check current access; read the code, not the message, to tell it from other unknown sources.
 A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
 Ask again without `previous`.
 

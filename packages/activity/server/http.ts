@@ -270,12 +270,21 @@ const genericFailures = {
   },
 };
 
+const heldFailure = {
+  403: {
+    description:
+      "Code access_denied: a recorded withdrawal covers a project in the selection, so the route returns no rows",
+    content: errorContent,
+  },
+};
+
 function routeOperation(route: Route): RouteOperation {
+  const checksHolds = route.usesSelection !== false && route.projectRows !== false;
   return {
     method: route.method ?? "GET",
     path: route.path,
     ...(route.readsStore && { readsStore: true }),
-    ...(route.usesSelection !== false && route.projectRows !== false && { checksHolds: true }),
+    ...(checksHolds && { checksHolds: true }),
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
@@ -300,6 +309,7 @@ function routeOperation(route: Route): RouteOperation {
       responses: {
         200: { description: "Success", content: content(route.schema) },
         ...genericFailures,
+        ...(checksHolds && heldFailure),
         ...(route.requestSchema
           ? {
               415: {
