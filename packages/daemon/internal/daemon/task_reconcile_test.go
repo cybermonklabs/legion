@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -977,4 +980,20 @@ func (e *stoppedTaskEvent) IssueEvent(_ context.Context, issue string, id int64)
 		return nil, false, fmt.Errorf("unexpected Dispatch event %d for %s", id, issue)
 	}
 	return e.raw, true, nil
+}
+
+func TestTheFirstRosterPassIsMarkedWhileTheNextPassHoldsAConnection(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	queue := &taskIssueQueue{work: &workflowRuntime{pool: pool, dispatchProject: "LEGION", log: quietLogger()}}
+	passes := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := store.Transact(passes, pool, func(context.Context, pgx.Tx) error {
+		queue.endBootPass(passes, &rosterPass{boot: 1}, nil)
+		testwait.Eventually(t, "the mark of the boot's first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, bootPassEvent("LEGION", 1))) == 1
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("hold the next pass's connection: %v", err)
+	}
 }
