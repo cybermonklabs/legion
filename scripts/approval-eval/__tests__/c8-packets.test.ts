@@ -2,11 +2,16 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { type PacketBuilder, prepareCase } from "../c8-packets";
+import { runProductionRound } from "../c8-production";
 import { makeReplayDispatch, replayOperation } from "../judge-replay";
 import { PrinciplesHistory } from "../owner-principles";
 import { auditPreparedReplay } from "../production-attempt";
+import { precedentPath, replay } from "./c6-staged-fixture";
 
 const owner = { email: "owner@example.test", github: "example-owner" };
 const author = { id: owner.email };
@@ -218,6 +223,10 @@ function questionFixture() {
 
 const history = PrinciplesHistory.parse([]);
 const commandRoot = temporaryDirectory("c8 packets [x] 'q' ", { root: bunModuleRoot() });
+const productionDirectory = temporaryDirectories("c8 round", {
+  root: bunModuleRoot({ outsideRepository: true }),
+});
+const socketDirectory = temporaryDirectories("c8 dated source", { root: "/tmp" });
 
 test("an edited question keeps earlier owner words, seals the dated request, and leaves its framing late", async () => {
   const { row, routes } = questionFixture();
@@ -575,6 +584,21 @@ test("an exact earlier owner record may share a short answer's words; the same w
   ).rejects.toThrow(/owner's answer in judge evidence/);
 });
 
+function commitFixtureCheckout(checkout: string) {
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(
+      ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", ...args],
+      { cwd: checkout }
+    );
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  };
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "fixture");
+  return git("rev-parse", "HEAD");
+}
+
 test("the command loads the builder from the named clean checkout and revision", async () => {
   const root = commandRoot;
   const checkout = join(root, "checkout");
@@ -595,18 +619,7 @@ export async function dispatchArgument(work, get) {
 }
 `
   );
-  const git = (...args: string[]) => {
-    const result = Bun.spawnSync(
-      ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", ...args],
-      { cwd: checkout }
-    );
-    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-    return result.stdout.toString().trim();
-  };
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-q", "-m", "fixture");
-  const revision = git("rev-parse", "HEAD");
+  const revision = commitFixtureCheckout(checkout);
   const { row, routes } = questionFixture();
   const bin = join(root, "bin");
   await mkdir(bin);
@@ -690,4 +703,172 @@ console.log(JSON.stringify(latest.value));
     code: 2,
     stderr: expect.stringContaining("uncommitted skill changes"),
   });
+});
+
+async function runApprovalRound(root: string, options: string[] = []) {
+  const checkout = join(root, "checkout");
+  const scripts = join(checkout, "skills/owner-proxy/scripts");
+  const lib = join(scripts, "lib");
+  await mkdir(lib, { recursive: true });
+  await Promise.all([
+    writeFile(
+      join(lib, "judge-packet.ts"),
+      `export const decisionEvidenceCut = (item) => item.evidence_at;
+export function dispatchFacts() { throw new Error("Expected sealed facts"); }
+export function dispatchArgument() { throw new Error("Expected a sealed argument"); }
+`
+    ),
+    writeFile(
+      join(lib, "ledger.ts"),
+      "export const openLedger = (path) => ({ readDays: () => Bun.file(path).json() });\n"
+    ),
+    writeFile(
+      join(scripts, "owner-proxy.ts"),
+      `
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+const config = Bun.argv[Bun.argv.indexOf("--config") + 1];
+const { ledger } = await Bun.file(config).json();
+const work = await Bun.stdin.json();
+const path = ${JSON.stringify(precedentPath)} + "?as_of=" + encodeURIComponent(work.evidence_at);
+Bun.spawnSync([join(dirname(ledger), "bin", "dispatch"), "api", "--path", path], {
+  stdout: "ignore",
+  stderr: "ignore",
+});
+
+const session = randomUUID();
+const verdict = { verdict: "act", action: "approve", act_text: "Approved." };
+const commitment = {
+  judge_session: session,
+  verdict_before_at: ${JSON.stringify(created)},
+  verdict_before_hash: createHash("sha256").update(JSON.stringify(verdict)).digest("hex"),
+};
+const directory = join(dirname(ledger), "legion/owner-proxy/judges", session);
+await mkdir(directory, { recursive: true });
+const reads = [
+  { name: "owner_proxy_facts", value: await Bun.file(join(work.packetDir, "facts.json")).json() },
+  { name: "dispatch_decision_support", value: [] },
+  { name: "owner_proxy_instructions", value: {} },
+].map((row) => ({ ...row, at: work.evidence_at }));
+reads.push({
+  name: "owner_proxy_argument",
+  value: await Bun.file(join(work.packetDir, "argument.json")).json(),
+  at: commitment.verdict_before_at,
+});
+await Bun.write(join(directory, "reads.jsonl"), reads.map((row) => JSON.stringify(row)).join("\\n"));
+await Bun.write(ledger, JSON.stringify([
+  { ...commitment, type: "verdict_before", verdict_before: verdict },
+  { ...commitment, type: "verdict", mode: "shadow", ...verdict },
+]));
+console.log(JSON.stringify({ session }));
+`
+    ),
+  ]);
+  const revision = commitFixtureCheckout(checkout);
+  const cases = join(root, "cases.json");
+  const labels = join(root, "labels.json");
+  const out = join(root, "out");
+  await Promise.all([
+    writeFile(cases, JSON.stringify([{ ...replay, dispatch: { ...replay.dispatch, reads: [] } }])),
+    writeFile(
+      labels,
+      JSON.stringify([
+        { caseId: replay.caseId, answeredAt: answered, action: "approve", options: [] },
+      ])
+    ),
+  ]);
+  const code = await runProductionRound([
+    "--cases",
+    cases,
+    "--labels",
+    labels,
+    "--checkout",
+    checkout,
+    "--revision",
+    revision,
+    "--cut",
+    cut,
+    "--out",
+    out,
+    "--model",
+    "fixture-model",
+    "--approval-minimum",
+    "1",
+    "--question-minimum",
+    "1",
+    ...options,
+  ]);
+  return { code, report: await Bun.file(join(out, "production-round.json")).json() };
+}
+
+test("C8 production round refuses to score an uncaptured dated read by default", async () => {
+  const { code, report } = await runApprovalRound(productionDirectory());
+  expect(code).toBe(2);
+  expect(report.dispatchCoverage).toEqual({ mode: "strict", source: "sealed-tape" });
+  expect(report.rounds.map(({ kind }: { kind: string }) => kind)).toEqual(["questions"]);
+  expect(report.readings[replay.caseId]).toEqual([]);
+  expect(report.faults).toHaveLength(3);
+  for (const fault of report.faults) {
+    expect(fault).toMatchObject({
+      caseId: replay.caseId,
+      kind: "approvals",
+      reason: expect.stringContaining(`dated Dispatch reads uncaptured: ${precedentPath} (miss)`),
+    });
+  }
+});
+
+test("C8 production round scores a covered case and records its dated source", async () => {
+  const socket = join(socketDirectory(), "read");
+  const server = Bun.serve({
+    unix: socket,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (
+        request.method !== "GET" ||
+        url.pathname !== precedentPath ||
+        url.searchParams.get("as_of") !== replay.dispatch.askedAt
+      ) {
+        return new Response(null, { status: 500 });
+      }
+      return Response.json({ note: "Earlier approval criteria." });
+    },
+  });
+  try {
+    const { code, report } = await runApprovalRound(productionDirectory(), [
+      "--require-complete-dispatch",
+      "--dispatch-read-socket",
+      socket,
+    ]);
+    expect(code).toBe(0);
+    expect(report.registration).toBe("unregistered");
+    expect(report.faults).toEqual([]);
+    expect(report.readings[replay.caseId]).toHaveLength(3);
+    for (const attempt of report.readings[replay.caseId]) {
+      expect(attempt.dispatch).toMatchObject([
+        {
+          operation: precedentPath,
+          servedAt: replay.dispatch.askedAt,
+          value: { note: "Earlier approval criteria." },
+        },
+      ]);
+    }
+    expect(report.rounds[0]).toMatchObject({
+      kind: "approvals",
+      total: 1,
+      eligible: 1,
+      state: "unmet",
+      agreement: 1,
+      baseline: { name: "always_approve", counted: 1, agreement: 1 },
+    });
+    expect(report.rounds[0].cases[0].attempts).toHaveLength(3);
+    expect(report.dispatchCoverage).toEqual({
+      mode: "strict",
+      source: "sealed-tape-and-dated-dispatch",
+    });
+    expect(JSON.stringify(report)).not.toContain(socket);
+  } finally {
+    await server.stop(true);
+  }
 });

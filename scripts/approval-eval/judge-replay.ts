@@ -1,3 +1,4 @@
+import { asObject } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { decisionReadPath } from "../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
 import {
   type EarlierRecord,
@@ -57,20 +58,59 @@ export class DispatchSourceRefusal extends Error {
   }
 }
 
+function datedObjectAbsent(status: number, url: URL, body: Record<string, unknown>) {
+  const { code, error } = body;
+  if (typeof error !== "string" || !error) return false;
+  const [, api, version, resource, id, child, member] = url.pathname.split("/");
+  if (api !== "api" || version !== "v1" || !id) return false;
+  const issue = resource === "issues";
+  const artifact = resource === "artifacts" || (issue && child === "artifacts" && Boolean(member));
+  if (status === 410) {
+    if (code !== "ARTIFACT_DELETED" || !artifact) return false;
+    const deletedAt = sourceNanoseconds(body.deleted_at);
+    const cutoff = replayNanoseconds(url.searchParams.get("as_of"));
+    return deletedAt !== null && cutoff !== null && deletedAt <= cutoff;
+  }
+  const ask = resource === "asks";
+  const comment = resource === "comments";
+  switch (code) {
+    case "ISSUE_NOT_FOUND":
+      return issue;
+    case "ARTIFACT_NOT_FOUND":
+      return artifact;
+    case "VERSION_NOT_FOUND":
+      return resource === "artifacts" && child === "versions" && Boolean(member);
+    case "COMMENT_NOT_FOUND":
+      return comment;
+    case "NOT_FOUND":
+      return (
+        ((issue || artifact || ask || comment) && error === "not found") ||
+        (ask && error === "ask not found") ||
+        (comment && error === "comment not found")
+      );
+    default:
+      return false;
+  }
+}
+
 export function dispatchSocketReader(socket: string | undefined) {
   if (socket === undefined) return undefined;
   if (!socket.startsWith("/"))
     throw new Error("The dated Dispatch read socket needs an absolute path");
   return async (path: string): Promise<unknown> => {
-    const response = await fetch(`http://dispatch${path}`, {
+    const address = `http://dispatch${path}`;
+    const response = await fetch(address, {
       unix: socket,
       method: "GET",
       redirect: "error",
       signal: AbortSignal.timeout(40_000),
     });
     const detail = `Dated Dispatch returned HTTP ${response.status} for ${path}`;
-    if (response.status === 404 || response.status === 410)
-      throw new DispatchSourceRefusal(detail, response.status);
+    if (response.status === 404 || response.status === 410) {
+      const body = asObject(await response.json().catch(() => null));
+      if (body && datedObjectAbsent(response.status, new URL(address), body))
+        throw new DispatchSourceRefusal(detail, response.status);
+    }
     if (!response.ok) throw new Error(detail);
     return await response.json();
   };
@@ -287,16 +327,29 @@ export function makeReplayDispatch(
   };
 }
 
-const RECORD_TIMES = ["at", "created_at", "edited_at", "answered_at", "updated_at"];
+function validCalendarDay(day: string): boolean {
+  const midnight = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === day;
+}
 
-function laterRecord(node: unknown, servedAt: string): boolean {
-  if (Array.isArray(node)) return node.some((child) => laterRecord(child, servedAt));
+function sourceNanoseconds(value: unknown): bigint | null {
+  if (typeof value !== "string" || value.trim() !== value || value.slice(11, 13) === "24")
+    return null;
+  const time = replayNanoseconds(value);
+  return time !== null && validCalendarDay(value.slice(0, 10)) ? time : null;
+}
+
+function invalidRecordDate(node: unknown, cutoff: bigint): boolean {
+  if (Array.isArray(node)) return node.some((child) => invalidRecordDate(child, cutoff));
   if (typeof node !== "object" || node === null) return false;
-  return Object.entries(node).some(([key, child]) =>
-    RECORD_TIMES.includes(key) && typeof child === "string"
-      ? compareReplayTimes(child, servedAt) > 0
-      : laterRecord(child, servedAt)
-  );
+  return Object.entries(node).some(([key, child]) => {
+    if (child === null) return false;
+    if (key === "due_date")
+      return typeof child !== "string" || child.startsWith("0000") || !validCalendarDay(child);
+    if (key !== "at" && !key.endsWith("_at")) return invalidRecordDate(child, cutoff);
+    const at = sourceNanoseconds(child);
+    return at === null || at > cutoff;
+  });
 }
 
 export interface DatedDispatchOptions {
@@ -352,8 +405,12 @@ export function makeDatedDispatch(data: DispatchReplay, options: DatedDispatchOp
       return refuse("unavailable", detail);
     }
     if (value === undefined) return refuse("unavailable", "The dated source returned no value");
-    if (laterRecord(value, servedAt))
-      return refuse("postdated", "The dated source returned a record dated after its read");
+    const cutoff = replayNanoseconds(servedAt);
+    if (cutoff === null || invalidRecordDate(value, cutoff))
+      return refuse(
+        "postdated",
+        "The dated source returned an invalid date or a record dated after its read"
+      );
     const served = servedValue(value, withheld);
     const shown = earlierRecords({
       target,

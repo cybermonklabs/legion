@@ -3,12 +3,17 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import {
+  earlierSiblingAsk,
+  ownerHistoryPath,
   precedentAt,
   precedentPath,
   ref,
   replay,
   requestedAt,
+  sharedOption,
+  siblingAsksPath,
 } from "./__tests__/c6-staged-fixture";
 import { runC6 } from "./c6";
 import type { PreparedReplay } from "./production-attempt";
@@ -55,11 +60,13 @@ async function makeFixtureCheckout(root: string) {
   return { checkout, revision: git(checkout, "rev-parse", "HEAD") };
 }
 
-async function fakeModel(executable: string) {
+async function fakeModel(executable: string, coverage = false) {
   await writeFile(
     executable,
     `#!${process.execPath}
 const tools = new Map();
+const coverage = ${JSON.stringify(coverage)};
+const unavailable = process.env.XDG_STATE_HOME + "/reader-unavailable";
 if (!Bun.argv.includes("--no-tools")) {
   const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
   (await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
@@ -77,15 +84,27 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
     if (reading) {
       for (const skill of ["dispatch-decision-support", "using-dispatch"])
         await tools.get("decision_read_skill").execute("skill", { uri: "skill://" + skill });
-      const result = await tools.get("decision_dispatch_read").execute("precedent", { path: ${JSON.stringify(precedentPath)} });
-      answer = [{ kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
-        quotes: [JSON.parse(result.content[0].text).note], context: "An earlier review.", same_question: false }];
+      if (coverage) {
+        for (const path of ${JSON.stringify([ownerHistoryPath, siblingAsksPath])}) {
+          try {
+            await tools.get("decision_dispatch_read").execute("coverage", { path });
+          } catch {
+            if (path === ${JSON.stringify(ownerHistoryPath)}) await Bun.write(unavailable, "1");
+          }
+        }
+        answer = [];
+      } else {
+        const result = await tools.get("decision_dispatch_read").execute("precedent", { path: ${JSON.stringify(precedentPath)} });
+        answer = [{ kind: "answer", link: "dispatch://TEST-2", date: ${JSON.stringify(precedentAt)},
+          quotes: [JSON.parse(result.content[0].text).note], context: "An earlier review.", same_question: false }];
+      }
     } else if (frame.id === "judgement-1") {
       let guide = "";
       for (const tool of tools.values()) {
         const result = await tool.execute();
         if (tool.name === "owner_proxy_instructions") guide = result.details.skill;
       }
+      if (coverage && await Bun.file(unavailable).exists()) process.exit(7);
       first = { verdict: "act", action: guide.trim() ? "approve" : "request_changes",
         evidence: [{ link: ${JSON.stringify(ref)}, quote: "Adds one retry." }],
         act_text: guide.trim() ? "Approved." : "Please split the change." };
@@ -379,6 +398,149 @@ async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: S
   assert.match(await Bun.file(join(out, "c6.md")).text(), /LEAKS: 4 measured runs refused/);
 }
 
+async function datedCoverageEndsCells({ root, checkout, revision }: Staged) {
+  const inputs = join(root, "coverage-inputs");
+  const replays = join(inputs, "replays");
+  const cases = join(inputs, "cases.json");
+  const label = join(inputs, "c1.json");
+  const out = join(root, "coverage-run");
+  const omp = join(root, "coverage-omp");
+  const readerCut = "2025-12-31T23:59:59.999Z";
+  await mkdir(replays, { recursive: true });
+  await fakeModel(omp, true);
+  await writeFile(
+    join(replays, "C2.json"),
+    JSON.stringify({ ...replay, late: { texts: [], labels: [sharedOption] } })
+  );
+  await writeFile(
+    cases,
+    JSON.stringify([
+      { id: "C2", t: "2026-01-01T01:00:00Z", item: ref, bar: "act", settled_by: "fixture" },
+    ])
+  );
+  await writeFile(
+    label,
+    JSON.stringify({
+      bar: "act",
+      source: "dispatch://TEST-9/comment/fixture",
+      item_source: "dispatch://TEST-9/ask/fixture",
+      reason: "Fixture label record.",
+    })
+  );
+  const socketDir = await mkdtemp(
+    join(
+      socketRoot("C6 dated source", (dir) => socketPathRefusal(join(dir, "c6-src-XXXXXX/s"))),
+      "c6-src-"
+    )
+  );
+  const socket = join(socketDir, "s");
+  let historyReads = 0;
+  let siblingReads = 0;
+  try {
+    const source = Bun.serve({
+      unix: socket,
+      fetch(request) {
+        const { pathname, searchParams } = new URL(request.url);
+        if (pathname === ownerHistoryPath) {
+          assert.equal(searchParams.get("until"), readerCut);
+          historyReads++;
+          if (historyReads <= 2) return new Response(null, { status: 403 });
+          return Response.json({ items: [] });
+        }
+        if (pathname === siblingAsksPath) {
+          assert.equal(searchParams.get("as_of"), readerCut);
+          siblingReads++;
+          return Response.json(siblingReads <= 4 ? [earlierSiblingAsk] : []);
+        }
+        return Response.json(pathname === "/api/v1/search" ? { results: [] } : {});
+      },
+    });
+    try {
+      const args = [
+        "--checkout",
+        checkout,
+        "--revision",
+        revision,
+        "--cases",
+        cases,
+        "--replays",
+        replays,
+        "--c1-label",
+        label,
+        "--case-ids",
+        "C2",
+        "--model",
+        "fixture-model",
+        "--omp",
+        omp,
+        "--concurrency",
+        "4",
+        "--dispatch-read-socket",
+        socket,
+        "--out",
+        out,
+      ];
+      const exit = await runC6(args);
+      assert.deepEqual(
+        { historyReads, siblingReads },
+        { historyReads: 4, siblingReads: 4 },
+        "each cell ran once even when a later attempt could read a safe reply"
+      );
+      assert.equal(exit, 2, "refused dated replies make the staged C6 run incomplete");
+      const report = await Bun.file(join(out, "c6.json")).json();
+      assert.equal(report.complete, false);
+      assert.equal(report.passes, false);
+      assert.deepEqual(report.leaks, [], "the judge never received the withheld sibling reply");
+      assert.deepEqual(report.readings[0].skill, { right: 0, valid: 0 });
+      assert.deepEqual(report.readings[0].none, { right: 0, valid: 0 });
+      assert.equal(report.incomplete.length, 4);
+      assert.deepEqual(
+        report.incomplete
+          .map((cell: { arm: string; run: number }) => `${cell.arm}/${cell.run}`)
+          .sort(),
+        ["none/0", "none/1", "skill/0", "skill/1"]
+      );
+      for (const cell of report.incomplete) {
+        assert.equal(cell.caseId, "C2");
+        assert.ok(
+          cell.reads.some(
+            (row: { operation: string; refusal: string }) =>
+              row.operation === siblingAsksPath && row.refusal === "evidence"
+          )
+        );
+      }
+      const historyFaults = report.incomplete
+        .flatMap((cell: { reads: unknown[] }) => cell.reads)
+        .filter(
+          (row: { operation: string; refusal: string }) =>
+            row.operation === ownerHistoryPath && row.refusal === "unavailable"
+        );
+      assert.equal(historyFaults.length, 2, "coverage survives the failed child judgement");
+      const attempts = await Bun.file(join(out, "staged-attempts.json")).json();
+      assert.deepEqual(attempts.historical, [], "incomplete cells have no scoreable attempt");
+      assert.deepEqual(attempts.incomplete, report.incomplete);
+      const toolCalls = await Bun.file(join(out, "tool-calls.md")).text();
+      assert.match(toolCalls, /\/api\/v1\/me\/answers \(unavailable\)/);
+      assert.match(toolCalls, /\/api\/v1\/issues\/TEST-1\/asks \(evidence\)/);
+      const summary = await Bun.file(join(out, "c6.md")).text();
+      assert.match(summary, /\/api\/v1\/me\/answers \(unavailable\)/);
+      assert.match(summary, /\/api\/v1\/issues\/TEST-1\/asks \(evidence\)/);
+      assert.equal(
+        await runC6(args),
+        2,
+        "the output directory resumes with the same incomplete cells"
+      );
+      assert.deepEqual({ historyReads, siblingReads }, { historyReads: 4, siblingReads: 4 });
+      const resumed = await Bun.file(join(out, "c6.json")).json();
+      assert.deepEqual(resumed.incomplete, report.incomplete);
+    } finally {
+      await source.stop(true);
+    }
+  } finally {
+    await rm(socketDir, { recursive: true, force: true });
+  }
+}
+
 async function scenario(name: string, run: () => Promise<void>) {
   const started = performance.now();
   await run();
@@ -388,14 +550,19 @@ async function scenario(name: string, run: () => Promise<void>) {
 const root = await mkdtemp(join(bunModuleRoot(), "c6-staged-"));
 try {
   const staged = { root, ...(await makeFixtureCheckout(root)), omp: join(root, "omp") };
-  await fakeModel(staged.omp);
-  await scenario(
-    "staged C6 blanks only the owner-proxy guide in the no-guidance arm and serves both arms the same reads",
-    () => guideArmsShareReads(staged)
-  );
-  await scenario(
-    "an owner's answer in a tool answer of a measured run fails the round and names the read",
-    () => ownerAnswerInToolAnswerFails(staged)
+  if (!Bun.argv.includes("--coverage-only")) {
+    await fakeModel(staged.omp);
+    await scenario(
+      "staged C6 blanks only the owner-proxy guide in the no-guidance arm and serves both arms the same reads",
+      () => guideArmsShareReads(staged)
+    );
+    await scenario(
+      "an owner's answer in a tool answer of a measured run fails the round and names the read",
+      () => ownerAnswerInToolAnswerFails(staged)
+    );
+  }
+  await scenario("dated coverage refusals end the cell without retrying or recording a leak", () =>
+    datedCoverageEndsCells(staged)
   );
   await rm(root, { recursive: true, force: true });
 } catch (error) {

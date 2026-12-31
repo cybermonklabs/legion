@@ -1,12 +1,7 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
 import { DISAGREEMENT_LIMIT } from "./policy-round";
 import { readSampleDraws, type SamplingReadInput } from "./sampling-audit";
-import {
-  SHADOW_KINDS,
-  type ShadowKind,
-  sampleIdentityKey,
-  shadowAgreementInterval,
-} from "./shadow-sample";
+import { SHADOW_KINDS, type ShadowKind, shadowAgreementInterval } from "./shadow-sample";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
 interface ShadowReportEvidence {
@@ -72,9 +67,6 @@ export async function makeShadowRoundReceipt(
   );
   if (inScope.some(({ ask }) => ask !== null && !dispatchAsk.test(ask))) {
     throw new Error("A shadow round needs dated Dispatch sample asks");
-  }
-  if (new Set(inScope.map(sampleIdentityKey)).size !== inScope.length) {
-    throw new Error("A shadow round counts each sampled item and revision at most once");
   }
   const answered = inScope.filter(
     ({ answeredAt }) => answeredAt !== null && Date.parse(answeredAt) <= measuredAt

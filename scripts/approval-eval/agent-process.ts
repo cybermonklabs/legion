@@ -88,48 +88,62 @@ function terminalRateLimit(stdout: string): AgentAnswer["rateLimit"] {
   return limited;
 }
 
-export async function askAgent(omp: string, request: AgentRequest): Promise<AgentAnswer> {
+export type AgentTransport = (
+  omp: string,
+  request: AgentRequest
+) => Promise<{ transcript: string; error: string; code: number }>;
+
+const spawnAgent: AgentTransport = async (omp, request) => {
+  const child = Bun.spawn({
+    cmd: [
+      omp,
+      "--profile",
+      "fresh",
+      "--cwd",
+      request.directory,
+      "--model",
+      request.model ?? "claude-opus-5-5",
+      "--thinking",
+      request.thinking ?? "high",
+      "--tools",
+      request.tools ?? "read",
+      "--no-extensions",
+      "--no-rules",
+      "--no-lsp",
+      ...(request.arm === "no-skill"
+        ? ["--no-skills"]
+        : request.skillName
+          ? ["--skills", request.skillName]
+          : []),
+      "--no-context-files",
+      "--no-session",
+      "--mode",
+      "json",
+      "-p",
+    ],
+    cwd: request.directory,
+    env: request.environment ?? { HOME: request.home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    stdin: new Blob([request.prompt]),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 300_000,
+  });
+  const [transcript, error, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { transcript, error, code };
+};
+
+export async function askAgent(
+  omp: string,
+  request: AgentRequest,
+  transport: AgentTransport = spawnAgent
+): Promise<AgentAnswer> {
   const start = Date.now();
   try {
-    const child = Bun.spawn({
-      cmd: [
-        omp,
-        "--profile",
-        "fresh",
-        "--cwd",
-        request.directory,
-        "--model",
-        request.model ?? "claude-opus-5-5",
-        "--thinking",
-        request.thinking ?? "high",
-        "--tools",
-        request.tools ?? "read",
-        "--no-extensions",
-        "--no-rules",
-        "--no-lsp",
-        ...(request.arm === "no-skill"
-          ? ["--no-skills"]
-          : request.skillName
-            ? ["--skills", request.skillName]
-            : []),
-        "--no-context-files",
-        "--no-session",
-        "--mode",
-        "json",
-        "-p",
-      ],
-      cwd: request.directory,
-      env: request.environment ?? { HOME: request.home, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-      stdin: new Blob([request.prompt]),
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 300_000,
-    });
-    const [transcript, error, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
+    const { transcript, error, code } = await transport(omp, request);
     const answer = answerOf(transcript);
     const rateLimit = terminalRateLimit(transcript);
     return {

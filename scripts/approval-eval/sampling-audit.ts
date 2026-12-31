@@ -1,112 +1,30 @@
-import { readSampleJournal } from "../../skills/owner-proxy/scripts/lib/sample-draw.ts";
-import type { SampleJournalRecord } from "../../skills/owner-proxy/scripts/lib/sample-types.ts";
+import {
+  drawKey,
+  sampleIdentityKey,
+} from "../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import {
   type EligibleSample,
-  type OpenedSample,
   SAMPLING_STRATA,
-  type SampleAnswer,
-  type SampleIdentity,
+  type SampleJournalRecord,
   type SamplingPopulation,
-  type SamplingRecord,
   SHADOW_KINDS,
   type ShadowKind,
-  sampleIdentityKey,
-  samplingPopulationIndex,
-  scoreShadow,
-} from "./shadow-sample";
+} from "../../skills/owner-proxy/scripts/lib/sample-types.ts";
+import { readShadowJournal } from "./shadow-sample";
 
-interface SamplingProjection {
-  records: readonly SamplingRecord[];
-  opened: readonly { wakeId: string; sample: OpenedSample }[];
-  answers: readonly SampleAnswer[];
-}
-
-export type SamplingReadInput = { owner: string } & (
-  | SamplingProjection
-  | { journal: readonly SampleJournalRecord[] }
-);
+export type SamplingReadInput = {
+  journal: readonly SampleJournalRecord[];
+  owner: string;
+};
 
 export type SamplingAuditInput = SamplingReadInput & {
   movedKinds: readonly { kind: ShadowKind; at: string }[];
 };
 
-interface Wake {
+interface CompletedWake {
   population: SamplingPopulation;
   eligible: Map<string, EligibleSample>;
-  selected?: Map<string, EligibleSample>;
-}
-
-interface CompletedWake extends Wake {
   selected: Map<string, EligibleSample>;
-}
-
-function completedWakes(records: readonly SamplingRecord[]): Map<string, CompletedWake> {
-  const wakes = new Map<string, Wake>();
-  const completed = new Map<string, CompletedWake>();
-  for (const record of records) {
-    if (record.type === "population") {
-      if (wakes.has(record.wakeId)) throw new Error(`Duplicated sampling wake ${record.wakeId}`);
-      wakes.set(record.wakeId, { population: record, eligible: samplingPopulationIndex(record) });
-      continue;
-    }
-    const wake = wakes.get(record.wakeId);
-    if (record.type !== "selection" || !wake || wake.selected) {
-      throw new Error(`Selection without a distinct preceding population for ${record.wakeId}`);
-    }
-    const selected = new Map<string, EligibleSample>();
-    for (const draw of record.selected) {
-      const id = sampleIdentityKey(draw);
-      const item = wake.eligible.get(id);
-      if (!item || selected.has(id)) {
-        throw new Error(`Ineligible or duplicated selected item ${draw.key} in ${record.wakeId}`);
-      }
-      selected.set(id, item);
-    }
-    if (
-      (wake.population.share === 0 && selected.size > 0) ||
-      (wake.population.share === 1 && selected.size !== wake.eligible.size)
-    ) {
-      throw new Error(`Selection contradicts the configured share in ${record.wakeId}`);
-    }
-    wake.selected = selected;
-    completed.set(record.wakeId, { ...wake, selected });
-  }
-  for (const [wakeId, wake] of wakes) {
-    if (!wake.selected) throw new Error(`Missing selection record for ${wakeId}`);
-  }
-  return completed;
-}
-
-function drawKey(wakeId: string, item: SampleIdentity): string {
-  return JSON.stringify([wakeId, sampleIdentityKey(item)]);
-}
-
-function openedDraws(opened: SamplingProjection["opened"], wakes: Map<string, CompletedWake>) {
-  const joined = new Map<string, OpenedSample>();
-  const asks = new Set<string>();
-  for (const { wakeId, sample } of opened) {
-    const { item, ask, fixedAt } = sample;
-    const wake = wakes.get(wakeId);
-    const row = wake?.selected.get(sampleIdentityKey(item));
-    if (!wake || !row) throw new Error(`Sample ask ${ask} has no selected item in wake ${wakeId}`);
-    const key = drawKey(wakeId, item);
-    if (
-      joined.has(key) ||
-      asks.has(ask) ||
-      item.samplingWakeId !== wakeId ||
-      !(Date.parse(wake.population.wokeAt) <= Date.parse(fixedAt)) ||
-      row.project !== item.project ||
-      row.source !== item.source ||
-      row.arrivedAt !== item.arrivedAt ||
-      row.mode !== item.mode ||
-      row.verdict !== item.verdict.category
-    ) {
-      throw new Error(`Sample ask ${ask} does not match a distinct recorded draw in ${wakeId}`);
-    }
-    asks.add(ask);
-    joined.set(key, sample);
-  }
-  return { joined, asks };
 }
 
 /** @internal Normalize relative hypergeometric masses computed outward from the mode. */
@@ -203,36 +121,27 @@ function samplingBias(wakes: readonly CompletedWake[]) {
   return { bias, significance: SIGNIFICANCE, strata };
 }
 
-export async function readSampleDraws(input: SamplingReadInput) {
-  const verifiedOrder = "journal" in input;
-  const { records, opened, answers } = verifiedOrder ? readSampleJournal(input.journal) : input;
-  const indexedWakes = completedWakes(records);
-  const wakes = [...indexedWakes.values()];
-  const { joined, asks } = openedDraws(opened, indexedWakes);
-  for (const answer of answers) {
-    if (!asks.has(answer.ask)) throw new Error(`Captured answer has no sample ask: ${answer.ask}`);
-  }
-  const samples = [...joined.values()];
-  const scored = [];
-  for (const kind of SHADOW_KINDS) {
-    scored.push(
-      await scoreShadow(
-        samples,
-        answers,
-        kind,
-        input.owner,
-        async (sample, answer) => sample.item.verdict.choice === answer.choice,
-        verifiedOrder ? "journal" : "timestamp"
-      )
+export async function readSampleDraws({ journal, owner }: SamplingReadInput) {
+  const { populations, selections, opened, ownerAnswers } = readShadowJournal(journal, owner);
+  const wakes = [...populations].map(([wakeId, { record: population, eligible }]) => {
+    const selection = selections.get(wakeId);
+    if (!selection) throw new Error(`Missing selection record for ${wakeId}`);
+    const selected = new Map(
+      selection.flatMap((item) => {
+        const key = sampleIdentityKey(item);
+        const row = eligible.get(key);
+        return row ? [[key, row] as const] : [];
+      })
     );
-  }
-  const answeredAsks = new Map(
-    scored.flatMap(({ answeredCases }) => answeredCases.map((row) => [row.ask, row] as const))
+    return { population, eligible, selected };
+  });
+  const openedDraws = new Map(
+    opened.map(({ wakeId, sample }) => [drawKey(wakeId, sample.item), sample] as const)
   );
   const draws = wakes.flatMap(({ population: { wakeId, wokeAt }, selected }) =>
     [...selected.values()].map(({ key, kind, revision, mode, project }) => {
-      const sample = joined.get(drawKey(wakeId, { key, kind, revision }));
-      const answer = sample && answeredAsks.get(sample.ask);
+      const sample = openedDraws.get(drawKey(wakeId, { key, kind, revision }));
+      const answer = sample && ownerAnswers.get(sample.ask);
       return {
         wakeId,
         wokeAt,
@@ -245,12 +154,12 @@ export async function readSampleDraws(input: SamplingReadInput) {
         fixedAt: sample?.fixedAt ?? null,
         hash: sample?.hash ?? null,
         openedAt: sample?.openedAt ?? null,
-        answeredAt: answer?.answeredAt ?? null,
-        agreed: answer?.agreed ?? null,
+        answeredAt: answer?.at ?? null,
+        agreed: answer ? sample?.item.verdict.choice === answer.choice : null,
       };
     })
   );
-  return { wakes, draws, answered: answeredAsks.size };
+  return { wakes, draws, answered: ownerAnswers.size };
 }
 
 export async function auditSampling(input: SamplingAuditInput) {

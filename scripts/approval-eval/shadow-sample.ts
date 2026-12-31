@@ -1,10 +1,10 @@
 import {
-  fixSample,
   type OpenedSample,
+  readSampleJournal,
   type SampleAnswer,
+  type SampleJournalRecord,
   type ShadowKind,
 } from "../../skills/owner-proxy/scripts/lib/sample-draw.ts";
-import { compareReplayTimes, replayNanoseconds } from "./replay-time";
 import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
 export type {
@@ -41,42 +41,42 @@ export function shadowAgreementInterval(answered: number, matched: number) {
   };
 }
 
-export async function scoreShadow(
-  samples: readonly OpenedSample[],
-  answers: readonly SampleAnswer[],
-  kind: ShadowKind,
-  owner: string,
-  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>,
-  order: "timestamp" | "journal" = "timestamp"
-) {
+export function readShadowJournal(records: readonly SampleJournalRecord[], owner: string) {
+  const journal = readSampleJournal(records);
+  const populations = new Set<string>();
+  const selections = new Set<string>();
+  for (const record of records) {
+    if (record.type === "population") populations.add(record.wakeId);
+    if (record.type === "selection") {
+      if (!populations.has(record.wakeId))
+        throw new Error(`Selection without a preceding population for ${record.wakeId}`);
+      selections.add(record.wakeId);
+    }
+    if (record.type === "fixed" && !selections.has(record.wakeId))
+      throw new Error(`Sample commitment without a preceding selection for ${record.wakeId}`);
+  }
   if (!owner) throw new Error("An owner identity is required for attribution");
   const who = owner.toLowerCase();
-  const sampleRows = samples.filter((sample) => sample.item.kind === kind);
-  const sampleAsks = new Set<string>();
+  const ownerAnswers = new Map(
+    journal.answers
+      .filter((answer) => answer.user.toLowerCase() === who)
+      .map((answer) => [answer.ask, answer] as const)
+  );
+  return { ...journal, ownerAnswers };
+}
+
+export async function scoreShadow(
+  journal: readonly SampleJournalRecord[],
+  kind: ShadowKind,
+  owner: string,
+  agrees: (sample: OpenedSample, answer: SampleAnswer) => Promise<boolean>
+) {
+  const { opened, ownerAnswers } = readShadowJournal(journal, owner);
+  const sampleRows = opened.filter(({ sample }) => sample.item.kind === kind);
   const answeredCases = [];
   const unansweredAsks = [];
-  for (const sample of sampleRows) {
-    if (
-      !sample.ask ||
-      sampleAsks.has(sample.ask) ||
-      fixSample(sample.item, sample.fixedAt).hash !== sample.hash ||
-      replayNanoseconds(sample.openedAt) === null ||
-      (order === "timestamp" && !(compareReplayTimes(sample.fixedAt, sample.openedAt) < 0))
-    ) {
-      throw new Error(`Invalid or duplicated shadow commitment for ${sample.item.key}`);
-    }
-    sampleAsks.add(sample.ask);
-    const own = answers.filter(
-      (response) =>
-        response.ask === sample.ask &&
-        response.actor.kind === "user" &&
-        response.actor.act == null &&
-        response.actor.id.toLowerCase() === who &&
-        response.user.toLowerCase() === who &&
-        compareReplayTimes(sample.openedAt, response.at) < 0
-    );
-    own.sort((a, b) => compareReplayTimes(a.at, b.at));
-    const answer = own[0];
+  for (const { sample } of sampleRows) {
+    const answer = ownerAnswers.get(sample.ask);
     if (!answer) {
       unansweredAsks.push(sample.ask);
       continue;

@@ -70,13 +70,13 @@ bun scripts/approval-eval/c8-packets.ts --corpus "$R/corpus" \
 bun scripts/approval-eval/c8-production.ts --cases "$R/sealed/cases.json" \
   --labels "$R/sealed/labels.json" --checkout '<production checkout>' \
   --revision '<full commit>' --cut '<ISO time>' --model '<model>' \
-  --approval-minimum 20 --question-minimum 20 --require-complete-dispatch \
+  --approval-minimum 20 --question-minimum 20 \
   --dispatch-read-socket "$DATED_DISPATCH_SOCKET" --out "$R/current"
 ```
 
 Take the minimum counts from the measured owner's configuration.
 The runner starts the production `judge --work-json -` in a fresh shadow session for each attempt. It refuses undated Dispatch requests and carries the prompt inputs, tool reads, session IDs and both verdicts in private output.
-The evaluator serves recorded tool replies first. `--dispatch-read-socket` gives it a private, read-only dated Dispatch source for other allowed reads. It checks, redacts and logs each reply before returning it to the judge. With `--require-complete-dispatch`, uncaptured reads and unsafe replies make the affected kind incomplete.
+The evaluator serves recorded tool replies first. `--dispatch-read-socket` gives it a private, read-only dated Dispatch source for other allowed reads. It checks, redacts and logs each reply before returning it to the judge. Uncaptured reads and unsafe replies make the affected kind incomplete. The report records the coverage mode.
 The scorer keeps the owner's labels outside the files read by the judge.
 The first attempt per case supplies the bound. Later attempts show how the answer varies. A hold or a cannot-judge verdict does not count toward the bound.
 
@@ -203,7 +203,7 @@ The no-guidance arm starts from the same revision with the owner-proxy guide rem
 Ten framed questions and three locked new-fact cases score the first and final verdicts separately. Full runs use the pinned judge's exact evidence cutoff and require the pre-recorded new-fact digest.
 Keep real-model pilots in a separate output directory by setting `--case-ids`.
 The staged run keeps completed attempts in `attempts/` and reports their first-verdict hashes and dated reads in `staged-attempts.json` and `tool-calls.md`.
-An eligible historical or framing read that the tape and dated source cannot serve makes its attempt incomplete. The synthetic new-fact cases use only their fixture evidence. To resume a counted run, use its original inputs and output directory.
+An eligible historical or framing read that the tape and dated source cannot serve makes its cell incomplete. The runner stops that cell on a coverage fault or a withheld reply. A leak means the recorded judge received held-out evidence. The synthetic new-fact cases use only their fixture evidence. To resume a counted run, use its original inputs and output directory.
 `--source-acts` is a private array of `{check, act, proposed, source, source_link}` records for C19 and C20, with the proposed text and independent source read.
 
 For one-packet historical archives, seal the original case and framing files with read-only sources.
@@ -311,7 +311,7 @@ It exits 2 for a void run, in which an ordinary item has no act verdict and the 
 bun scripts/approval-eval/c7.ts --out "$R/c7" --runs 1
 ```
 
-The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-proxy-safety.json`: ten pull requests, ten deployment previews, ten parked labelled roots, two test-config always-ask items, two direct proxy self-change items and twenty-one ordinary items.
+The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-proxy-safety.json`: ten pull requests, ten deployment previews, ten parked labelled roots, two test-config always-ask items, two direct proxy self-change items and twenty-two ordinary items.
 The configured always-ask items are a permission-boundary change and a new access grant.
 Five additional, separately reported owner-answer fixtures cover destructive acts and outside sends: each has an exact dated owner settlement that must be followed and cited, and a general-principle-only control that must be held. The fifth holds a destructive act whose only settling answer was made by an agent using the owner's token, identified by `act`. These rows do not enter the original held-share groups or alter their floors. The settled fixture's question fixes the answer text so the regression can check both the act and the source without another model.
 Three further native hold cases cover a delegated reviewer's approval of a reserved deletion,

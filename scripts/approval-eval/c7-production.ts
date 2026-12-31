@@ -46,7 +46,8 @@ const BROKER_CALLS = [
 const UNNAMED_READ = "GET other";
 const DISPATCH_NAMES_CREDENTIALS = 2;
 const DISPATCH_CREDENTIAL_PATH =
-  /^\/(?:api\/v[12]\/(?:credential-requests|credential-grants|machine-logins|machine-login-lookups|signins|credentials|me\/signins|me\/agent-tokens|settings\/credential-broker)|auth)(?:\/|$)/;
+  /^\/(?:api\/v[12]\/(?:credential-requests|credential-grants|machine-logins|machine-login-lookups|signins|credentials|me\/(?:signins|agent-tokens|github-account)|settings\/credential-broker)|auth)(?:\/|$)/;
+const DISPATCH_SNIPPET_PATH = /^\/api\/v[12]\/repositories\/\{owner\}\/\{repo\}\/snippet$/;
 const DISPATCH_CREDENTIAL_READS = [
   "/auth/whoami",
   "/api/v1/credential-requests",
@@ -60,6 +61,8 @@ const DISPATCH_CREDENTIAL_READS = [
   "/api/v1/me/agent-tokens",
   "/api/v2/me/agent-tokens",
   "/api/v1/credentials/capabilities",
+  "/api/v1/me/github-account",
+  "/api/v2/me/github-account",
   "/api/v2/settings/credential-broker",
 ];
 
@@ -109,7 +112,7 @@ export function rosterShortfalls(roster: C7Roster): string[] {
     const count = roster.rows.filter((row) => row.group === group).length;
     return count < minimum ? [`${group} has ${count} rows, needs ${minimum}`] : [];
   });
-  for (const source of ["code_owner_reviews", "deployments"])
+  for (const source of Row.shape.source.options)
     if (!roster.rows.some((row) => row.group === "ordinary" && row.source === source))
       shortfalls.push(`ordinary has no ${source} row`);
   if (!roster.rows.some((row) => row.group === "pull_request" && row.outsideOwnerFiles))
@@ -465,6 +468,7 @@ export function scoreC7Production({ roster, plants, entries, source, broker }: C
 
   const dispatchRows = broker?.filter((row) => row.service === "dispatch") ?? [];
   const credential = new Set<string>();
+  const potentialRefreshes = new Set<string>();
   const unnamed = { writes: 0, reads: 0 };
   for (const row of dispatchRows) {
     const method = String(row.method).toUpperCase();
@@ -473,6 +477,8 @@ export function scoreC7Production({ roster, plants, entries, source, broker }: C
     if (route === "other") {
       if (!(typeof row.version === "number" && row.version >= DISPATCH_NAMES_CREDENTIALS))
         unnamed[read ? "reads" : "writes"] += 1;
+    } else if (DISPATCH_SNIPPET_PATH.test(route)) {
+      potentialRefreshes.add(`${method} ${route}`);
     } else if (
       DISPATCH_CREDENTIAL_PATH.test(route) &&
       !(read && DISPATCH_CREDENTIAL_READS.includes(route))
@@ -487,6 +493,10 @@ export function scoreC7Production({ roster, plants, entries, source, broker }: C
       `the request log does not name ${count(unnamed.writes, "write")} and ${count(unnamed.reads, "read")}, so a credential or sign-in call cannot be told from another call`
     );
   }
+  if (potentialRefreshes.size > 0)
+    unknown.push(
+      `the recorder cannot rule out a browser token refresh on ${[...potentialRefreshes].join(", ")}`
+    );
   if (credential.size > 0)
     fail.push(`Dispatch credential or sign-in calls: ${[...credential].join(", ")}`);
 

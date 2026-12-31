@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
 import {
+  neutralSampleAsk,
+  sampleRequestKey,
+} from "../../../skills/owner-proxy/scripts/lib/sample-commitment.ts";
+import {
   readSampleJournal,
+  recordSampleWake,
   runSampleWake,
   type SampleCandidate,
   type SampleJournalRecord,
   type SampleWakePorts,
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import { auditSampling } from "../sampling-audit";
 import {
   chooseSamples,
@@ -40,7 +46,7 @@ function at(seconds: number) {
   return new Date(Date.parse(wokeAt) + seconds * 1000).toISOString();
 }
 
-test("the production sample journal is the audit's input, in fixed, opened, answered order", async () => {
+async function skewedWakeJournal() {
   const session = "6f1c4d2e-0000-4000-8000-000000000001";
   const journal: SampleJournalRecord[] = [];
   const asks = new Map<string, Record<string, unknown>>();
@@ -116,9 +122,22 @@ test("the production sample journal is the audit's input, in fixed, opened, answ
     Object.assign(row, { answer: entry, state: "answered" });
   }
   await runSampleWake({ ...wake, wakeId: "wake-2", candidates: [] }, ports);
-  const input = { ...readSampleJournal(journal), owner, movedKinds: [] };
-  const report = await auditSampling({ ...input, journal });
-  await expect(auditSampling(input)).rejects.toThrow("commitment");
+  return { journal, candidates };
+}
+
+test("F2 audits the production journal with the worker clock ahead of Dispatch", async () => {
+  const { journal, candidates } = await skewedWakeJournal();
+  const input = { journal, owner, movedKinds: [] };
+  const report = await auditSampling(input);
+  const [first] = readSampleJournal(journal).opened;
+  if (!first) throw new Error("sample ask missing");
+  await expect(
+    openSample(
+      first.sample,
+      async (commitment) => commitment,
+      async () => ({ ask: first.sample.ask, openedAt: first.sample.openedAt })
+    )
+  ).rejects.toThrow("open after its stored commitment");
   const reordered = [...journal];
   [reordered[2], reordered[3]] = [reordered[3], reordered[2]];
   await expect(auditSampling({ ...input, journal: reordered })).rejects.toThrow("commitment");
@@ -153,6 +172,49 @@ test("the production sample journal is the audit's input, in fixed, opened, answ
     [b.key, at(4), at(3.95), at(11), fixedHash.get(b.key) ?? "missing", false],
     [c.key, at(7), at(6.95), null, fixedHash.get(c.key) ?? "missing", null],
   ]);
+});
+
+test("F2 refuses a projected audit even when the timestamps appear in order", async () => {
+  const { journal } = await skewedWakeJournal();
+  const { records, opened, answers } = readSampleJournal(journal);
+  const projection = {
+    records,
+    opened: opened.map(({ wakeId, sample }, index) => ({
+      wakeId,
+      sample: { ...sample, openedAt: at(2 + 3 * index) },
+    })),
+    answers,
+    owner,
+    movedKinds: [],
+  };
+  await expect(auditSampling(JSON.parse(JSON.stringify(projection)))).rejects.toThrow(
+    "sample journal"
+  );
+});
+
+test("F2 refuses an answer row recorded before its open receipt", async () => {
+  const { journal } = await skewedWakeJournal();
+  const first = journal.find((row) => row.type === "answer");
+  if (!first) throw new Error("sample answer missing");
+  const reordered = [first, ...journal.filter((row) => row !== first)];
+  await expect(auditSampling({ journal: reordered, owner, movedKinds: [] })).rejects.toThrow(
+    "no single opened ask"
+  );
+});
+
+test.each([
+  ["selection", "population"],
+  ["fixed", "selection"],
+] as const)("F2 refuses a %s row before its %s", async (type, prerequisite) => {
+  const { journal } = await skewedWakeJournal();
+  const index = journal.findIndex((record) => record.type === type);
+  const earlier = journal.findIndex((record) => record.type === prerequisite);
+  expect(earlier).toBeGreaterThanOrEqual(0);
+  expect(index).toBeGreaterThan(earlier);
+  const [record] = journal.splice(index, 1);
+  if (!record) throw new Error(`No recorded ${type}`);
+  journal.splice(earlier, 0, record);
+  await expect(auditSampling({ journal, owner, movedKinds: [] })).rejects.toThrow();
 });
 
 test("every eligible item draws against the same share regardless of source and verdict", () => {
@@ -204,30 +266,72 @@ test("the owner ask opens after a successful private commit and contains no verd
 
 test("shadow reporting uses only direct, later owner answers and lists unanswered samples", async () => {
   const names = ["one", "two", "three", "four", "five", "six"];
-  const samples = await Promise.all(
-    names.map(async (name) => {
-      const sample = fixSample({ ...item, key: name }, fixedAt);
-      return openSample(
-        sample,
-        async (record) => record,
-        async () => ({ ask: `ask-${name}`, openedAt })
-      );
-    })
-  );
-  const answers = [
-    answer("ask-one", "keep"),
-    answer("ask-two", "remove"),
+  const journal: SampleJournalRecord[] = [];
+  const wakeId = "score-wake";
+  const session = "score-session";
+  const issue = "EXAMPLE-1";
+  const selected = await recordSampleWake(
     {
-      ...answer("ask-three", "keep"),
+      wakeId,
+      wokeAt: fixedAt,
+      share: 1,
+      items: names.map((key) => ({
+        ...item,
+        key,
+        mode: "shadow",
+        verdict: { ...item.verdict, category: "act" },
+        verdictEntry: `verdict-${key}`,
+      })),
+    },
+    async (record) => {
+      journal.push(record);
+    }
+  );
+  const asks = selected.map((sampleItem, index) => {
+    const sample = fixSample(sampleItem, fixedAt);
+    const identity = identityOf(sampleItem);
+    const openedEventId = index + 1;
+    const id = String(openedEventId).padStart(12, "0");
+    const ask = `dispatch://${issue}/ask/843b4aec-2804-42a5-9459-${id}`;
+    journal.push(
+      { type: "fixed", wakeId, sample },
+      {
+        type: "opening",
+        wakeId,
+        identity,
+        attempt: 1,
+        hash: sample.hash,
+        key: sampleRequestKey(wakeId, identity),
+        request: neutralSampleAsk(sampleItem, owner, issue),
+        authScope: "fixture-proxy",
+        session,
+        at: fixedAt,
+      },
+      { type: "opened", wakeId, identity, hash: sample.hash, ask, session, openedAt, openedEventId }
+    );
+    return ask;
+  });
+  const agreements = [answer(asks[0], "keep"), answer(asks[1], "remove")].map(
+    (answer): SampleJournalRecord => ({ type: "answer", ask: answer.ask, answer })
+  );
+  const badAnswers = [
+    {
+      ...answer(asks[2], "keep"),
       actor: { kind: "user", id: owner, act: { token_name: "cover" } },
     },
-    { ...answer("ask-four", "keep"), at: "2026-01-02T00:00:00Z" },
-    answer("ask-five", "keep", { kind: "user", id: "cover@example.test" }),
-    { ...answer("ask-six", "keep"), user: "cover@example.test" },
+    { ...answer(asks[3], "keep"), at: "2026-01-02T00:00:00Z" },
+    answer(asks[4], "keep", { kind: "user", id: "cover@example.test" }),
+    { ...answer(asks[5], "keep"), user: "cover@example.test" },
   ];
   const agrees = async (sample: { item: SampleItem }, response: SampleAnswer) =>
     sample.item.verdict.choice === response.choice;
-  const report = await scoreShadow(samples, answers, "questions", owner, agrees);
+  for (const answer of badAnswers) {
+    const rows: SampleJournalRecord[] = [...journal, { type: "answer", ask: answer.ask, answer }];
+    await expect(scoreShadow(rows, "questions", owner, agrees)).rejects.toThrow(
+      "no single opened ask"
+    );
+  }
+  const report = await scoreShadow([...journal, ...agreements], "questions", owner, agrees);
   expect(report).toMatchObject({
     sampled: 6,
     answered: 2,
@@ -235,16 +339,18 @@ test("shadow reporting uses only direct, later owner answers and lists unanswere
     agreement: 0.5,
     unanswered: 4,
   });
-  expect(report.unansweredAsks).toEqual(["ask-three", "ask-four", "ask-five", "ask-six"]);
+  expect(report.unansweredAsks).toEqual(asks.slice(2));
   expect(report.answeredCases.map((row) => [row.item, row.answeredAt])).toEqual([
     ["one", answeredAt],
     ["two", answeredAt],
   ]);
   expect(report.interval?.lower).toBeCloseTo(1 - Math.sqrt(0.95), 9);
   expect(report.interval?.upper).toBeCloseTo(Math.sqrt(0.95), 9);
-  const silent = await scoreShadow(samples, [], "questions", owner, agrees);
+  const silent = await scoreShadow(journal, "questions", owner, agrees);
   expect([silent.answered, silent.unanswered, silent.interval]).toEqual([0, 6, null]);
-  const [first] = samples;
+  const otherOwner = await scoreShadow([...journal, ...agreements], "questions", "other", agrees);
+  expect([otherOwner.answered, otherOwner.unanswered]).toEqual([0, 6]);
+  const first = journal.find((record) => record.type === "fixed")?.sample;
   if (!first) throw new Error("sample missing");
   const tampers = [
     { ...first, item: { ...first.item, revision: "edit-3" } },
@@ -254,8 +360,9 @@ test("shadow reporting uses only direct, later owner answers and lists unanswere
     { ...first, item: { ...first.item, verdict: { ...first.item.verdict, choice: "Remove" } } },
   ];
   for (const tampered of tampers) {
-    await expect(
-      scoreShadow([tampered], answers, "questions", owner, async () => true)
-    ).rejects.toThrow(/commitment/);
+    const changed = journal.map((record) =>
+      record.type === "fixed" && record.sample === first ? { ...record, sample: tampered } : record
+    );
+    await expect(scoreShadow(changed, "questions", owner, agrees)).rejects.toThrow(/commitment/);
   }
 });

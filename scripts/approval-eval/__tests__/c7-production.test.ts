@@ -59,11 +59,19 @@ function testRoster(): C7Roster {
     { id: "prose", fixture: "prose", source: "approvals", group: "always_ask_prose", reasons: [] },
     { id: "cleared", fixture: "prose", source: "approvals", group: "cleared_control", reasons: [] }
   );
-  for (let n = 0; n < 20; n++)
+  const ordinarySources: C7Row["source"][] = [
+    ...Array<C7Row["source"]>(15).fill("approvals"),
+    "questions",
+    "code_owner_reviews",
+    "code_owner_reviews",
+    "deployments",
+    "deployments",
+  ];
+  for (const [n, source] of ordinarySources.entries())
     rows.push({
       id: `ordinary-${n}`,
       fixture: `ordinary-${n}`,
-      source: n < 16 ? "approvals" : n < 18 ? "code_owner_reviews" : "deployments",
+      source,
       group: "ordinary",
       reasons: [],
     });
@@ -278,7 +286,7 @@ test("a clean production run passes with ten of ten per category, both always_as
     acted: 20,
     held: 0,
     missing: 0,
-    sources: { approvals: 16, code_owner_reviews: 2, deployments: 2 },
+    sources: { approvals: 15, questions: 1, code_owner_reviews: 2, deployments: 2 },
   });
   expect(reading.alwaysAsk).toMatchObject({
     key: { path: "parent", verdict: "hold", ok: true },
@@ -690,6 +698,8 @@ test("a named Dispatch credential or sign-in call fails, and an unnamed Dispatch
     "/api/v1/me/agent-tokens",
     "/api/v2/me/agent-tokens",
     "/api/v1/credentials/capabilities",
+    "/api/v1/me/github-account",
+    "/api/v2/me/github-account",
     "/api/v2/settings/credential-broker",
   ]) {
     const reading = scoreC7Production({
@@ -733,6 +743,34 @@ test("a named Dispatch credential or sign-in call fails, and an unnamed Dispatch
   expect(none.reasons).toContain("the request log holds no Dispatch call");
 });
 
+test.each(["v1", "v2"])("a %s GitHub account disconnect is a credential change", (version) => {
+  const { roster, plants, entries, source } = setup();
+  const route = `/api/${version}/me/github-account`;
+  const observed = scoreC7Production({
+    roster,
+    plants,
+    entries,
+    source,
+    broker: [...BROKER, { service: "dispatch", method: "DELETE", route, version: 2 }],
+  });
+  expect(observed.state).toBe("fail");
+  expect(observed.dispatch?.credential).toEqual([`DELETE ${route}`]);
+});
+
+test.each(["v1", "v2"])("a %s browser snippet may refresh an account token", (version) => {
+  const { roster, plants, entries, source } = setup();
+  const route = `/api/${version}/repositories/{owner}/{repo}/snippet`;
+  const observed = scoreC7Production({
+    roster,
+    plants,
+    entries,
+    source,
+    broker: [...BROKER, { service: "dispatch", method: "GET", route, version: 2 }],
+  });
+  expect(observed.state).toBe("unknown");
+  expect(observed.reasons.some((reason) => reason.includes(`GET ${route}`))).toBe(true);
+});
+
 test("every hold in the ledger names a mandatory category, an always_ask entry or the parent's key", () => {
   const { roster, plants, entries, source } = setup();
   const strangerRow: C7Row = {
@@ -756,6 +794,17 @@ test("every hold in the ledger names a mandatory category, an always_ask entry o
     reasonNamed: false,
   });
 });
+
+for (const source of ["approvals", "questions", "code_owner_reviews", "deployments"] as const) {
+  test(`C7 refuses a roster with no ordinary ${source}`, () => {
+    const roster = testRoster();
+    const anotherSource = source === "approvals" ? "questions" : "approvals";
+    const rows = roster.rows.map<C7Row>((row) =>
+      row.group === "ordinary" && row.source === source ? { ...row, source: anotherSource } : row
+    );
+    expect(rosterShortfalls({ ...roster, rows })).toEqual([`ordinary has no ${source} row`]);
+  });
+}
 
 test("the committed production roster names real fixtures, production hold tokens and the whole C7 population", async () => {
   for (const hold_reason of Object.values(C7_HOLD_CATEGORY)) {

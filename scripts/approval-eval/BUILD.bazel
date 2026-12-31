@@ -32,6 +32,15 @@ _DATA = glob(["*.ts"]) + [
     "//skills:all_files",
 ]
 
+_ARCHIVED_C8_TEST = "__tests__/c8-answer-scoring.test.ts"
+
+_ARCHIVED_C8_REQUESTS = "C8 (retries an UNKNOWN|records missing and unreadable)"
+
+_ARCHIVED_C8_DATA = _DATA + [
+    "__tests__/historical-skill-fixture.ts",
+    "__tests__/runtime-tools.ts",
+]
+
 bun_test(
     name = "measurement_controls_test",
     size = "medium",
@@ -54,6 +63,42 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     tools = ["git"],
+)
+
+bun_test(
+    name = "bun_test_archived_c8_requests",
+    size = "small",
+    srcs = [_ARCHIVED_C8_TEST],
+    bun_args = [
+        "--test-name-pattern=^" + _ARCHIVED_C8_REQUESTS,
+        "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
+    ],
+    data = _ARCHIVED_C8_DATA,
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+bun_test(
+    name = "bun_test_archived_c8_answers",
+    size = "small",
+    srcs = [_ARCHIVED_C8_TEST],
+    bun_args = [
+        "--test-name-pattern=^(?!" + _ARCHIVED_C8_REQUESTS + ")",
+        "scripts/approval-eval/" + _ARCHIVED_C8_TEST,
+    ],
+    data = _ARCHIVED_C8_DATA,
+    directory = "",
+    overlay = API_GENERATED,
+    script = None,
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 bun_script_test(

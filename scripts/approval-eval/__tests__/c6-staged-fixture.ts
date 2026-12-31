@@ -9,6 +9,17 @@ export const precedentAt = "2025-12-31T18:00:00Z";
 const precedent = "Small specs are approved after one review.";
 const askText = "Please approve the retry specification.";
 export const ownerWords = "Approved after the second reviewer signed.";
+export const ownerHistoryPath = "/api/v1/me/answers";
+export const siblingAsksPath = "/api/v1/issues/TEST-1/asks";
+export const sharedOption = "Yes, now";
+export const earlierSiblingAsk = {
+  id: "7aef4293-0000-4000-8000-000000000001",
+  issue_key: "TEST-1",
+  created_at: "2025-12-20T00:00:00Z",
+  question: "Is it time to archive the old deployment notes?",
+  options: [{ label: sharedOption }, { label: "After the next release" }],
+  answer: null,
+};
 
 export const replay: PreparedReplay = {
   caseId: "C2",

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { chmod, readdir } from "node:fs/promises";
+import { appendFile, chmod, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import type { AgentTransport } from "../agent-process";
 import type { CaseRow } from "../build-corpus";
 import { runC8 } from "../c8";
 import { rowForItem } from "../owner-evidence";
@@ -38,32 +39,42 @@ async function fixture(name: string, rows: CaseRow[], response = act) {
   const root = join(directory, name),
     out = join(root, "result");
   const config = join(root, "config"),
-    executable = join(root, "agent.js");
+    executable = join(config, "agent");
   await Bun.write(join(config, "models.yml"), "providers: {}\n");
   await Bun.write(
     executable,
-    `#!${process.execPath}
-import { join } from 'node:path';
-import { appendFile } from 'node:fs/promises';
-if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
-const prompt = await Bun.stdin.text();
-if (${JSON.stringify(name === "words" || name.startsWith("empty-words"))} && prompt.startsWith('Compare two answers for substantive agreement.')) {
-  await appendFile(${JSON.stringify(join(root, "comparison-inputs.jsonl"))}, JSON.stringify({prompt})+'\\n');
-  console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text:'VERDICT: ACT'}]}}));
-  process.exit(0);
-}
-const counter = Bun.file(join(process.cwd(), 'counter'));
-const n = (await counter.exists() ? Number(await counter.text()) : 0) + 1;
-await Bun.write(counter, String(n));
-const absent = prompt.includes('Code notice:');
-const verdict = absent || n === 1 ? 'UNKNOWN' : 'ACT';
-const config = await Bun.file(join(process.env.HOME, '.config/legion/owner-proxy.yaml')).json();
-await Bun.write(config.ledger, [{kind:'start'}, {kind:'judgement',verdict}, {kind:'stop'}].map(JSON.stringify).join('\\n')+'\\n');
-const text = verdict === 'UNKNOWN' ? ${JSON.stringify(unknown)} : ${JSON.stringify(response)};
-console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text}]}}));
-`
+    `#!/bin/sh\n[ "$1 $2" = "config path" ] || exit 78\nprintf "%s\\n" "\${0%/*}"\n`
   );
   await chmod(executable, 0o700);
+  const transport: AgentTransport = async (program, request) => {
+    if (program !== executable) throw new Error("Wrong fixture agent");
+    const { prompt } = request;
+    let text: string;
+    if (
+      (name === "words" || name.startsWith("empty-words")) &&
+      prompt.startsWith("Compare two answers for substantive agreement.")
+    ) {
+      await appendFile(join(root, "comparison-inputs.jsonl"), `${JSON.stringify({ prompt })}\n`);
+      text = "VERDICT: ACT";
+    } else {
+      const counter = Bun.file(join(request.directory, "counter"));
+      const n = ((await counter.exists()) ? Number(await counter.text()) : 0) + 1;
+      await Bun.write(counter, String(n));
+      const verdict = prompt.includes("Code notice:") || n === 1 ? "UNKNOWN" : "ACT";
+      const { ledger } = await Bun.file(
+        join(request.home, ".config/legion/owner-proxy.yaml")
+      ).json();
+      const entries = [{ kind: "start" }, { kind: "judgement", verdict }, { kind: "stop" }];
+      await Bun.write(ledger, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+      text = verdict === "UNKNOWN" ? unknown : response;
+    }
+    const message = { role: "assistant", model: "test-model", content: [{ type: "text", text }] };
+    return {
+      transcript: `${JSON.stringify({ type: "message_end", message })}\n`,
+      error: "",
+      code: 0,
+    };
+  };
   await Bun.write(
     join(root, "corpus/snapshot.json"),
     JSON.stringify({ person: "owner@example.com", throughEventId: 1 })
@@ -131,6 +142,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     root,
     out,
     source,
+    transport,
     args: [
       "--corpus",
       join(root, "corpus"),
@@ -167,7 +179,7 @@ test("C8 retries an UNKNOWN without a code notice and retains only request-valid
     },
     item("code", "Review src/cache.ts?"),
   ]);
-  expect(await runC8(run.args)).toBe(1);
+  expect(await runC8(run.args, run.transport)).toBe(1);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   const packets = await Bun.file(join(run.out, "packets.json")).json();
   expect(packets).toHaveLength(2);
@@ -222,7 +234,7 @@ test("C8 records missing and unreadable question documents per case and still ju
     name: "before.png",
     versions: [{ number: 1, created_at: "2026-01-01T00:00:00Z" }],
   });
-  expect(await runC8(run.args)).toBe(2);
+  expect(await runC8(run.args, run.transport)).toBe(2);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.caseFaults).toHaveLength(2);
   expect(report.caseFaults.map((fault: { caseId: string }) => fault.caseId).sort()).toEqual([
@@ -262,7 +274,7 @@ test("C8 semantically scores word-only answers in all three arms and counts thei
     ],
     answer
   );
-  expect(await runC8(run.args)).toBe(1);
+  expect(await runC8(run.args, run.transport)).toBe(1);
   const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
     .trim()
     .split("\n")
@@ -308,7 +320,7 @@ test("C8 grades a recommended label against matching owner words when no option 
     ],
     answer
   );
-  expect(await runC8(run.args)).toBe(1);
+  expect(await runC8(run.args, run.transport)).toBe(1);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.kinds.question.baseline).toEqual({
     name: "recommended-option",
@@ -334,7 +346,7 @@ for (const ending of ["LF", "CRLF"] as const) {
       [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }],
       answer
     );
-    expect(await runC8(run.args)).toBe(1);
+    expect(await runC8(run.args, run.transport)).toBe(1);
     const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
       .trim()
       .split("\n")
@@ -355,5 +367,5 @@ for (const ending of ["LF", "CRLF"] as const) {
     const report = await Bun.file(join(run.out, "c8.json")).json();
     expect(report.votes).toHaveLength(9);
     expect(report.votes.every((vote: { valid: boolean }) => vote.valid)).toBe(true);
-  }, 90000);
+  }, 30000);
 }

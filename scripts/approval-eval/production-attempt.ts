@@ -42,12 +42,49 @@ export interface PreparedReplay {
 
 const EARLY_READS = ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"];
 
-const UNCAPTURED: Partial<Record<DispatchRefusal, true>> = {
-  miss: true,
-  unavailable: true,
-  postdated: true,
-  tape: true,
-};
+interface IncompleteDispatchRead {
+  operation: string;
+  servedAt: string;
+  refusal: Extract<DispatchRefusal, "miss" | "unavailable" | "postdated" | "tape" | "evidence">;
+  refused?: string;
+}
+
+export class IncompleteDispatchCoverage extends Error {
+  override readonly name = "IncompleteDispatchCoverage";
+
+  constructor(
+    readonly root: string,
+    readonly reads: IncompleteDispatchRead[]
+  ) {
+    const names = (unsafe: boolean) =>
+      [
+        ...new Set(
+          reads
+            .filter(({ refusal }) => (refusal === "evidence") === unsafe)
+            .map(({ operation, refusal }) => `${operation} (${refusal})`)
+        ),
+      ].join(", ");
+    const uncaptured = names(false);
+    const withheld = names(true);
+    super(
+      [
+        ...(uncaptured ? [`The replay left dated Dispatch reads uncaptured: ${uncaptured}`] : []),
+        ...(withheld ? [`The replay withheld unsafe dated Dispatch replies: ${withheld}`] : []),
+        `See ${root}`,
+      ].join(". ")
+    );
+  }
+}
+
+export class JudgeEvidenceLeak extends Error {}
+
+function judgeReadError(error: unknown, root?: string) {
+  const reason = error instanceof Error ? error.message : String(error);
+  const message = root ? `${reason}. See ${root}` : reason;
+  if (/: (?:owner's answer in judge evidence|asker's argument before first verdict)/.test(reason))
+    return new JudgeEvidenceLeak(message);
+  return root ? new Error(message) : error;
+}
 
 export interface AttemptOptions {
   checkout: string;
@@ -170,7 +207,13 @@ export async function runProductionAttempt(
     reads: support,
     withheld,
     ...readAudit
-  } = auditPreparedReplay(input, opts.answerSentinels, opts.evidenceCut);
+  } = (() => {
+    try {
+      return auditPreparedReplay(input, opts.answerSentinels, opts.evidenceCut);
+    } catch (error) {
+      throw judgeReadError(error);
+    }
+  })();
 
   const checkout = resolve(opts.checkout);
   const launcher = join(checkout, "skills/owner-proxy/scripts/owner-proxy.ts");
@@ -284,6 +327,39 @@ export async function runProductionAttempt(
       mode: 0o600,
     });
   }
+  const uncovered = opts.requireCompleteDispatch
+    ? served.flatMap(({ operation, servedAt, refusal, refused }): IncompleteDispatchRead[] => {
+        switch (refusal) {
+          case "miss":
+          case "unavailable":
+          case "postdated":
+          case "tape":
+          case "evidence":
+            return [{ operation, servedAt, refusal, refused }];
+          default:
+            return [];
+        }
+      })
+    : [];
+  const incomplete = uncovered.length ? new IncompleteDispatchCoverage(root, uncovered) : undefined;
+  const result = await readProductionResult(checkout, root, code, out, {
+    ...readAudit,
+    earlier: [...readAudit.earlier, ...dated.earlier],
+    dispatch: served,
+  }).catch((error: unknown) => {
+    throw incomplete && !(error instanceof JudgeEvidenceLeak) ? incomplete : error;
+  });
+  if (incomplete) throw incomplete;
+  return result;
+}
+
+async function readProductionResult(
+  checkout: string,
+  root: string,
+  code: number,
+  out: string,
+  readAudit: Omit<Parameters<typeof verifyJudgeReads>[0], "fixedAt" | "tools">
+): Promise<ProductionAttempt> {
   if (code !== 0) throw new Error(`Production judge exited ${code}. See ${root}`);
   const { session } = JSON.parse(out);
   if (typeof session !== "string" || !/^[a-f0-9-]{36}$/.test(session))
@@ -291,7 +367,7 @@ export async function runProductionAttempt(
   const { openLedger } = await import(
     pathToFileURL(join(checkout, "skills/owner-proxy/scripts/lib/ledger.ts")).href
   );
-  const entries = (await openLedger(ledger).readDays()).filter(
+  const entries = (await openLedger(join(root, "ledger.md")).readDays()).filter(
     (entry: { judge_session?: string }) => entry.judge_session === session
   );
   const first = entries.find((entry: { type: string }) => entry.type === "verdict_before");
@@ -311,26 +387,26 @@ export async function runProductionAttempt(
   const tools = jsonLines<Parameters<typeof verifyJudgeReads>[0]["tools"][number]>(
     await readFile(join(directory, "reads.jsonl"), "utf8")
   );
+  if (
+    tools.some(
+      (row) =>
+        row.name === "owner_proxy_argument" &&
+        compareReplayTimes(row.at, first.verdict_before_at) < 0
+    )
+  ) {
+    throw new JudgeEvidenceLeak(
+      `owner_proxy_argument: asker's argument before first verdict. See ${root}`
+    );
+  }
   let reads: ProductionAttempt["reads"];
   try {
     reads = verifyJudgeReads({
       ...readAudit,
-      earlier: [...readAudit.earlier, ...dated.earlier],
       fixedAt: first.verdict_before_at,
-      dispatch: served,
       tools,
     });
   } catch (error) {
-    throw new Error(`${error instanceof Error ? error.message : String(error)}. See ${root}`);
-  }
-  const uncaptured = served.filter((row) => row.refusal && UNCAPTURED[row.refusal]);
-  const unsafe = served.find((row) => row.refusal === "evidence");
-  if (opts.requireCompleteDispatch && unsafe) throw new Error(`${unsafe.refused}. See ${root}`);
-  if (opts.requireCompleteDispatch && uncaptured.length) {
-    const named = [...new Set(uncaptured.map((row) => `${row.operation} (${row.refusal})`))];
-    throw new Error(
-      `The replay left dated Dispatch reads uncaptured: ${named.join(", ")}. See ${root}`
-    );
+    throw judgeReadError(error, root);
   }
   const missing = EARLY_READS.filter(
     (name) =>
@@ -360,7 +436,7 @@ export async function runProductionAttempt(
     root,
     directory,
     reads,
-    dispatch: served,
+    dispatch: readAudit.dispatch,
   };
 }
 

@@ -12,7 +12,12 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { type AgentAnswer, type AgentRequest, askAgent } from "./agent-process";
+import {
+  type AgentAnswer,
+  type AgentRequest,
+  type AgentTransport,
+  askAgent,
+} from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
 import { comparisonVerdict, parseProxyResponse, SIGNATURE } from "./owner-eval";
@@ -215,7 +220,10 @@ export async function outsideReads(
   return [...new Set(violations)];
 }
 
-export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRuntime> {
+export async function prepareOwnerRun(
+  options: RuntimeOptions,
+  transport?: AgentTransport
+): Promise<OwnerRuntime> {
   const out = await outDirectory(options.out);
   await mkdir(out, { recursive: true });
   const omp =
@@ -526,7 +534,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           await unlink(join(request.directory, "ledger.jsonl")).catch((error) => {
             if (error.code !== "ENOENT") throw error;
           });
-          const result = await askAgent(omp, request);
+          const result = await askAgent(omp, request, transport);
           const transcript = clean(result.transcript ?? "");
           await Bun.write(join(cache, `attempt-${attempt}.jsonl`), transcript);
           const { saved, violations, rateLimit } = await validate(

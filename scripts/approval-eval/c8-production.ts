@@ -33,7 +33,7 @@ const HELP = `usage: bun scripts/approval-eval/c8-production.ts --cases <sealed-
   --checkout <pinned-production-checkout> --revision <commit> --cut <ISO time> --out <private directory>
   --model <model> --approval-minimum <N> --question-minimum <N> [--k <N>] [--omp <executable>]
   [--require-complete-dispatch] [--dispatch-read-socket <dated GET socket>]
-  --require-complete-dispatch rejects missing dated evidence or a reply the evaluator withheld as unsafe.
+  Requires complete dated Dispatch reads by default. Missing reads and unsafe replies make a kind incomplete.
 
 Reads dated fact and argument packets through the production judge in shadow mode. The label holds
 the answer time, action, selected options and answer text. For questions it also holds the full
@@ -61,7 +61,7 @@ export async function runProductionRound(argv: string[]) {
       omp: { type: "string" },
       principles: { type: "string" },
       "dispatch-read-socket": { type: "string" },
-      "require-complete-dispatch": { type: "boolean" },
+      "require-complete-dispatch": { type: "boolean", default: true },
     },
   });
   if (values.help) {
@@ -254,6 +254,10 @@ export async function runProductionRound(argv: string[]) {
     cut,
     model,
     k,
+    dispatchCoverage: {
+      mode: "strict",
+      source: readDispatchAt ? "sealed-tape-and-dated-dispatch" : "sealed-tape",
+    },
     counts,
     cohort: createHash("sha256")
       .update(JSON.stringify([cut, inputs, privateLabels]))

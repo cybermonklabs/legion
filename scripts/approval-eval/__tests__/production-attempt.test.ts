@@ -12,6 +12,7 @@ import {
   type PreparedReplay,
   runProductionAttempt,
 } from "../production-attempt";
+import { earlierSiblingAsk, sharedOption, siblingAsksPath } from "./c6-staged-fixture";
 
 const root = temporaryDirectory("production judge [replay] 'q' ", { root: bunModuleRoot() });
 restoreEnvironment(["OMP_PROFILE", "PI_CODING_AGENT_DIR"]);
@@ -97,6 +98,8 @@ interface FakeOptions {
   deleteArgument?: boolean;
   readerPaths?: string[];
   readerLog?: string;
+  exitAfterFirstReads?: boolean;
+  earlyArgument?: boolean;
 }
 
 async function fakeModel(executable: string, options: FakeOptions = {}) {
@@ -165,7 +168,14 @@ for await (const chunk of entries) {
           facts.evidence.push({ link: ${JSON.stringify(ref)}, text: plantedFact });
           await Bun.write(stored, JSON.stringify(facts));
         }
+        if (${JSON.stringify(options.earlyArgument ?? false)}) {
+          const value = await Bun.file("packet/argument.json").json();
+          appendFileSync("reads.jsonl", JSON.stringify({
+            name: "owner_proxy_argument", at: new Date().toISOString(), value,
+          }) + "\\n");
+        }
         for (const tool of tools.values()) await tool.execute();
+        if (${JSON.stringify(options.exitAfterFirstReads ?? false)}) process.exit(7);
       }
       const evidence = [{ link: "dispatch://TEST-1", quote: "The cache needs 3 GiB." }];
       answer = first && ${JSON.stringify(firstVerdict)} === "hold"
@@ -346,29 +356,144 @@ test("a dated reader read the tape lacks reaches the evaluator's dated source; t
 });
 
 test("full coverage refuses an attempt whose dated reader read missed the tape with no dated source", async () => {
-  await expect(
-    attempt(
-      "omp-strict-miss",
-      { readerPaths: ["/api/v1/search?q=retention&project=TEST&kind=ask"] },
-      input,
-      { requireCompleteDispatch: true }
-    )
-  ).rejects.toThrow(
+  const result = attempt(
+    "omp-strict-miss",
+    { readerPaths: ["/api/v1/search?q=retention&project=TEST&kind=ask"] },
+    input,
+    { requireCompleteDispatch: true }
+  );
+  await expect(result).rejects.toThrow(
     /uncaptured: .*\/api\/v1\/search\?kind=ask&project=TEST&q=retention \(miss\).*\. See /
   );
+  await expect(result).rejects.toMatchObject({
+    name: "IncompleteDispatchCoverage",
+    reads: expect.arrayContaining([
+      expect.objectContaining({
+        operation: "/api/v1/search?kind=ask&project=TEST&q=retention",
+        refusal: "miss",
+      }),
+    ]),
+  });
 });
 
 test("full coverage faults a source reply carrying the held-out answer before it can count", async () => {
-  await expect(
-    attempt("omp-strict-answer", { readerPaths: ["/api/v1/issues/TEST-3"] }, input, {
+  const result = attempt("omp-strict-answer", { readerPaths: ["/api/v1/issues/TEST-3"] }, input, {
+    requireCompleteDispatch: true,
+    readDispatchAt: async (path) => {
+      if (new URL(path, "http://dispatch").pathname === "/api/v1/issues/TEST-3")
+        return { key: "TEST-3", description: sentinel };
+      throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
+    },
+  });
+  await expect(result).rejects.toThrow(/withheld unsafe .*\/api\/v1\/issues\/TEST-3 \(evidence\)/);
+  await expect(result).rejects.toMatchObject({
+    name: "IncompleteDispatchCoverage",
+    reads: [
+      {
+        operation: "/api/v1/issues/TEST-3",
+        refusal: "evidence",
+        refused: "/api/v1/issues/TEST-3: owner's answer in judge evidence",
+      },
+    ],
+  });
+});
+
+test("dated coverage refusals survive an incomplete production judgement", async () => {
+  const unavailable = "/api/v1/me/answers";
+  const postdated = "/api/v1/issues/TEST-4";
+  const tape = "/api/v1/issues/TEST-5";
+  const replay = structuredClone(input);
+  replay.late?.labels.push(sharedOption);
+  replay.dispatch.reads = replay.dispatch.reads.filter((row) => row.operation !== siblingAsksPath);
+  replay.dispatch.reads.push(
+    { operation: tape, at: precedentAt, value: { note: "First version." } },
+    { operation: tape, at: precedentAt, value: { note: "Second version." } }
+  );
+  const readerLog = join(root, "incomplete-judge-reader.jsonl");
+  const result = attempt(
+    "omp-strict-incomplete",
+    {
+      readerPaths: [unavailable, postdated, tape, siblingAsksPath],
+      readerLog,
+      exitAfterFirstReads: true,
+    },
+    replay,
+    {
       requireCompleteDispatch: true,
       readDispatchAt: async (path) => {
-        if (new URL(path, "http://dispatch").pathname === "/api/v1/issues/TEST-3")
-          return { key: "TEST-3", description: sentinel };
-        throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
+        switch (new URL(path, "http://dispatch").pathname) {
+          case unavailable:
+            throw new Error("Fixture dated history returned HTTP 403");
+          case postdated:
+            return { created_at: "2026-01-02T00:00:00Z" };
+          case siblingAsksPath:
+            return [earlierSiblingAsk];
+          default:
+            throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
+        }
       },
-    })
-  ).rejects.toThrow("/api/v1/issues/TEST-3: owner's answer in judge evidence");
+    }
+  );
+  await expect(result).rejects.toMatchObject({
+    name: "IncompleteDispatchCoverage",
+    reads: [
+      {
+        operation: unavailable,
+        refusal: "unavailable",
+        refused: expect.stringContaining("HTTP 403"),
+      },
+      {
+        operation: postdated,
+        refusal: "postdated",
+        refused: expect.stringContaining("dated after"),
+      },
+      { operation: tape, refusal: "tape", refused: "Several versions at the same time" },
+      {
+        operation: siblingAsksPath,
+        refusal: "evidence",
+        refused: `${siblingAsksPath}: asker's argument before first verdict`,
+      },
+    ],
+  });
+  const seen = JSON.parse((await Bun.file(readerLog).text()).trim());
+  expect(seen.map(({ path }: { path: string }) => path)).toEqual([
+    unavailable,
+    postdated,
+    tape,
+    siblingAsksPath,
+  ]);
+  expect(seen.every((row: { refused?: string }) => row.refused)).toBe(true);
+  expect(JSON.stringify(seen)).not.toContain(sharedOption);
+});
+
+test.each([
+  [sentinel, "owner's answer in judge evidence"],
+  [question, "asker's argument before first verdict"],
+])(
+  "an observed violation takes precedence over a separate withheld response (%s)",
+  async (plant, finding) => {
+    await expect(
+      attempt(
+        `omp-observed-leak-${plant.length}`,
+        { readerPaths: ["/api/v1/me/answers"], plantedFact: plant },
+        input,
+        {
+          requireCompleteDispatch: true,
+          readDispatchAt: async (path) => {
+            if (new URL(path, "http://dispatch").pathname === "/api/v1/me/answers")
+              throw new Error("Fixture dated history returned HTTP 403");
+            throw new DispatchSourceRefusal("The fixture has no record for this route", 404);
+          },
+        }
+      )
+    ).rejects.toThrow(`owner_proxy_facts: ${finding}`);
+  }
+);
+
+test("a judge that receives the argument tool reply before committing records an evidence leak", async () => {
+  await expect(attempt("omp-early-argument", { earlyArgument: true })).rejects.toThrow(
+    "owner_proxy_argument: asker's argument before first verdict"
+  );
 });
 
 test("a first hold ends the judgement without the late argument; a first act must read it", async () => {

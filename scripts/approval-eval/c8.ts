@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import type { AgentTransport } from "./agent-process";
 import { crossingsOf } from "./analyze";
 import type { CaseRow } from "./build-corpus";
 import { pool, readCorpus } from "./corpus-io";
@@ -267,7 +268,7 @@ export async function semanticVoteKeys(
   return keys;
 }
 
-export async function runC8(argv: string[]): Promise<number> {
+export async function runC8(argv: string[], transport?: AgentTransport): Promise<number> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -332,17 +333,20 @@ export async function runC8(argv: string[]): Promise<number> {
   const history = PrinciplesHistory.parse(await Bun.file(values.principles).json());
   const person = values.person ?? corpus.snapshot.person;
   const source = await cachedCliSource(join(values.out, "historical-source"));
-  const runtime = await prepareOwnerRun({
-    out: values.out,
-    model: values.model,
-    omp: values.omp,
-    yq: values.yq,
-    thinking: values.thinking,
-    homesRoot: values["homes-root"],
-    owner: { email: person, github: values["owner-github"] ?? null },
-    previousSkill: values["previous-skill"],
-    repository: values["previous-repository"],
-  });
+  const runtime = await prepareOwnerRun(
+    {
+      out: values.out,
+      model: values.model,
+      omp: values.omp,
+      yq: values.yq,
+      thinking: values.thinking,
+      homesRoot: values["homes-root"],
+      owner: { email: person, github: values["owner-github"] ?? null },
+      previousSkill: values["previous-skill"],
+      repository: values["previous-repository"],
+    },
+    transport
+  );
   const packetResults = await Promise.allSettled(
     selected.map(async (row) => {
       const { cache } = await readEvidenceCache(values.round ?? "", row.caseId);

@@ -43,6 +43,7 @@ export function attemptKey(draw: string, attempt: number): string {
 }
 
 export function readSampleJournal(records: readonly SampleJournalRecord[]): SampleJournal {
+  if (!Array.isArray(records)) throw new Error("A sample journal is required");
   for (const [index, record] of records.entries()) {
     if (!RECORD_TYPES.includes(asObject(record)?.type)) {
       throw new Error(`Unknown sample journal record at position ${index}`);
@@ -135,9 +136,8 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
   const sent = (key: string) =>
     (openings.get(key) ?? []).filter(({ attempt }) => !refusals.has(attemptKey(key, attempt)));
 
-  const opened: OpenedSampleDraw[] = [];
+  const asks = new Map<string, { draw: OpenedSampleDraw; index: number }>();
   const openedDraws = new Set<string>();
-  const asks = new Map<string, OpenedSampleDraw>();
   for (const [index, record] of records.entries()) {
     if (record.type !== "opened") continue;
     const key = journalDraw(record.wakeId, record.identity);
@@ -169,8 +169,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
       openedEventId: record.openedEventId,
     };
     openedDraws.add(key);
-    asks.set(record.ask, draw);
-    opened.push(draw);
+    asks.set(record.ask, { draw, index });
   }
 
   const landed = new Set<string>();
@@ -195,13 +194,14 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
 
   const answers: SampleAnswer[] = [];
   const settled = new Set<string>();
-  for (const record of records) {
+  for (const [index, record] of records.entries()) {
     if (record.type !== "answer" && record.type !== "voided") continue;
-    const draw = asks.get(record.ask);
+    const opened = asks.get(record.ask);
     if (
-      !draw ||
+      !opened ||
+      opened.index >= index ||
       settled.has(record.ask) ||
-      !(record.type === "voided" ? nonEmpty(record.reason) : answerFits(record.answer, draw))
+      !(record.type === "voided" ? nonEmpty(record.reason) : answerFits(record.answer, opened.draw))
     ) {
       throw new Error(`Sample ${record.type} for ${record.ask} has no single opened ask`);
     }
@@ -215,7 +215,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
     selections,
     fixed,
     openings,
-    opened,
+    opened: [...asks.values()].map(({ draw }) => draw),
     answers,
     settled,
     landed,
@@ -223,11 +223,6 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
   };
 }
 
-/**
- * The decide gate. It releases an act (`unselected`) only for a revision drawn and not selected
- * under the policy that governs the act now. A revision selected under any policy stays
- * `selected`, so its existing ask governs.
- */
 export function sampleDecision(
   records: readonly SampleJournalRecord[],
   identity: SampleIdentity,

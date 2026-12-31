@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DispatchSourceRefusal,
   type DispatchTrace,
+  dispatchSocketReader,
   earlierRecords,
   makeDatedDispatch,
   makeReplayDispatch,
@@ -296,6 +300,199 @@ test("a dated tape miss reaches the dated source, and only a checked answer reac
     },
   ]);
 });
+
+const socketPrefix = "dated-replay";
+const socketName = "dispatch.sock";
+const socketDirectory = temporaryDirectories(socketPrefix, {
+  root: socketRoot("judge-replay's dated Dispatch socket", (root) =>
+    socketPathRefusal(join(root, `${socketPrefix}-XXXXXX`, socketName))
+  ),
+});
+const socketCut = "2026-02-01T00:00:00.123456789Z";
+const earlierInstant = "2026-01-31T19:00:00.123456788-05:00";
+const laterInstant = "2026-02-01T00:00:00.123456790Z";
+const documentPath = "/api/v1/artifacts/5afa3ca2-02c3-4f67-afb8-b054651ec222";
+const deletedDocument = {
+  code: "ARTIFACT_DELETED",
+  error: "artifact design was deleted; this Dispatch does not restore documents yet",
+  deleted_at: earlierInstant,
+  deleted_by: { kind: "user", id: "owner@example.test" },
+};
+
+async function readDatedSocket(operation: string, response: Response) {
+  const socket = join(socketDirectory(), socketName);
+  const bound = operation.startsWith("/api/v1/me/") ? "until" : "as_of";
+  const read = `${operation}?${bound}=${encodeURIComponent(socketCut)}`;
+  const sent: string[] = [];
+  const server = Bun.serve({
+    unix: socket,
+    fetch(request) {
+      const url = new URL(request.url);
+      sent.push(`${request.method} ${url.pathname}${url.search}`);
+      return response;
+    },
+  });
+  try {
+    const rows: DispatchTrace[] = [];
+    const dated = makeDatedDispatch(
+      { askedAt: fixedAt, whoami: {}, reads: [] },
+      {
+        target: { id: target },
+        answer: [],
+        argument: [],
+        readAt: dispatchSocketReader(socket),
+        log: (row) => rows.push(row),
+      }
+    );
+    const outcome = await dated.serve(["api", "--path", read]).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    );
+    expect(sent).toEqual([`GET ${read}`]);
+    expect(rows).toHaveLength(1);
+    return { outcome, trace: rows[0] };
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("dated socket serves earlier timestamps, the exact cut, nullable fields and a scheduled due date", async () => {
+  const value = {
+    key: "TEST-1",
+    created_at: earlierInstant,
+    updated_at: socketCut,
+    closed_at: null,
+    due_date: "2026-02-02",
+    children: [{ due_date: null, takeable_at: null }],
+    open_asks: [{ asked_of_at: null, answer: { at: earlierInstant } }],
+  };
+  expect(await readDatedSocket(path, Response.json(value))).toMatchObject({
+    outcome: { value },
+    trace: { operation: path, servedAt: socketCut, versionAt: socketCut, value },
+  });
+});
+
+test.each([
+  ["a later at", "at", laterInstant],
+  ["a later closed_at", "closed_at", laterInstant],
+  ["a later resolved_at", "resolved_at", laterInstant],
+  ["a later deleted_at", "deleted_at", laterInstant],
+  ["a later asked_of_at", "asked_of_at", laterInstant],
+  ["a later active_at", "active_at", laterInstant],
+  ["a later takeable_at", "takeable_at", laterInstant],
+  ["a timestamp without T", "created_at", "2026-01-31 23:59:59Z"],
+  ["a timestamp with a lowercase z", "edited_at", "2026-01-31T23:59:59z"],
+  ["a numeric epoch", "answered_at", 1_769_904_000],
+  ["an array in a timestamp field", "updated_at", [earlierInstant]],
+  ["a numeric due date", "due_date", 1_769_904_000],
+  ["a timestamp instead of a calendar due date", "due_date", earlierInstant],
+  ["a malformed calendar date", "due_date", "2025-02-29"],
+  ["an impossible day in a timestamp", "created_at", "2025-02-29T00:00:00Z"],
+] as const)("dated socket refuses %s anywhere in the reply", async (_label, key, badTime) => {
+  const value = { rows: [{ created_at: earlierInstant }, { record: { [key]: badTime } }] };
+  const { outcome, trace } = await readDatedSocket(path, Response.json(value));
+  expect(outcome).toMatchObject({
+    error: { refusal: "postdated", message: "Dispatch could not serve the dated read" },
+  });
+  expect(trace).toMatchObject({ operation: path, servedAt: socketCut, refusal: "postdated" });
+  expect(trace).not.toHaveProperty("value");
+});
+
+test.each([
+  [
+    "/me/answers HTTP 403",
+    "/api/v1/me/answers",
+    403,
+    { code: "OAUTH_SCOPE_REQUIRED", error: "person scope required" },
+  ],
+  [
+    "/me/reviews HTTP 403",
+    "/api/v1/me/reviews",
+    403,
+    { code: "OAUTH_SCOPE_REQUIRED", error: "person scope required" },
+  ],
+  ["API_V1_ENDED", path, 410, { code: "API_V1_ENDED", error: "the v1 API has ended" }],
+  [
+    "PAGE_TOKEN_EXPIRED",
+    path,
+    410,
+    { code: "PAGE_TOKEN_EXPIRED", error: "the page token has expired" },
+  ],
+  ["an unknown HTTP 410 code", path, 410, { code: "OTHER_GONE", error: "Gone" }],
+  ["an unknown HTTP 404 code", path, 404, { code: "OTHER_MISSING", error: "Not found" }],
+  ["a non-JSON HTTP 404", path, 404, "404 page not found"],
+  [
+    "an unmatched v1 route",
+    `/api/v1/comments/${sibling}/versions/1`,
+    404,
+    {
+      code: "NOT_FOUND",
+      error: `no route for GET /api/v1/comments/${sibling}/versions/1`,
+      hint: "GET /api/v1 lists every route",
+    },
+  ],
+  [
+    "a generic missing response on a history route",
+    "/api/v1/me/answers",
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+  ],
+  ["a deletion after the cut", documentPath, 410, { ...deletedDocument, deleted_at: laterInstant }],
+  [
+    "an absence code under the wrong HTTP status",
+    path,
+    410,
+    { code: "ISSUE_NOT_FOUND", error: "issue not found" },
+  ],
+  [
+    "an absence code for a different resource",
+    path,
+    404,
+    { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+  ],
+  ["an absence code without a Dispatch error message", path, 404, { code: "ISSUE_NOT_FOUND" }],
+] as const)("dated socket treats %s as unavailable", async (_label, operation, status, body) => {
+  const response =
+    typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status });
+  const { outcome, trace } = await readDatedSocket(operation, response);
+  expect(outcome).toMatchObject({
+    error: { refusal: "unavailable", message: "Dispatch could not serve the dated read" },
+  });
+  expect(trace).toMatchObject({
+    operation,
+    servedAt: socketCut,
+    refusal: "unavailable",
+    refused: expect.stringContaining(`HTTP ${status}`),
+  });
+  expect(trace).not.toHaveProperty("value");
+});
+
+test.each([
+  ["a deleted artifact", documentPath, 410, deletedDocument],
+  [
+    "a missing artifact",
+    documentPath,
+    404,
+    { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+  ],
+  ["a missing issue", path, 404, { code: "ISSUE_NOT_FOUND", error: "issue not found" }],
+  [
+    "an ask absent at the cut",
+    `/api/v1/asks/${sibling}`,
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+  ],
+] as const)(
+  "dated socket preserves typed source absence for %s",
+  async (_label, operation, status, body) => {
+    const { outcome, trace } = await readDatedSocket(operation, Response.json(body, { status }));
+    expect(outcome).toMatchObject({
+      error: { refusal: "source", message: `Dispatch refused the dated read (HTTP ${status})` },
+    });
+    expect(trace).toMatchObject({ operation, servedAt: socketCut, refusal: "source" });
+    expect(trace).not.toHaveProperty("value");
+  }
+);
 
 test("earlier records come only from dated reads that show them before the request", () => {
   const comments = (at: string, value: unknown[]) => ({

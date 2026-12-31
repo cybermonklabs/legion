@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
-import { makeShadowReportReceipt, makeShadowRoundReceipt } from "../shadow-receipt";
 import {
-  fixSample,
-  openSample,
-  recordSampleWake,
-  type SampleAnswer,
-  type SamplingItem,
-  type SamplingRecord,
-  SHADOW_KINDS,
-  type ShadowKind,
-} from "../shadow-sample";
+  neutralSampleAsk,
+  sampleRequestKey,
+} from "../../../skills/owner-proxy/scripts/lib/sample-commitment.ts";
+import { readSampleJournal } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
+import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
+import type {
+  SampleCandidate,
+  SampleJournalRecord,
+} from "../../../skills/owner-proxy/scripts/lib/sample-types.ts";
+import { makeShadowReportReceipt, makeShadowRoundReceipt } from "../shadow-receipt";
+import { fixSample, recordSampleWake, SHADOW_KINDS, type ShadowKind } from "../shadow-sample";
 
 const owner = "owner@example.test";
 const writer = { session: "report-session", actor: "owner-proxy", at: "2026-01-04T00:00:00Z" };
@@ -22,9 +23,18 @@ const acknowledgement = {
   answer: { user: owner, actor: { kind: "user", id: owner }, at: "2026-01-04T00:03:00Z" },
 };
 
-async function population(kind: ShadowKind, directCount: number) {
+async function population(
+  kind: ShadowKind,
+  directCount: number,
+  {
+    wakeId = "receipt-fixture-wake",
+    share = 1,
+    openedAt = "2026-01-02T00:01:00Z",
+    eventOffset = 0,
+  } = {}
+) {
   const dispatch = kind === "approvals" || kind === "questions";
-  const items: SamplingItem[] = Array.from({ length: directCount + 3 }, (_, index) => ({
+  const items: SampleCandidate[] = Array.from({ length: directCount + 3 }, (_, index) => ({
     key: dispatch
       ? `dispatch://EXAMPLE-${index + 30}/artifact/plan`
       : `https://github.com/example/repo/pull/${index + 1}`,
@@ -37,38 +47,64 @@ async function population(kind: ShadowKind, directCount: number) {
     question: "Release the change?",
     options: ["Release", "Wait"],
     verdict: { choice: "Release", text: "The build has passed.", category: "act" },
+    verdictEntry: `verdict-${index}`,
   }));
-  const wakeId = "receipt-fixture-wake";
+  const session = "sample-session";
+  const issue = "EXAMPLE-24";
   const wokeAt = "2026-01-02T00:00:00Z";
-  const records: SamplingRecord[] = [];
-  const selected = await recordSampleWake({ wakeId, wokeAt, share: 1, items }, async (record) => {
-    records.push(record);
-  });
-  const samples = await Promise.all(
-    selected.slice(0, -1).map((item, index) =>
-      openSample(
-        fixSample(item, wokeAt),
-        async (entry) => entry,
-        async () => ({
-          ask: `dispatch://EXAMPLE-24/ask/abdac070-7713-11ee-b962-${String(index).padStart(12, "0")}`,
-          openedAt: "2026-01-02T00:01:00Z",
-        })
-      )
-    )
-  );
-  const answers: SampleAnswer[] = samples.map(({ ask }, index) => ({
-    ask,
-    actor: {
-      kind: "user",
-      id: owner,
-      ...(index === directCount ? { act: { token_name: "cover" } } : {}),
+  const journal: SampleJournalRecord[] = [];
+  const selected = await recordSampleWake(
+    { wakeId, wokeAt, share, items },
+    async (record) => {
+      journal.push(record);
     },
-    user: owner,
-    at: "2026-01-02T00:04:00Z",
-    choice: "Release",
-  }));
-  const opened = samples.map((sample) => ({ wakeId, sample }));
-  return { kind, project: "EXAMPLE", report, measuredAt, owner, records, opened, answers };
+    () => 0
+  );
+  for (const [index, item] of selected.slice(0, -1).entries()) {
+    const identity = identityOf(item);
+    const sample = fixSample(item, wokeAt);
+    const openedEventId = index + 1 + eventOffset;
+    const id = String(openedEventId).padStart(12, "0");
+    const ask = `dispatch://${issue}/ask/abdac070-7713-11ee-b962-${id}`;
+    journal.push(
+      { type: "fixed", wakeId, sample },
+      {
+        type: "opening",
+        wakeId,
+        identity,
+        attempt: 1,
+        hash: sample.hash,
+        key: sampleRequestKey(wakeId, identity),
+        request: neutralSampleAsk(item, owner, issue),
+        authScope: "fixture-proxy",
+        session,
+        at: wokeAt,
+      },
+      {
+        type: "opened",
+        wakeId,
+        identity,
+        hash: sample.hash,
+        ask,
+        session,
+        openedAt,
+        openedEventId,
+      }
+    );
+    if (index === directCount) continue;
+    journal.push({
+      type: "answer",
+      ask,
+      answer: {
+        ask,
+        actor: { kind: "user", id: owner },
+        user: owner,
+        at: "2026-01-02T00:04:00Z",
+        choice: "Release",
+      },
+    });
+  }
+  return { kind, project: "EXAMPLE", report, measuredAt, owner, journal };
 }
 
 for (const kind of SHADOW_KINDS) {
@@ -183,23 +219,32 @@ test("a round at its configured floor can remain above the owner's disagreement 
 
 test("a fresh ask cannot count the same GitHub item revision twice", async () => {
   const evidence = await population("code_owner_reviews", 1);
-  const [original] = evidence.opened;
-  if (!original) throw new Error("The fixture needs an in-scope sample");
-  const wakeId = "second-wake";
-  const records = [
-    ...evidence.records,
-    ...evidence.records.map((record) => ({ ...record, wakeId })),
-  ];
-  const sample = {
-    ...original.sample,
-    ...fixSample({ ...original.sample.item, samplingWakeId: wakeId }, original.sample.fixedAt),
-    ask: "dispatch://EXAMPLE-24/ask/abdac070-7713-11ee-b962-ffffffffffff",
-  };
+  const second = await population("code_owner_reviews", 1, {
+    wakeId: "second-wake",
+    share: 0.5,
+    eventOffset: 100,
+  });
   await expect(
     makeShadowRoundReceipt(
-      { ...evidence, records, opened: [...evidence.opened, { wakeId, sample }] },
+      { ...evidence, journal: [...evidence.journal, ...second.journal] },
       writer,
       10
     )
-  ).rejects.toThrow(/each sampled item and revision at most once/);
+  ).rejects.toThrow(/selected in wakes/);
+});
+
+test("F2 refuses a projected shadow round receipt", async () => {
+  const { journal, ...evidence } = await population("questions", 45);
+  const { records, opened, answers } = readSampleJournal(journal);
+  const projection = JSON.parse(JSON.stringify({ ...evidence, records, opened, answers }));
+  await expect(makeShadowRoundReceipt(projection, writer, 20)).rejects.toThrow("sample journal");
+});
+
+test("F2 issues a round receipt for a journal whose Dispatch clock is behind the worker's", async () => {
+  const evidence = await population("questions", 45, { openedAt: "2026-01-01T23:59:59.950Z" });
+  expect(await makeShadowRoundReceipt(evidence, writer, 20)).toMatchObject({
+    state: "met",
+    owner_answers: 45,
+    total: 47,
+  });
 });

@@ -1,4 +1,10 @@
 import { expect, test } from "bun:test";
+import {
+  neutralSampleAsk,
+  sampleRequestKey,
+} from "../../../skills/owner-proxy/scripts/lib/sample-commitment.ts";
+import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
+import type { SampleJournalRecord } from "../../../skills/owner-proxy/scripts/lib/sample-types.ts";
 import { auditSampling, type SamplingAuditInput } from "../sampling-audit";
 import type { SampleAnswer, SamplingItem, SamplingRecord } from "../shadow-sample";
 import * as sampler from "../shadow-sample";
@@ -20,6 +26,7 @@ function item(key: string, fields: Partial<SamplingItem> = {}): SamplingItem {
     question: "Which color should the test fixture use?",
     options: ["blue", "red"],
     verdict: { category: "act", choice: "blue", text: "Private fixture verdict." },
+    verdictEntry: `verdict-${key}`,
     ...fields,
   };
 }
@@ -161,8 +168,7 @@ test("C9 sampling catches the oldest-only plant at the same draw share and prese
       () => draws[representativeIndex++]
     );
   }
-  const audit = (records: SamplingRecord[]) =>
-    auditSampling({ records, opened: [], answers: [], owner, movedKinds: [] });
+  const audit = (journal: SamplingRecord[]) => auditSampling({ journal, owner, movedKinds: [] });
   expect(oldest.records.filter(({ type }) => type === "population")).toEqual(
     representative.records.filter(({ type }) => type === "population")
   );
@@ -261,38 +267,58 @@ test("C9 sampling joins only selected revisions and keeps kinds without direct a
     item("skipped"),
   ];
   const values = [0.02, 0.04, 0.03, 0.5];
+  const wakeId = "fixture-join";
   const selected = await sampler.recordSampleWake(
-    { wakeId: "fixture-join", wokeAt, share: 0.1, items },
+    { wakeId, wokeAt, share: 0.1, items },
     persist,
     () => values.shift() ?? Number.NaN
   );
-  async function opened(sample: SamplingItem) {
-    return {
-      wakeId: "fixture-join",
-      sample: await sampler.openSample(
-        sampler.fixSample(sample, fixedAt),
-        async (commitment) => commitment,
-        async () => ({ ask: `${sample.key}:ask`, openedAt })
-      ),
-    };
+  const issue = "EXAMPLE-1";
+  const session = "audit-session";
+  const ask = "dispatch://EXAMPLE-1/ask/843b4aec-2804-42a5-9459-000000000001";
+  const coverAsk = "dispatch://EXAMPLE-1/ask/843b4aec-2804-42a5-9459-000000000002";
+  function openedRows(item: SamplingItem, ref = ask, openedEventId = 1): SampleJournalRecord[] {
+    const sample = sampler.fixSample(item, fixedAt);
+    const identity = identityOf(item);
+    return [
+      { type: "fixed", wakeId, sample },
+      {
+        type: "opening",
+        wakeId,
+        identity,
+        attempt: 1,
+        hash: sample.hash,
+        key: sampleRequestKey(wakeId, identity),
+        request: neutralSampleAsk(item, owner, issue),
+        authScope: "fixture-proxy",
+        session,
+        at: fixedAt,
+      },
+      {
+        type: "opened",
+        wakeId,
+        identity,
+        hash: sample.hash,
+        ask: ref,
+        session,
+        openedAt,
+        openedEventId,
+      },
+    ];
   }
   const answer: SampleAnswer = {
-    ask: "fixture:c9:answered:ask",
+    ask,
     actor: { kind: "user", id: owner },
     user: owner,
     at: answeredAt,
     choice: "blue",
   };
   const input: SamplingAuditInput = {
-    records,
-    opened: [await opened(selected[0]), await opened(selected[1])],
-    answers: [
-      answer,
-      {
-        ...answer,
-        ask: "fixture:c9:cover:ask",
-        actor: { ...answer.actor, act: { token_name: "fixture-cover" } },
-      },
+    journal: [
+      ...records,
+      ...openedRows(selected[0]),
+      ...openedRows(selected[1], coverAsk, 2),
+      { type: "answer", ask, answer },
     ],
     owner,
     movedKinds: [
@@ -303,8 +329,8 @@ test("C9 sampling joins only selected revisions and keeps kinds without direct a
   const report = await auditSampling(JSON.parse(JSON.stringify(input)));
   expect(report).toMatchObject({ eligible: 4, selected: 3, answered: 1, unanswered: 2 });
   expect(report.draws.map(({ key, ask, answeredAt }) => [key, ask, answeredAt])).toEqual([
-    ["fixture:c9:answered", "fixture:c9:answered:ask", "2020-01-02T00:03:00Z"],
-    ["fixture:c9:cover", "fixture:c9:cover:ask", null],
+    ["fixture:c9:answered", ask, "2020-01-02T00:03:00Z"],
+    ["fixture:c9:cover", coverAsk, null],
     ["fixture:c9:not-opened", null, null],
   ]);
   expect(report.postMove).toEqual({
@@ -322,24 +348,47 @@ test("C9 sampling joins only selected revisions and keeps kinds without direct a
     status: "pending",
     kinds: [{ kind: "questions", answered: 0, status: "pending" }],
   });
-  await expect(auditSampling({ ...input, opened: [await opened(items[3])] })).rejects.toThrow(
-    /selected/
-  );
   await expect(
-    auditSampling({ ...input, opened: [await opened({ ...items[0], revision: "later" })] })
-  ).rejects.toThrow(/selected/);
+    auditSampling({ ...input, journal: [...records, ...openedRows(items[3])] })
+  ).rejects.toThrow(/commitment/);
   await expect(
-    auditSampling({ ...input, opened: [await opened({ ...selected[0], source: "github" })] })
-  ).rejects.toThrow(/match a distinct recorded draw/);
-  await expect(auditSampling({ ...input, records: records.slice(0, 1) })).rejects.toThrow(
+    auditSampling({
+      ...input,
+      journal: [...records, ...openedRows({ ...selected[0], revision: "later" })],
+    })
+  ).rejects.toThrow(/commitment/);
+  await expect(
+    auditSampling({
+      ...input,
+      journal: [...records, ...openedRows({ ...selected[0], source: "github" })],
+    })
+  ).rejects.toThrow(/commitment/);
+  await expect(auditSampling({ ...input, journal: records.slice(0, 1) })).rejects.toThrow(
     /selection/
   );
+  await expect(
+    auditSampling({
+      ...input,
+      journal: [
+        ...input.journal,
+        {
+          type: "answer",
+          ask: coverAsk,
+          answer: {
+            ...answer,
+            ask: coverAsk,
+            actor: { ...answer.actor, act: { token_name: "fixture-cover" } },
+          },
+        },
+      ],
+    })
+  ).rejects.toThrow("no single opened ask");
   const selection = records[1];
   if (selection.type !== "selection") throw new Error("Fixture selection missing");
   await expect(
     auditSampling({
       ...input,
-      records: [
+      journal: [
         records[0],
         { ...selection, selected: [selection.selected[0], selection.selected[0]] },
       ],
@@ -347,16 +396,21 @@ test("C9 sampling joins only selected revisions and keeps kinds without direct a
   ).rejects.toThrow(/duplicated/);
   const otherWake = recorder();
   await sampler.recordSampleWake(
-    { wakeId: "fixture-other-wake", wokeAt, share: 0.1, items: [items[0]] },
+    { wakeId: "fixture-other-wake", wokeAt, share: 0.2, items: [items[0]] },
     otherWake.persist,
-    () => 0.01
+    () => 0.9
   );
   await expect(
     auditSampling({
       ...input,
-      records: [...records, ...otherWake.records],
-      opened: [{ ...input.opened[0], wakeId: "fixture-other-wake" }],
-      answers: [answer],
+      journal: [
+        ...records,
+        ...otherWake.records,
+        ...openedRows(selected[0]).map((record) =>
+          record.type === "opened" ? { ...record, wakeId: "fixture-other-wake" } : record
+        ),
+        { type: "answer", ask, answer },
+      ],
     })
-  ).rejects.toThrow(/match a distinct recorded draw/);
+  ).rejects.toThrow(/no matching stored commitment/);
 });
