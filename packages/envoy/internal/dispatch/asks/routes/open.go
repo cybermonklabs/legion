@@ -149,11 +149,18 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input AskInput) (asking.Ne
 		}
 		ask.AskedOf = &login
 	}
-	ask.Under, err = h.under(r, owner, input)
+	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	if ask.Under != nil {
+		ask.Under.Reader, err = h.Kit.UnderReader(r)
+	}
 	return ask, actor, err
 }
 
-func (h *Routes) under(r *http.Request, owner Owner, input AskInput) (*asking.Under, error) {
+// UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
+// reader whose sight judges it, or nil where the request names none, or why its form is refused.
+func UnderOf(owner asking.Owner, input AskInput) (*asking.Under, error) {
 	if input.After != nil && input.Under == nil {
 		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
 	}
@@ -163,18 +170,14 @@ func (h *Routes) under(r *http.Request, owner Owner, input AskInput) (*asking.Un
 	if err := refuseUnderBeside(owner, input); err != nil {
 		return nil, err
 	}
-	reader, err := h.Kit.UnderReader(r)
-	if err != nil {
-		return nil, err
-	}
-	under := &asking.Under{After: input.After, RespondsTo: input.RespondsTo, Reader: reader}
+	under := &asking.Under{After: input.After, RespondsTo: input.RespondsTo}
 	if input.Under != nil {
 		under.Address = *input.Under
 	}
 	return under, nil
 }
 
-func refuseUnderBeside(owner Owner, input AskInput) error {
+func refuseUnderBeside(owner asking.Owner, input AskInput) error {
 	member := "under"
 	if input.Under == nil {
 		member = "responds_to"

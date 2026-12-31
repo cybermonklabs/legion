@@ -62,7 +62,7 @@ The generated exact-route cases compare kind and profile rules, including denied
 ## Gaps
 
 - `Validate` and `hostsOK` model validity, not Go's diagnostic text, indexes, or which validation error it returns first.
-- `CheckKind` and `shellName` are not modeled, including checks of credential ways, host fields on kind allow rows, grant durations, and shell variable names.
+- `CheckKind` and `ShellName` are not modeled, including checks of credential ways, host fields on kind allow rows, grant durations, and shell variable names.
 - `Kind.Variables`, `Kind.Ways`, `Kind.PlaceholderPrefix` and `Kind.MaxGrant` are not read, and `Binding.Way` has no effect on the model's decision.
 - `Rules.HostsOf` has no separate model for returning the hosts of a named binding.
 - `AllowHosts` has no model for projecting and deduplicating the hosts of an allow list.
