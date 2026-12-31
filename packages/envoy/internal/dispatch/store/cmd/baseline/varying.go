@@ -322,7 +322,7 @@ The line gives only the start of each statement. Read the full statement in its 
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
-  - If the statement makes a function that holds a REVOKE, pg_dump shows the function, but not a right that the function takes away. If no migration calls the function, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside a function. Make the cut after a deploy of that migration, and add the function to the list dumpedBlocks. ` + alsoInTheTest + `
+  - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. ` + alsoInTheTest + `
   - If it does not, add the statement to the list guards. The baseline then repeats the statement. ` + alsoInTheTest + `
 
 If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
@@ -404,10 +404,11 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard,
 				continue
 			}
 			parsed, err := pgquery.Parse(statement)
-			if err != nil && carriedUnread.MatchString(statement) {
+			takesInRoutine := revokeInRoutine.MatchString(statement)
+			if err != nil && !takesInRoutine && carriedUnread.MatchString(statement) {
 				continue
 			}
-			if err != nil || revokeInFunction.MatchString(statement) || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
+			if err != nil || takesInRoutine || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
 				start := strings.Join(strings.Fields(statement), " ")
 				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
 			}
@@ -421,7 +422,7 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard,
 
 var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
 
-var revokeInFunction = regexp.MustCompile(`(?is)^create\s+(?:or\s+replace\s+)?function\b.*\brevoke\b`)
+var revokeInRoutine = regexp.MustCompile(`(?is)^create\s+(?:or\s+replace\s+)?(?:function|procedure)\b.*\brevoke\b`)
 
 var (
 	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w."]+)\s+to\s+(\w+)\s*;`)

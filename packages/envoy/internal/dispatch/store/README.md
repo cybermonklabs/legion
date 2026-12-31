@@ -255,7 +255,7 @@ A statement that the cut's parser cannot read, such as a form that PostgreSQL 18
 An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
 An undeclared `REVOKE` outside a block passes only on named tables, columns of tables or functions, from `PUBLIC` or roles that the baseline makes, and without `GRANT OPTION FOR` or `CASCADE`.
 One from a role on a function must also give the function's arguments, because the cut cannot follow a function by its name alone.
-The cut refuses an undeclared function whose text holds the word `REVOKE`, because a migration that calls it takes a right away unseen.
+The cut refuses an undeclared function or procedure whose text holds the word `REVOKE`, because a migration that calls it takes a right away unseen.
 `pg_dump` writes the rights that a role has, and never one that a file took away, so on a server whose default rights open new objects to the role, the baseline would leave the object open.
 The cut therefore repeats each such `REVOKE` after the baseline's objects and before the dumped rights, so a right that a later file gives back stays (`cmd/baseline/revokes.go`).
 It leaves `PUBLIC` out of one on a function, because the dump writes that itself.

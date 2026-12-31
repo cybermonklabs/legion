@@ -356,6 +356,8 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"revoke execute on function f from reader",
 		"create function close_t() returns void language plpgsql as $$ begin revoke all on t from reader; end $$",
 		"create or replace function close_t() returns void language sql as 'revoke all on t from reader'",
+		"create or replace procedure close_t() language plpgsql as $$ begin revoke all on t from reader; end $$",
+		"create function close_t() returns void language plpgsql not strict as $$ begin revoke all on t from reader; end $$",
 		"revoke select on t from other",
 		"revoke select on t from current_user",
 		"revoke select on t from public, other",
