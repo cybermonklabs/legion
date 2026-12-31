@@ -7,6 +7,7 @@ import type { Seen } from "./judge";
 import { duePlace } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey, type SessionAnswer } from "./types";
+import { isPageOpen } from "./waits";
 
 const STILL_MS = 2 * 60_000;
 
@@ -19,14 +20,12 @@ export const hostCall = (name: string): string => `host ${name}`;
  * before or, without that, from this one on. */
 export const CONNECTION = "connection";
 
-const isReadOwed = ({ fullOn, highestHeard, page, pageThrough, reached, slept }: Facts): boolean =>
-  fullOn !== undefined ||
-  pageThrough === undefined ||
-  highestHeard > reached ||
-  page?.page.more === true ||
-  page?.page.retry_after_ms !== undefined ||
-  slept.isLost ||
-  slept.after !== undefined;
+const isReadOwed = (facts: Facts): boolean =>
+  isPageOpen(facts) ||
+  facts.pageThrough === undefined ||
+  facts.highestHeard > facts.reached ||
+  facts.slept.isLost ||
+  facts.slept.after !== undefined;
 
 /** @internal A call goes out. Where an earlier one of its kind still waits, the standstill has begun with that one. */
 export const begins = (stands: Stands, key: string, now: number): Stands =>

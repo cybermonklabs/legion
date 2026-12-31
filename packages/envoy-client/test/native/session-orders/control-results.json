@@ -2102,6 +2102,46 @@
       "status": "found",
       "statement": "follows: a whole list leaves out a follow that waits for its answer",
       "order": "list is answered late, and its topics have to wait → list gets its late answer → list is answered, and its topics have to wait → the host follows the name of its subagent → the host follows its topic once more → list finds no list"
+    },
+    {
+      "id": "278",
+      "depth": 7,
+      "start": "a put-off message behind a mailbox that came and went",
+      "status": "found",
+      "statement": "calls: beyond_reading (mail)",
+      "order": "heartbeat is answered → mail is answered from a full record → the log and the records are restored → heartbeat is answered → list is answered → time passes → a late live copy comes"
+    },
+    {
+      "id": "279",
+      "depth": 4,
+      "start": "an ask for the list beside a whole one",
+      "status": "found",
+      "statement": "removals: the host hears of a removal that no answer that counts has named",
+      "order": "the service takes a topic off → heartbeat is answered late → the host handles the oldest and gives the end a second → heartbeat gets its late answer"
+    },
+    {
+      "id": "280",
+      "depth": 9,
+      "start": "a read for a gap",
+      "status": "found",
+      "statement": "receipts: a place that an answer showed lower goes again before its pause",
+      "order": "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place"
+    },
+    {
+      "id": "281",
+      "depth": 9,
+      "start": "a read for a gap",
+      "status": "found",
+      "statement": "receipts: a place that an answer showed lower goes again before its pause",
+      "order": "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place"
+    },
+    {
+      "id": "282",
+      "depth": 4,
+      "start": "a read for a gap",
+      "status": "found",
+      "statement": "receipts: a gap that the host has saved does not go at once",
+      "order": "mail is answered → the host handles the oldest → receipt is answered with a lower place → the host handles the oldest"
     }
   ]
 }

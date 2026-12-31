@@ -58,6 +58,7 @@ export interface Mailbox {
   readonly dropped: readonly Dropped[];
   readonly savedGaps: readonly SessionGapId[];
   readonly confirmedGaps: readonly SessionGapId[];
+  readonly namedGaps: readonly SessionGapId[];
   readonly reach: bigint;
   readonly hasMore: boolean;
   readonly waits: readonly PageWait[];
@@ -126,6 +127,7 @@ export function newMailbox(session: string): Mailbox {
     dropped: [],
     savedGaps: [],
     confirmedGaps: [],
+    namedGaps: [],
     reach: 0n,
     hasMore: false,
     waits: [],
@@ -763,6 +765,13 @@ function withGap(gaps: readonly SessionGapId[], gap: SessionGapId): readonly Ses
 export function saveGap(state: Mailbox, gap: SessionGapId): Mailbox {
   return { ...state, savedGaps: withGap(state.savedGaps, gap) };
 }
+
+export function nameGaps(state: Mailbox, gaps: readonly SessionGapId[]): Mailbox {
+  return { ...state, namedGaps: gaps.reduce(withGap, state.namedGaps) };
+}
+
+export const isGapNew = ({ namedGaps }: Mailbox, gap: SessionGapId): boolean =>
+  !isAmong(namedGaps, gap);
 
 export const hasSavedGap = ({ savedGaps, confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>
   isAmong(savedGaps, gap) || isAmong(confirmedGaps, gap);
