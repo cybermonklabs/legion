@@ -1,29 +1,14 @@
-import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
-
 import type {
   CommentDelivery,
   CommentWithTrees,
   HandoffSummary,
   IssueAskThreadRow,
-  MessageDeliveryMode,
 } from "../../api/types";
+import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import type { ListedReplies, ListedReply } from "./composer-model";
-import {
-  type DeliveryOutcome,
-  deliveryMode,
-  deliveryOutcomeState,
-  rowAnsweredWithError,
-} from "./delivery";
-
-export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
-  readonly answeredWithError: boolean;
-  readonly delivery: MessageDeliveryMode;
-  readonly neverTried: boolean;
-  readonly state: DeliveryOutcome["state"];
-};
 
 export type ConversationFilter = "all" | "closed" | "open";
 
@@ -51,18 +36,6 @@ export interface ConversationInput {
   readonly handoffs: readonly HandoffSummary[];
 }
 
-export function commentDeliveries(
-  deliveries: readonly CommentDelivery[]
-): CommentDeliveryAttempt[] {
-  return deliveries.map((row) => ({
-    ...row,
-    answeredWithError: rowAnsweredWithError(row),
-    delivery: deliveryMode(row.delivery) ?? "steer",
-    neverTried: sendNeverTried(row),
-    state: deliveryOutcomeState(row.state),
-  }));
-}
-
 export function latestAttempts(
   deliveries: readonly Pick<CommentDelivery, "attempt" | "target">[]
 ): ReadonlyMap<string, number> {
@@ -73,10 +46,12 @@ export function latestAttempts(
   return latest;
 }
 
+export type ThreadAnswer = Pick<CommentWithTrees, "answers" | "author" | "reply_to">;
+
 export function targetHasPost(
   post: Pick<CommentWithTrees, "id">,
   attempt: Pick<CommentDelivery, "accepted_as" | "reply_id" | "session_id" | "target">,
-  thread: readonly Pick<CommentWithTrees, "answers" | "author" | "reply_to">[]
+  thread: readonly ThreadAnswer[]
 ): boolean {
   return (
     attempt.accepted_as === "user_turn" ||
@@ -99,10 +74,6 @@ function newest(at: string, candidate: string | null | undefined): string {
     return at;
   }
   return compareTimestamps(candidate, at) > 0 ? candidate : at;
-}
-
-export function isUnread(at: string, unreadFrom: string | undefined): boolean {
-  return unreadFrom !== undefined && compareTimestamps(at, unreadFrom) >= 0;
 }
 
 export function rootOf(
@@ -249,12 +220,6 @@ export function buildConversations({
   return conversations.sort(
     (left, right) => compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id)
   );
-}
-
-export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || left.length !== right.length) return false;
-  return left.every((item, index) => item === right[index]);
 }
 
 export function sameConversation(left: Conversation, right: Conversation): boolean {

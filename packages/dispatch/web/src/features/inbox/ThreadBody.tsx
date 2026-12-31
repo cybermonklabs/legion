@@ -110,6 +110,7 @@ import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { UnreadDot } from "./UnreadDot";
@@ -679,7 +680,10 @@ function CommentThreadBody({
     (read?.replies?.at(-1) ?? read?.comment)?.created_at
   );
   const posts = read?.replies ?? NO_COMMENTS;
-  const replies = useMemo(() => posts.map((reply) => commentTurn(reply)), [posts]);
+  const replies = useMemo(
+    () => posts.map((reply) => issueTurn(reply, thread.thread_id, posts)),
+    [posts, thread.thread_id]
+  );
   const root = read?.comment;
   return (
     <QuotableReplyThread
@@ -720,11 +724,31 @@ function CommentThreadBody({
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
-      root={root === undefined ? undefined : commentTurn(root)}
+      root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
       sending={sending}
       thread={thread}
       turnActions={turnActions}
     />
+  );
+}
+
+function issueTurn(
+  comment: CommentWithTrees,
+  threadId: string,
+  posts: readonly CommentWithTrees[]
+): ThreadTurn {
+  const failures = threadMentionFailures(comment, {
+    reads: [commentQuery(threadId).queryKey],
+    thread: posts,
+  });
+  return commentTurn(
+    comment,
+    failures === null ? undefined : (
+      <>
+        {comment.suggestion === null ? null : <TurnSuggestion comment={comment} />}
+        {failures}
+      </>
+    )
   );
 }
 

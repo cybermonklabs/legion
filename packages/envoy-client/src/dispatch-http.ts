@@ -95,7 +95,6 @@ import type {
   PostHistoryRead,
   PremortemConvertInput,
   PremortemReport,
-  Priorities,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -142,11 +141,13 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
+  isIssueCloseRefusal,
   jitteredDelay,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   parseAsOfAbsent,
+  putOrDeleteReadsKey,
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
@@ -178,6 +179,7 @@ import {
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
+  type PrioritiesV2,
   type ProjectV2,
   type ResolveAskStateInput,
   type WorkflowRunReportInput,
@@ -587,6 +589,8 @@ export class DispatchUnreachableError extends Error {
   }
 }
 
+const PRIORITY_PAGE = 200;
+
 const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
@@ -979,7 +983,12 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  /** The write commits steps on other issues before Dispatch decides the named issue's close (a
+   *  status change with include_children or unlink_children), so a refusal of that close can
+   *  follow writes that landed. */
+  readonly commitsStepsFirst: boolean;
   readonly refusals: readonly RefusalWording[];
+  readonly prefer: string | undefined;
 }
 
 interface ProxyTransport {
@@ -1263,7 +1272,11 @@ function storedNothing(status: number, code: string | undefined): boolean {
   );
 }
 
-function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
+function answerEvent(
+  answer: WriteAnswer,
+  canTellDeadToken: boolean,
+  commitsStepsFirst: boolean
+): WriteEvent {
   const { status } = answer.response;
   if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
   if (status >= 200 && status < 300) {
@@ -1288,6 +1301,14 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
+    if (
+      status === 503 &&
+      !commitsStepsFirst &&
+      answer.echoed &&
+      answer.error !== undefined &&
+      isIssueCloseRefusal(status, answer.code)
+    )
+      return "try-later";
     return mayHaveReachedServer(status) ? "may-have-run" : "try-later";
   }
   if (!answer.echoed) return "unjudged";
@@ -1418,7 +1439,7 @@ const UNKEYED_REQUESTS = {
 
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
-type WriteMethod = "POST" | "PATCH" | "PUT";
+type WriteMethod = DispatchApiMethod;
 
 type WriteRow = ZodType;
 
@@ -1427,7 +1448,10 @@ interface WriteOptions {
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
+  readonly commitsStepsFirst?: boolean | undefined;
   readonly refusals?: readonly RefusalWording[] | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly prefer?: string | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1953,7 +1977,9 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
     try {
-      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input, {
+        commitsStepsFirst: input.include_children === true || input.unlink_children === true,
+      });
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         statusChangeNoRouteRefusal(this.#baseUrl, route)
@@ -2068,8 +2094,22 @@ export class DispatchClient {
     return this.#read(["api", "v1", "asks", "open"], { project }, read);
   }
 
-  async priorities(projects: readonly string[] = []): Promise<Priorities> {
-    return this.#json("GET", ["api", "v1", "priorities"], undefined, { project: projects });
+  async priorities(projects: readonly string[] = []): Promise<PrioritiesV2> {
+    const read = (offset: number) =>
+      this.#json<PrioritiesV2>("GET", ["api", "v2", "priorities"], undefined, {
+        project: projects,
+        include: "fault_issues",
+        limit: PRIORITY_PAGE,
+        offset,
+      });
+    const first = await read(0);
+    const items = [...(first.items ?? [])];
+    while (items.length < first.total) {
+      const { items: next } = await read(items.length);
+      if (next === null || next.length === 0) break;
+      items.push(...next);
+    }
+    return { ...first, items };
   }
 
   async sessionAnswers(
@@ -2676,16 +2716,13 @@ export class DispatchClient {
   }
 
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+    return this.#write(
       "DELETE",
       ["api", "v2", "artifacts", id],
+      WRITE_ROWS.deleteArtifact,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
@@ -2863,7 +2900,8 @@ export class DispatchClient {
   }
 
   async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {
-    return this.#json("PUT", ["api", "v2", "asks", id, "followers", sessionId], { actor });
+    const path = ["api", "v2", "asks", id, "followers", sessionId];
+    return this.#write("PUT", path, WRITE_ROWS.followAsk, { actor });
   }
 
   async unfollowAsk(
@@ -2871,16 +2909,13 @@ export class DispatchClient {
     sessionId: string,
     actor: Actor
   ): Promise<undefined | WriteValue<null>> {
-    const answer = await this.#json<"" | WriteValue<null>>(
+    return this.#write(
       "DELETE",
       ["api", "v2", "asks", id, "followers", sessionId],
+      WRITE_ROWS.unfollowAsk,
       { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+      { prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
-    return answer === "" ? undefined : answer;
   }
 
   async followCommentThread(
@@ -3005,7 +3040,6 @@ export class DispatchClient {
     );
   }
 
-  /** Read the assigned pull and check its recorded merge against the local head. */
   async mergedWorkflowPull(
     issue: string,
     subject: { claim: string; launch: number; repository: string; branch: string; head: string }
@@ -3048,7 +3082,9 @@ export class DispatchClient {
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
     const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
-    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
+    await this.#write("PUT", path, WRITE_ROWS.reportUnsubscribeRequest, {
+      actor: { kind: "session", id: sessionID },
+    });
   }
 
   async writePersonWait(
@@ -3061,7 +3097,9 @@ export class DispatchClient {
   ): Promise<WorkflowWait> {
     const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
     if ("disposition" in input) path.push("acknowledgement");
-    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    const wait = await this.#write<WorkflowWait>("PUT", path, WRITE_ROWS.writePersonWait, input, {
+      signal,
+    });
     if (
       wait?.id !== id ||
       !wait.declared?.event_id ||
@@ -3488,7 +3526,7 @@ export class DispatchClient {
       url,
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" },
       "application/json",
-      undefined,
+      options.signal,
       write,
       options.via,
       options.beforeSend
@@ -3745,7 +3783,12 @@ export class DispatchClient {
     method: WriteMethod,
     url: string,
     row: WriteRow,
-    { key, refusals = [] }: Pick<WriteOptions, "key" | "refusals">
+    {
+      key,
+      refusals = [],
+      prefer,
+      commitsStepsFirst = false,
+    }: Pick<WriteOptions, "key" | "refusals" | "prefer" | "commitsStepsFirst">
   ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
@@ -3753,6 +3796,8 @@ export class DispatchClient {
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
       progress: { sent: 0, running: false, toldRunning: false },
+      prefer,
+      commitsStepsFirst,
     };
   }
 
@@ -3814,6 +3859,7 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
+    const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -3847,7 +3893,12 @@ export class DispatchClient {
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes
+        ? {
+            Prefer: WRITE_RECIPIENTS_PREFERENCE,
+            ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
+          }
+        : undefined,
       writes ? undefined : { spent: false }
     );
     if (!response.ok) {
@@ -4138,6 +4189,7 @@ export class DispatchClient {
     const headers: Record<string, string> = {
       Accept: accept,
       [IDEMPOTENCY_KEY_HEADER]: key,
+      ...(write.prefer === undefined ? {} : { Prefer: write.prefer }),
     };
     if (body !== undefined) headers["Content-Type"] = body.type;
     const {
@@ -4242,7 +4294,11 @@ export class DispatchClient {
         };
       }
       return {
-        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold),
+        event: answerEvent(
+          answer,
+          credential.stale !== undefined && !deadTokenTold,
+          write.commitsStepsFirst
+        ),
         answer,
         presented,
         sent,

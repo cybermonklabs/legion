@@ -15,8 +15,6 @@ var ErrStaleFixFindingForTest = errStaleFixFinding
 
 const IntentPastBoundFormatForTest = intentPastBoundFormat
 
-var LeftUnsentForTest = SendOutcome.leftUnsent
-
 const MaxCommentMentionsForTest = maxCommentMentions
 
 func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {

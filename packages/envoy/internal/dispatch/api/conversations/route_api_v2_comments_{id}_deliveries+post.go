@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several " +
 			"mentions must name; another mode, no target on a comment of several mentions, and a target that is none of " +
 			"its mentions are 400 MENTION_INPUT. A bearer names its session in actor. A post of a direct conversation " +
-			"is retried by a person or by its session: another session is 403 THREAD_FORBIDDEN. The new attempt has a key of its own, also while an earlier one " +
+			"is retried by a person, by its session or by the session that wrote it: another session is 403 THREAD_FORBIDDEN. The new attempt has a key of its own, also while an earlier one " +
 			"waits, which is settled failed once the new one delivered the comment. Answers 201 the attempt as the relay settled it within a second, or pending; a comment with no " +
 			"mentions is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
 		Handler:  (&Server{Server: s}).createCommentDeliveryV2,

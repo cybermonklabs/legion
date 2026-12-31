@@ -15,7 +15,6 @@ import {
   getIssue,
   mintAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
   putProjectDefaultRepository,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
@@ -45,6 +44,7 @@ import { dispatchProcesses, pinnedTo } from "./harness-processes";
 import { frontLiveView } from "./live-views";
 import { sql } from "./psql";
 import { expandedComment, referenceSession, SESSION_ID } from "./reference-surfaces";
+import { answerAgentStream } from "./stack-bus";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -160,6 +160,8 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
+let stopAgentStream: (() => Promise<void>) | undefined;
+
 type Surface = "comment" | "ask" | "message" | "document" | "agent";
 
 interface Written {
@@ -187,9 +189,10 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
     issue: issue.key,
     message: (await createMessage(issue.key, { body: text })).id,
   };
-  await publishAgentStreamFrame(
-    SESSION_ID,
-    {
+  await stopAgentStream?.();
+  stopAgentStream = await answerAgentStream(SESSION_ID, {
+    history: {},
+    replay: {
       frames: [
         {
           kind: "message",
@@ -207,8 +210,7 @@ async function writeEverywhere(text: string, project = "SNIP"): Promise<Written>
       session_id: SESSION_ID,
       v: 1,
     },
-    "replay"
-  );
+  });
   return written;
 }
 
@@ -274,6 +276,11 @@ async function checkPlainForBob(
 
 test.beforeEach(async ({ page }) => {
   await watchSnippetAnswers(page.context());
+});
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {

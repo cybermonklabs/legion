@@ -21,41 +21,14 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fb0bf3d57-fbd9-491f-913a-1423018d9713&read=%2Fapi%2Fv1%2Fasks%2Fa076235d-143a-4a4c-a325-5bf2fc6ddd5a",
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/b77c2741-66a1-4ecd-be1e-de6f53df8774/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
-    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   },
   {
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
-    row: "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/issues/AGT-1/state body:c67889f562dd9540d8fb615c1e9f970cdf981f82d0ec457764278528e97543d8",
-    row: "a long agent name with no space never widens the Conversation tab",
   }
 );
 

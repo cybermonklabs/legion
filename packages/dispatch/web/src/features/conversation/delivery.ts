@@ -5,9 +5,10 @@ import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type DeliveryAttemptState,
   failedSendText,
+  sendNeverTried,
 } from "@legion/contracts/dispatch-api-constants";
 
-import type { CommentDelivery } from "../../api/types";
+import type { AgentStateRow, CommentDelivery } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentPart } from "../refs/AgentName";
@@ -47,6 +48,23 @@ export function deliveryModesOf(capabilities: readonly string[]): MessageDeliver
     if (mode !== undefined && !modes.includes(mode)) modes.push(mode);
   }
   return modes;
+}
+
+export function capabilitiesForTarget(
+  target: string | null | undefined,
+  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
+): readonly string[] | undefined {
+  if (target === null || target === undefined || agents === undefined) return undefined;
+  if (target.startsWith("session:")) {
+    const held = agents.find((agent) => `session:${agent.session_id}` === target);
+    return held === undefined ? undefined : (held.capabilities ?? []);
+  }
+  if (target.startsWith("role:")) {
+    const role = target.slice("role:".length);
+    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
+    return held === undefined ? undefined : (held.capabilities ?? []);
+  }
+  return undefined;
 }
 
 export const TITLES_JOINER = " and ";
@@ -175,6 +193,51 @@ export function rowAnsweredWithError(row: {
   readonly envelope_id: string | null;
 }): boolean {
   return row.state === "failed" && row.envelope_id !== null;
+}
+
+interface MentionAttemptRow {
+  readonly attempt: number;
+  readonly state: string;
+  readonly target: string;
+}
+
+export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
+  readonly answeredWithError: boolean;
+  readonly delivery: MessageDeliveryMode;
+  readonly neverTried: boolean;
+  readonly state: DeliveryOutcome["state"];
+};
+
+export function commentDeliveries(
+  deliveries: readonly CommentDelivery[]
+): CommentDeliveryAttempt[] {
+  return deliveries.map((row) => ({
+    ...row,
+    answeredWithError: rowAnsweredWithError(row),
+    delivery: deliveryMode(row.delivery) ?? "steer",
+    neverTried: sendNeverTried(row),
+    state: deliveryOutcomeState(row.state),
+  }));
+}
+
+export function failedMentions<Row extends MentionAttemptRow>(rows: readonly Row[]): Row[] {
+  const newest = new Map<string, Row>();
+  for (const row of rows) {
+    const held = newest.get(row.target);
+    if (held === undefined || row.attempt > held.attempt) newest.set(row.target, row);
+  }
+  return [...newest.values()].filter((row) => row.state === "failed");
+}
+
+export function withAnswer<Row extends MentionAttemptRow>(
+  rows: readonly Row[],
+  answer: Row
+): Row[] {
+  const sameTarget = rows.filter((row) => row.target === answer.target);
+  if (sameTarget.some((row) => row.attempt > answer.attempt)) return [...rows];
+  const held = sameTarget.find((row) => row.attempt === answer.attempt);
+  if (held === undefined) return [...rows, answer];
+  return held.state === "pending" ? rows.map((row) => (row === held ? answer : row)) : [...rows];
 }
 
 export function resendable(deleted: PostDeletion | null | undefined): boolean {

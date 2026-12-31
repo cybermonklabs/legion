@@ -1238,7 +1238,7 @@ test("a message quotes into its thread's reply box on the Conversation tab and i
   await releaseFocus(page);
   await dragOver(page, reply, "Both hold", ".");
   await read.release();
-  await expect(row, "the agent read on this page stays in Needs you").toHaveAttribute(
+  await expect(row, "the agent read on this page leaves Needs you").toHaveAttribute(
     "data-agent-section",
     "active"
   );

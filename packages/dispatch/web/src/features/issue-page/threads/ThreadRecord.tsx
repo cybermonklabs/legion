@@ -1,8 +1,8 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { whoAmIQuery } from "../../../api/queries";
+import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
@@ -12,9 +12,10 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-
 import { agentThreadOf, type ReplyTarget } from "../../conversation/composer-model";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
 import { placeInView } from "../../doc/readers-place";
+import { threadMentionFailures } from "../../inbox/ThreadMentionFailures";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
@@ -172,6 +173,13 @@ export function OpenedRecord({
     </li>
   );
 
+  const mentionReads: readonly QueryKey[] = [
+    ["asks", issue.key, "threads"],
+    ["comments", issue.key, "threads"],
+    askQuery(record.thread).queryKey,
+    askThreadQuery(record.thread).queryKey,
+    commentQuery(record.thread).queryKey,
+  ];
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
     const own = !closed && postDeletion(post) === null && isViewer(post.author, viewer);
     const editing = open?.kind === "edit" && open.id === post.id;
@@ -200,7 +208,15 @@ export function OpenedRecord({
         onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         post={post}
-      />
+      >
+        {"suggestion" in post
+          ? threadMentionFailures(post, {
+              fit: "line",
+              reads: mentionReads,
+              thread: record.threadPosts,
+            })
+          : null}
+      </RecordEntry>
     );
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
   });

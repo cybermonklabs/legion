@@ -136,7 +136,7 @@ func (s *server) judgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 	default:
 		return conversations.LayerJudgement{}, nil
 	}
-	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project, caller.Actor.ID, route, step.Path, body)
+	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project.Key(), caller.Actor.ID, route, step.Path, body)
 	switch {
 	case decodeErr != nil:
 		return conversations.LayerJudgement{InputRefusal: decodeErr}, nil

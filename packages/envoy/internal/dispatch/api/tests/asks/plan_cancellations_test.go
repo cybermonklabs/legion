@@ -313,7 +313,7 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	apitest.WantStatus(t, "select the two remaining tasks", rig.PutPlan(t, prior, map[string]any{
 		"tasks": []any{apitest.CloseTask("keep", nil), apitest.CloseTask("drop", nil)},
 	}), http.StatusOK)
-	cancellations := []core.PlanTaskCancellationForTest{
+	cancellations := []report.PlanTaskCancellation{
 		{Task: "keep", Reason: "The protected merge already delivers the change."},
 		{Task: "drop", Reason: "The agreed check still applies without this task."},
 	}

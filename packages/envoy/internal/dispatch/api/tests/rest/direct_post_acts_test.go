@@ -658,6 +658,53 @@ func TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession(t *testing.T) 
 	}
 }
 
+// TestADirectPostIsRetriedByItsSessionAndItsWriter: under a credential that names no project, the
+// session that a direct post is to and the session that wrote it, itself or for its person, each open
+// one attempt. A third session, and one that took over from either of the two, are refused 403
+// THREAD_FORBIDDEN and store none.
+func TestADirectPostIsRetriedByItsSessionAndItsWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	const writer, writersSuccessor = "s-writer", "s-writers-successor"
+	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}})
+	rig.Listener.NameSuccessors(writer, apitest.ReadAsBeforeSuccessors{Successors: []string{writersSuccessor}})
+	person := apitest.MintPersonalToken(t, rig.Handler, "alice", "writes-through-an-agent", []string{model.ScopePerson}).Token
+	for _, wrote := range []struct{ name, author string }{
+		{"for its person", ""},
+		{"under its own name", `{"kind":"session","id":"` + writer + `"}`},
+	} {
+		t.Run("the writer wrote "+wrote.name, func(t *testing.T) {
+			text := apitest.DirectText("An agent writes " + wrote.name)
+			post := testserver.CreatedID(t, apitest.AgentRequest(t, rig.Handler, http.MethodPost,
+				"/api/v1/agents/"+apitest.DirectSession+"/messages?session="+writer, map[string]any{"body": text, "delivery": "btw"}, person))
+			testserver.AwaitIntentsSettled(t, rig.Database, post)
+			if wrote.author != "" {
+				apitest.SeedExec(t, rig.Database, "name the writer as the author", `update comments set author = $2::jsonb where id = $1`, post, wrote.author)
+			}
+			attempts := len(testserver.SettledCommentDeliveries(t, rig.Database, post))
+			for _, route := range []string{"/api/v2/comments/", "/api/v1/messages/"} {
+				retry := func(session string) *httptest.ResponseRecorder {
+					return apitest.BearerRequest(t, rig.Handler, http.MethodPost, route+post+"/deliveries",
+						map[string]any{"delivery": "btw", "actor": apitest.SessionActorOf(session)})
+				}
+				for _, session := range []string{apitest.StrangerSession, apitest.SuccessorSession, writersSuccessor} {
+					apitest.RequireDirectRefusal(t, session+"'s Retry at "+route, retry(session), http.StatusForbidden, "THREAD_FORBIDDEN", text)
+				}
+				for _, session := range []string{writer, apitest.DirectSession} {
+					if response := retry(session); response.Code != http.StatusCreated {
+						t.Errorf("%s's Retry at %s: status=%d body=%s, want 201", session, route, response.Code, response.Body.String())
+					}
+					testserver.AwaitIntentsSettled(t, rig.Database, post)
+					attempts++
+					if stored := len(testserver.SettledCommentDeliveries(t, rig.Database, post)); stored != attempts {
+						t.Fatalf("after %s's Retry at %s the post has %d attempts, want %d: one for each Retry that was not refused", session, route, stored, attempts)
+					}
+				}
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 // TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn: a Retry, by a person or by a session, in the mode

@@ -479,7 +479,9 @@ test("each item is acted on in place and leaves the list and the count", async (
     .toEqual(["answered", [seed.asks.byOption.option]]);
 
   const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-  await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+  await itemOf(waiting, inWords)
+    .locator("[data-ask-answer]")
+    .pressSequentially("Nothing waits on you.");
   await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
   await gone(inWords);
   await expect

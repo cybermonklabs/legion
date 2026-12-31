@@ -200,6 +200,7 @@ type droppedSchemaRequest struct {
 const (
 	droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
 	droppedSchemaSearch          = "a search"
+	droppedSchemaSteps           = "the issue's steps"
 )
 
 func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegated http.Header) []droppedSchemaRequest {
@@ -239,6 +240,12 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 
 func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaRequest {
 	return []droppedSchemaRequest{
+		{"a run of the session's", http.MethodPut, "/api/v1/issues/" + side.issue + "/steps/" + uuid.NewString(), map[string]any{
+			"actor": map[string]string{"kind": "session", "id": "legion-daemon:" + side.project}, "task": "default", "step": 2, "kind": "step",
+			"role": "implementer", "type": "implementation", "generation": 1, "agent": "legion-implementer", "session": side.sessions[0],
+			"started_at": time.Now().UTC().Truncate(time.Second),
+		}, agentBearer()},
+		{droppedSchemaSteps, http.MethodGet, "/api/v1/issues/" + side.issue + "/steps", nil, asUser(dispatchTestLogin)},
 		{"the issue's comments after the writes", http.MethodGet, "/api/v1/issues/" + side.issue + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the Agents page list after the writes", http.MethodGet, "/api/v2/agents/" + side.sessions[0] + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the taken post", http.MethodGet, "/api/v1/comments/" + take, nil, asUser(dispatchTestLogin)},
@@ -462,7 +469,8 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // stamped head's step-off boot runs its release passes on each, the copy's among them, which reads
 // its done record and sends nothing more, and the head answers each read and write of
 // droppedSchemaRequests, and then each read of droppedSchemaReads, on the dropped schema with the
-// status and the content it answers on the full one, its search finding the moved issue message and
+// status and the content it answers on the full one, its search finding the moved issue message,
+// the issue's steps naming the conversation of the session whose direct posts are comments, and
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
 // both; each delivery intent ends with the receipt it ends with on the full schema; the
 // forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
@@ -533,6 +541,9 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		}
 		if request.what == droppedSchemaDelegatedAnswer && want.status != http.StatusCreated {
 			t.Errorf("%s: the full schema answered the session's delegated answer %s, want 201", request.what, want)
+		}
+		if request.what == droppedSchemaSteps && !strings.Contains(droppedSchemaText(contents[full.name][index]), `"conversation_sessions":["[session 1]"]`) {
+			t.Errorf("%s on the full schema do not name the conversation of the session's direct posts: %s", request.what, want)
 		}
 		if moved, found := droppedSchemaName(storetest.ShapeIssueMessage, 0), droppedSchemaText(contents[full.name][index]); request.what == droppedSchemaSearch && !strings.Contains(found, moved) {
 			t.Errorf("%s on the full schema does not find %s: %s", request.what, moved, found)

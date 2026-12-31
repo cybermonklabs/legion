@@ -244,9 +244,13 @@ var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
+var ServerOwedBlockTextForTest = (*Server).owedBlockText
+
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
 var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
+var ServerRunTestHookForTest = (*Server).runTestHook
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
@@ -257,6 +261,12 @@ var SocketMountsForTest = SocketMounts
 const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
+
+var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
+
+const TestHookLockNamespaceForTest = testHookLockNamespace
+
+const TestHookPollForTest = testHookPoll
 
 var V2AsOfForTest = v2AsOf
 

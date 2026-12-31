@@ -3,6 +3,7 @@ import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -87,24 +88,29 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
+  askId,
   comment,
   current = false,
   framed = false,
   markRef,
   owner,
+  replies,
   threadOn,
   unread = false,
 }: {
+  askId: string;
   comment: CommentWithTrees;
   current?: boolean;
   framed?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
+  replies: readonly CommentWithTrees[];
   threadOn?: OpenAskOwner | null;
   unread?: boolean;
 }): ReactNode {
@@ -127,6 +133,10 @@ const AskReply = memo(function AskReply({
       wholeText
     />
   );
+  const failures = threadMentionFailures(comment, {
+    reads: [askThreadQuery(askId).queryKey],
+    thread: replies,
+  });
   if (framed) {
     return (
       <li
@@ -150,6 +160,7 @@ const AskReply = memo(function AskReply({
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
           {words}
+          {failures}
         </div>
       </li>
     );
@@ -162,6 +173,7 @@ const AskReply = memo(function AskReply({
       ref={markRef}
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
+      {failures}
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
@@ -568,12 +580,14 @@ export function AskThread({
       <ul className={framed ? "space-y-4" : "space-y-2"}>
         {shown.map((comment) => (
           <AskReply
+            askId={ask.id}
             comment={comment}
             current={comment.id === currentReplyId}
             framed={framed}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replies={replies}
             threadOn={threadOn}
             unread={unread?.has(comment.id) === true}
           />
@@ -590,11 +604,13 @@ export function AskThread({
         <ul className={framed ? "space-y-4" : "space-y-2"} id={id}>
           {folded.map((comment) => (
             <AskReply
+              askId={ask.id}
               comment={comment}
               current={comment.id === currentReplyId}
               framed={framed}
               key={comment.id}
               owner={owner}
+              replies={replies}
               threadOn={threadOn}
               unread={unread?.has(comment.id) === true}
             />

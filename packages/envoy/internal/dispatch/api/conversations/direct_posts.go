@@ -487,9 +487,7 @@ const agentCommentRootsCTE = `
 		where ` + "`READABLE`" + `
 	)`
 
-var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`READABLE`", `(select `+access.SessionClause("$3::text", "$4")+
-	` and `+access.SessionContentClause("$3::text", "$4")+`)
-		and `+access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4"), "$4"), 1)
+var agentCommentRoots = strings.Replace(agentCommentRootsCTE, "`READABLE`", core.AgentConversationRootClause("c", "$3::text", "$4"), 1)
 
 func (s *Server) ListAgentComments(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)

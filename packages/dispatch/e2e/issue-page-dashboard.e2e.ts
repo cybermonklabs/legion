@@ -557,7 +557,9 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await gone(byOption);
 
     const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-    await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+    await itemOf(waiting, inWords)
+      .locator("[data-ask-answer]")
+      .pressSequentially("Nothing waits on you.");
     await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(inWords);
 

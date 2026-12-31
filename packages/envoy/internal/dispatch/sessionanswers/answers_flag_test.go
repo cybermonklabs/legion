@@ -27,13 +27,13 @@ type answerShape struct {
 //
 // (1) Every reader gets each seed with no issue and no document whose attempt reached S, a viewer
 // that reads no project included, and the issue's post only where it reads the project; H's post is
-// in H's list and not in S's. (2) A reader that declares targetedComments gets each item S's
-// attempt reached as a comment marked targeted, with its relation and command outcome. (3) A reader
-// that does not declare it gets a message marked targeted, with its relation and command outcome,
-// where a message frame reached S: an attempt whose send receipt is a message.delivery, and one
-// release 1 sent again after the base, whose receipt says so. It gets every other item as a comment
-// with no mark, one whose send repeated the base's send of a mention among them. Each read is made
-// at the present and at a cut.
+// in H's list and not in S's. (2) A reader that declares targetedComments, as every read at /api/v2
+// does, gets each item S's attempt reached as a comment marked targeted, with its relation and
+// command outcome. (3) A reader that does not declare it gets a message marked targeted, with its
+// relation and command outcome, where a message frame reached S: an attempt whose send receipt is a
+// message.delivery, and one release 1 sent again after the base, whose receipt says so. It gets
+// every other item as a comment with no mark, one whose send repeated the base's send of a mention
+// among them. Each read is made at the present and at a cut.
 func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)

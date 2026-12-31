@@ -9,7 +9,8 @@ body: |-
   answers it, `dispatch message --in-reply-to <id> --body '…'`, once each listener runs a build
   that passes it. The agent still answers a side question. A command that a person types to it
   arrives as a card and does not run, and the person gets no outcome; before release 1, Oh My Pi
-  runs `/model` and `/compact`, and Claude Code runs `/effort` and `/compact`.
+  runs `/model`, `/compact` and `/effort`, and Claude Code runs `/effort` and `/compact`. Codex no
+  longer tells the person that `/status` and `/compact` did not run.
   A person's Stop no longer withdraws a Send that still waits: an Oh My Pi agent gets it at once
   after the Stop, as a card, and starts to work on it. In tests, a second Stop ended that work once
   the page showed the new turn, and a quick double press did not. Those turns waited for the model;
@@ -30,18 +31,29 @@ body: |-
     A page of the older web app that is still open does so until it is loaded again, also for a
     post that a person sends to one agent. "Use BTW instead", pressed on such an Agents page, sends
     the same words a second time.
+  - An open page of the older web app does not show an agent's answer to a direct post, or keeps
+    saying "Sending to …", until it is loaded again. Retry there sends the old text of an edited
+    message. A reply that was typed there and not sent is in none of its boxes after a reload, but
+    release 1's page shows it again in the same tab.
+  - Its search by meaning can still find a message by words that an edit took out.
+  - An edit on release 1 changes the comment alone, so after a rollback the older build shows the
+    message's old text.
   - It can show a question as open that release 1 saw answered. Release 1 keeps the first answer and
     shows a second one as a reply.
   - If two programs hold one session and take the same old message at the same moment, one at each
     build, the older build can accept it once more after release 1 has. Both programs then show the
     message. One acceptance stays stored, and no text is lost.
   - A direct post, a Retry of an old message and a mention that an edit added to one wait while an
-    older process sends, and after a rollback until release 1 serves again.
+    older process sends, and after a rollback until release 1 serves again. A `/model`, or a post
+    for a running session only, that waited more than a minute arrives as a card and changes nothing.
   - It shows no direct post of release 1 and stores no answer to one. From pi-envoy 33.9.0 and
-    claude-envoy 18.9.0 on, a plugin tells its agent of an answer that was not stored, or after a 503
-    that it may have been stored and how to look first.
-  - An old `/api/v1` address can end while this release runs. It then answers 410 with a hint to update
-    and stores nothing, and the person does not see an answer that an outdated plugin sent there.
+    claude-envoy 18.9.0 on, a plugin tells its agent of an answer that was not stored. The plugins of
+    this release keep the answer and send it again themselves. They tell the agent after ten minutes,
+    or when Dispatch refuses the answer for good. Claude Code and Codex send nothing while the
+    session stays closed.
+  - An old `/api/v1` address can end while this release runs. It then answers 410 with a hint to
+    update and stores nothing, and the person does not see an answer that an outdated plugin sent
+    there. A read or a search there gets the same 410 and gives nothing.
 
   The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold each
   thread whose first post was a message, came to a recipient through a message route, or is a

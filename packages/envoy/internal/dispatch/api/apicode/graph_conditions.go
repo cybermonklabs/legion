@@ -69,3 +69,23 @@ var (
 	NodePostNotMovable        = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
 	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
 )
+
+// Conditions specific to the writes of an issue's constraints, risks, findings, pointers and node
+// states.
+var (
+	ConstraintInputInvalid  = Condition{"constraint input invalid"}
+	RiskInputInvalid        = Condition{"risk input invalid"}
+	FindingInputInvalid     = Condition{"finding input invalid"}
+	PointerInputInvalid     = Condition{"pointer input invalid"}
+	PointerRuleBroken       = Condition{"pointer outside the rule of its kind"}
+	PointerAlreadyStands    = Condition{"pointer already standing"}
+	WrittenNodeGone         = Condition{"written node or its parent gone"}
+	VisibilityWiderThanLens = Condition{"visibility wider than the lens"}
+	NodeAttributeInvalid    = Condition{"node state or visibility outside its values"}
+	NodeNotAtProposed       = Condition{"settled node not at proposed"}
+	SettleByOther           = Condition{"settle by neither a person nor the node's author"}
+	StateMoveByOther        = Condition{"state move by neither a person nor the node's author"}
+	NodeStateFixed          = Condition{"node state not writable"}
+	AskBlockState           = Condition{"state of an ask block held by its ask"}
+	NodeListStateUnnamed    = Condition{"node list without its state"}
+)
