@@ -779,7 +779,6 @@ func (asked *definitionQuestion) asks(session string) bool {
 	return asked.question != "" && asked.writer == session
 }
 
-// definitionQuestionOf is nil for an id that names no definition.
 func (s *server) definitionQuestionOf(ctx context.Context, id string) (*definitionQuestion, error) {
 	if s.Deps.Store == nil {
 		return nil, nil
@@ -801,9 +800,6 @@ func (s *server) definitionQuestionOf(ctx context.Context, id string) (*definiti
 	return &asked, nil
 }
 
-// definitionAsksCaller is whether id names a definition whose side question went to the caller's
-// session. A caller whose actor is refused is not asked, so it reads the answer of an id that names
-// nothing and learns of no definition.
 func (s *server) definitionAsksCaller(r *http.Request, id string, supplied *model.Actor) (bool, error) {
 	asked, err := s.definitionQuestionOf(r.Context(), id)
 	if err != nil || asked == nil {

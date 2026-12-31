@@ -73,6 +73,22 @@ func TestADefinitionsAnswerIsRefusedAlikeOnBothVersions(t *testing.T) {
 	refuses("a late error report", map[string]any{"error": "no turn"}, http.StatusConflict, "DEFINITION_ANSWER_LATE")
 }
 
+func TestAnAnswerWhoseActorIsRefusedLearnsOfNoDefinition(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	defined, question := rig.SentSideQuestion(rig.Ask(apitest.RewriteQuestion + " The store holds it."))
+	reply := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath("v2", id), map[string]any{
+			"actor": map[string]any{"kind": "user", "id": "alice"}, "attempt": 1, "body": apitest.AgentAnswer,
+		})
+	}
+	apitest.RequireNobodysAnswer(t, "an answer whose actor is a person", reply(defined.ID), reply(nobodysMessage), defined.ID, nobodysMessage)
+	if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) {
+		t.Errorf("the refused answer left the definition's row %v, want the side question with no answer", stored)
+	}
+}
+
 func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
