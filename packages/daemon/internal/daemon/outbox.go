@@ -510,6 +510,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 				return err
 			}
 		}
+		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
+			return err
+		}
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
@@ -847,17 +850,9 @@ func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice 
 	}
 	to, payload := key, record.OutboxPayload(notice)
 	if !reads(architect(key)) {
-		above := record.OwningIssue(route.project, route.issues, issue, true, reads)
-		if above != key && reads(architect(above)) {
+		if above := record.OwningIssue(route.project, route.issues, issue, true, reads); above != key && reads(architect(above)) {
 			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
 			to, payload = above, notice
-		} else {
-			if notice.Kind == "close-refused" {
-				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
-			}
-			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
-			notice.Kind = record.ArchitectEscalationNotice
-			payload = record.ControllerNotice(notice)
 		}
 	}
 	if failed != nil {
@@ -981,6 +976,11 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+	if kind, retired := record.RetiredControllerNotice(row); retired {
+		r.log.Info("outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent",
+			"row", row.ID, "issue", row.Issue, "notice_kind", kind)
+		return nil
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
@@ -2305,6 +2305,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
+	if recovered, err := r.failedChildRecovered(ctx, tree.project, issue, payload); err != nil || recovered {
+		if recovered {
+			r.log.Info("outbox notice finished without publishing: the child architect it names started again",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
+		}
+		return err
+	}
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2801,28 +2808,6 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
 	}
-	if _, asks := record.ChangesRequest(payload); asks {
-		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
-		})
-		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
-			"version", payload.Version}
-		var superseded changesSuperseded
-		switch {
-		case errors.Is(err, errNoticeRowGone):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"its row was deleted under its lease", args...)
-			return nil
-		case errors.As(err, &superseded):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"the person's approval followed it", append(args, "approved", superseded.approved)...)
-			return nil
-		case err != nil:
-			return fmt.Errorf("read whether the changes request relayed for %s is still the "+
-				"person's word: %w", row.Issue, err)
-		}
-	}
 	role := claim.ControllerToken(r.project)
 	if err := r.controllerHolds(ctx, row, role); err != nil {
 		return err
@@ -3025,7 +3010,7 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && state == supervise.StateFailed
+	return checkWaitStart(payload) && supervise.IsGone(state)
 }
 
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
@@ -3574,7 +3559,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
-		case supervise.StateFailed:
+		case supervise.StateFailed, supervise.StateExhausted:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
@@ -4939,18 +4924,6 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 		return "without " + lack.Names(slot, role)
 	}
 	return "before the issue's plan named " + string(role)
-}
-
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.NoticeKind, payload record.OutboxPayload) error {
-	row, err := record.NewOutboxRow(issue, payload, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	r.wake(issue, payload.OutboxKind())
-	return nil
 }
 
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (
