@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"reflect"
 )
 
 func isDispatchJudge(actor model.Actor) bool {
@@ -370,4 +371,11 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	if !reflect.DeepEqual(BrokerSessionActor(caller), admitted) {
+		return Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return nil
 }
