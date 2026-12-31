@@ -1,9 +1,12 @@
 kind: Fixed
 body: |-
-  The import of the release before's runs names the issue's own workspace by the issue's branch, or by
-  the task's key where the run named no branch. When the daemon checks whether a worker's session is in
-  the workspace of the worker's next task launch, it now reads those two names as it reads the issue's
-  key. Another issue's branch, another task's key, a worktree and another repository stay apart.
+  A worker whose live session holds a launch that the upgrade's import placed in the issue's own
+  workspace keeps that session for its next task launch there. The import names that workspace by the
+  issue's branch, or by the task's key where the run named no branch, and Dispatch places the next
+  launch at the issue's key. For a session that holds a launch, the daemon's check required both
+  launches to name the workspace the same way, so it judged the worker to be in another workspace and
+  replaced its session. Another issue's branch, another task's key, a worktree and another repository
+  stay apart.
 time: 2026-12-31T09:57:29Z
 custom:
   Issue: INFRA-10393
