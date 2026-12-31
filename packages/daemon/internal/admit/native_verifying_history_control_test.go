@@ -97,7 +97,7 @@ func reconcileNative(t *testing.T, pool *pgxpool.Pool, admission *Admission, sum
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if _, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, 0, intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
