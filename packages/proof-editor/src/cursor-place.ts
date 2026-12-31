@@ -10,12 +10,12 @@ import { CellSelection, inSameTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
   absolutePositionToRelativePosition,
-  type ProsemirrorBinding,
   relativePositionToAbsolutePosition,
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { bindingOfTheBuild, type TextBinding } from "./progressive-build";
 
 /** A selection as it can be found again in another copy of the document: the Yjs relative position
  *  of each end, and the id of the block there, since an upload writes other blocks into the
@@ -28,10 +28,19 @@ export interface CursorPlace {
   readonly type: string;
 }
 
+/** What became of a cursor that was to come back: "later" where the text does not take it yet, since
+ *  its block is still to be drawn or the text is only read, and "gone" where its place is. */
+export type CursorReturn = "back" | "gone" | "later";
+
+interface PlaceInYjs {
+  readonly around: Y.AbstractType<unknown>;
+  readonly relative: Y.RelativePosition;
+}
+
 const CELL_ROLES: ReadonlySet<unknown> = new Set(["cell", "header_cell"]);
 
-function bindingOf(state: EditorState): ProsemirrorBinding | undefined {
-  return ySyncPluginKey.getState(state)?.binding ?? undefined;
+function bindingOf(view: EditorView): TextBinding | undefined {
+  return ySyncPluginKey.getState(view.state)?.binding ?? bindingOfTheBuild(view);
 }
 
 function blockAt($pos: ResolvedPos, type: string): string | null {
@@ -71,7 +80,7 @@ function endsOf(
 }
 
 export function cursorPlace(view: EditorView): CursorPlace | undefined {
-  const binding = view.isDestroyed ? undefined : bindingOf(view.state);
+  const binding = view.isDestroyed ? undefined : bindingOf(view);
   if (binding === undefined) return undefined;
   const { doc, selection } = view.state;
   const ends = endsOf(doc, selection);
@@ -90,20 +99,31 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   };
 }
 
-function endNow(
-  state: EditorState,
-  binding: ProsemirrorBinding,
-  kept: unknown,
-  block: string | null,
-  type: string
-): ResolvedPos | undefined {
-  const { doc, mapping, type: fragment } = binding;
+function placeNow(doc: Y.Doc, kept: unknown, type: string): PlaceInYjs | undefined {
   const relative = Y.createRelativePositionFromJSON(kept);
-  const found = Y.createAbsolutePositionFromRelativePosition(relative, doc);
-  if (found === null || found.type._item?.deleted === true) return undefined;
+  const around = Y.createAbsolutePositionFromRelativePosition(relative, doc)?.type;
+  if (around === undefined || around._item?.deleted === true) return undefined;
   if (type === "node" && relative.item !== null && Y.getItem(doc.store, relative.item).deleted) {
     return undefined;
   }
+  return { around, relative };
+}
+
+function isDrawn({ mapping, type }: TextBinding, { around }: PlaceInYjs): boolean {
+  let block = around;
+  while (block._item !== null && block._item.parent !== type) {
+    block = block._item.parent as Y.AbstractType<unknown>;
+  }
+  return mapping.has(block);
+}
+
+function endNow(
+  state: EditorState,
+  { doc, mapping, type: fragment }: TextBinding,
+  { relative }: PlaceInYjs,
+  block: string | null,
+  type: string
+): ResolvedPos | undefined {
   const pos = relativePositionToAbsolutePosition(doc, fragment, relative, mapping);
   if (pos === null) return undefined;
   const $pos = state.doc.resolve(pos);
@@ -114,13 +134,12 @@ function isCell({ nodeAfter }: ResolvedPos): boolean {
   return CELL_ROLES.has(nodeAfter?.type.spec.tableRole);
 }
 
-function selectionNow(state: EditorState, place: CursorPlace): Selection | undefined {
-  const binding = bindingOf(state);
-  if (binding === undefined) return undefined;
-  const { type } = place;
-  const $anchor = endNow(state, binding, place.anchor, place.anchorBlock, type);
-  const $head = endNow(state, binding, place.head, place.headBlock, type);
-  if ($anchor === undefined || $head === undefined) return undefined;
+function selectionBetween(
+  state: EditorState,
+  type: string,
+  $anchor: ResolvedPos,
+  $head: ResolvedPos
+): Selection | undefined {
   switch (type) {
     case "all":
       return $anchor.pos === 0 && $head.pos === state.doc.content.size
@@ -141,17 +160,37 @@ function selectionNow(state: EditorState, place: CursorPlace): Selection | undef
   }
 }
 
+function selectionNow(view: EditorView, place: CursorPlace): Selection | "gone" | "later" {
+  const binding = bindingOf(view);
+  if (binding === undefined) return "later";
+  const { state } = view;
+  const { type } = place;
+  const anchor = placeNow(binding.doc, place.anchor, type);
+  const head = placeNow(binding.doc, place.head, type);
+  if (anchor === undefined || head === undefined) return "gone";
+  if (
+    bindingOfTheBuild(view) !== undefined &&
+    !(type === "text" && isDrawn(binding, anchor) && isDrawn(binding, head))
+  ) {
+    return "later";
+  }
+  const $anchor = endNow(state, binding, anchor, place.anchorBlock, type);
+  const $head = endNow(state, binding, head, place.headBlock, type);
+  if ($anchor === undefined || $head === undefined) return "gone";
+  return selectionBetween(state, type, $anchor, $head) ?? "gone";
+}
+
 export function returnCursor(
   view: EditorView,
   place: CursorPlace,
   { reveal }: { readonly reveal: boolean }
-): boolean {
-  if (view.isDestroyed || !view.editable) return false;
-  const selection = selectionNow(view.state, place);
-  if (selection === undefined) return false;
+): CursorReturn {
+  if (view.isDestroyed || !view.editable) return "later";
+  const selection = selectionNow(view, place);
+  if (selection === "gone" || selection === "later") return selection;
   const { tr } = view.state;
   tr.setSelection(selection);
   view.dispatch(reveal ? tr.scrollIntoView() : tr);
   view.focus();
-  return true;
+  return "back";
 }

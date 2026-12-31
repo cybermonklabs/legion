@@ -17,6 +17,13 @@ import { publishUndrawnBlocks, type UndrawnNode, undrawnBlocksChanged } from "./
 // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;
 
+/** What y-prosemirror finds a place in a text by. */
+export interface TextBinding {
+  readonly doc: Y.Doc;
+  readonly mapping: ProsemirrorMapping;
+  readonly type: Y.XmlFragment;
+}
+
 interface BindingMetadata {
   // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own value type for this cache.
   isOMark: Map<any, boolean>;
@@ -226,6 +233,13 @@ function startOf(doc: ProseMirrorNode, index: number): number {
   return doc.resolve(0).posAtIndex(index);
 }
 
+const building = new WeakMap<EditorView, TextBinding>();
+
+/** The binding of a text that is still being drawn, over the blocks that are drawn so far. */
+export function bindingOfTheBuild(view: EditorView): TextBinding | undefined {
+  return building.get(view);
+}
+
 export interface ProgressiveBuild {
   adopt(mapping: ProsemirrorMapping): void;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -403,6 +417,7 @@ export async function buildTheDocumentInBatches({
     watching = false;
     fragment.unobserveDeep(applyTheirChange);
     publishUndrawnBlocks(view, null);
+    building.delete(view);
     view.dispatch = dispatch;
   };
 
@@ -413,6 +428,7 @@ export async function buildTheDocumentInBatches({
         windowOnto(fragment, fragment.slice(built) as Block[])
       ) as UndrawnNode
   );
+  building.set(view, { doc: ydoc, mapping: meta.mapping, type: fragment });
   fragment.observeDeep(applyTheirChange);
   try {
     let take = FIRST_BATCH_BLOCKS;

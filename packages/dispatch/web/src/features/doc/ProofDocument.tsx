@@ -353,6 +353,7 @@ export function ProofDocument({
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
+  const [cursorGone, setCursorGone] = useState(false);
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
   const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
@@ -851,6 +852,14 @@ export function ProofDocument({
     [leaveTheCursor]
   );
 
+  const returnTheCursor = useEffectEvent(
+    (editor: EditorConstruction | EditorHandle | undefined = editorHandle) => {
+      if (editor === undefined || innermostModal() !== null) return;
+      const cursor = leftCursor(editor.view.dom);
+      if (cursor !== undefined) setCursorGone(returnToTheCursor(editor, cursor) === "gone");
+    }
+  );
+
   useEffect(() => {
     const parent = root.current;
     if (parent === null) {
@@ -917,6 +926,7 @@ export function ProofDocument({
         parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
       }
       setEditorHandle((current) => (current === tornDown ? undefined : current));
+      setCursorGone(false);
       if (handedOver) onEditorHandleRef.current?.(undefined);
       handedOver = false;
       disposeEditorBindings = undefined;
@@ -1223,6 +1233,9 @@ export function ProofDocument({
                   session.mount(built);
                   built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
+                onBatch: () => () => {
+                  if (mounted && document === connection) returnTheCursor(construction);
+                },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1297,11 +1310,6 @@ export function ProofDocument({
     wasClosedRef.current = isClosed;
   }, [isClosed, leaveTheCursor, liveAccess, readmit]);
 
-  const returnTheCursor = useEffectEvent(() => {
-    if (editorHandle === undefined || innermostModal() !== null) return;
-    const cursor = leftCursor(editorHandle.view.dom);
-    if (cursor !== undefined) returnToTheCursor(editorHandle, cursor);
-  });
   useEffect(() => {
     returnTheCursor();
   });
@@ -1341,7 +1349,7 @@ export function ProofDocument({
     if (admittedReadOnly && buildBehind) return "of a retired build";
     if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
     if (admission !== undefined && !newerContent) return "closed";
-    if (editorHandle === undefined || refusing) return "coming back";
+    if ((editorHandle === undefined && !cursorGone) || refusing) return "coming back";
     if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
     const question = heldKeys?.question;
     const boxIsBack =

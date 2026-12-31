@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
 import { holdModal } from "@legion/design/ui";
+import type { CursorReturn } from "@legion/proof-editor";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import type { RefusalOutcome } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -90,7 +91,7 @@ async function drawnDocument({
   NonNullable<Parameters<typeof renderProofDocument>[0]>,
   "anchoredThread" | "queryClient" | "surface"
 > & {
-  cursorReturns?: boolean;
+  cursorReturns?: CursorReturn;
 } = {}) {
   const fake = fakeDocumentRuntime({
     ...(cursorReturns === undefined ? {} : { cursorReturns }),
@@ -177,7 +178,7 @@ test("the cursor comes back without a scroll to it where the reader had scrolled
 });
 
 test("where the cursor's place is gone the line asks for a click into the text", async () => {
-  const { fake } = await documentWithCursor({ cursorReturns: false });
+  const { fake } = await documentWithCursor({ cursorReturns: "gone" });
   await act(async () => fake.refuse());
   await waitFor(() => expect(fake.connections).toHaveLength(2));
   await act(async () => fake.callbacks[1]?.onSynced());
@@ -382,6 +383,111 @@ test("the region at the head of the page stands while a document does or a hold 
   expect(regionsOfThePage(), "after a hold in which no key was held").toEqual([]);
 });
 
+type DrawnDocument = Awaited<ReturnType<typeof documentWithCursor>>;
+
+async function draws({ fake }: DrawnDocument, nth: number, cursor: CursorReturn) {
+  await waitFor(() => expect(fake.connections).toHaveLength(nth + 1));
+  await act(async () => fake.callbacks[nth]?.onSynced());
+  await waitFor(() => expect(fake.editors).toHaveLength(nth + 1));
+  const editor = fake.editors[nth];
+  if (editor === undefined) throw new Error("the page built no editor");
+  editor.cursorReturns = cursor;
+  const batch = () => act(async () => editor.options.onBatch?.([])?.());
+  return { batch, editor };
+}
+
+test("the cursor comes back with the batch that draws its block, and no later batch takes the focus again", async () => {
+  const drawn = await documentWithCursor();
+  const drawAll = drawn.fake.holdBuilds();
+  await act(async () => drawn.fake.refuse());
+  const { batch, editor } = await draws(drawn, 1, "later");
+  press("a");
+  await batch();
+  expect(line().textContent).toBe(COMING);
+  editor.cursorReturns = "back";
+  await batch();
+  expect(document.activeElement).toBe(editor.root);
+  expect(line().textContent).toBe("");
+  expect(editor.revealed, "the text is still being drawn").toBe(false);
+
+  const other = document.body.appendChild(document.createElement("input"));
+  onTestFinished(() => other.remove());
+  act(() => other.focus());
+  await batch();
+  await act(async () => drawAll());
+  await waitFor(() => expect(editor.revealed).toBe(true));
+  expect(document.activeElement).toBe(other);
+  expect(editor.returnedCursors).toHaveLength(2);
+});
+
+test("where the cursor's place is gone the line asks for a click while the text is still being drawn", async () => {
+  const drawn = await documentWithCursor();
+  const drawAll = drawn.fake.holdBuilds();
+  await act(async () => drawn.fake.refuse());
+  const { batch } = await draws(drawn, 1, "gone");
+  press("a");
+  expect(line().textContent).toBe(COMING);
+  await batch();
+  expect(line().textContent).toBe(THERE);
+  await act(async () => drawAll());
+});
+
+for (const [how, leave] of [
+  [
+    "by Control+M and Tab",
+    (other: HTMLElement) => {
+      press("m", { ctrlKey: true });
+      press("Tab");
+      other.focus();
+    },
+  ],
+  [
+    "by a click",
+    (other: HTMLElement) => {
+      other.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      other.focus();
+    },
+  ],
+] as const) {
+  test(`no batch takes the focus from a person who has gone elsewhere ${how}`, async () => {
+    const drawn = await documentWithCursor();
+    const drawAll = drawn.fake.holdBuilds();
+    await act(async () => drawn.fake.refuse());
+    const { batch, editor } = await draws(drawn, 1, "later");
+    await batch();
+    const other = document.body.appendChild(document.createElement("button"));
+    onTestFinished(() => other.remove());
+    act(() => leave(other));
+    editor.cursorReturns = "back";
+    await batch();
+    await act(async () => drawAll());
+    await waitFor(() => expect(editor.revealed).toBe(true));
+    expect(document.activeElement).toBe(other);
+    expect(editor.returnedCursors, "after the first batch").toHaveLength(1);
+  });
+}
+
+test("a document that goes again while it is still being drawn keeps the cursor's place, the old one or the new", async () => {
+  const drawn = await documentWithCursor();
+  const drawAll = drawn.fake.holdBuilds();
+  await act(async () => drawn.fake.refuse());
+  const second = await draws(drawn, 1, "later");
+  await second.batch();
+  await act(async () => drawn.fake.callbacks[1]?.onOutsideSchema());
+  const third = await draws(drawn, 2, "back");
+  await third.batch();
+  const places = ({ returnedCursors }: typeof third.editor) =>
+    returnedCursors.map(({ place }) => place.anchor);
+  expect(places(third.editor), "the place in the first text").toEqual([1]);
+  expect(document.activeElement).toBe(third.editor.root);
+  press("a");
+  await act(async () => drawn.fake.callbacks[2]?.onOutsideSchema());
+  const fourth = await draws(drawn, 3, "back");
+  await fourth.batch();
+  expect(places(fourth.editor), "the place in the third").toEqual([3]);
+  await act(async () => drawAll());
+});
+
 async function thePageRests(): Promise<void> {
   for (let frame = 0; frame < 12; frame += 1) await act(nextFrame);
 }
@@ -443,7 +549,7 @@ test("a document that stands again takes the line back from the head of the page
   view.unmount();
   press("a");
   expect(screen.getByRole("status").closest("section")).toBeNull();
-  await drawnDocument({ cursorReturns: false });
+  await drawnDocument({ cursorReturns: "gone" });
   expect(screen.getAllByRole("status")).toEqual([line()]);
   expect(line().textContent).toBe(THERE);
 });

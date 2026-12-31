@@ -106,7 +106,11 @@ Each concern goes through one module (paths under `web/src/`):
   The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and so does the reply box of the thread that the pane shows, and a document whose edit the server refused takes none until it is built again.
   It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
   A press on the line ends nothing, so that its own Reload is still there when the click comes.
-  `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there (`features/doc/left-cursor.ts`).
+
+- The cursor's return: `features/doc/left-cursor.ts`.
+  `ProofDocument` leaves the cursor's place with the hold before each change that takes the text away, and puts the cursor back once the text takes keys, but only while the hold stands, so a person who has gone elsewhere keeps the focus there.
+  A long document takes keys long before it is drawn to its end, so the cursor comes back with the batch of blocks that draws its place, and the line asks for a click as soon as that place is known to be gone.
+  A selected block, selected cells and a selection of everything come back once the last batch is drawn.
   It comes back only as what it was, else the line asks for a click: the text's own cursor in the text, that of a question's answer box in that box, and that of any other field nowhere, since the next key would replace words that the person had selected for something else.
   A hidden copy takes no cursor, and none comes back while a modal dialog is open, since the person may be writing in it: it comes back once the last one has closed and has given the focus back (`features/doc/after-dialogs.ts`).
   The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read, then or since, stays at what they read.

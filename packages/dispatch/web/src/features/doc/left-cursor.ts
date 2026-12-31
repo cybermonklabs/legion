@@ -1,3 +1,5 @@
+import type { CursorReturn } from "@legion/proof-editor";
+
 import { type AnswerPlace, DOCUMENT_PLACE, type LeftCursor, QUESTION } from "../shell/typing-hold";
 import type { EditorConstruction, EditorHandle } from "./editor";
 
@@ -30,18 +32,16 @@ export function cursorLeftIn(construction: EditorConstruction, field: Element): 
 }
 
 export function returnToTheCursor(
-  { returnCursor, view }: EditorHandle,
+  { returnCursor, view }: Pick<EditorHandle, "returnCursor" | "view">,
   { inView, place }: LeftCursor
-): void {
-  if (place === undefined) return;
-  if ("text" in place) {
-    returnCursor(place.text, { reveal: inView });
-    return;
-  }
+): CursorReturn {
+  if (place === undefined) return "gone";
+  if ("text" in place) return returnCursor(place.text, { reveal: inView });
   const box = view.dom
     .querySelector(`[${QUESTION}="${CSS.escape(place.ask)}"]`)
     ?.querySelector<HTMLTextAreaElement>(ANSWER_BOX);
-  if (box == null) return;
+  if (box == null) return "later";
   box.focus({ preventScroll: !inView });
   box.setSelectionRange(place.start, place.end, place.direction);
+  return "back";
 }

@@ -973,6 +973,36 @@ test("a person who rests for an hour after the document was built again types ov
     .toContain("Last line. Replaced\n");
 });
 
+const LONG_BLOCKS = 1_200;
+
+// SLOW(>=2s): a document of 1,200 blocks is drawn twice.
+test("the cursor is back in a long document before the page has drawn it to its end", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: LONG_BLOCKS }, (_, index) => `Line ${index} of the plan.`);
+  const { artifactId, transport } = await openWithCaret(
+    page,
+    `Last line.\n\n${lines.join("\n\n")}\n`
+  );
+  await loseTheEditor(page, transport);
+  const drawn = await page.evaluateHandle(() => {
+    const atTheReturn = { blocks: 0 };
+    const focused = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLElement) || !target.isContentEditable) return;
+      atTheReturn.blocks = target.childElementCount;
+      window.removeEventListener("focusin", focused, true);
+    };
+    window.addEventListener("focusin", focused, true);
+    return atTheReturn;
+  });
+  await transport.release();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+  const blocks = await drawn.evaluate((atTheReturn) => atTheReturn.blocks);
+  expect(blocks, "blocks drawn as the cursor came back").toBeGreaterThan(0);
+  expect(blocks, "blocks drawn as the cursor came back").toBeLessThan(LONG_BLOCKS);
+  await expect(documentEditor(page)).toContainText(`Line ${LONG_BLOCKS - 1} of the plan.`);
+});
+
 // SLOW(>=2s): the document's connection closes, and the issue's priority is written after.
 test("the page's keys act while a document in which nobody has the cursor is gone", async ({
   page,

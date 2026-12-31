@@ -22,7 +22,10 @@ function editorWith(question?: string) {
   };
   const construction = { cursorPlace: () => TEXT, view } as unknown as EditorConstruction;
   const handle = {
-    returnCursor: (kept: unknown) => returned.push(kept) > 0,
+    returnCursor: (kept: unknown) => {
+      returned.push(kept);
+      return "back";
+    },
     view,
   } as unknown as EditorHandle;
   return { block, construction, dom, handle, returned };
@@ -45,7 +48,7 @@ test("the cursor of a link's address box or of another box of a question comes b
   const link = editorWith();
   const form = document.body.appendChild(document.createElement("form"));
   const address = form.appendChild(document.createElement("input"));
-  returnToTheCursor(link.handle, cursorLeftIn(link.construction, address));
+  expect(returnToTheCursor(link.handle, cursorLeftIn(link.construction, address))).toBe("gone");
   expect(link.returned, "into the words that were selected for the link").toEqual([]);
 
   const question = editorWith("b-2");
@@ -67,7 +70,8 @@ test("the selection of an answer box comes back with its direction", () => {
 
   const again = editorWith("b-2");
   const back = box(again.block, true, "Both of them");
-  returnToTheCursor(again.handle, left);
+  expect(returnToTheCursor(editorWith().handle, left), "its question is not drawn").toBe("later");
+  expect(returnToTheCursor(again.handle, left)).toBe("back");
   expect(document.activeElement).toBe(back);
   expect([back.selectionStart, back.selectionEnd, back.selectionDirection]).toEqual([
     2,
