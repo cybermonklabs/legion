@@ -251,21 +251,22 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 		rig := testserver.NewAfterMergeRig(t)
 		parent := testserver.IssueInRepository(t, rig.Handler, apitest.AfterMergeProject, repo, "The parent").Key
 		issues := []string{parent, childInRepository(t, rig.Handler, parent, repo, "The child")}
+		checks := []string{"k8", "k9"}
 		rig.Github.Carry("main", passed, tip)
 		rig.Github.Hold(passed, tip)
 		for index, issue := range issues {
 			number := 31 + index
 			head := strings.Repeat(string(rune('a'+index)), 40)
-			apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k9", `when="after_merge"`))
+			apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock(checks[index], `when="after_merge"`))
 			rig.Github.SetPull(number, apitest.AfterMergePull(issue, number, head, "legion/"+issue, "main", passed, "2026-11-20T12:00:00Z"), 0)
 			apitest.WriteKnownMergeOnBase(t, rig.Database, repo, number, head, issue, "main", passed)
 			fail := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody("k9", "fail", passed, map[string]any{"failed": 1, "run_branch": "main"}))
+				apitest.ResultBody(checks[index], "fail", passed, map[string]any{"failed": 1, "run_branch": "main"}))
 			pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob",
-				apitest.ResultBody("k9", "pass", passed, map[string]any{"run_branch": "main"}))
+				apitest.ResultBody(checks[index], "pass", passed, map[string]any{"run_branch": "main"}))
 			apitest.RequireTaken(t, "say that the pass supersedes the fail", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
 				"/api/v2/results/"+pass.ID+"/supersession", apitest.SupersessionBody(fail.ID, "The gateway was repaired."), "alice"), http.StatusOK)
-			if stands := apitest.ReadAfterMerge(t, rig.Handler, issue)["k9"].PassStands; stands.Answer != "yes" {
+			if stands := apitest.ReadAfterMerge(t, rig.Handler, issue)[checks[index]].PassStands; stands.Answer != "yes" {
 				t.Fatalf("before the close the check of %s stands %+v, want yes", issue, stands)
 			}
 		}
@@ -279,7 +280,7 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 		}
 		rig.Github.Mu.Unlock()
 
-		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, "k9")
+		requireTheStateWriteRefused(t, rig.Handler, rig.Database, issues, checks[1])
 		rig.Github.Mu.Lock()
 		defer rig.Github.Mu.Unlock()
 		if asked != len(issues) {
