@@ -133,8 +133,18 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	caller, err := s.GraphReader(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	query := core.V2Query[blockLinksV2Query](r)
-	documents, links, err := s.readBlockLinks(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -180,7 +190,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
 	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
-	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"count leaves out, an issue named by key, an issue or document matched by its title or name alone (a word "+
+	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
+	"or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+

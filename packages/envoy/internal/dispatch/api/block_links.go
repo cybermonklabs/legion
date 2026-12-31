@@ -17,37 +17,23 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	caller, err := s.GraphReader(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	query := r.URL.Query()
-	documents, links, err := s.readBlockLinks(r.Context(), caller, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, model.BlockLinks{From: documents[0], To: documents[1], Links: links})
-}
-
-func (s *server) readBlockLinks(ctx context.Context, caller model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, []model.BlockLink, error) {
-	ctx = core.WithRequestViewer(ctx, caller)
-	reader, err := s.GraphReader(ctx, caller)
-	if err != nil {
-		return [2]model.GraphNode{}, nil, err
-	}
-	documents, err := s.blockLinkDocuments(ctx, reader, raws, notFound)
-	if err != nil {
-		return documents, nil, err
-	}
-	links, err := refs.BlockLinks(ctx, s.Deps.Store.Pool, reader.Reader(), documents[0].ID, documents[1].ID)
-	if err != nil {
-		return documents, nil, err
-	}
-	for index, document := range documents {
-		documents[index] = core.VisibleNodeActors(ctx, document)
-	}
-	for index := range links {
-		links[index].From = core.VisibleNodeActors(ctx, links[index].From)
-		links[index].To = core.VisibleNodeActors(ctx, links[index].To)
-	}
-	return documents, links, nil
 }
 
 func (s *server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {

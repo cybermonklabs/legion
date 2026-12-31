@@ -257,39 +257,6 @@ func visibleArtifactActor(ctx context.Context, source string, actor model.Actor)
 	return actor
 }
 
-// VisibleNodeActors shows the system actor in place of each maker, changer and deleter of node
-// that names a project its reader may not see.
-func VisibleNodeActors(ctx context.Context, node model.GraphNode) model.GraphNode {
-	if !ViewerHidesRows(ctx) {
-		return node
-	}
-	node.MadeBy = visibleNodeActors(ctx, node.Project, node.MadeBy)
-	node.ChangedBy = visibleNodeActors(ctx, node.Project, node.ChangedBy)
-	node.DeletedBy = visibleNodeActor(ctx, node.Project, node.DeletedBy)
-	return node
-}
-
-// visibleNodeActors answers a slice of its own where it hides an actor, since nodes share theirs.
-func visibleNodeActors(ctx context.Context, source string, actors []model.Actor) []model.Actor {
-	visible := make([]model.Actor, 0, len(actors))
-	for _, actor := range actors {
-		shown := visibleArtifactActor(ctx, source, actor)
-		if shown.Kind == "system" && slices.ContainsFunc(visible, shown.SameAs) {
-			continue
-		}
-		visible = append(visible, shown)
-	}
-	return visible
-}
-
-func visibleNodeActor(ctx context.Context, source string, actor *model.Actor) *model.Actor {
-	if actor == nil {
-		return nil
-	}
-	visible := visibleArtifactActor(ctx, source, *actor)
-	return &visible
-}
-
 func VisibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
 	if source == "" || !ViewerHidesRows(ctx) {
 		return authors
