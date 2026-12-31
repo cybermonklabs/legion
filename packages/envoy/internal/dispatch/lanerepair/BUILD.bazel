@@ -36,6 +36,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",

@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -376,11 +375,10 @@ type WorkflowCIFailure struct {
 }
 
 type WorkflowPeople struct {
-	Status    WorkflowStatus     `json:"status"`
-	Approvals []WorkflowApproval `json:"approvals"`
-	Asks      []WorkflowAsk      `json:"asks"`
-	Waits     []WorkflowWait     `json:"waits"`
-	Notices   []WorkflowNotice   `json:"notices"`
+	Status  WorkflowStatus   `json:"status"`
+	Asks    []WorkflowAsk    `json:"asks"`
+	Waits   []WorkflowWait   `json:"waits"`
+	Notices []WorkflowNotice `json:"notices"`
 }
 
 type WorkflowStatus struct {
@@ -426,21 +424,6 @@ type WorkflowAskResolution struct {
 	Reason string    `json:"reason"`
 	Actor  Actor     `json:"actor"`
 	At     time.Time `json:"at"`
-}
-
-type WorkflowApproval struct {
-	ArtifactID    string                  `json:"artifact_id"`
-	LatestVersion int                     `json:"latest_version"`
-	Review        *Approval               `json:"review"`
-	Sequence      *int64                  `json:"sequence"`
-	Retired       bool                    `json:"retired"`
-	Gates         []WorkflowPublishedGate `json:"gates"`
-}
-
-type WorkflowPublishedGate struct {
-	Step        string     `json:"step"`
-	Holds       *bool      `json:"holds"`
-	PublishedAt *time.Time `json:"published_at"`
 }
 
 type WorkflowWait struct {
@@ -648,7 +631,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 		return TaskLaunchWord{}, err
 	}
 	var answer report.TaskLaunchEligibility
-	if err := json.Unmarshal(payload, &answer); err != nil {
+	if err := c.decode(payload, &answer); err != nil {
 		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
 	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil

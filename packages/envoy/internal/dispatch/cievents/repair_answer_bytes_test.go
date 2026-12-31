@@ -2,15 +2,20 @@ package cievents
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -147,24 +152,49 @@ func TestAPassEndsEachKindOfReadAtItsBytes(t *testing.T) {
 }
 
 // The bytes of an answer that a pass counts when it stores it are those that the stream counts for its
-// message. Control: the count leaves out the subject.
+// message, also where the hub stores it under a keyed id. Controls: the count leaves out the subject; it
+// takes the readable id in place of the stored one.
 func TestAStoredAnswerCountsAsItsMessage(t *testing.T) {
 	t.Parallel()
-	rig := newNeedsRig(t)
-	subject := contracts.GithubCIRepairSubject("octo-org", "octo-repo")
-	in := contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: testRepo, ObjectID: 7, HeadSHA: headSHA(790), Reason: contracts.RepairOverdue,
-		Need: receiptNeed, Boundary: 3, BoundaryEpoch: rig.epoch, ReadAt: mins(20), Status: http.StatusOK,
-		Body: []byte(runJSON(7, 1, testApp, headSHA(790), "completed", "success", mins(15)))}
-	counted, err := lanerepair.StoredBytes(subject, in)
-	if err != nil {
+	for _, keyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with a message id key %t", keyed), func(t *testing.T) {
+			t.Parallel()
+			rig := newNeedsRig(t)
+			publisher := rig.step.Publisher
+			if keyed {
+				publisher.Bus = keyedClient(t, publisher.Bus.Connection().ConnectedUrl())
+			}
+			subject := contracts.GithubCIRepairSubject("octo-org", "octo-repo")
+			in := contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: testRepo, ObjectID: 7, HeadSHA: headSHA(790), Reason: contracts.RepairOverdue,
+				Need: receiptNeed, Boundary: 3, BoundaryEpoch: rig.epoch, ReadAt: mins(20), Status: http.StatusOK,
+				Body: []byte(runJSON(7, 1, testApp, headSHA(790), "completed", "success", mins(15)))}
+			counted, err := publisher.StoredBytes(subject, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := bytesHeld(t, rig.js)
+			acks, _, err := publisher.PublishInputs(t.Context(), subject, []contracts.RepairInput{in})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held := bytesHeld(t, rig.js) - before; counted != held || counted != acks[0].Bytes {
+				t.Errorf("the answer counts %d bytes, its acknowledgement says %d and the stream grew by %d, want one number", counted, acks[0].Bytes, held)
+			}
+		})
+	}
+}
+
+func keyedClient(t *testing.T, url string) *envoybustest.Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "message-id-key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := bytesHeld(t, rig.js)
-	acks, _, err := rig.step.Publisher.PublishInputs(t.Context(), subject, []contracts.RepairInput{in})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held := bytesHeld(t, rig.js) - before; counted != held || counted != acks[0].Bytes {
-		t.Errorf("the answer counts %d bytes, its acknowledgement says %d and the stream grew by %d, want one number", counted, acks[0].Bytes, held)
-	}
+	seed := testnats.SeedOnly("")
+	return envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
+			return path, true
+		}
+		return seed(name)
+	}))...)
 }

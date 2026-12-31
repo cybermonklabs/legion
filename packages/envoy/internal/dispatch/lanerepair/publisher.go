@@ -299,10 +299,10 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 
 // StoredBytes is what the message of in on subject adds to the stream's size, its subject and headers
 // included.
-func StoredBytes(subject string, in contracts.RepairInput) (int, error) {
+func (p *Publisher) StoredBytes(subject string, in contracts.RepairInput) (int, error) {
 	item := contracts.GithubCIRepairEnvelope(in)
 	item.Topic = subject
-	return bus.StoredEnvelopeBytes(subject, item, item.SourceEventID)
+	return p.Bus.StoredEnvelopeBytes(subject, item, item.SourceEventID)
 }
 
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
