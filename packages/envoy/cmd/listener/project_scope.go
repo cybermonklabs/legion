@@ -430,6 +430,7 @@ type edgeTopicHold struct {
 	answered      []string
 	read          bool
 	checkCounters productionCheckCounters
+	presence      *presenceWriter
 	scanCause     error
 }
 
@@ -593,9 +594,9 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64)) {
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64)) {
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && sameProjects(entry.Projects, h.tokenProjects)
+		return entry.MachineID == present.MachineID && sameProjects(entry.Projects, h.tokenProjects)
 	}
 	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
@@ -608,6 +609,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	if renewRoles != nil {
 		renewRoles(renewedAt)
 	}
+	h.presence.registered(ctx, present, h.budgetEnds)
 }
 
 func (h *edgeTopicHold) followed() string {
