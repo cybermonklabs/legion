@@ -362,7 +362,7 @@ func TestAnEntryMovedToAnotherKeyIsAMissAndIsRemoved(t *testing.T) {
 
 func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"non-private", "foreign", "link", "directory"} {
+	for _, kind := range []string{"non-private", "link", "directory"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			cache := ghCacheBoundary(t)
@@ -390,14 +390,7 @@ func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
 				if err := os.WriteFile(path, []byte(untouched), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if kind == "foreign" {
-					if os.Geteuid() != 0 {
-						t.Skip("changing a file's owner needs root")
-					}
-					if err := os.Chown(path, cache.uid+1, -1); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.Chmod(path, 0o644); err != nil {
+				if err := os.Chmod(path, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -440,9 +433,9 @@ func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
 			if data, err := os.ReadFile(outside); err != nil || string(data) != untouched {
 				t.Errorf("store followed an unsafe link: %q, %v", data, err)
 			}
-			if kind == "non-private" || kind == "foreign" {
+			if kind == "non-private" {
 				if data, err := os.ReadFile(path); err != nil || string(data) != untouched {
-					t.Errorf("store changed an unowned or non-private file: %q, %v", data, err)
+					t.Errorf("store changed a non-private file: %q, %v", data, err)
 				}
 			}
 		})

@@ -2,6 +2,8 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForAServerThatStillStarts
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
 @@ -146,7 +146,7 @@
