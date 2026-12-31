@@ -489,16 +489,20 @@ func repeatJobItems(n int) []map[string]any {
 }
 
 // TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal: the listing of a run's
-// latest attempt is whole where its two pages hold every job GitHub counts, and not whole where
-// the second page repeats the first page's jobs, though the jobs listed then outnumber the total,
-// where the second page comes back empty, or where GitHub counts one job more on the second page
-// than on the first, though the jobs listed reach the first page's count.
+// latest attempt is whole where its two pages hold every job GitHub counts, two of one name among
+// them, and not whole where the second page repeats the first page's jobs, though the jobs listed
+// then outnumber the total, where the second page comes back empty, or where GitHub counts one job
+// more on the second page than on the first, though the jobs listed reach the first page's count.
 func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *testing.T) {
 	t.Parallel()
+	job := func(checkRun int, name string) map[string]any {
+		return map[string]any{"name": name, "check_run_url": fmt.Sprintf("https://api.github.com/repos/acme/widgets/check-runs/%d", checkRun),
+			"conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+	}
 	named := func(from, n int) []map[string]any {
 		items := make([]map[string]any, n)
 		for i := range n {
-			items[i] = map[string]any{"name": fmt.Sprintf("job-%d", from+i), "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+			items[i] = job(from+i+1, fmt.Sprintf("job-%d", from+i))
 		}
 		return items
 	}
@@ -511,6 +515,7 @@ func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *tes
 		whole       bool
 	}{
 		{"two pages that hold every job", held, named(runJobsPageSize, 1), held, true},
+		{"two jobs of one name", held, []map[string]any{job(held, "job-0")}, held, true},
 		{"a second page that repeats the first", held, named(0, runJobsPageSize), 2 * runJobsPageSize, false},
 		{"a second page that comes back empty", held, nil, runJobsPageSize, false},
 		{"a total that grows between the pages", held + 1, named(runJobsPageSize, 1), held, false},

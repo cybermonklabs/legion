@@ -194,8 +194,9 @@ func requireNotDeployedAnswer(t *testing.T, what string, a limitedAnswer, topic 
 	if !strings.HasPrefix(a.Error, contracts.MessageNotSentPrefix+": ") || !strings.Contains(a.Error, bus.ErrSubjectNotDeployed.Error()) || !strings.Contains(a.Error, topic) {
 		t.Fatalf("%s: error %q, want it to open with %q and hold %q and %s", what, a.Error, contracts.MessageNotSentPrefix+": ", bus.ErrSubjectNotDeployed, topic)
 	}
-	if strings.Contains(a.raw, `"code"`) {
-		t.Fatalf("%s: answer %s carries a code; a message nothing stored is no maybe_stored answer", what, a.raw)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeNotSent {
+		t.Fatalf("%s: answer %s (%v), want code %q: nothing stored it, so it is no %s answer", what, a.raw, err, listenerwire.CodeNotSent, listenerwire.CodeMaybeStored)
 	}
 	a.requireOutcome(t, what, outcomeSubjectNotDeployed)
 	if a.line["status"] != float64(http.StatusServiceUnavailable) {
@@ -433,8 +434,10 @@ func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503And
 				t.Fatalf("%s: error %q, want it to open with %q and hold %q, and not %q: no read confirmed that the stream does not capture %s",
 					what, answer.Error, busUnansweredPrefix+": ", natsgo.ErrNoStreamResponse, bus.ErrSubjectNotDeployed, kept)
 			}
-			if strings.Contains(answer.raw, `"code"`) {
-				t.Fatalf("%s: answer %s carries a code; a keep no JetStream answered stored nothing, so it is no maybe_stored answer", what, answer.raw)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeBusUnanswered {
+				t.Fatalf("%s: answer %s (%v), want code %q: a keep no JetStream answered stored nothing, so it is no %s answer",
+					what, answer.raw, err, listenerwire.CodeBusUnanswered, listenerwire.CodeMaybeStored)
 			}
 			answer.requireOutcome(t, what, outcomeBusUnavailable)
 			answer.requireUnnamed(t, what)
