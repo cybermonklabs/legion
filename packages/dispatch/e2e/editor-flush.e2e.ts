@@ -20,6 +20,7 @@ import {
   openWritable,
   originPage,
   recordDocumentSockets,
+  releasePersistenceHold,
   type SavedEditDocument,
   storedRows,
   storedTree,
@@ -752,7 +753,6 @@ test("safe delete: flush: two tabs of one document that load together with kept 
   test.setTimeout(300_000);
   const document = await flushDocument("Flush two tabs notes");
   const alice = await asUser(browser, "alice");
-  let heldUntil = 0;
   try {
     const going = await alice.newPage();
     await refuseEditWritesWhileAsked(going);
@@ -810,32 +810,36 @@ test("safe delete: flush: two tabs of one document that load together with kept 
     const holdMs = 45_000;
     await holdPersistence(document.id, holdMs);
     const heldAt = Date.now();
-    heldUntil = heldAt + holdMs;
-    await Promise.all([going.reload(), second.goto(document.path)]);
-    expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
-    await expect
-      .poll(
-        () =>
-          going.evaluate(
-            () =>
-              Object.keys(localStorage).filter((key) =>
-                key.startsWith("dispatch.pending-edits.unload.v1:")
-              ).length
-          ),
-        { message: "the kept input left localStorage", timeout: 30_000 }
-      )
-      .toBe(0);
-    const rows = await storedRows(going, document.id);
-    expect(Date.now() - heldAt, "the rows were counted while Dispatch held the store").toBeLessThan(
-      holdMs
-    );
-    const held = rows.map((row) => Buffer.from(Uint8Array.from(row.update)).toString("hex"));
-    expect(
-      held.filter((update, index) => held.indexOf(update) !== index),
-      "no edit is held twice in the store"
-    ).toEqual([]);
-    for (const text of KEPT_TEXT) {
-      expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
+    try {
+      await Promise.all([going.reload(), second.goto(document.path)]);
+      expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
+      await expect
+        .poll(
+          () =>
+            going.evaluate(
+              () =>
+                Object.keys(localStorage).filter((key) =>
+                  key.startsWith("dispatch.pending-edits.unload.v1:")
+                ).length
+            ),
+          { message: "the kept input left localStorage", timeout: 30_000 }
+        )
+        .toBe(0);
+      const rows = await storedRows(going, document.id);
+      expect(
+        Date.now() - heldAt,
+        "the rows were counted while Dispatch held the store"
+      ).toBeLessThan(holdMs);
+      const held = rows.map((row) => Buffer.from(Uint8Array.from(row.update)).toString("hex"));
+      expect(
+        held.filter((update, index) => held.indexOf(update) !== index),
+        "no edit is held twice in the store"
+      ).toEqual([]);
+      for (const text of KEPT_TEXT) {
+        expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
+      }
+    } finally {
+      await releasePersistenceHold(document.id);
     }
 
     for (const tab of [going, second]) {
@@ -861,10 +865,6 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       "the stored document holds the input once"
     ).toBe(1);
   } finally {
-    const left = heldUntil - Date.now();
-    if (left > 0) {
-      await sleep(left + 2_000);
-    }
     await alice.close();
   }
 });
