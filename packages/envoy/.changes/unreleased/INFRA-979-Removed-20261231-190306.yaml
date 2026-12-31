@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Dispatch drops the database trigger `legion_observations_current`, which copied each insert into
+  `legion_observations` to `legion_current`, and its function. Dispatch's Legion state intake writes
+  both tables itself. Both tables and their rows stay.
+  Before you upgrade, make sure that no build runs whose intake relies on the trigger, and do not
+  roll back to one: it would leave `legion_current` as it is, without an error, and the board would
+  show old states. Your own SQL that inserts into `legion_observations` alone no longer changes
+  `legion_current`.
+time: 2026-12-31T19:03:06Z
+custom:
+    Issue: INFRA-979

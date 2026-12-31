@@ -506,6 +506,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_embeddings_enqueue",
 		"messages_embeddings_enqueue",
 		"asks_embeddings_enqueue",
+		"legion_observations_current",
 	})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select proname
@@ -516,6 +517,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"embeddings_enqueue_comment",
 		"embeddings_enqueue_message",
 		"embeddings_enqueue_ask",
+		"legion_observations_current",
 	})
 
 	expectedConstraints := []string{
@@ -2478,7 +2480,8 @@ const legionCurrentVersion = 20261117022936
 // TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt: a database that
 // held observations before 20261117022936 reads the same newest rows from legion_current as from
 // the history, its `null` rows included, whatever order the rows were inserted in; and every insert
-// after it moves a field's row only where the row it inserts is newer than the one held.
+// after it, until 20261231190306 drops the trigger, moves a field's row only where the row it
+// inserts is newer than the one held.
 func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2505,7 +2508,7 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	observe("INFRA-2", "phase", `null`, hour(3))
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, legionObservationsCurrentDropVersion)); err != nil {
 		t.Fatalf("migrate through legion_current: %v", err)
 	}
 	current := func() []string {
@@ -2553,11 +2556,11 @@ const (
 // observations before 20261222194300, a history the intake could write (no row repeats the value
 // before it: legion's recordObservations and recordEvents write a row only where the value moved),
 // reads after the fill (20261222194310) each field's newest row's moment, its newest change or its
-// first sight; and every insert after it moves changed_at only where the value moves or the field
-// is first seen: a first row takes its moment, a moved value takes its row's moment, a repeated
-// value keeps the moment it began at, a row older than the one held moves nothing, a statement that
-// moves a field and back takes the moment it came back, and a state event's row takes the
-// message's `at` it carries.
+// first sight; and every insert after it, until 20261231190306 drops the trigger, moves changed_at
+// only where the value moves or the field is first seen: a first row takes its moment, a moved
+// value takes its row's moment, a repeated value keeps the moment it began at, a row older than the
+// one held moves nothing, a statement that moves a field and back takes the moment it came back,
+// and a state event's row takes the message's `at` it carries.
 func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2588,7 +2591,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, legionObservationsCurrentDropVersion)); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
 	}
 	current := func() []string {
@@ -2660,6 +2663,43 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	if !observedAt.Equal(hour(5).Add(time.Microsecond)) || !changedAt.Equal(hour(4)) {
 		t.Fatalf("INFRA-2's phase after a state event at hour 4 observed at %s and changed at %s, want observed 1 µs after hour 5 and changed at the event's hour 4", observedAt, changedAt)
 	}
+}
+
+const legionObservationsCurrentDropVersion = 20261231190306
+
+func TestTheDropOfTheLegionObservationsTriggerKeepsBothTables(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, migrationBefore(t, legionObservationsCurrentDropVersion))
+	execFixture(t, ctx, store, "seed the project", `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`)
+	observe := func(value string, hour int) {
+		t.Helper()
+		execFixture(t, ctx, store, "record the phase", `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', 'INFRA-1', 'phase', to_jsonb($1::text), $2)
+		`, value, time.Date(2026, 12, 31, hour, 0, 0, 0, time.UTC))
+	}
+	const history = `select string_agg(value #>> '{}', ',' order by observed_at) from legion_observations`
+	const held = `select string_agg(value #>> '{}', ',') from legion_current`
+	expect := func(when, wantHistory, wantHeld string) {
+		t.Helper()
+		if got := readText(t, store, history); got != wantHistory {
+			t.Errorf("%s legion_observations holds %q, want %q", when, got, wantHistory)
+		}
+		if got := readText(t, store, held); got != wantHeld {
+			t.Errorf("%s legion_current holds %q, want %q", when, got, wantHeld)
+		}
+	}
+	observe("planning", 1)
+	observe("implementing", 2)
+	expect("before the drop", "planning,implementing", "implementing")
+
+	if err := store.MigrateThrough(ctx, legionObservationsCurrentDropVersion); err != nil {
+		t.Fatalf("drop the trigger: %v", err)
+	}
+	expect("after the drop", "planning,implementing", "implementing")
+	observe("testing", 3)
+	expect("after an insert into the history alone", "planning,implementing,testing", "implementing")
 }
 
 // TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222194310) runs in its
