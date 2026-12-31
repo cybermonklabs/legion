@@ -5,22 +5,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
-	"slices"
 	"strings"
 )
 
-var forwardDNSLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+// GitHub sends artifact, job-log and step-log downloads to one of its results storage accounts,
+// productionresultssa0 to productionresultssa199 in GitHub's /meta domains.actions list, under
+// the actions-results container. A redirect anywhere else is refused.
+var forwardDownloadHost = regexp.MustCompile(`^productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net$`)
 
-// ValidDownloadHost checks whether an exact host can be configured for GitHub download redirects.
-func ValidDownloadHost(host string) bool {
-	for _, suffix := range []string{".actions.githubusercontent.com", ".blob.core.windows.net"} {
-		if label, ok := strings.CutSuffix(host, suffix); ok && forwardDNSLabel.MatchString(label) {
-			return true
-		}
-	}
-	return false
-}
+const forwardDownloadContainer = "/actions-results/"
 
 // FollowDownload follows a single signed download redirect for an authorized
 // step log or ZIP. Supply a plain HTTPS round tripper with certificate
@@ -36,7 +31,7 @@ func (f *Forward) FollowDownload(ctx context.Context, p ForwardPermit, redirect 
 		return ForwardResponse{}, ErrForwardDenied
 	}
 	locations := forwardHeaderValues(redirect.Header, "Location")
-	if len(locations) != 1 || !f.validDownloadLocation(locations[0]) {
+	if len(locations) != 1 || !validDownloadLocation(locations[0]) {
 		return ForwardResponse{}, ErrForwardUnknown
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, locations[0], nil)
@@ -63,11 +58,14 @@ func (f *Forward) FollowDownload(ctx context.Context, p ForwardPermit, redirect 
 	return ForwardResponse{Status: resp.StatusCode, Body: body}, nil
 }
 
-func (f *Forward) validDownloadLocation(location string) bool {
+// validDownloadLocation accepts an https URL with no userinfo or port, on a GitHub results
+// storage account, inside the actions-results container, with no dot segment, and signed by a query.
+func validDownloadLocation(location string) bool {
 	if len(location) > 16384 || !printableForwardASCII(location) || strings.ContainsAny(location, "#\\") {
 		return false
 	}
 	u, err := url.ParseRequestURI(location)
 	return err == nil && u.Scheme == "https" && u.User == nil && u.Opaque == "" && u.Host == u.Hostname() &&
-		slices.Contains(f.scope.DownloadHosts, u.Host) && strings.HasPrefix(u.Path, "/") && len(u.Path) > 1 && u.RawQuery != ""
+		forwardDownloadHost.MatchString(u.Host) && strings.HasPrefix(u.Path, forwardDownloadContainer) &&
+		len(u.Path) > len(forwardDownloadContainer) && path.Clean(u.Path) == u.Path && u.RawQuery != ""
 }

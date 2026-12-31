@@ -46,23 +46,23 @@ type forwardRunEvidence struct {
 }
 
 // RunHintLookup verifies the requested interval against the covered activity
-// and returns the target activity ID and a row limit that detects overflow.
-func (f *Forward) RunHintLookup(envelope []byte, start, end time.Time) (string, int, error) {
+// and returns the target activity ID, or "" when no activity can hold a run.
+func (f *Forward) RunHintLookup(envelope []byte, start, end time.Time) (string, error) {
 	s, err := f.open(envelope)
 	if err != nil || !s.Covered || !start.Equal(f.scope.Boundary.At) || !end.Equal(f.scope.Cutoff) {
-		return "", 0, ErrForwardDenied
+		return "", ErrForwardDenied
 	}
 	if s.FeedUnavailable {
-		return "", 0, ErrForwardUnknown
+		return "", ErrForwardUnknown
 	}
 	if s.FeedClosed || (s.FeedSet && !s.ActivityClosed && f.discoveryQuery(&s) == nil) {
-		return "", 0, ErrForwardDenied
+		return "", ErrForwardDenied
 	}
 	target := f.targetActivity(&s)
 	if _, _, ok := f.activityWindow(&s, target); !ok {
 		target = ""
 	}
-	return target, forwardMaxRuns + 1, nil
+	return target, nil
 }
 
 // RecordRunHints records the trusted exact runs feed read by the broker after
@@ -70,18 +70,11 @@ func (f *Forward) RunHintLookup(envelope []byte, start, end time.Time) (string, 
 // any returned successor even on that error. An explicit empty slice is a valid feed.
 // Client-supplied IDs, times and missing-ID claims must never enter this method.
 func (f *Forward) RecordRunHints(envelope []byte, hints []ForwardRunHint, missing *ForwardMissingRun) ([]byte, error) {
-	return f.RecordRunHintsWithHistory(envelope, hints, missing, nil)
-}
-
-// RecordRunHintsWithHistory may look up unresolved valid heads in the broker's
-// closed observations. The lookup may only identify revisions superseded before
-// this observation's boundary. A match removes a hint without authorizing any read.
-func (f *Forward) RecordRunHintsWithHistory(envelope []byte, hints []ForwardRunHint, missing *ForwardMissingRun, lookup func(map[string]bool) (map[string]bool, error)) ([]byte, error) {
 	s, err := f.open(envelope)
 	if err != nil || !s.Covered || s.FeedUnavailable || (s.FeedSet && !s.ActivityClosed) || s.FeedClosed {
 		return nil, ErrForwardDenied
 	}
-	if err := f.recordRunHints(&s, hints, missing, lookup); err != nil {
+	if err := f.recordRunHints(&s, hints, missing); err != nil {
 		if !errors.Is(err, ErrForwardUnknown) {
 			return nil, err
 		}
@@ -92,7 +85,7 @@ func (f *Forward) RecordRunHintsWithHistory(envelope []byte, hints []ForwardRunH
 	return f.save(envelope, s)
 }
 
-func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missing *ForwardMissingRun, lookup func(map[string]bool) (map[string]bool, error)) error {
+func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missing *ForwardMissingRun) error {
 	if len(hints) > forwardMaxRuns || (hints == nil && missing == nil) {
 		return ErrForwardUnknown
 	}
@@ -121,7 +114,6 @@ func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missin
 		}
 		found[hint.RunID] = hint
 	}
-	var unresolved []ForwardRunHint
 	for id, hint := range found {
 		if !f.validRunHint(hint) {
 			return ErrForwardUnknown
@@ -140,30 +132,8 @@ func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missin
 			delete(found, id)
 			continue
 		}
-		if ambiguous || (missingID != "" && activity == missingID) {
+		if ambiguous || activity == "" || (missingID != "" && activity == missingID) {
 			return ErrForwardUnknown
-		}
-		if activity == "" {
-			if lookup == nil || hint.CreatedAt.Before(f.scope.Boundary.At) || hint.CreatedAt.After(f.scope.Cutoff) {
-				return ErrForwardUnknown
-			}
-			unresolved = append(unresolved, hint)
-		}
-	}
-	if len(unresolved) > 0 {
-		wanted := make(map[string]bool, len(unresolved))
-		for _, hint := range unresolved {
-			wanted[hint.Revision] = true
-		}
-		matched, err := lookup(wanted)
-		if err != nil {
-			return err
-		}
-		for _, hint := range unresolved {
-			if !matched[hint.Revision] {
-				return ErrForwardUnknown
-			}
-			delete(found, hint.RunID)
 		}
 	}
 	if s.FeedSet {

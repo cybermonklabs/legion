@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 const ordinaryInstallRoute = "/v1/linux/ordinary/installs"
@@ -26,8 +27,8 @@ type OrdinaryGrades struct {
 	Installer     *ordinarygrade.InstallEngine
 	Reads         OrdinaryGradeReads
 	Continuations OrdinaryGradeContinuations
-	Activations   OrdinaryGradeActivations
 	Imports       OrdinaryGradeImports
+	Retirements   OrdinaryGradeRetirements
 	Writer        OrdinaryGradeWriter
 }
 
@@ -47,27 +48,20 @@ type OrdinaryGradeContinuations interface {
 	ResumeOrdinaryGradeObservation(ctx context.Context, admission, observation, previous string) (ordinarygrade.ForwardContinuation, error)
 }
 
-type OrdinaryGradeActivations interface {
-	ActivationWindow(ctx context.Context, admission, observation string) (time.Time, string, error)
-}
-
+// OrdinaryGradeImports records the writer's receipt. A receipt with another journal reference for a
+// producer that already has one is ordinarygrade.ErrGradeImportConflict.
 type OrdinaryGradeImports interface {
 	AcknowledgeImport(ctx context.Context, admission, observation string, receipt ordinarygrade.GradeImportReceipt) error
 }
 
+// OrdinaryGradeRetirements records that the writer retired a stored admission. An unknown
+// admission is ordinarygrade.ErrInstallUnverified.
+type OrdinaryGradeRetirements interface {
+	RetireInstall(ctx context.Context, admission string) error
+}
+
 type ordinaryGradeAdmissionResponse = ordinarygrade.InstallAdmission
 type ordinaryGradeRunHints = []ordinarygrade.ForwardRunHint
-
-type ordinaryGradeActivationResponse struct {
-	// The verified installation's admission handle.
-	AdmissionID string `json:"admission_id"`
-	// The exact closed observation used for this check.
-	ReadID string `json:"read_id"`
-	// The clearance deadline in UTC, or null if the check refused it.
-	ExpiresAt *time.Time `json:"expires_at"`
-	// The refusal reason, or an empty string when the clearance is current.
-	Reason string `json:"reason"`
-}
 
 type ordinaryGradeCoordinate struct {
 	// The admitted numerical GitHub repository ID.
@@ -118,18 +112,19 @@ type OrdinaryGradeRow struct {
 	Install OrdinaryGradeObservedInstall `json:"install"`
 	// The observation handle required for the scoped evidence routes.
 	ReadID string `json:"read_id"`
-	// The latest UTC time admissible for this observation.
+	// The latest UTC time admissible for this observation: the broker's clock at the start of the
+	// roster, in whole seconds, the same for every row of one roster.
 	Cutoff time.Time `json:"cutoff"`
-	// The pinned inventory used to interpret checked counts.
-	Inventory OrdinaryGradeInventory `json:"inventory"`
-	// The verified caller blobs keyed by revision.
+	// The verified caller blobs keyed by revision: the installation push, the pending producer's
+	// commit, and the ref's current revision when the caller file exists there.
 	CallerBlobs map[string]string `json:"caller_blobs"`
-	// PendingGrade describes a producer queued for import, independent of result verification.
+	// PendingGrade is the newest grading producer that a broker observation verified for this
+	// admission and that has no import receipt yet. It is absent for a fresh admission.
 	PendingGrade *ordinarygrade.PendingGrade `json:"pending_grade,omitempty"`
 
-	// Optional bucket for the protected publication's retained result objects.
+	// The bucket for the protected publication's retained result objects.
 	PublicationBucket string `json:"publication_bucket,omitempty"`
-	// Optional object layout used by that protected publication.
+	// The object layout used by that protected publication.
 	PublicationLayout string `json:"publication_layout,omitempty"`
 }
 
@@ -147,19 +142,15 @@ type OrdinaryGradeObservedPush struct {
 	ActivityType string `json:"activity_type"`
 }
 
-type OrdinaryGradeInventory struct {
-	// The inventory bytes encoded as base64.
-	Bytes []byte `json:"base64"`
-}
-
 // OrdinaryGradeRoster is the answer to an install listing with an empty query.
 type OrdinaryGradeRoster struct {
 	// The scheduled observations that have verified current installations.
 	Rows []OrdinaryGradeRow `json:"rows"`
 	// The oldest known pending producer omitted by the roster limits.
 	OldestDeferred *OrdinaryGradeDeferred `json:"oldest_deferred,omitempty"`
-	// At least one admission lacked readable, unexpired scope, a readable and valid observation, a settled
-	// pending-grade check, or a permitted forward.
+	// At least one admission in scope has no row: the broker could not read its ref tip or caller
+	// file from GitHub, its scope failed the check, or its ticket was refused. An admission with no
+	// verified producer yet is not such a case.
 	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
 	// The current conservative GitHub request allowance for the installation.
 	Remaining int `json:"remaining"`
@@ -173,6 +164,19 @@ type OrdinaryGradeDeferred struct {
 	RunUUID string `json:"run_uuid"`
 	// The oldest pending job deferred by the roster limits.
 	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
+}
+
+// ordinaryGradeRosterError answers a roster that could not be built. A refusal or a missing rate
+// allowance answers as any read does. Any other failure is the broker's own store failing, so
+// the population is unknown. A store read with no admission is not an error: it is an empty roster.
+func ordinaryGradeRosterError(w http.ResponseWriter, err error) {
+	var refusal *store.OrdinaryGradeBudgetError
+	if errors.As(err, &refusal) || errors.Is(err, ordinarygrade.ErrForwardDenied) || errors.Is(err, ordinarygrade.ErrInstallUnverified) ||
+		errors.Is(err, ordinarygrade.ErrForwardUnknown) {
+		ordinaryGradeError(w, err)
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable, "population_unknown", "the broker could not read its ordinary grade admissions")
 }
 
 func ordinaryGradeUnavailable(w http.ResponseWriter) {
@@ -253,7 +257,36 @@ func (s *server) acknowledgeOrdinaryGradeImport(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "invalid_import_receipt", "ordinary grade import receipt is invalid")
 		return
 	}
-	if err := deps.Imports.AcknowledgeImport(r.Context(), admission, observation, receipt); err != nil {
+	err = deps.Imports.AcknowledgeImport(r.Context(), admission, observation, receipt)
+	if errors.Is(err, ordinarygrade.ErrGradeImportConflict) {
+		writeError(w, http.StatusConflict, "import_conflict", "this producer already has a receipt with another journal reference")
+		return
+	}
+	if err != nil {
+		ordinaryGradeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) retireOrdinaryGradeInstall(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
+	w.Header().Set("Cache-Control", "no-store")
+	deps := s.deps.OrdinaryGrades
+	if deps == nil || deps.Retirements == nil || deps.Writer.Service == "" || deps.Writer.Issuer == "" || deps.Writer.Subject == "" {
+		ordinaryGradeUnavailable(w)
+		return
+	}
+	if !ordinaryGradeWriterMatches(deps.Writer, who) {
+		writeError(w, http.StatusForbidden, "install_unverified", "this session cannot retire ordinary grade installations")
+		return
+	}
+	admission := r.PathValue("admission")
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+	if err != nil || len(body) != 0 || r.URL.RawQuery != "" || !ordinaryGradeHandle.MatchString(admission) {
+		writeError(w, http.StatusBadRequest, "invalid_install_request", "ordinary grade retirement takes the admission alone, with no query or body")
+		return
+	}
+	if err := deps.Retirements.RetireInstall(r.Context(), admission); err != nil {
 		ordinaryGradeError(w, err)
 		return
 	}
@@ -272,11 +305,7 @@ func (s *server) ordinaryGradeInstalls(w http.ResponseWriter, r *http.Request, w
 	var roster OrdinaryGradeRoster
 	roster, err := reader.Installs(r.Context())
 	if err != nil {
-		ordinaryGradeError(w, err)
-		return
-	}
-	if roster.Rows == nil {
-		writeError(w, http.StatusServiceUnavailable, "population_unknown", "no verified ordinary installation is available")
+		ordinaryGradeRosterError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, roster)
@@ -328,39 +357,6 @@ func (s *server) ordinaryGradeRuns(w http.ResponseWriter, r *http.Request, who r
 		return
 	}
 	writeJSON(w, http.StatusOK, hints)
-}
-
-func (s *server) ordinaryGradeActivation(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
-	if _, ok := s.ordinaryGradeReader(w, r, who); !ok {
-		return
-	}
-	admission, observation := r.PathValue("admission"), r.PathValue("observation")
-	if r.URL.RawQuery != "" || !ordinaryGradeHandle.MatchString(admission) || !ordinaryGradeHandle.MatchString(observation) {
-		writeError(w, http.StatusBadRequest, "invalid_install_request", "activation requires the exact admission and observation")
-		return
-	}
-	activations := s.deps.OrdinaryGrades.Activations
-	if activations == nil {
-		ordinaryGradeUnavailable(w)
-		return
-	}
-	expires, reason, err := activations.ActivationWindow(r.Context(), admission, observation)
-	if err != nil {
-		ordinaryGradeError(w, err)
-		return
-	}
-	if !expires.IsZero() && !s.clock.Now().Before(expires) {
-		expires = time.Time{}
-		reason = "activation_clearance_expired"
-	}
-	var expiry *time.Time
-	if !expires.IsZero() {
-		utc := expires.UTC()
-		expiry = &utc
-	}
-	writeJSON(w, http.StatusOK, ordinaryGradeActivationResponse{
-		AdmissionID: admission, ReadID: observation, ExpiresAt: expiry, Reason: reason,
-	})
 }
 
 func (s *server) ordinaryGradeGitHub(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {

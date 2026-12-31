@@ -110,9 +110,9 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 		loginAccount   = "system:serviceaccount:example:grade-launcher"
 		writerAccount  = "system:serviceaccount:example:grade-writer"
 		otherAccount   = "system:serviceaccount:example:other-writer"
-		observations   = "/v1/linux/ordinary/installs/unknown-admission/observations/"
-		unknown        = observations + "unknown-observation/activation"
-		invalid        = observations + "invalid.observation/activation"
+		unknown        = "/v1/linux/ordinary/installs/unknown-admission/retire"
+		invalid        = "/v1/linux/ordinary/installs/invalid.admission/retire"
+		removed        = "/v1/linux/ordinary/installs/unknown-admission/observations/unknown-observation/activation"
 		installRefusal = "install_unverified"
 	)
 	issuer := oidctest.New(t)
@@ -122,15 +122,10 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 		"writer": {"service": %q, "issuer": %q, "subject": %q},
 		"github_installation_id": 123,
 		"github_owner": "example",
-		"github_app_secret": "ordinary-grade-app",
+		"github_app_secret": "ORDINARY_GRADE_APP",
 		"protected_workflow": "example/grader/.github/workflows/grade.yml",
 		"protected_workflow_ref": "refs/tags/reviewed",
-		"maker_repository_id": 100,
-		"maker_workflow_id": 101,
-		"evidence_bucket": "example-ordinary-grade-evidence",
-		"clearance_bucket": "example-ordinary-grade-clearance",
-		"clearance_issuers": ["example-clearance-controller"],
-		"download_hosts": ["example.actions.githubusercontent.com"]
+		"publication_bucket": "example-ordinary-grade-copies"
 	}`, service, issuer.URL(), writerAccount)
 	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
@@ -155,10 +150,10 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 	}
 	check := func(t *testing.T, pods podclient.Pods, p podclient.Pod, path string, wantStatus int, wantCode string) {
 		t.Helper()
-		status, body := pods.Signed(p, http.MethodGet, path, nil)
+		status, body := pods.Signed(p, http.MethodPost, path, nil)
 		code, _ := brokerRefusal(body)
 		if status != wantStatus || code != wantCode {
-			t.Errorf("GET %s as %s = %d %s, want %d %s", path, p.RuntimeID, status, body, wantStatus, wantCode)
+			t.Errorf("POST %s as %s = %d %s, want %d %s", path, p.RuntimeID, status, body, wantStatus, wantCode)
 		}
 	}
 
@@ -169,9 +164,9 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 	})
 	t.Run("with ordinary grades", func(t *testing.T) {
 		pods := start(t, configPath)
-		status, body := accountCall(t, pods.Base, http.MethodGet, unknown, nil, nil)
+		status, body := accountCall(t, pods.Base, http.MethodPost, unknown, nil, nil)
 		if code, _ := brokerRefusal(body); status != http.StatusUnauthorized || code != "PROOF_INVALID" {
-			t.Errorf("GET %s without proof = %d %s, want 401 PROOF_INVALID", unknown, status, body)
+			t.Errorf("POST %s without proof = %d %s, want 401 PROOF_INVALID", unknown, status, body)
 		}
 
 		launcher := pods.LogIn(service, loginAccount)
@@ -180,5 +175,9 @@ func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
 		check(t, pods, other, invalid, http.StatusForbidden, installRefusal)
 		check(t, pods, writer, invalid, http.StatusBadRequest, "invalid_install_request")
 		check(t, pods, writer, unknown, http.StatusForbidden, installRefusal)
+		// The activation route is removed: the router answers it as an unknown path.
+		if status, body := pods.Signed(writer, http.MethodGet, removed, nil); status != http.StatusNotFound || string(body) != "404 page not found\n" {
+			t.Errorf("GET %s = %d %q, want the router's 404", removed, status, body)
+		}
 	})
 }

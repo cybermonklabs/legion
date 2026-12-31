@@ -10,17 +10,25 @@ import (
 )
 
 const ordinaryGradeInstallColumns = `admission_id, install, actor, installation_id,
-	protected_workflow, protected_workflow_ref, event_type, clearance_generation`
+	protected_workflow, protected_workflow_ref, event_type`
 
-const ordinaryGradeInstallUnambiguousLatest = `not exists (
+// ordinaryGradeInstallCurrent selects an admission whose push is the run's unambiguous latest
+// and that the writer has not retired.
+const ordinaryGradeInstallCurrent = `not exists (
 	select from ordinary_grade_installs other where other.run_uuid = ordinary_grade_installs.run_uuid
 	and other.event_id <> ordinary_grade_installs.event_id and other.pushed_at >= ordinary_grade_installs.pushed_at
+) and not exists (
+	select from ordinary_grade_install_retirements retired where retired.admission_id = ordinary_grade_installs.admission_id
 )`
 
 var _ ordinarygrade.InstallStore = (*Store)(nil)
 
 // ClaimOrdinaryGradeInstall creates one immutable claim for a verified install operation.
-// An exact retry returns its original admission, even after a later install supersedes it.
+// Every claim for a run waits on the run's binding row, so claims for one run take turns.
+// An exact retry of a stored operation returns its original admission, even after a later
+// install supersedes it; the same operation with any other fact is refused. A new operation
+// is refused unless its push is strictly later than the push of every stored admission of
+// its run, so a run never holds two admissions that hide each other.
 func (s *Store) ClaimOrdinaryGradeInstall(ctx context.Context, claim ordinarygrade.InstallClaim) (ordinarygrade.InstallAdmission, error) {
 	if !claim.Valid() {
 		return ordinarygrade.InstallAdmission{}, ordinarygrade.ErrInstallUnverified
@@ -31,25 +39,42 @@ func (s *Store) ClaimOrdinaryGradeInstall(ctx context.Context, claim ordinarygra
 		if err := claimOrdinaryGradeRun(ctx, tx, install.InstallIdentity); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `
-			insert into ordinary_grade_installs
-				(run_uuid, operation_id, mode, repository_id, event_id, pushed_at, actor, install,
-				installation_id, protected_workflow, protected_workflow_ref, event_type, clearance_generation)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-			on conflict do nothing returning admission_id`,
-			install.RunUUID, install.OperationKey(), string(install.Mode), install.RepositoryID, install.Push.EventID,
-			install.Push.At(), claim.Actor, install, claim.InstallationID, claim.ProtectedWorkflow,
-			claim.ProtectedWorkflowRef, claim.EventType, claim.ClearanceGeneration).Scan(&admission.AdmissionID)
+		if _, err := tx.Exec(ctx, `select from ordinary_grade_install_bindings where run_uuid = $1 for update`, install.RunUUID); err != nil {
+			return err
+		}
+		prior, err := readOrdinaryGradeInstallOperation(ctx, tx, install.RunUUID, install.OperationKey())
 		if err == nil {
-			admission.InstallClaim = claim
+			if prior.InstallClaim != claim {
+				return ordinarygrade.ErrInstallUnverified
+			}
+			admission = prior
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		admission, err = readOrdinaryGradeInstallOperation(ctx, tx, install.RunUUID, install.OperationKey())
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && admission.InstallClaim != claim) {
+		var superseded bool
+		if err := tx.QueryRow(ctx, `select exists (select from ordinary_grade_installs where run_uuid = $1 and pushed_at >= $2)`,
+			install.RunUUID, install.Push.At()).Scan(&superseded); err != nil {
+			return err
+		}
+		if superseded {
 			return ordinarygrade.ErrInstallUnverified
+		}
+		err = tx.QueryRow(ctx, `
+			insert into ordinary_grade_installs
+				(run_uuid, operation_id, mode, repository_id, event_id, pushed_at, actor, install,
+				installation_id, protected_workflow, protected_workflow_ref, event_type)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			on conflict do nothing returning admission_id`,
+			install.RunUUID, install.OperationKey(), string(install.Mode), install.RepositoryID, install.Push.EventID,
+			install.Push.At(), claim.Actor, install, claim.InstallationID, claim.ProtectedWorkflow,
+			claim.ProtectedWorkflowRef, claim.EventType).Scan(&admission.AdmissionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ordinarygrade.ErrInstallUnverified
+		}
+		if err == nil {
+			admission.InstallClaim = claim
 		}
 		return err
 	})
@@ -78,15 +103,6 @@ func claimOrdinaryGradeRun(ctx context.Context, tx pgx.Tx, identity ordinarygrad
 	return err
 }
 
-// FindOrdinaryGradeInstallOperation loads one claim by its exact run and operation, including history.
-func (s *Store) FindOrdinaryGradeInstallOperation(ctx context.Context, runUUID, operationID string) (ordinarygrade.InstallAdmission, bool, error) {
-	admission, err := readOrdinaryGradeInstallOperation(ctx, s.Pool, runUUID, operationID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ordinarygrade.InstallAdmission{}, false, nil
-	}
-	return admission, err == nil, err
-}
-
 func readOrdinaryGradeInstallOperation(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, runUUID, operationID string) (ordinarygrade.InstallAdmission, error) {
@@ -94,24 +110,25 @@ func readOrdinaryGradeInstallOperation(ctx context.Context, db interface {
 		from ordinary_grade_installs where run_uuid = $1 and operation_id = $2`, runUUID, operationID))
 }
 
-// GetOrdinaryGradeInstall reads an admission by handle while its push is uniquely latest for the run.
+// GetOrdinaryGradeInstall reads an admission by handle while it is current: its push is uniquely
+// latest for the run and the writer has not retired it.
 func (s *Store) GetOrdinaryGradeInstall(ctx context.Context, admissionID string) (ordinarygrade.InstallAdmission, bool, error) {
 	admission, err := scanOrdinaryGradeInstall(s.Pool.QueryRow(ctx, `select `+ordinaryGradeInstallColumns+`
-		from ordinary_grade_installs where admission_id = $1 and `+ordinaryGradeInstallUnambiguousLatest, admissionID))
+		from ordinary_grade_installs where admission_id = $1 and `+ordinaryGradeInstallCurrent, admissionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ordinarygrade.InstallAdmission{}, false, nil
 	}
 	return admission, err == nil, err
 }
 
-// ListOrdinaryGradeInstalls returns the unambiguously latest verified install per run, ordered by run UUID.
+// ListOrdinaryGradeInstalls returns each run's current admission, ordered by run UUID.
 // An empty cursor starts from the beginning. Use the last run UUID to continue an enumeration.
 func (s *Store) ListOrdinaryGradeInstalls(ctx context.Context, afterRunUUID string, limit int) ([]ordinarygrade.InstallAdmission, error) {
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("ordinary grade install page limit must be between 1 and 1000")
 	}
 	rows, err := s.Pool.Query(ctx, `select `+ordinaryGradeInstallColumns+` from ordinary_grade_installs
-		where run_uuid > $1 and `+ordinaryGradeInstallUnambiguousLatest+` order by run_uuid limit $2`, afterRunUUID, limit)
+		where run_uuid > $1 and `+ordinaryGradeInstallCurrent+` order by run_uuid limit $2`, afterRunUUID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +137,33 @@ func (s *Store) ListOrdinaryGradeInstalls(ctx context.Context, afterRunUUID stri
 	})
 }
 
+// RetireOrdinaryGradeInstall records that the writer retired a stored admission, once its run
+// has ended. A retired admission is never current again. Retiring it again changes nothing.
+// An unknown admission is refused with ordinarygrade.ErrInstallUnverified.
+func (s *Store) RetireOrdinaryGradeInstall(ctx context.Context, admissionID string) error {
+	if !validOrdinaryGradeObservationHandle(admissionID) {
+		return ordinarygrade.ErrInstallUnverified
+	}
+	tag, err := s.Pool.Exec(ctx, `insert into ordinary_grade_install_retirements (admission_id)
+		select admission_id from ordinary_grade_installs where admission_id = $1
+		on conflict (admission_id) do nothing`, admissionID)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	var known bool
+	if err := s.Pool.QueryRow(ctx, `select exists (select from ordinary_grade_installs where admission_id = $1)`, admissionID).Scan(&known); err != nil {
+		return err
+	}
+	if !known {
+		return ordinarygrade.ErrInstallUnverified
+	}
+	return nil
+}
+
 func scanOrdinaryGradeInstall(row interface{ Scan(...any) error }) (ordinarygrade.InstallAdmission, error) {
 	var a ordinarygrade.InstallAdmission
 	if err := row.Scan(&a.AdmissionID, &a.Install, &a.Actor, &a.InstallationID,
-		&a.ProtectedWorkflow, &a.ProtectedWorkflowRef, &a.EventType, &a.ClearanceGeneration); err != nil {
+		&a.ProtectedWorkflow, &a.ProtectedWorkflowRef, &a.EventType); err != nil {
 		return ordinarygrade.InstallAdmission{}, err
 	}
 	if !a.InstallClaim.Valid() {

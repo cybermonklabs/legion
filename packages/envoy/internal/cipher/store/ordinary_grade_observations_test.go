@@ -280,15 +280,11 @@ func TestOrdinaryGradeObservationBindsSuccessorToHeldPredecessor(t *testing.T) {
 	requireObservationDenied(t, err)
 }
 
+// A superseded or retired admission authorizes no reservation, closed read, settlement, resume or
+// new ticket. A newer admission of the same run does.
 func TestOrdinaryGradeObservationRequiresCurrentAdmission(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		timestamp string
-	}{
-		{"superseded", "2025-01-16T03:00:00Z"},
-		{"ambiguous", "2025-01-15T02:00:00.123456Z"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, name := range []string{"superseded", "retired"} {
+		t.Run(name, func(t *testing.T) {
 			st := storetest.Open(t)
 			ctx := t.Context()
 			claim := ordinaryInstallClaim()
@@ -300,29 +296,34 @@ func TestOrdinaryGradeObservationRequiresCurrentAdmission(t *testing.T) {
 			held := reserveObservation(t, st, active.Scope)
 			target, answer := observationActivity(held.Scope)
 			next := observationSuccessor(t, held, target, answer)
-			claim.Install.OperationID = "example-next-operation"
-			claim.Install.Push.EventID++
-			claim.Install.Push.After = strings.Repeat("9", 40)
-			claim.Install.Push.Timestamp = tc.timestamp
-			second := claimObservationInstall(t, st, claim)
+			var second ordinarygrade.InstallAdmission
+			if name == "superseded" {
+				claim.Install.OperationID = "example-next-operation"
+				claim.Install.Push.EventID++
+				claim.Install.Push.After = strings.Repeat("9", 40)
+				claim.Install.Push.Timestamp = "2025-01-16T03:00:00Z"
+				second = claimObservationInstall(t, st, claim)
+			} else if err := st.RetireOrdinaryGradeInstall(ctx, first.AdmissionID); err != nil {
+				t.Fatal(err)
+			}
 			_, err := st.ReserveOrdinaryGradeObservation(ctx, first.AdmissionID, queued.Scope.ObservationID)
-			requireObservationDenied(t, err)
-			_, err = st.ReserveOrdinaryGradeObservation(ctx, second.AdmissionID, queued.Scope.ObservationID)
 			requireObservationDenied(t, err)
 			_, err = st.ReadOrdinaryGradeObservation(ctx, first.AdmissionID, obs.Scope.ObservationID)
 			requireObservationDenied(t, err)
-			_, err = st.ReadOrdinaryGradeObservation(ctx, second.AdmissionID, obs.Scope.ObservationID)
-			requireObservationDenied(t, err)
 			requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, next))
 			requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, held))
+			_, err = st.ResumeOrdinaryGradeObservation(ctx, first.AdmissionID, queued.Scope.ObservationID, obs.Scope.ObservationID)
+			requireObservationDenied(t, err)
 			_, err = st.CreateOrdinaryGradeObservation(ctx, observationScope(first), ordinaryBudgetNow(t, st).Add(time.Minute))
 			requireObservationDenied(t, err)
-			if tc.name == "ambiguous" {
-				_, err = st.CreateOrdinaryGradeObservation(ctx, observationScope(second), ordinaryBudgetNow(t, st).Add(time.Minute))
-				requireObservationDenied(t, err)
-			} else {
-				makeObservation(t, st, second)
+			if second.AdmissionID == "" {
+				return
 			}
+			_, err = st.ReserveOrdinaryGradeObservation(ctx, second.AdmissionID, queued.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			_, err = st.ReadOrdinaryGradeObservation(ctx, second.AdmissionID, obs.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			makeObservation(t, st, second)
 		})
 	}
 }

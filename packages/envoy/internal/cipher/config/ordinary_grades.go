@@ -8,16 +8,19 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 const ordinaryGradeSetting = "BROKER_ORDINARY_GRADE_CONFIG_FILE"
 
-// OrdinaryGrades names the deployment-owned sources for broker grade reads and admission.
+// OrdinaryGrades names the deployment-owned sources for broker grade reads and admission. The
+// broker reads every fact through its own GitHub App installation: GitHubAppSecret is the agent
+// secret name (uppercase, or dotted) of that App, which the broker reads as its own credential.
+// PublicationBucket is the protected publication's retained result bucket the writer reads.
 type OrdinaryGrades struct {
 	Writer               OrdinaryGradeWriter `json:"writer"`
 	GitHubInstallationID int64               `json:"github_installation_id"`
@@ -25,12 +28,7 @@ type OrdinaryGrades struct {
 	GitHubAppSecret      string              `json:"github_app_secret"`
 	ProtectedWorkflow    string              `json:"protected_workflow"`
 	ProtectedWorkflowRef string              `json:"protected_workflow_ref"`
-	MakerRepositoryID    int64               `json:"maker_repository_id"`
-	MakerWorkflowID      int64               `json:"maker_workflow_id"`
-	EvidenceBucket       string              `json:"evidence_bucket"`
-	ClearanceBucket      string              `json:"clearance_bucket"`
-	ClearanceIssuers     []string            `json:"clearance_issuers"`
-	DownloadHosts        []string            `json:"download_hosts"`
+	PublicationBucket    string              `json:"publication_bucket"`
 }
 
 // OrdinaryGradeWriter names the single workload identity allowed to read grade evidence.
@@ -40,8 +38,10 @@ type OrdinaryGradeWriter struct {
 	Subject string `json:"subject"`
 }
 
-var ordinaryGradeBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
-var ordinaryGradeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+var (
+	ordinaryGradeBucket   = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$`)
+	ordinaryGradeIPBucket = regexp.MustCompile(`^[0-9.]+$`)
+)
 
 func loadOrdinaryGrades(path string, services map[string]string) (*OrdinaryGrades, error) {
 	path = strings.TrimSpace(path)
@@ -76,32 +76,18 @@ func (c OrdinaryGrades) validate(services map[string]string) error {
 	if c.Writer.Service == "" || services[c.Writer.Subject] != c.Writer.Service || !ordinaryGradeIssuer(c.Writer.Issuer) {
 		return errors.New("writer must name an issuer and an exact pod service and subject from BROKER_SERVICES")
 	}
-	if !githubname.ValidLogin(c.GitHubOwner) || c.GitHubOwner != strings.ToLower(c.GitHubOwner) ||
-		!ordinaryGradeName.MatchString(c.GitHubAppSecret) || c.GitHubInstallationID <= 0 {
-		return errors.New("github_owner, github_app_secret and github_installation_id must name a broker-held GitHub App installation")
+	if _, err := policy.NameToSlug(c.GitHubAppSecret); err != nil || !githubname.ValidLogin(c.GitHubOwner) ||
+		c.GitHubOwner != strings.ToLower(c.GitHubOwner) || c.GitHubInstallationID <= 0 {
+		return errors.New("github_owner, github_app_secret (an agent secret name, uppercase or dotted) and github_installation_id must name a broker-held GitHub App installation")
 	}
-	if !ordinarygrade.ValidInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) || c.MakerRepositoryID <= 0 || c.MakerWorkflowID <= 0 {
-		return errors.New("set the protected workflow and tag ref and both positive maker IDs")
+	if !ordinarygrade.ValidInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) {
+		return errors.New("set the protected workflow and its tag ref")
 	}
-	if !ordinaryGradeBucket.MatchString(c.EvidenceBucket) || !ordinaryGradeBucket.MatchString(c.ClearanceBucket) || c.EvidenceBucket == c.ClearanceBucket {
-		return errors.New("set distinct evidence_bucket and clearance_bucket names")
-	}
-	if !ordinaryGradeDistinct(c.ClearanceIssuers, ordinaryGradeName.MatchString) || !ordinaryGradeDistinct(c.DownloadHosts, ordinarygrade.ValidDownloadHost) {
-		return errors.New("name 1 to 32 distinct clearance_issuers and exact GitHub Actions download_hosts")
+	if !ordinaryGradeBucket.MatchString(c.PublicationBucket) || strings.Contains(c.PublicationBucket, "..") ||
+		ordinaryGradeIPBucket.MatchString(c.PublicationBucket) {
+		return errors.New("set publication_bucket to a Cloud Storage bucket name")
 	}
 	return nil
-}
-
-func ordinaryGradeDistinct(values []string, valid func(string) bool) bool {
-	if len(values) == 0 || len(values) > 32 {
-		return false
-	}
-	for i, value := range values {
-		if !valid(value) || slices.Contains(values[:i], value) {
-			return false
-		}
-	}
-	return true
 }
 
 func ordinaryGradeIssuer(value string) bool {

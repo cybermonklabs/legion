@@ -12,85 +12,33 @@ import (
 
 const (
 	installTestUUID          = "0123456789abcdef0123456789abcdef"
-	installTestOtherUUID     = "123456789abcdef0123456789abcdef0"
 	installTestMakerRequest  = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	installTestProtectedPath = "example/project/.github/workflows/protected.yaml"
 	installTestProtectedRef  = "refs/tags/grading"
 )
 
 type installTestSources struct {
-	maker            InstallMakerRun
-	launch           InstallLaunch
-	clearance        InstallClearance
-	lock             InstallMigrationLock
-	event            InstallEvent
-	caller           InstallCaller
-	generation       int64
-	prior            InstallAdmission
-	calls            []string
-	key              string
-	missingClearance bool
-	loseLockOnCaller bool
+	event  InstallEvent
+	caller InstallCaller
+	prior  InstallAdmission
+	calls  []string
 }
 
-func (s *installTestSources) ReadInstallMakerRun(_ context.Context, repoID, workflowID, runID int64) (InstallMakerRun, error) {
-	s.calls = append(s.calls, "maker")
-	if repoID != 11 || workflowID != 12 || runID != 13 {
-		return InstallMakerRun{}, errors.New("unexpected maker coordinates")
-	}
-	return s.maker, nil
-}
-
-func (s *installTestSources) ReadInstallLaunch(_ context.Context, id string) (InstallLaunch, error) {
-	s.calls = append(s.calls, "launch")
-	if id != installTestMakerRequest {
-		return InstallLaunch{}, errors.New("unexpected launch key")
-	}
-	return s.launch, nil
-}
-
-func (s *installTestSources) ReadInstallClearance(_ context.Context, key string) (InstallClearance, int64, error) {
-	s.calls = append(s.calls, "clearance")
-	s.key = key
-	if s.missingClearance {
-		return InstallClearance{}, 0, errors.New("object missing")
-	}
-	return s.clearance, s.generation, nil
-}
-
-func (s *installTestSources) ReadInstallMigrationLock(_ context.Context, mode InstallMode, runUUID, operationID string) (InstallMigrationLock, error) {
-	s.calls = append(s.calls, "lock")
-	if mode != s.clearance.Mode || runUUID != installTestUUID || operationID != "operation-1" {
-		return InstallMigrationLock{}, errors.New("unexpected lock coordinates")
-	}
-	return s.lock, nil
-}
-
-func (s *installTestSources) ReadInstallEvent(_ context.Context, repoID int64, ref string, eventID int64) (InstallEvent, error) {
+func (s *installTestSources) ReadInstallEvent(_ context.Context, req InstallRequest) (InstallEvent, error) {
 	s.calls = append(s.calls, "event")
-	if repoID != 21 || ref != "refs/heads/main" || eventID != 22 {
+	if req.RepositoryID != 21 || req.Ref != "refs/heads/main" || req.Push.EventID != 22 {
 		return InstallEvent{}, errors.New("unexpected event coordinates")
 	}
 	return s.event, nil
 }
 
-func (s *installTestSources) ReadInstallCaller(_ context.Context, repoID int64, ref, revision, path string) (InstallCaller, error) {
+func (s *installTestSources) ReadInstallCaller(_ context.Context, req InstallRequest) (InstallCaller, error) {
 	s.calls = append(s.calls, "caller")
-	if repoID != 21 || ref != "refs/heads/main" || revision != strings.Repeat("b", 40) || path != ".github/workflows/example.yaml" {
+	if req.RepositoryID != 21 || req.Ref != "refs/heads/main" || req.Push.After != strings.Repeat("b", 40) ||
+		req.CallerPath != ".github/workflows/example.yaml" {
 		return InstallCaller{}, errors.New("unexpected caller coordinates")
 	}
-	if s.loseLockOnCaller {
-		s.lock.Held = false
-	}
 	return s.caller, nil
-}
-
-func (s *installTestSources) FindOrdinaryGradeInstallOperation(_ context.Context, uuid, operationID string) (InstallAdmission, bool, error) {
-	s.calls = append(s.calls, "lookup")
-	if s.prior.AdmissionID == "" || s.prior.Install.RunUUID != uuid || s.prior.Install.OperationKey() != operationID {
-		return InstallAdmission{}, false, nil
-	}
-	return s.prior, true, nil
 }
 
 func (s *installTestSources) ClaimOrdinaryGradeInstall(_ context.Context, claim InstallClaim) (InstallAdmission, error) {
@@ -118,92 +66,81 @@ func installTestFixture(mode InstallMode) (*InstallEngine, *installTestSources, 
 			Timestamp: now.Add(-time.Minute).Format(time.RFC3339Nano)},
 	}
 	eventType := "push"
-	var deployKeyID int64
-	var eventActor InstallActor
 	switch mode {
 	case InstallDedicatedLaunch:
 		req.MakerRequestID, req.MakerRunID = installTestMakerRequest, 13
 		req.Push.Before = strings.Repeat("0", 40)
-		eventType, deployKeyID = "branch_creation", 23
+		eventType = "branch_creation"
 	case InstallSharedLaunch:
 		req.Push.Before = strings.Repeat("0", 40)
 		req.Ref = "refs/heads/runs/example-run/progress"
 	case InstallPodMigration, InstallOwnerMigration:
-		req.OperationID, eventActor = "operation-1", actor
+		req.OperationID = "operation-1"
 	}
 	s := &installTestSources{
-		maker: InstallMakerRun{RunID: 13, RepositoryID: 11, WorkflowID: 12, Attempt: 1,
-			RequestID: installTestMakerRequest, Operation: "make", Event: "workflow_dispatch", Ref: "refs/heads/main",
-			Status: "completed", Conclusion: "success", TargetRepository: req.Repository, TargetRepositoryID: req.RepositoryID,
-			DeployKeyID: 23, FinishedAt: now.Add(-10 * time.Minute)},
-		launch: InstallLaunch{MakerRequestID: installTestMakerRequest, Identity: req.InstallIdentity, Pins: req.InstallPins,
-			Actor: actor, After: req.Push.After, Held: true},
-		clearance: InstallClearance{OperationID: "operation-1", Mode: mode, Identity: req.InstallIdentity, Pins: req.InstallPins,
-			Actor: actor, Issuer: "example-clearance-issuer", PriorRevision: req.Push.Before, Change: "install_caller",
-			RegistrationID: "registration-1", LockID: "lock-1", IssuedAt: now.Add(-5 * time.Minute), ExpiresAt: now.Add(5 * time.Minute)},
-		lock: InstallMigrationLock{OperationID: "operation-1", Mode: mode, Identity: req.InstallIdentity, Actor: actor,
-			RegistrationID: "registration-1", LockID: "lock-1", Held: true, OwnerAuthorized: mode == InstallOwnerMigration},
 		event: InstallEvent{InstallationID: 24, RepositoryID: req.RepositoryID, Repository: req.Repository, Ref: req.Ref,
-			Push: req.Push, Type: eventType, DeployKeyID: deployKeyID, Actor: eventActor},
+			Push: req.Push, Type: eventType},
 		caller: InstallCaller{RepositoryID: req.RepositoryID, Repository: req.Repository, Ref: req.Ref, Revision: req.Push.After,
-			WorkflowID: 25, ExperimentID: req.ExperimentID, Start: req.Start, Pins: req.InstallPins,
-			ProtectedWorkflow: installTestProtectedPath, ProtectedWorkflowRef: installTestProtectedRef},
-		generation: 123,
+			Path: req.CallerPath, Blob: req.CallerBlob, WorkflowID: 25},
 	}
 	engine := &InstallEngine{
-		Policy: InstallPolicy{Allows: func(InstallActor, InstallRequest) bool { return true },
-			MakerRepositoryID: 11, MakerWorkflowID: 12, GitHubInstallationID: 24,
-			ProtectedWorkflow: installTestProtectedPath, ProtectedWorkflowRef: installTestProtectedRef,
-			ClearanceIssuers: []string{"example-clearance-issuer"}},
-		Maker: s, Clearance: s, MigrationLock: s, GitHub: s, Store: s, Now: func() time.Time { return now },
+		Policy: InstallPolicy{Allows: func(InstallActor, InstallRequest) bool { return true }, GitHubInstallationID: 24,
+			ProtectedWorkflow: installTestProtectedPath, ProtectedWorkflowRef: installTestProtectedRef},
+		GitHub: s, Store: s, Now: func() time.Time { return now },
 	}
 	return engine, s, actor, req
 }
 
-func TestInstallDedicatedMakerRequiresIndependentEvidence(t *testing.T) {
-	for _, tc := range []struct {
+// The refusals that every mode shares: GitHub's push or caller differs from the request.
+var installTestUnverified = []struct {
+	name   string
+	change func(*installTestSources)
+	calls  string
+}{
+	{"another installation", func(s *installTestSources) { s.event.InstallationID++ }, "event"},
+	{"another repository ID", func(s *installTestSources) { s.event.RepositoryID++ }, "event"},
+	{"another repository name", func(s *installTestSources) { s.event.Repository = "example/other" }, "event"},
+	{"another ref", func(s *installTestSources) { s.event.Ref = "refs/heads/sibling" }, "event"},
+	{"another push id", func(s *installTestSources) { s.event.Push.EventID++ }, "event"},
+	{"another push before", func(s *installTestSources) { s.event.Push.Before = strings.Repeat("3", 40) }, "event"},
+	{"another push after", func(s *installTestSources) { s.event.Push.After = strings.Repeat("3", 40) }, "event"},
+	{"another push time", func(s *installTestSources) { s.event.Push.Timestamp = "2025-01-15T01:59:01Z" }, "event"},
+	{"another caller repository", func(s *installTestSources) { s.caller.RepositoryID++ }, "event,caller"},
+	{"another caller repository name", func(s *installTestSources) { s.caller.Repository = "example/other" }, "event,caller"},
+	{"another caller ref", func(s *installTestSources) { s.caller.Ref = "refs/heads/sibling" }, "event,caller"},
+	{"another caller revision", func(s *installTestSources) { s.caller.Revision = strings.Repeat("3", 40) }, "event,caller"},
+	{"another caller path", func(s *installTestSources) { s.caller.Path = ".github/workflows/other.yaml" }, "event,caller"},
+	{"another caller blob", func(s *installTestSources) { s.caller.Blob = strings.Repeat("5", 40) }, "event,caller"},
+	{"no caller workflow", func(s *installTestSources) { s.caller.WorkflowID = 0 }, "event,caller"},
+}
+
+func TestInstallDedicatedLaunchRequiresExactBranchCreationAndCaller(t *testing.T) {
+	cases := append([]struct {
 		name   string
-		change func(*InstallRequest, *installTestSources)
+		change func(*installTestSources)
+		calls  string
 	}{
-		{"valid", nil},
-		{"forged request", func(_ *InstallRequest, s *installTestSources) {
-			s.maker.RequestID = "01234567-89ab-4def-8123-456789abcdef"
-		}},
-		{"forged maker repository", func(_ *InstallRequest, s *installTestSources) { s.maker.RepositoryID++ }},
-		{"forged maker workflow", func(_ *InstallRequest, s *installTestSources) { s.maker.WorkflowID++ }},
-		{"forged maker ref", func(_ *InstallRequest, s *installTestSources) { s.maker.Ref = "refs/heads/other" }},
-		{"non-manual event", func(_ *InstallRequest, s *installTestSources) { s.maker.Event = "push" }},
-		{"rerun", func(_ *InstallRequest, s *installTestSources) { s.maker.Attempt++ }},
-		{"unsuccessful", func(_ *InstallRequest, s *installTestSources) { s.maker.Conclusion = "failure" }},
-		{"different operation", func(_ *InstallRequest, s *installTestSources) { s.maker.Operation = "delete" }},
-		{"forged target repository", func(_ *InstallRequest, s *installTestSources) { s.maker.TargetRepositoryID++ }},
-		{"crossed run UUID", func(r *InstallRequest, _ *installTestSources) { r.RunUUID = installTestOtherUUID }},
-		{"lost launch reservation", func(_ *InstallRequest, s *installTestSources) { s.launch.Held = false }},
-		{"wrong push key", func(_ *InstallRequest, s *installTestSources) { s.event.DeployKeyID++ }},
-		{"wrong push id", func(_ *InstallRequest, s *installTestSources) { s.event.Push.EventID++ }},
-		{"push is not branch creation", func(_ *InstallRequest, s *installTestSources) { s.event.Type = "push" }},
-		{"wrong caller repo", func(_ *InstallRequest, s *installTestSources) { s.caller.RepositoryID++ }},
-		{"wrong caller ref", func(_ *InstallRequest, s *installTestSources) { s.caller.Ref = "refs/heads/sibling" }},
-		{"wrong caller revision", func(_ *InstallRequest, s *installTestSources) { s.caller.Revision = strings.Repeat("3", 40) }},
-		{"wrong caller blob", func(_ *InstallRequest, s *installTestSources) { s.caller.Pins.CallerBlob = strings.Repeat("3", 40) }},
-		{"wrong release pin", func(_ *InstallRequest, s *installTestSources) { s.caller.Pins.ReleaseWrapper = strings.Repeat("3", 40) }},
-		{"wrong protected ref", func(_ *InstallRequest, s *installTestSources) { s.caller.ProtectedWorkflowRef = "refs/tags/other" }},
-	} {
+		{"valid", nil, "event,caller,claim"},
+		{"push is not branch creation", func(s *installTestSources) { s.event.Type = "push" }, "event"},
+	}, installTestUnverified...)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(InstallDedicatedLaunch)
 			if tc.change != nil {
-				tc.change(&req, s)
+				tc.change(s)
 			}
 			got, err := engine.Admit(t.Context(), actor, req)
 			if tc.change == nil {
-				if err != nil || got.AdmissionID != "fixture-admission" || got.Install.WorkflowID != 25 || got.Install.InstallRequest != req {
+				if err != nil || got.AdmissionID != "fixture-admission" || got.Install.WorkflowID != 25 ||
+					got.Install.InstallRequest != req || got.EventType != "branch_creation" || got.InstallationID != 24 ||
+					got.ProtectedWorkflow != installTestProtectedPath || got.ProtectedWorkflowRef != installTestProtectedRef {
 					t.Fatalf("admit dedicated launch = %+v, %v", got, err)
 				}
-				if actual := strings.Join(s.calls, ","); actual != "maker,launch,event,caller,claim" {
-					t.Fatalf("dedicated evidence sequence = %s", actual)
-				}
 			} else if !errors.Is(err, ErrInstallUnverified) || s.prior.AdmissionID != "" {
-				t.Fatalf("crossed dedicated launch = %+v, %v, calls %v", got, err, s.calls)
+				t.Fatalf("crossed dedicated launch = %+v, %v", got, err)
+			}
+			if calls := strings.Join(s.calls, ","); calls != tc.calls {
+				t.Fatalf("dedicated evidence sequence = %s, want %s", calls, tc.calls)
 			}
 		})
 	}
@@ -222,134 +159,83 @@ func TestInstallSharedAndExcludedScopesNeverVerify(t *testing.T) {
 	}
 }
 
-func TestInstallMigrationRejectsClearanceBeforeProtectedReads(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		change func(*InstallEngine, *InstallRequest, *installTestSources)
-		calls  string
-	}{
-		{"no source", func(e *InstallEngine, _ *InstallRequest, _ *installTestSources) { e.Clearance = nil }, ""},
-		{"missing object", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.missingClearance = true }, "clearance"},
-		{"no generation", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.generation = 0 }, "clearance"},
-		{"stale", func(e *InstallEngine, _ *InstallRequest, s *installTestSources) {
-			s.clearance.ExpiresAt = e.Now().Add(-time.Second)
-		}, "clearance"},
-		{"crossed UUID", func(_ *InstallEngine, r *InstallRequest, _ *installTestSources) { r.RunUUID = installTestOtherUUID }, "clearance"},
-		{"crossed operation", func(_ *InstallEngine, r *InstallRequest, _ *installTestSources) { r.OperationID = "operation-2" }, "clearance"},
-		{"crossed repo", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.clearance.Identity.RepositoryID++ }, "clearance"},
-		{"crossed ref", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) {
-			s.clearance.Identity.Ref = "refs/heads/sibling"
-		}, "clearance"},
-		{"crossed issuer", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.clearance.Issuer = "other" }, "clearance"},
-		{"crossed release", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) {
-			s.clearance.Pins.ReleaseCommit = strings.Repeat("3", 40)
-		}, "clearance"},
-		{"crossed actor", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) {
-			s.clearance.Actor.SessionID = "sibling-session"
-		}, "clearance"},
-		{"unapproved change", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.clearance.Change = "other" }, "clearance"},
-		{"no lock source", func(e *InstallEngine, _ *InstallRequest, _ *installTestSources) { e.MigrationLock = nil }, ""},
-		{"lost lock", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.lock.Held = false }, "clearance,lookup,lock"},
-		{"crossed lock", func(_ *InstallEngine, _ *InstallRequest, s *installTestSources) { s.lock.LockID = "other-lock" }, "clearance,lookup,lock"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			engine, s, actor, req := installTestFixture(InstallPodMigration)
-			tc.change(engine, &req, s)
-			_, err := engine.Admit(t.Context(), actor, req)
-			if !errors.Is(err, ErrInstallUnverified) || strings.Join(s.calls, ",") != tc.calls {
-				t.Fatalf("migration = %v, calls = %v, want %s", err, s.calls, tc.calls)
+// A migration is admitted from the installer's authenticated request, the exact push
+// and the caller blob. No clearance or migration-lock record exists to read.
+func TestInstallMigrationAdmitsWithoutClearanceOrLock(t *testing.T) {
+	for _, mode := range []InstallMode{InstallPodMigration, InstallOwnerMigration} {
+		t.Run(string(mode), func(t *testing.T) {
+			engine, s, actor, req := installTestFixture(mode)
+			got, err := engine.Admit(t.Context(), actor, req)
+			if err != nil || got.AdmissionID == "" || got.Install.InstallRequest != req || got.Actor != actor ||
+				got.EventType != "push" || got.Install.WorkflowID != 25 {
+				t.Fatalf("migration without clearance or lock = %+v, %v; want admitted (calls %v)", got, err, s.calls)
+			}
+			if calls := strings.Join(s.calls, ","); calls != "event,caller,claim" {
+				t.Fatalf("migration evidence sequence = %s, want event,caller,claim", calls)
+			}
+			s.calls = nil
+			replay, err := engine.Admit(t.Context(), actor, req)
+			if err != nil || replay != got || strings.Join(s.calls, ",") != "event,caller,claim" {
+				t.Fatalf("exact replay = %+v, %v, calls %v; want the same admission", replay, err, s.calls)
 			}
 		})
 	}
 }
 
-func TestInstallMigrationRequiresSeparateLockEventAndCaller(t *testing.T) {
-	for _, mode := range []InstallMode{InstallPodMigration, InstallOwnerMigration} {
-		t.Run(string(mode), func(t *testing.T) {
-			engine, s, actor, req := installTestFixture(mode)
-			first, err := engine.Admit(t.Context(), actor, req)
-			if err != nil || first.AdmissionID == "" || first.ClearanceGeneration != 123 || first.Install.InstallRequest != req {
-				t.Fatalf("first admission = %+v, %v", first, err)
-			}
-			if s.key != "clearance/v1/0123456789abcdef0123456789abcdef/operation-1.json" ||
-				strings.Join(s.calls, ",") != "clearance,lookup,lock,event,caller,lock,claim" {
-				t.Fatalf("first exact key = %q, calls = %v", s.key, s.calls)
-			}
-			s.calls, s.key = nil, ""
-			replay, err := engine.Admit(t.Context(), actor, req)
-			if err != nil || replay != first || s.key != "clearance/v1/0123456789abcdef0123456789abcdef/operation-1.json" ||
-				strings.Join(s.calls, ",") != "clearance,lookup,lock,event,caller,lock,claim" {
-				t.Fatalf("replay = %+v, %v, key = %q, calls = %v", replay, err, s.key, s.calls)
-			}
-			crossed := req
-			crossed.Push.After = strings.Repeat("3", 40)
-			s.calls = nil
-			if _, err := engine.Admit(t.Context(), actor, crossed); !errors.Is(err, ErrInstallUnverified) || strings.Join(s.calls, ",") != "clearance,lookup" {
-				t.Fatalf("crossed replay = %v, calls = %v", err, s.calls)
-			}
-			s.calls = nil
-			s.generation++
-			if _, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || strings.Join(s.calls, ",") != "clearance,lookup" {
-				t.Fatalf("replacement generation = %v, calls = %v", err, s.calls)
-			}
-		})
-	}
-	for _, tc := range []struct {
+// A migration whose push or caller GitHub does not report exactly is refused before the store.
+func TestInstallMigrationRefusesAnUnverifiedPushOrCaller(t *testing.T) {
+	cases := append([]struct {
 		name   string
 		change func(*installTestSources)
 		calls  string
 	}{
-		{"unverified owner", func(s *installTestSources) { s.lock.OwnerAuthorized = false }, "clearance,lookup,lock"},
-		{"another push actor", func(s *installTestSources) { s.event.Actor.Subject = "other-owner" }, "clearance,lookup,lock,event"},
-		{"another post-push blob", func(s *installTestSources) { s.caller.Pins.CallerBlob = strings.Repeat("5", 40) }, "clearance,lookup,lock,event,caller"},
-		{"lock lost during caller read", func(s *installTestSources) { s.loseLockOnCaller = true }, "clearance,lookup,lock,event,caller,lock"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			engine, s, actor, req := installTestFixture(InstallOwnerMigration)
-			tc.change(s)
-			_, err := engine.Admit(t.Context(), actor, req)
-			if !errors.Is(err, ErrInstallUnverified) || strings.Join(s.calls, ",") != tc.calls {
-				t.Fatalf("migration = %v, calls = %v", err, s.calls)
-			}
-		})
+		{"push is branch creation", func(s *installTestSources) { s.event.Type = "branch_creation" }, "event"},
+	}, installTestUnverified...)
+	for _, mode := range []InstallMode{InstallPodMigration, InstallOwnerMigration} {
+		for _, tc := range cases {
+			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
+				engine, s, actor, req := installTestFixture(mode)
+				tc.change(s)
+				got, err := engine.Admit(t.Context(), actor, req)
+				if !errors.Is(err, ErrInstallUnverified) || s.prior.AdmissionID != "" {
+					t.Fatalf("unverified migration = %+v, %v; want ErrInstallUnverified", got, err)
+				}
+				if calls := strings.Join(s.calls, ","); calls != tc.calls {
+					t.Fatalf("migration evidence sequence = %s, want %s", calls, tc.calls)
+				}
+			})
+		}
 	}
 }
 
-func TestInstallActivationRechecksExactAdmittedMigrationClearance(t *testing.T) {
+func TestInstallRefusesAPushAfterTheBrokerClock(t *testing.T) {
+	engine, s, actor, req := installTestFixture(InstallPodMigration)
+	engine.Now = func() time.Time { return req.Push.At().Add(-time.Second) }
+	if _, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || len(s.calls) != 0 {
+		t.Fatalf("a push after the broker clock = %v, calls %v; want refused before any read", err, s.calls)
+	}
+}
+
+func TestInstallClaimValidBindsModeToEventType(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*InstallEngine, *installTestSources)
-		reason string
+		mode      InstallMode
+		eventType string
+		valid     bool
 	}{
-		{"matching", func(*InstallEngine, *installTestSources) {}, ""},
-		{"missing source", func(e *InstallEngine, _ *installTestSources) { e.Clearance = nil }, "activation_clearance_unavailable"},
-		{"missing object", func(_ *InstallEngine, s *installTestSources) { s.missingClearance = true }, "activation_clearance_unavailable"},
-		{"replacement", func(_ *InstallEngine, s *installTestSources) { s.generation++ }, "activation_clearance_changed"},
-		{"crossed operation", func(_ *InstallEngine, s *installTestSources) { s.clearance.OperationID = "other-operation" }, "activation_clearance_unavailable"},
-		{"crossed actor", func(_ *InstallEngine, s *installTestSources) { s.clearance.Actor.SessionID = "other-session" }, "activation_clearance_unavailable"},
-		{"expired", func(e *InstallEngine, s *installTestSources) {
-			e.Now = func() time.Time { return s.clearance.ExpiresAt }
-		}, "activation_clearance_expired"},
-		{"issuer no longer allowed", func(e *InstallEngine, _ *installTestSources) { e.Policy.ClearanceIssuers = nil }, "activation_clearance_unavailable"},
+		{InstallDedicatedLaunch, "branch_creation", true},
+		{InstallDedicatedLaunch, "push", false},
+		{InstallPodMigration, "push", true},
+		{InstallPodMigration, "branch_creation", false},
+		{InstallOwnerMigration, "push", true},
+		{InstallOwnerMigration, "", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			engine, sources, actor, req := installTestFixture(InstallOwnerMigration)
-			admission, err := engine.Admit(t.Context(), actor, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sources.calls = nil
-			tc.change(engine, sources)
-			expiry, reason := engine.ActivationWindow(t.Context(), admission)
-			if reason != tc.reason || (reason != "" && !expiry.IsZero()) ||
-				(reason == "" && !expiry.Equal(sources.clearance.ExpiresAt)) {
-				t.Fatalf("activation = %v, %q, want reason %q", expiry, reason, tc.reason)
-			}
-			if reason == "" && (strings.Join(sources.calls, ",") != "clearance" ||
-				sources.key != "clearance/v1/0123456789abcdef0123456789abcdef/operation-1.json") {
-				t.Fatalf("activation read %q, calls %v", sources.key, sources.calls)
-			}
-		})
+		engine, _, actor, req := installTestFixture(tc.mode)
+		claim := InstallClaim{Install: AdmittedInstall{InstallRequest: req, WorkflowID: 25}, Actor: actor,
+			InstallationID: 24, ProtectedWorkflow: engine.Policy.ProtectedWorkflow,
+			ProtectedWorkflowRef: engine.Policy.ProtectedWorkflowRef, EventType: tc.eventType}
+		if claim.Valid() != tc.valid {
+			t.Errorf("%s claim with event %q valid = %v, want %v", tc.mode, tc.eventType, !tc.valid, tc.valid)
+		}
 	}
 }
 

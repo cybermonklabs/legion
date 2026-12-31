@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +30,8 @@ type OrdinaryGradeObservation struct {
 // OrdinaryGradeObservationReservation holds one observation revision until it is settled or expires.
 type OrdinaryGradeObservationReservation struct {
 	OrdinaryGradeObservation
-	Admission   ordinarygrade.InstallAdmission
-	id          string
-	resumedFrom string
+	Admission ordinarygrade.InstallAdmission
+	id        string
 }
 
 // CreateOrdinaryGradeObservation assigns an ID to a trusted scope for an admitted install.
@@ -119,8 +117,8 @@ func (s *Store) ReserveOrdinaryGradeObservation(ctx context.Context, admissionID
 		r.OrdinaryGradeObservation, err = scanOrdinaryGradeObservation(tx.QueryRow(ctx, `update ordinary_grade_observations
 			set reservation_id = gen_random_uuid()::text
 			where admission_id = $1 and observation_id = $2 and reservation_id is null and expires_at > clock_timestamp()
-			returning scope, envelope, expires_at, reservation_id, coalesce(resumed_from, '')`,
-			admissionID, observationID), &r.id, &r.resumedFrom)
+			returning scope, envelope, expires_at, reservation_id`,
+			admissionID, observationID), &r.id)
 		if err == nil && (r.Scope.ObservationID != observationID || !ordinaryGradeObservationMatches(r.Scope, admission)) {
 			return ordinarygrade.ErrForwardDenied
 		}
@@ -143,12 +141,16 @@ func (s *Store) FinishOrdinaryGradeObservation(ctx context.Context, r OrdinaryGr
 		return err
 	}
 	_, continuationErr := f.Continuation(successor)
-	return s.settleOrdinaryGradeObservation(ctx, r, successor, continuationErr == nil)
+	var producer *ordinarygrade.PendingGrade
+	if grade, ok := f.Producer(successor); ok {
+		producer = &grade
+	}
+	return s.settleOrdinaryGradeObservation(ctx, r, successor, continuationErr == nil, producer)
 }
 
 // AbortOrdinaryGradeObservation releases an exact reservation once the caller's operation has ended without advancing evidence.
 func (s *Store) AbortOrdinaryGradeObservation(ctx context.Context, r OrdinaryGradeObservationReservation) error {
-	return s.settleOrdinaryGradeObservation(ctx, r, nil, false)
+	return s.settleOrdinaryGradeObservation(ctx, r, nil, false, nil)
 }
 
 // ReadOrdinaryGradeObservation reads the first committed closure for an exact current admission and observation.
@@ -172,51 +174,6 @@ func (s *Store) ReadOrdinaryGradeObservation(ctx context.Context, admissionID, o
 		return OrdinaryGradeObservation{}, err
 	}
 	return obs, nil
-}
-
-// ReadOrdinaryGradeSupersededHeads matches requested heads against the closed
-// observations that supplied the reserved observation's boundary.
-func (s *Store) ReadOrdinaryGradeSupersededHeads(ctx context.Context, r OrdinaryGradeObservationReservation, wanted map[string]bool) (map[string]bool, error) {
-	if r.id == "" {
-		return nil, ordinarygrade.ErrForwardDenied
-	}
-	if r.resumedFrom == "" {
-		return nil, nil
-	}
-	ctx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
-	defer cancel()
-	matched := make(map[string]bool, len(wanted))
-	remaining := maps.Clone(wanted)
-	current := r.Scope
-	for previousID := r.resumedFrom; previousID != "" && len(remaining) > 0; {
-		var parentID string
-		previous, err := scanOrdinaryGradeObservation(s.Pool.QueryRow(ctx, `select scope, continuation_envelope, expires_at, coalesce(resumed_from, '')
-			from ordinary_grade_observations where admission_id = $1 and observation_id = $2 and continuation_envelope is not null`,
-			r.Scope.AdmissionID, previousID), &parentID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if previous.Scope.ObservationID != previousID || !ordinaryGradeObservationMatches(previous.Scope, r.Admission) {
-			break
-		}
-		forward, err := ordinarygrade.NewForward(previous.Scope)
-		if err != nil {
-			break
-		}
-		closed, heads, err := forward.MatchClosedSupersessions(previous.Envelope, r.Scope.Boundary.At, remaining)
-		if err != nil || !ordinaryGradeContinuationMatches(current, closed) {
-			break
-		}
-		for _, head := range heads {
-			matched[head] = true
-			delete(remaining, head)
-		}
-		current, previousID = previous.Scope, parentID
-	}
-	return matched, nil
 }
 
 func ordinaryGradeContinuationMatches(scope ordinarygrade.ForwardScope, closed ordinarygrade.ForwardContinuation) bool {
@@ -295,7 +252,9 @@ func (s *Store) ResumeOrdinaryGradeObservation(ctx context.Context, admissionID,
 	return continuation, nil
 }
 
-func (s *Store) settleOrdinaryGradeObservation(ctx context.Context, r OrdinaryGradeObservationReservation, successor []byte, closes bool) error {
+// settleOrdinaryGradeObservation releases the reservation with its successor. A producer that
+// the successor verified is recorded for the admission's pending grade in the same transaction.
+func (s *Store) settleOrdinaryGradeObservation(ctx context.Context, r OrdinaryGradeObservationReservation, successor []byte, closes bool, producer *ordinarygrade.PendingGrade) error {
 	if r.id == "" || len(r.Envelope) == 0 || len(r.Envelope) > ordinaryGradeObservationEnvelopeLimit {
 		return ordinarygrade.ErrForwardDenied
 	}
@@ -316,6 +275,14 @@ func (s *Store) settleOrdinaryGradeObservation(ctx context.Context, r OrdinaryGr
 		if err == nil && tag.RowsAffected() != 1 {
 			return ordinarygrade.ErrForwardDenied
 		}
+		if err != nil || producer == nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into ordinary_grade_producers
+			(admission_id, run_id, job_id, producer_attempt, push, completed_at)
+			values ($1, $2, $3, $4, $5, $6)
+			on conflict (admission_id, run_id, job_id, producer_attempt, push) do nothing`,
+			r.Scope.AdmissionID, producer.RunID, producer.JobID, producer.ProducerAttempt, producer.Push, producer.CompletedAt)
 		return err
 	})
 }
@@ -332,7 +299,7 @@ func (s *Store) withCurrentOrdinaryGradeAdmission(ctx context.Context, admission
 			return err
 		}
 		admission, err := scanOrdinaryGradeInstall(tx.QueryRow(ctx, `select `+ordinaryGradeInstallColumns+`
-			from ordinary_grade_installs where admission_id = $1 and run_uuid = $2 and `+ordinaryGradeInstallUnambiguousLatest,
+			from ordinary_grade_installs where admission_id = $1 and run_uuid = $2 and `+ordinaryGradeInstallCurrent,
 			admissionID, run))
 		if err != nil {
 			return err

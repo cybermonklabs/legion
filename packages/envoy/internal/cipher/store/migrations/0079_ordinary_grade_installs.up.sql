@@ -22,11 +22,10 @@ create table ordinary_grade_installs (
     protected_workflow text not null,
     protected_workflow_ref text not null,
     event_type text not null,
-    clearance_generation bigint not null,
     unique (run_uuid, operation_id),
     unique (repository_id, event_id),
-    check ((mode = 'dedicated_launch' and clearance_generation = 0 and event_type = 'branch_creation')
-        or (mode in ('pod_migration', 'owner_migration') and clearance_generation > 0 and event_type = 'push'))
+    check ((mode = 'dedicated_launch' and event_type = 'branch_creation')
+        or (mode in ('pod_migration', 'owner_migration') and event_type = 'push'))
 );
 
 create unique index ordinary_grade_installs_maker_request

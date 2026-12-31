@@ -5,12 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"io"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strconv"
 	"time"
-
-	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -20,59 +15,6 @@ import (
 
 const ordinaryGradeProviderTimeout = 8 * time.Second
 
-var ordinaryGradeObjectKey = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+\.json$`)
-
-type ordinaryGradeStorage struct {
-	adc  oauth2.TokenSource
-	http *http.Client
-}
-
-func (s ordinaryGradeStorage) read(ctx context.Context, bucket, key string, clearance bool) (ordinaryGradeObject, error) {
-	if len(key) > 2048 || !ordinaryGradeObjectKey.MatchString(key) {
-		return ordinaryGradeObject{}, ordinarygrade.ErrForwardDenied
-	}
-	ctx, cancel := context.WithTimeout(ctx, ordinaryGradeProviderTimeout)
-	defer cancel()
-	token, err := s.adc.Token()
-	if err != nil || !token.Valid() {
-		return ordinaryGradeObject{}, ordinarygrade.ErrForwardUnknown
-	}
-	const origin = "https://storage.googleapis.com/storage/v1/b/"
-	endpoint := origin + url.PathEscape(bucket) + "/o/" + url.PathEscape(key)
-	query := url.Values{"alt": {"media"}}
-	var object ordinaryGradeObject
-	if clearance {
-		metadata, err := ordinaryGradeGET(ctx, s.http, endpoint+"?fields=bucket,name,generation,metageneration,metadata", token.AccessToken, 16<<10)
-		if err != nil {
-			return ordinaryGradeObject{}, err
-		}
-		var attrs struct {
-			Bucket         string            `json:"bucket"`
-			Name           string            `json:"name"`
-			Generation     string            `json:"generation"`
-			Metageneration string            `json:"metageneration"`
-			Metadata       map[string]string `json:"metadata"`
-		}
-		if jsonv2.Unmarshal(metadata.body, &attrs) != nil || attrs.Bucket != bucket || attrs.Name != key {
-			return ordinaryGradeObject{}, ordinarygrade.ErrForwardUnknown
-		}
-		generation, err := strconv.ParseInt(attrs.Generation, 10, 64)
-		metageneration, metaErr := strconv.ParseInt(attrs.Metageneration, 10, 64)
-		if err != nil || generation <= 0 || metaErr != nil || metageneration <= 0 || attrs.Metadata["issuer"] == "" {
-			return ordinaryGradeObject{}, ordinarygrade.ErrForwardUnknown
-		}
-		object.generation, object.issuer = generation, attrs.Metadata["issuer"]
-		query.Set("ifGenerationMatch", strconv.FormatInt(generation, 10))
-		query.Set("ifMetagenerationMatch", strconv.FormatInt(metageneration, 10))
-	}
-	answer, err := ordinaryGradeGET(ctx, s.http, endpoint+"?"+query.Encode(), token.AccessToken, ordinaryGradeObjectLimit)
-	if err != nil {
-		return ordinaryGradeObject{}, err
-	}
-	object.data = answer.body
-	return object, nil
-}
-
 func (s ordinaryGradeSources) installationToken(ctx context.Context, installation, repository int64) (string, error) {
 	if installation != s.settings.GitHubInstallationID || repository <= 0 {
 		return "", ordinarygrade.ErrForwardDenied
@@ -80,7 +22,12 @@ func (s ordinaryGradeSources) installationToken(ctx context.Context, installatio
 	ctx, cancel := context.WithTimeout(ctx, ordinaryGradeProviderTimeout)
 	defer cancel()
 	name := s.settings.GitHubAppSecret
-	secret, err := s.secretStore.Describe(ctx, s.secretPrefix+name, secretstore.ReadOptions{})
+	slug, err := policy.NameToSlug(name)
+	if err != nil {
+		return "", ordinarygrade.ErrForwardUnknown
+	}
+	// The store keys an agent secret by its slug, as the policy and the unservable-secrets gauge do.
+	secret, err := s.secretStore.Describe(ctx, s.secretPrefix+slug, secretstore.ReadOptions{})
 	if err != nil || secret.Source == "" || !secret.HasCurrentValue || secret.Tags[policy.TagOwner] != "" || secret.Tags[policy.TagTier] != "" {
 		return "", ordinarygrade.ErrForwardUnknown
 	}
@@ -162,7 +109,7 @@ func ordinaryGradeGET(ctx context.Context, client *http.Client, target, bearer s
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode == http.StatusNotFound {
-		return ordinaryGradeProviderAnswer{}, errOrdinaryGradeObjectMissing
+		return ordinaryGradeProviderAnswer{}, errOrdinaryGradeNotFound
 	}
 	if answer.StatusCode != http.StatusOK || answer.ContentLength > maxBytes {
 		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrForwardUnknown

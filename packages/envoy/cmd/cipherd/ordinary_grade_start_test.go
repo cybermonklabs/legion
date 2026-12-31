@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
@@ -35,6 +31,9 @@ type ordinaryGradeRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f ordinaryGradeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// The configured broker admits an installation from GitHub facts read through its own App, reads
+// the roster's tip under the budget, takes the pending grade from its own producer records and
+// the publication bucket from its configuration, and drops a retired admission.
 func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	const (
 		installs     = "/v1/linux/ordinary/installs"
@@ -46,10 +45,10 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		makerRequest = "01234567-89ab-4cde-8fab-0123456789ab"
 		work         = "example/grader/.github/workflows/grade.yml"
 		tag          = "refs/tags/reviewed"
-		controller   = "example-controller"
 		secretPrefix = "example/agent-secrets/"
-		appSecret    = "example-ordinary-app"
-		googleToken  = "fixture-google-token"
+		appSecret    = "EXAMPLE_ORDINARY_APP"
+		appSlug      = "example-ordinary-app"
+		cursor       = "fixture-cursor"
 	)
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -66,7 +65,6 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		Push: ordinarygrade.InstallPush{Before: strings.Repeat("0", 40), After: after, EventID: 100, Timestamp: now.Add(-time.Minute).Format(time.RFC3339)},
 	}
 	actor := ordinarygrade.InstallActor{Kind: "pod", Issuer: issuer, Subject: installer, SessionID: "fixture-session"}
-	var admission ordinarygrade.InstallAdmission
 	path := filepath.Join(t.TempDir(), "ordinary-grade.json")
 	deployment := fmt.Sprintf(`{
 		"writer": {"service": %q, "issuer": %q, "subject": %q},
@@ -75,13 +73,8 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		"github_app_secret": %q,
 		"protected_workflow": %q,
 		"protected_workflow_ref": %q,
-		"maker_repository_id": 100,
-		"maker_workflow_id": 101,
-		"evidence_bucket": "example-evidence",
-		"clearance_bucket": "example-clearance",
-		"clearance_issuers": [%q],
-		"download_hosts": ["fixture.actions.githubusercontent.com"]
-	}`, service, issuer, account, appSecret, work, tag, controller)
+		"publication_bucket": "example-copies"
+	}`, service, issuer, account, appSecret, work, tag)
 	if err := os.WriteFile(path, []byte(deployment), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -102,131 +95,102 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var excluded, expiredScope, crossedToken atomic.Bool
-	var disclosePending, futurePending, checkedEmpty atomic.Bool
-	expectedPending := ordinarygrade.PendingGrade{RunID: 302, JobID: 932, ProducerAttempt: 3,
-		Push: after, CompletedAt: now.Add(-2 * time.Second)}
-	encodeKey := base64.RawURLEncoding.EncodeToString
-	callerKey := fmt.Sprintf("/storage/v1/b/example-evidence/o/callers/v1/42/cmVmcy9oZWFkcy9zYW1wbGU/%s/%s.json",
-		after, encodeKey([]byte(".github/workflows/caller.yml")))
+	var crossedToken atomic.Bool
+	var githubReads atomic.Int64
+	activityRow := map[string]any{"id": 100, "ref": "refs/heads/sample", "before": install.Push.Before, "after": after,
+		"activity_type": "branch_creation", "timestamp": install.Push.Timestamp}
 	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Scheme != "https" {
-			return nil, fmt.Errorf("unexpected provider scheme %s", r.URL.Scheme)
+		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
+			return nil, fmt.Errorf("unexpected provider %s://%s", r.URL.Scheme, r.URL.Host)
 		}
 		status, header := http.StatusOK, make(http.Header)
 		var answer any
-		switch r.URL.Host {
-		case "api.github.com":
-			switch r.Method + " " + r.URL.RequestURI() {
-			case "POST /app/installations/123/access_tokens":
-				var scope struct {
-					RepositoryIDs []int64           `json:"repository_ids"`
-					Permissions   map[string]string `json:"permissions"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || len(scope.RepositoryIDs) != 1 || scope.RepositoryIDs[0] != 42 ||
-					len(scope.Permissions) != 3 || scope.Permissions["actions"] != "read" || scope.Permissions["contents"] != "read" || scope.Permissions["metadata"] != "read" ||
-					!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ey") {
-					return nil, fmt.Errorf("unscoped GitHub installation token request")
-				}
-				status = http.StatusCreated
-				repository := 42
-				if crossedToken.Load() {
-					repository++
-				}
-				answer = map[string]any{"token": "fixture-app-token", "expires_at": now.Add(time.Hour),
-					"repository_selection": "selected", "permissions": scope.Permissions,
-					"repositories": []any{map[string]any{"id": repository, "full_name": "example/grades"}}}
-			case "DELETE /installation/token":
-				if !crossedToken.Load() || r.Header.Get("Authorization") != "Bearer fixture-app-token" {
-					return nil, fmt.Errorf("unexpected revocation credential")
-				}
-				status = http.StatusNoContent
-			case "GET /rate_limit":
-				if r.Header.Get("Authorization") != "Bearer fixture-app-token" {
-					return nil, fmt.Errorf("quota GET did not carry the scoped installation token")
-				}
-				seen := time.Now().UTC().Truncate(time.Second)
-				header.Set("Date", seen.Format(http.TimeFormat))
-				answer = map[string]any{"resources": map[string]any{"core": map[string]any{
-					"limit": 15000, "remaining": 6000, "reset": seen.Add(30 * time.Minute).Unix(),
-				}}}
-			default:
-				return nil, fmt.Errorf("unexpected GitHub provider request %s %s", r.Method, r.URL.RequestURI())
+		if r.Method == http.MethodGet && r.URL.Path != "/rate_limit" {
+			githubReads.Add(1)
+			if r.Header.Get("Authorization") != "Bearer fixture-app-token" {
+				return nil, fmt.Errorf("GitHub read %s did not carry the scoped installation token", r.URL.RequestURI())
 			}
-		case "storage.googleapis.com":
-			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+googleToken || !strings.Contains(r.URL.EscapedPath(), "%2F") {
-				return nil, fmt.Errorf("storage request is not an authenticated exact-object GET")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /app/installations/123/access_tokens":
+			var scope struct {
+				RepositoryIDs []int64           `json:"repository_ids"`
+				Permissions   map[string]string `json:"permissions"`
 			}
-			switch r.URL.Path {
-			case "/storage/v1/b/example-evidence/o/scopes/v1/" + run + ".json":
-				expires := now.Add(5 * time.Minute)
-				if expiredScope.Load() {
-					expires = now.Add(-time.Second)
-				}
-				answer = map[string]any{"identity": install.InstallIdentity, "producers": []ordinarygrade.InstallActor{actor},
-					"expires_at": expires, "excluded": excluded.Load()}
-			case "/storage/v1/b/example-evidence/o/maker-runs/v1/100/101/102.json":
-				answer = ordinarygrade.InstallMakerRun{
-					RunID: 102, RepositoryID: 100, WorkflowID: 101, Attempt: 1, RequestID: makerRequest, Operation: "make",
-					Event: "workflow_dispatch", Ref: "refs/heads/main", Status: "completed", Conclusion: "success",
-					TargetRepository: "example/grades", TargetRepositoryID: 42, DeployKeyID: 87, FinishedAt: now.Add(-2 * time.Minute),
-				}
-			case "/storage/v1/b/example-evidence/o/launches/v1/" + makerRequest + ".json":
-				answer = map[string]any{"expires_at": now.Add(5 * time.Minute), "record": ordinarygrade.InstallLaunch{
-					MakerRequestID: makerRequest, Identity: install.InstallIdentity, Pins: install.InstallPins, Actor: actor, After: after, Held: true,
-				}}
-			case "/storage/v1/b/example-evidence/o/events/v1/42/100.json":
-				answer = ordinarygrade.InstallEvent{InstallationID: 123, RepositoryID: 42, Repository: "example/grades",
-					Ref: "refs/heads/sample", Push: install.Push, Type: "branch_creation", DeployKeyID: 87}
-			case callerKey:
-				answer = ordinarygrade.InstallCaller{RepositoryID: 42, WorkflowID: 11, Repository: "example/grades",
-					Ref: "refs/heads/sample", Revision: after, ExperimentID: "sample", Start: before, Pins: install.InstallPins,
-					ProtectedWorkflow: work, ProtectedWorkflowRef: tag}
-			case "/storage/v1/b/example-evidence/o/observations/v1/" + admission.AdmissionID + ".json":
-				observation := map[string]any{"admission_id": admission.AdmissionID, "install": admission.Install, "cutoff": now.Add(-time.Second),
-					"inventory": []byte("p1\n"), "caller_blobs": map[string]string{after: caller}}
-				if disclosePending.Load() {
-					pending := expectedPending
-					if futurePending.Load() {
-						pending.CompletedAt = now.Add(time.Second)
-					}
-					observation["pending_grade"] = pending
-				}
-				if checkedEmpty.Load() {
-					observation["pending_grade_checked"] = true
-				}
-				answer = observation
-			default:
-				return nil, fmt.Errorf("unexpected storage provider object %q", r.URL.Path)
+			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || len(scope.RepositoryIDs) != 1 || scope.RepositoryIDs[0] != 42 ||
+				len(scope.Permissions) != 3 || scope.Permissions["actions"] != "read" || scope.Permissions["contents"] != "read" || scope.Permissions["metadata"] != "read" ||
+				!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ey") {
+				return nil, fmt.Errorf("unscoped GitHub installation token request")
 			}
-			if r.URL.Query().Get("alt") != "media" {
-				return nil, fmt.Errorf("expected the exact object's media")
+			status = http.StatusCreated
+			repository := 42
+			if crossedToken.Load() {
+				repository++
 			}
+			answer = map[string]any{"token": "fixture-app-token", "expires_at": now.Add(time.Hour),
+				"repository_selection": "selected", "permissions": scope.Permissions,
+				"repositories": []any{map[string]any{"id": repository, "full_name": "example/grades"}}}
+		case "DELETE /installation/token":
+			if !crossedToken.Load() || r.Header.Get("Authorization") != "Bearer fixture-app-token" {
+				return nil, fmt.Errorf("unexpected revocation credential")
+			}
+			status = http.StatusNoContent
+		case "GET /rate_limit":
+			seen := time.Now().UTC().Truncate(time.Second)
+			header.Set("Date", seen.Format(http.TimeFormat))
+			answer = map[string]any{"resources": map[string]any{"core": map[string]any{
+				"limit": 15000, "remaining": 6000, "reset": seen.Add(30 * time.Minute).Unix(),
+			}}}
+		case "GET /repos/example/grades/activity":
+			query := r.URL.Query()
+			if query.Get("ref") != "refs/heads/sample" || query.Get("per_page") != "100" {
+				return nil, fmt.Errorf("activity read for another ref: %s", r.URL.RawQuery)
+			}
+			if query.Get("after") != cursor {
+				header.Set("Link", `<https://api.github.com/repositories/42/activity?ref=refs%2Fheads%2Fsample&per_page=100&after=`+cursor+`>; rel="next"`)
+				answer = []any{map[string]any{"id": 101, "ref": "refs/heads/sample", "before": after, "after": before,
+					"activity_type": "push", "timestamp": now.Format(time.RFC3339)}}
+				break
+			}
+			answer = []any{activityRow}
+		case "GET /repos/example/grades/contents/.github/workflows/caller.yml":
+			if r.URL.Query().Get("ref") != after {
+				return nil, fmt.Errorf("caller read at another revision: %s", r.URL.RawQuery)
+			}
+			answer = map[string]any{"type": "file", "path": ".github/workflows/caller.yml", "sha": caller}
+		case "GET /repos/example/grades/actions/workflows/caller.yml":
+			answer = map[string]any{"id": 11, "path": ".github/workflows/caller.yml"}
+		case "GET /repos/example/grades/git/ref/heads/sample":
+			answer = map[string]any{"ref": "refs/heads/sample", "object": map[string]any{"type": "commit", "sha": after}}
 		default:
-			return nil, fmt.Errorf("unexpected provider host %q", r.URL.Host)
+			return nil, fmt.Errorf("unexpected GitHub provider request %s %s", r.Method, r.URL.RequestURI())
 		}
 		body, err := json.Marshal(answer)
 		if err != nil {
 			return nil, err
 		}
-		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(string(body))), ContentLength: int64(len(body))}, nil
 	})
 	httpClient := &http.Client{Transport: transport}
-	appStore := memory.New(memory.Secret{Name: secretPrefix + appSecret, Tags: map[string]string{policy.TagType: policy.TypeGitHubApp},
+	appStore := memory.New(memory.Secret{Name: secretPrefix + appSlug, Tags: map[string]string{policy.TagType: policy.TypeGitHubApp},
 		Value: policytest.TypeValue(policy.TypeGitHubApp)})
-	grades := newOrdinaryGradeService(cfg.OrdinaryGrades, st, appStore, cfg.Secrets.Prefix(), secrets.GitHubApp{},
-		oauth2.StaticTokenSource(&oauth2.Token{AccessToken: googleToken}), httpClient)
+	grades := newOrdinaryGradeService(cfg.OrdinaryGrades, st, appStore, cfg.Secrets.Prefix(), secrets.GitHubApp{}, httpClient)
 	if grades == nil || grades.Installer == nil {
 		t.Fatal("deployment file did not configure the ordinary grade service")
 	}
 	changed := install
 	changed.CallerBlob = strings.Repeat("e", 40)
 	if _, err := grades.Installer.Admit(ctx, actor, changed); err == nil {
-		t.Fatal("admitted caller blob that disagreed with the independent launch evidence")
+		t.Fatal("admitted a caller blob that disagrees with the caller GitHub reports")
 	}
-	admission, err = grades.Installer.Admit(ctx, actor, install)
+	moved := install
+	moved.Push.EventID = 102
+	if _, err := grades.Installer.Admit(ctx, actor, moved); err == nil {
+		t.Fatal("admitted an activity ID that GitHub does not report for the ref")
+	}
+	admission, err := grades.Installer.Admit(ctx, actor, install)
 	if err != nil || admission.Install.WorkflowID != 11 || admission.EventType != "branch_creation" {
-		t.Fatalf("independently evidenced dedicated install = %+v, %v", admission, err)
+		t.Fatalf("dedicated install from GitHub facts = %+v, %v", admission, err)
 	}
 	key, err := proof.NewKey()
 	if err != nil {
@@ -260,95 +224,45 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		t.Fatalf("roster with a token for a different numeric repository = %d %s", status, body)
 	}
 	crossedToken.Store(false)
-	disclosePending.Store(true)
+	readsBefore := githubReads.Load()
 	status, body := pods.Signed(writer, http.MethodGet, installs, nil)
 	var roster api.OrdinaryGradeRoster
 	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 1 ||
-		roster.Rows[0].AdmissionID != admission.AdmissionID || roster.Rows[0].ReadID == "" ||
-		string(roster.Rows[0].Inventory.Bytes) != "p1\n" || roster.Remaining != 6000 || roster.WriterRemaining != 2000 ||
-		roster.PendingEvidenceUnavailable || roster.Rows[0].PendingGrade == nil || *roster.Rows[0].PendingGrade != expectedPending {
-		t.Fatalf("configured roster = %d %s (%v)", status, body, err)
+		roster.Rows[0].AdmissionID != admission.AdmissionID || roster.Rows[0].ReadID == "" || roster.Rows[0].PendingGrade != nil ||
+		roster.Rows[0].PublicationBucket != "example-copies" || roster.Rows[0].PublicationLayout != "ordinary-v1" ||
+		roster.Remaining != 5999 || roster.WriterRemaining != 1999 || roster.PendingEvidenceUnavailable ||
+		githubReads.Load() != readsBefore+1 {
+		t.Fatalf("configured roster = %d %s (%v), GitHub reads %d", status, body, err, githubReads.Load()-readsBefore)
 	}
-	var count int
-	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_observations where observation_id = $1 and admission_id = $2`,
-		roster.Rows[0].ReadID, admission.AdmissionID).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("persisted observation count = %d, %v", count, err)
-	}
-	futurePending.Store(true)
-	if status, body := pods.Signed(writer, http.MethodGet, installs, nil); status != http.StatusServiceUnavailable {
-		t.Fatalf("completion after the authenticated observation cutoff = %d %s", status, body)
-	}
-	futurePending.Store(false)
-	disclosePending.Store(false)
-	for _, checked := range []bool{false, true} {
-		checkedEmpty.Store(checked)
-		status, body := pods.Signed(writer, http.MethodGet, installs, nil)
-		var roster api.OrdinaryGradeRoster
-		if err := json.Unmarshal(body, &roster); err != nil || status != http.StatusOK || len(roster.Rows) != 1 ||
-			roster.Rows[0].PendingGrade != nil || roster.PendingEvidenceUnavailable == checked {
-			t.Fatalf("pending coverage with checked=%v = %d %s (%v)", checked, status, body, err)
+	pending := ordinarygrade.PendingGrade{RunID: 302, JobID: 932, ProducerAttempt: 3, Push: after, CompletedAt: now.Add(-2 * time.Second)}
+	record := func(grade ordinarygrade.PendingGrade) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, `insert into ordinary_grade_producers (admission_id, run_id, job_id, producer_attempt, push, completed_at)
+			values ($1, $2, $3, $4, $5, $6)`, admission.AdmissionID, grade.RunID, grade.JobID, grade.ProducerAttempt, grade.Push, grade.CompletedAt); err != nil {
+			t.Fatal(err)
 		}
 	}
-	expiredScope.Store(true)
-	stale, err := grades.Reads.Installs(ctx)
-	if err != nil || !stale.PendingEvidenceUnavailable || len(stale.Rows) != 0 {
-		t.Fatalf("expired scope = %+v, %v", stale, err)
+	record(pending)
+	status, body = pods.Signed(writer, http.MethodGet, installs, nil)
+	roster = api.OrdinaryGradeRoster{}
+	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 1 ||
+		roster.Rows[0].PendingGrade == nil || !roster.Rows[0].PendingGrade.SameJob(pending) || roster.PendingEvidenceUnavailable {
+		t.Fatalf("roster with a recorded producer = %d %s (%v)", status, body, err)
 	}
-	excluded.Store(true)
-	retired, err := grades.Reads.Installs(ctx)
-	if err != nil || retired.PendingEvidenceUnavailable || len(retired.Rows) != 0 {
-		t.Fatalf("excluded expired scope = %+v, %v", retired, err)
+	future := pending
+	future.JobID, future.CompletedAt = 933, time.Now().UTC().Add(time.Hour)
+	record(future)
+	status, body = pods.Signed(writer, http.MethodGet, installs, nil)
+	roster = api.OrdinaryGradeRoster{}
+	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 0 || !roster.PendingEvidenceUnavailable {
+		t.Fatalf("producer completed after the roster's cutoff = %d %s (%v); want no row and the unavailable-evidence signal", status, body, err)
+	}
+	if status, body := pods.Signed(writer, http.MethodPost, installs+"/"+admission.AdmissionID+"/retire", nil); status != http.StatusNoContent {
+		t.Fatalf("retire = %d %s", status, body)
 	}
 	status, body = pods.Signed(writer, http.MethodGet, installs, nil)
-	if code, _ := brokerRefusal(body); status != http.StatusServiceUnavailable || code != "population_unknown" {
-		t.Fatalf("roster after scope exclusion = %d %s, want 503 population_unknown", status, body)
-	}
-}
-
-func TestOrdinaryGradeClearancePinsAuthenticatedVersion(t *testing.T) {
-	const (
-		bucket = "example-clearance"
-		key    = "clearance/v1/0123456789abcdef0123456789abcdef/reviewed.json"
-		issuer = "example-clearance-controller"
-	)
-	var replaced bool
-	bodyIssuer := issuer
-	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodGet || r.URL.Host != "storage.googleapis.com" ||
-			r.URL.Path != "/storage/v1/b/"+bucket+"/o/"+key || r.Header.Get("Authorization") != "Bearer storage-fixture" {
-			return nil, errors.New("unexpected clearance request")
-		}
-		status := http.StatusOK
-		var payload string
-		switch r.URL.RawQuery {
-		case "fields=bucket,name,generation,metageneration,metadata":
-			payload = fmt.Sprintf(`{"bucket":%q,"name":%q,"generation":"17","metageneration":"2","metadata":{"issuer":%q}}`, bucket, key, issuer)
-		case "alt=media&ifGenerationMatch=17&ifMetagenerationMatch=2":
-			if replaced {
-				status = http.StatusPreconditionFailed
-			}
-			payload = fmt.Sprintf(`{"Issuer":%q}`, bodyIssuer)
-		default:
-			return nil, errors.New("unconditional clearance read")
-		}
-		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload))}, nil
-	})
-	sources := ordinaryGradeSources{
-		settings: &config.OrdinaryGrades{ClearanceBucket: bucket, ClearanceIssuers: []string{issuer}},
-		storage: ordinaryGradeStorage{adc: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "storage-fixture"}),
-			http: &http.Client{Transport: transport}},
-	}
-	bodyIssuer = "wrong-clearance-controller"
-	if _, _, err := sources.ReadInstallClearance(t.Context(), key); !errors.Is(err, ordinarygrade.ErrInstallUnverified) {
-		t.Fatalf("clearance with a body issuer different from the object metadata = %v", err)
-	}
-	bodyIssuer, replaced = issuer, true
-	if _, _, err := sources.ReadInstallClearance(t.Context(), key); !errors.Is(err, ordinarygrade.ErrInstallUnverified) {
-		t.Fatalf("clearance replaced between metadata and media reads = %v", err)
-	}
-	replaced = false
-	clearance, generation, err := sources.ReadInstallClearance(t.Context(), key)
-	if err != nil || clearance.Issuer != issuer || generation != 17 {
-		t.Fatalf("verified clearance = %+v, generation %d, %v", clearance, generation, err)
+	roster = api.OrdinaryGradeRoster{}
+	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 0 || roster.PendingEvidenceUnavailable {
+		t.Fatalf("roster after retirement = %d %s (%v); want 200 with no row and no signal", status, body, err)
 	}
 }

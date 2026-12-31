@@ -1,11 +1,15 @@
 package ordinarygrade
 
 import (
+	"errors"
 	"regexp"
 	"time"
 )
 
 var ordinaryGradeReceiptDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// ErrGradeImportConflict means the producer already has a receipt with another journal reference.
+var ErrGradeImportConflict = errors.New("import_conflict")
 
 // PendingGrade is the protected source's most recent eligible producer on the exact
 // admitted ref. It supplies scheduling data and never authorizes source reads.
@@ -27,6 +31,36 @@ func (p PendingGrade) ValidAt(installedAt, cutoff time.Time) bool {
 	return p.RunID > 0 && p.JobID > 0 && p.JobID < 1<<62 && p.ProducerAttempt > 0 &&
 		forwardCommit(p.Push) && p.Push != forwardZero && forwardTime(p.CompletedAt) &&
 		!p.CompletedAt.Before(installedAt) && !p.CompletedAt.After(cutoff)
+}
+
+// Producer reads the grading producer that a closed observation verified on its target
+// activity: the completed merge job of the selected completed run, or, for a publication-only
+// retry, the completed merge job of the origin attempt that the retry republished. The run's
+// revision must carry the admitted caller blob. It returns false when the observation did not
+// verify such a job. The result is scheduling data and never authorizes a read.
+func (f *Forward) Producer(envelope []byte) (PendingGrade, bool) {
+	s, err := f.decodeEnvelope(envelope)
+	if err != nil {
+		return PendingGrade{}, false
+	}
+	run, ok := s.Runs[f.selectedRun(&s)]
+	if !ok || run.ID <= 0 || run.Status != "completed" || f.scope.VerifiedCallerRevisions[run.Head] != f.scope.CallerBlob {
+		return PendingGrade{}, false
+	}
+	roster := readForwardRoster(s.Jobs, run)
+	job := roster.Merge
+	if job == nil && roster.Publisher != nil && s.Origin != nil && s.Origin.ID == run.ID && s.Origin.Attempt < run.Attempt {
+		job = readForwardRoster(s.OriginJobs, *s.Origin).Merge
+	}
+	if job == nil || job.Status != "completed" || job.conclusion() == "skipped" || job.RunID != run.ID {
+		return PendingGrade{}, false
+	}
+	grade := PendingGrade{RunID: run.ID, JobID: job.ID, ProducerAttempt: job.Attempt, Push: run.Head,
+		CompletedAt: readForwardTime(job.CompletedAt)}
+	if !grade.ValidAt(f.scope.Boundary.At, f.scope.Cutoff) {
+		return PendingGrade{}, false
+	}
+	return grade, true
 }
 
 // SameJob reports whether both summaries identify the same immutable producer.

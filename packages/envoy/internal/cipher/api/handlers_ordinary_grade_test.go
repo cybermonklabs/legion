@@ -13,7 +13,8 @@ func TestOrdinaryGradeRoutesRequireProofAndRefuseAnUnconfiguredBackend(t *testin
 		{http.MethodPost, installs},
 		{http.MethodGet, installs},
 		{http.MethodGet, installs + "/admission/observations/observation/runs"},
-		{http.MethodGet, installs + "/admission/observations/observation/activation"},
+		{http.MethodPost, installs + "/admission/retire"},
+		{http.MethodPost, installs + "/admission/observations/observation/import"},
 		{http.MethodGet, installs + "/admission/observations/observation/github/repos/widgets/tool/actions/runs/10"},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {

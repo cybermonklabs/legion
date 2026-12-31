@@ -1,0 +1,58 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+)
+
+// The ordinary grade's GitHub App secret is the broker's own: it carries no owner or tier tag,
+// so the policy never serves it to anyone. broker_unservable_secrets, which pages, does not count
+// it. The config names it as an agent secret, and the store keys it by that name's slug. An
+// unrelated secret with no owner tag still counts.
+func TestOrdinaryGradeAppSecretIsNotCountedUnservable(t *testing.T) {
+	t.Parallel()
+	const (
+		service       = "example-grade-writer"
+		writerAccount = "system:serviceaccount:example:grade-writer"
+	)
+	issuer := oidctest.New(t)
+	configPath := filepath.Join(t.TempDir(), "ordinary-grade.json")
+	config := fmt.Sprintf(`{
+		"writer": {"service": %q, "issuer": %q, "subject": %q},
+		"github_installation_id": 123,
+		"github_owner": "example",
+		"github_app_secret": "ORDINARY_GRADE_APP",
+		"protected_workflow": "example/grader/.github/workflows/grade.yml",
+		"protected_workflow_ref": "refs/tags/reviewed",
+		"publication_bucket": "example-ordinary-grade-copies"
+	}`, service, issuer.URL(), writerAccount)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const memorySecrets = `{"secrets": [
+		{"name": "example/agent-secrets/ordinary-grade-app", "tags": {"type": "github-app-kms"}, "value": "app"},
+		{"name": "example/agent-secrets/unrelated-key", "tags": {"tier": "agent"}, "value": "unrelated"}
+	]}`
+	broker := startBroker(t, brokerOptions{Env: append(signInOffEnv(),
+		"BROKER_DATABASE_URL="+storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+writeTempFile(t, "memory-secrets.json", []byte(memorySecrets)),
+		"BROKER_K8S_OIDC_ISSUER="+issuer.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
+		"BROKER_SERVICES="+service+"="+writerAccount,
+		"BROKER_ORDINARY_GRADE_CONFIG_FILE="+configPath,
+	)})
+	unservable := scrapeMetric(t, broker.MetricsAddr(t), "broker_unservable_secrets")
+	want := map[string]float64{`secret="example/agent-secrets/unrelated-key",reason="owner-tag-missing",owner=""`: 1}
+	if !maps.Equal(unservable, want) {
+		t.Fatalf("broker_unservable_secrets with the ordinary grade's App secret stored reads %v; want the unrelated secret alone, %v", unservable, want)
+	}
+}

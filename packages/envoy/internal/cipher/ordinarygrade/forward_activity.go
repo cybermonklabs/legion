@@ -288,33 +288,6 @@ func (f *Forward) closedContinuation(s *forwardState) (ForwardContinuation, erro
 	}, nil
 }
 
-// MatchClosedSupersessions finds requested revisions replaced before a later observation's boundary.
-func (f *Forward) MatchClosedSupersessions(envelope []byte, before time.Time, wanted map[string]bool) (ForwardContinuation, []string, error) {
-	s, err := f.open(envelope)
-	if err != nil {
-		return ForwardContinuation{}, nil, err
-	}
-	closed, err := f.closedContinuation(&s)
-	if err != nil {
-		return ForwardContinuation{}, nil, err
-	}
-	window := f.scopedActivity(&s)
-	older := f.earlierActivity(&s, window)
-	if f.scope.BoundaryPosition == 1 {
-		window = window[:len(window)-1]
-	}
-	var matched []string
-	for _, rows := range [][]ForwardPush{window, older} {
-		for _, push := range rows {
-			if push.Before != forwardZero && push.Before != push.After && wanted[push.Before] &&
-				push.At.Before(before) && !slices.Contains(matched, push.Before) {
-				matched = append(matched, push.Before)
-			}
-		}
-	}
-	return closed, matched, nil
-}
-
 func (f *Forward) targetActivity(s *forwardState) string {
 	if f.scope.TargetActivityID != "" {
 		return f.scope.TargetActivityID

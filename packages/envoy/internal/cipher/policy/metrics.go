@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -41,14 +42,19 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // the store does not hold adds none. It takes the Current NewCurrent answered, so it is
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
-// never a value.
-func NewUnservableSecrets(r *metrics.Registry, c *Current) {
+// never a value. A store id in private is the broker's own credential, which the policy never
+// serves to a caller (the ordinary grades' GitHub App secret, which carries no owner tag): the
+// gauge leaves it out, so it does not read as a fault to fix.
+func NewUnservableSecrets(r *metrics.Registry, c *Current, private ...string) {
 	r.NewGaugeSetFunc("broker_unservable_secrets",
-		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
+		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed). The broker's own credentials are left out.",
 		func() []metrics.GaugeSample {
 			refused := c.Get().Refused
 			samples := make([]metrics.GaugeSample, 0, len(refused))
 			for id, refusal := range refused {
+				if slices.Contains(private, id) {
+					continue
+				}
 				samples = append(samples, metrics.GaugeSample{
 					Labels: [][2]string{{"secret", id}, {"reason", refusal.Reason}, {"owner", refusal.Owner}},
 					Value:  1,

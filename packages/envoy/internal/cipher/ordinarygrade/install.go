@@ -30,8 +30,6 @@ const (
 	InstallPodMigration InstallMode = "pod_migration"
 	// InstallOwnerMigration requires a repository owner holding the registration lock.
 	InstallOwnerMigration InstallMode = "owner_migration"
-	// InstallCallerChange is the migration action a clearance can approve.
-	InstallCallerChange = "install_caller"
 )
 
 const maxInstallRequestBytes = 16 << 10
@@ -154,16 +152,14 @@ type InstallClaim struct {
 	ProtectedWorkflow    string          `json:"-"`
 	ProtectedWorkflowRef string          `json:"-"`
 	EventType            string          `json:"-"`
-	ClearanceGeneration  int64           `json:"-"`
 }
 
 // Valid checks that a claim has every field required for storage and forwarding.
+// A dedicated launch is the branch's creation. A migration is a push to the existing branch.
 func (c InstallClaim) Valid() bool {
 	return c.Install.valid() && c.Actor.valid() && c.Install.WorkflowID > 0 && c.InstallationID > 0 &&
 		ValidInstallProtection(c.ProtectedWorkflow, c.ProtectedWorkflowRef) &&
-		((c.Install.Mode == InstallDedicatedLaunch && c.ClearanceGeneration == 0 &&
-			c.EventType == "branch_creation") ||
-			(c.Install.Mode.migration() && c.ClearanceGeneration > 0 && c.EventType == "push"))
+		c.EventType != "" && c.EventType == installEventType(c.Install.Mode)
 }
 
 // InstallAdmission names the stored claim. Observation tickets have their own identifiers.

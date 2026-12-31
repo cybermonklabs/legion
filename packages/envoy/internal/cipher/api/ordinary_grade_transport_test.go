@@ -18,8 +18,8 @@ import (
 const (
 	transportInstallationID = 123
 	transportToken          = "synthetic-installation-token"
-	transportStorageHost    = "example.blob.core.windows.net"
-	transportSignedURL      = "https://" + transportStorageHost + "/container/log?sig=synthetic-signed-location"
+	transportStorageHost    = "productionresultssa4.blob.core.windows.net"
+	transportSignedURL      = "https://" + transportStorageHost + "/actions-results/log?sig=synthetic-signed-location"
 	transportActivity       = "/repos/example/grades/activity?ref=refs/heads/sample&per_page=100"
 	transportProducer       = "/repos/example/grades/actions/jobs/71/steps/9/logs"
 )
@@ -94,7 +94,6 @@ func newOrdinaryGradeTransportFixture(t *testing.T) *ordinaryGradeTransportFixtu
 		Boundary:                ordinarygrade.ForwardPush{ID: "100", Before: zero, After: head, Type: "branch_creation", At: boundary},
 		BoundaryPosition:        1,
 		VerifiedCallerRevisions: map[string]string{head: blob}, GradingImages: []string{"example.invalid/grader@sha256:" + digest},
-		DownloadHosts: []string{transportStorageHost},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -329,9 +328,10 @@ func TestOrdinaryGradeTransportRefusesUnvalidatedDownloads(t *testing.T) {
 		wrongOperation bool
 		wantReserve    int
 	}{
-		{name: "unlisted exact host", locations: []string{"https://elsewhere.blob.core.windows.net/log?sig=synthetic"}},
-		{name: "explicit port", locations: []string{"https://" + transportStorageHost + ":443/log?sig=synthetic"}},
-		{name: "insecure scheme", locations: []string{"http://" + transportStorageHost + "/log?sig=synthetic"}},
+		{name: "host outside GitHub's results accounts", locations: []string{"https://elsewhere.blob.core.windows.net/actions-results/log?sig=synthetic"}},
+		{name: "container outside actions-results", locations: []string{"https://" + transportStorageHost + "/container/log?sig=synthetic"}},
+		{name: "explicit port", locations: []string{"https://" + transportStorageHost + ":443/actions-results/log?sig=synthetic"}},
+		{name: "insecure scheme", locations: []string{"http://" + transportStorageHost + "/actions-results/log?sig=synthetic"}},
 		{name: "duplicate location", locations: []string{transportSignedURL, transportSignedURL}},
 		{name: "unsupported redirect status", locations: []string{transportSignedURL}, status: http.StatusPermanentRedirect},
 		{name: "wrong operation", locations: []string{transportSignedURL}, wrongOperation: true},

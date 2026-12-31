@@ -75,7 +75,6 @@ func newForwardRig(t *testing.T, change func(*ForwardScope)) *forwardRig {
 			Type: "branch_creation", At: fixtureBoundary}, BoundaryPosition: 1,
 		VerifiedCallerRevisions: map[string]string{fixtureHead: fixtureBlob},
 		GradingImages:           []string{fixtureImage}, CopyLayout: "shared-v1", CopyBucket: "example-copies",
-		DownloadHosts: []string{"pipelines.actions.githubusercontent.com", "examplestorage.blob.core.windows.net"},
 	}
 	if change != nil {
 		change(&scope)
@@ -1006,7 +1005,7 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 	upstream.Header.Set("Proof", "synthetic")
 	upstream.AddCookie(&http.Cookie{Name: "fixture", Value: "synthetic"})
 	redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{
-		"Location":   {"https://examplestorage.blob.core.windows.net/container/log?sig=" + secret},
+		"Location":   {"https://productionresultssa4.blob.core.windows.net/actions-results/log?sig=" + secret},
 		"Set-Cookie": {"unexpected=credential"}, "Proof": {"private"}, "Authorization": {"Bearer private"},
 	}}
 	called := 0
@@ -1021,22 +1020,74 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 	if err != nil || got.Status != 200 || string(got.Body) != "binding log" || called != 1 || got.Header.Get("Location") != "" || got.Header.Get("Set-Cookie") != "" {
 		t.Fatalf("sanitized response = %+v, %v, storage calls %d", got, err, called)
 	}
-	for _, location := range []string{"http://examplestorage.blob.core.windows.net/container/log?sig=" + secret,
-		"https://examplestorage.blob.core.windows.net.evil.invalid/container/log?sig=" + secret,
-		"https://another.blob.core.windows.net/container/log?sig=" + secret,
-		"https://user@examplestorage.blob.core.windows.net/container/log?sig=" + secret} {
+	for _, location := range []string{"http://productionresultssa4.blob.core.windows.net/actions-results/log?sig=" + secret,
+		"https://productionresultssa4.blob.core.windows.net.evil.invalid/actions-results/log?sig=" + secret,
+		"https://another.blob.core.windows.net/actions-results/log?sig=" + secret,
+		"https://user@productionresultssa4.blob.core.windows.net/actions-results/log?sig=" + secret} {
 		redirect.Header.Set("Location", location)
 		_, err := r.forward.FollowDownload(context.Background(), p, redirect, transport)
 		if err == nil || strings.Contains(err.Error(), secret) || called != 1 {
 			t.Fatalf("unsafe redirect result: %v, storage calls %d", err, called)
 		}
 	}
-	redirect.Header.Set("Location", "https://examplestorage.blob.core.windows.net/container/log?sig="+secret)
+	redirect.Header.Set("Location", "https://productionresultssa4.blob.core.windows.net/actions-results/log?sig="+secret)
 	_, err = r.forward.FollowDownload(context.Background(), p, redirect, forwardRoundTripFunc(func(q *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("transport error for %s", q.URL)
 	}))
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("transport error leaked the signed URL: %v", err)
+	}
+}
+
+// GitHub sends artifact, job-log and step-log downloads to its results storage accounts,
+// productionresultssa0 to productionresultssa199, under the actions-results container. Any of
+// them is accepted; every other location is refused before the storage request.
+func TestForwardDownloadAcceptsEveryGitHubResultsAccount(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	p := r.permit(fixtureProducer)
+	upstream, err := http.NewRequest(http.MethodGet, "https://api.github.com"+fixtureProducer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	transport := forwardRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		called++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("binding log")), Request: request}, nil
+	})
+	follow := func(location string) error {
+		redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{"Location": {location}}}
+		_, err := r.forward.FollowDownload(context.Background(), p, redirect, transport)
+		return err
+	}
+	const tail = "/actions-results/7d1c/workflow-job-run-2f9a/logs/steps/step-logs-31b0.txt?rsct=text%2Fplain&sig=synthetic"
+	for _, account := range []string{"productionresultssa0", "productionresultssa4", "productionresultssa150", "productionresultssa199"} {
+		before := called
+		if err := follow("https://" + account + ".blob.core.windows.net" + tail); err != nil || called != before+1 {
+			t.Errorf("a redirect to %s = %v, storage calls %d; want followed once", account, err, called-before)
+		}
+	}
+	for name, location := range map[string]string{
+		"another blob account":         "https://examplestorage.blob.core.windows.net" + tail,
+		"an account past three digits": "https://productionresultssa1500.blob.core.windows.net" + tail,
+		"an account with a suffix":     "https://productionresultssa150x.blob.core.windows.net" + tail,
+		"an uppercase account":         "https://ProductionResultsSA150.blob.core.windows.net" + tail,
+		"an http URL":                  "http://productionresultssa150.blob.core.windows.net" + tail,
+		"the https port":               "https://productionresultssa150.blob.core.windows.net:443" + tail,
+		"another port":                 "https://productionresultssa150.blob.core.windows.net:8443" + tail,
+		"userinfo":                     "https://user@productionresultssa150.blob.core.windows.net" + tail,
+		"a lookalike domain":           "https://productionresultssa150.blob.core.windows.net.example.invalid" + tail,
+		"another container":            "https://productionresultssa150.blob.core.windows.net/other-results/x.txt?sig=synthetic",
+		"the bare container":           "https://productionresultssa150.blob.core.windows.net/actions-results/?sig=synthetic",
+		"a dot segment":                "https://productionresultssa150.blob.core.windows.net/actions-results/../other/x.txt?sig=synthetic",
+		"no signature query":           "https://productionresultssa150.blob.core.windows.net/actions-results/x.txt",
+		"GitHub's pipelines host":      "https://pipelines.actions.githubusercontent.com" + tail,
+	} {
+		before := called
+		if err := follow(location); !errors.Is(err, ErrForwardUnknown) || called != before {
+			t.Errorf("a redirect to %s = %v, storage calls %d; want ErrForwardUnknown before any storage call", name, err, called-before)
+		}
 	}
 }
 
@@ -1049,7 +1100,7 @@ func TestForwardRejectsSignedRedirectFromDifferentRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{
-		"Location": {"https://examplestorage.blob.core.windows.net/container/log?sig=synthetic"},
+		"Location": {"https://productionresultssa4.blob.core.windows.net/actions-results/log?sig=synthetic"},
 	}}
 	transport := forwardRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("storage contacted for crossed redirect")

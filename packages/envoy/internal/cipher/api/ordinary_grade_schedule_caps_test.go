@@ -1,214 +1,106 @@
 package api
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
+// The roster lists at most ordinaryGradeRosterLimit rows, oldest pending producer first, and
+// names the first producer it left out. Without a verified allowance its rows carry no ticket.
 func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
-	const (
-		installs  = "/v1/linux/ordinary/installs"
-		publicURL = "https://broker.example"
-		issuer    = "https://issuer.example"
-		service   = "fixture-grade-writer"
-		account   = "system:serviceaccount:example:grade-writer"
-	)
 	tests := []struct {
 		name           string
 		admissions     int
-		inventoryBytes int
 		wantRows       int
 		noBudget       bool
-		emptyPending   bool
+		noPending      bool
 		checkAck       bool
 		invalidPending bool
-		invalidScope   string
-		scopeOutage    bool
-		scopeExcluded  bool
+		tipFailure     bool
+		excluded       bool
 	}{
-		{name: "empty_source"},
-		{name: "small_roster", admissions: 2, inventoryBytes: 3, wantRows: 2, checkAck: true},
-		{name: "row_cap", admissions: ordinaryGradeRosterLimit + 1, inventoryBytes: 3, wantRows: ordinaryGradeRosterLimit},
-		{name: "byte_cap", admissions: 49, inventoryBytes: ordinaryGradeInventoryLimit, wantRows: 47},
-		{name: "known_age_without_budget", admissions: 2, inventoryBytes: 3, wantRows: 2, noBudget: true},
-		{name: "budget_read_failure_without_pending", admissions: 2, inventoryBytes: 3, wantRows: 2, noBudget: true, emptyPending: true},
-		{name: "malformed_pending_keeps_other_admission", admissions: 2, inventoryBytes: 3, wantRows: 1, invalidPending: true},
-		{name: "unpaired_copy_keeps_other_admission", admissions: 2, inventoryBytes: 3, wantRows: 1, invalidScope: "copy"},
-		{name: "oversized_scope_keeps_other_admission", admissions: 2, inventoryBytes: 3, wantRows: 1, invalidScope: "size"},
-		{name: "invalid_oldest_does_not_take_byte_slot", admissions: 48, inventoryBytes: ordinaryGradeInventoryLimit, wantRows: 47, invalidScope: "copy"},
-		{name: "scope_outage_keeps_other_admission", admissions: 2, inventoryBytes: 3, wantRows: 1, scopeOutage: true},
-		{name: "excluded_scope_has_no_outage", admissions: 2, inventoryBytes: 3, wantRows: 1, scopeExcluded: true},
+		{name: "small_roster", admissions: 2, wantRows: 2, checkAck: true},
+		{name: "row_cap", admissions: ordinaryGradeRosterLimit + 1, wantRows: ordinaryGradeRosterLimit},
+		{name: "known_age_without_budget", admissions: 2, wantRows: 2, noBudget: true},
+		{name: "budget_read_failure_without_pending", admissions: 2, noBudget: true, noPending: true},
+		{name: "malformed_pending_keeps_other_admission", admissions: 2, wantRows: 1, invalidPending: true},
+		{name: "tip_failure_keeps_other_admission", admissions: 2, wantRows: 1, tipFailure: true},
+		{name: "excluded_scope_has_no_outage", admissions: 2, wantRows: 1, excluded: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := t.Context()
-			st := storetest.Open(t)
+			lastUUID := fmt.Sprintf("%032x", tt.admissions)
+			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+				sources.AllowsRead = func(a ordinarygrade.InstallAdmission) bool {
+					return !tt.excluded || a.Install.RunUUID != lastUUID
+				}
+			})
 			now := time.Now().UTC().Truncate(time.Second)
 			installAt, cutoff := now.Add(-48*time.Hour), now.Add(-time.Second)
-			inventory := make([]byte, tt.inventoryBytes)
-			allowed := make(map[string]bool)
-			lastUUID := fmt.Sprintf("%032x", tt.admissions)
+			heads := make(map[string]string)
 			for i := 1; i <= tt.admissions; i++ {
-				claim := ordinaryGradeTestInstallClaim(installAt)
-				claim.Install.RunUUID = fmt.Sprintf("%032x", i)
-				claim.Install.Ref = fmt.Sprintf("refs/heads/sample-%d", i)
-				claim.Install.Push.EventID += int64(i)
-				admission, err := st.ClaimOrdinaryGradeInstall(ctx, claim)
-				if err != nil {
-					t.Fatalf("admit fixture %d: %v", i, err)
+				admission := f.admit(t, installAt, i)
+				install := admission.Install
+				heads["/repos/example/grades/git/ref/heads/"+strings.TrimPrefix(install.Ref, "refs/heads/")] =
+					fmt.Sprintf(`{"ref":"%s","object":{"type":"commit","sha":"%s"}}`, install.Ref, install.Push.After)
+				if tt.tipFailure && install.RunUUID == lastUUID {
+					delete(heads, "/repos/example/grades/git/ref/heads/"+strings.TrimPrefix(install.Ref, "refs/heads/"))
 				}
-				allowed[admission.AdmissionID] = true
+				if tt.noPending {
+					continue
+				}
+				completedAt := cutoff.Add(-time.Hour)
+				if tt.admissions > tt.wantRows {
+					completedAt = cutoff.Add(-25 * time.Hour)
+				}
+				if install.RunUUID == lastUUID {
+					completedAt = cutoff.Add(-26 * time.Hour)
+				}
+				if tt.invalidPending && install.RunUUID == lastUUID {
+					completedAt = installAt.Add(-time.Second)
+				}
+				f.recordProducer(t, admission, ordinarygrade.PendingGrade{RunID: install.Push.EventID + 1000,
+					ProducerAttempt: 1, JobID: install.Push.EventID + 2000, Push: install.Push.After, CompletedAt: completedAt})
 			}
-			seed := store.OrdinaryGradeRateReading{InstallationID: 123, ObservedAt: cutoff, ResetAt: now.Add(10 * time.Minute), Remaining: 6000}
+			f.upstream = func(uri string) (int, string) {
+				if body, ok := heads[uri]; ok {
+					return http.StatusOK, body
+				}
+				return http.StatusInternalServerError, ""
+			}
 			if !tt.noBudget {
-				if err := st.SeedOrdinaryGradeBudget(ctx, seed); err != nil {
-					t.Fatal(err)
-				}
+				f.seedBudget(t, 15000)
 			}
-			readCount := 0
-			var rerun bool
-			sources := OrdinaryGradeSources{
-				Writer:         OrdinaryGradeWriter{Service: service, Issuer: issuer, Subject: account},
-				InstallationID: 123,
-				AllowsRead: func(_ context.Context, admission ordinarygrade.InstallAdmission) (bool, error) {
-					if tt.scopeOutage && admission.Install.RunUUID == lastUUID {
-						return false, ordinarygrade.ErrForwardUnknown
-					}
-					if tt.scopeExcluded && admission.Install.RunUUID == lastUUID {
-						return false, nil
-					}
-					return allowed[admission.AdmissionID], nil
-				},
-				ReadObservation: func(_ context.Context, admission ordinarygrade.InstallAdmission) (OrdinaryGradeObservationInput, bool, error) {
-					readCount++
-					install := admission.Install
-					rowInventory := inventory
-					if tt.name == "byte_cap" && install.RunUUID == fmt.Sprintf("%032x", tt.admissions-1) {
-						rowInventory = []byte("p1\n")
-					}
-					input := OrdinaryGradeObservationInput{Cutoff: cutoff, Inventory: rowInventory,
-						CallerBlobs: map[string]string{install.Push.After: install.CallerBlob}}
-					completedAt := cutoff.Add(-time.Hour)
-					if tt.admissions > tt.wantRows {
-						completedAt = cutoff.Add(-25 * time.Hour)
-					}
-					if install.RunUUID == lastUUID {
-						completedAt = cutoff.Add(-26 * time.Hour)
-					}
-					input.PendingGrade = &ordinarygrade.PendingGrade{RunID: install.Push.EventID + 1000,
-						ProducerAttempt: 1, JobID: install.Push.EventID + 2000, Push: install.Push.After, CompletedAt: completedAt}
-					if rerun && install.RunUUID == lastUUID {
-						input.PendingGrade.ProducerAttempt++
-						input.PendingGrade.JobID += 1000
-					}
-					if tt.invalidPending && install.RunUUID == lastUUID {
-						input.PendingGrade.CompletedAt = cutoff.Add(time.Second)
-					}
-					if install.RunUUID == lastUUID {
-						switch tt.invalidScope {
-						case "copy":
-							input.PublicationBucket = "example-copy"
-						case "size":
-							for i := 1; i <= 1600; i++ {
-								input.CallerBlobs[fmt.Sprintf("%040x", i)] = install.CallerBlob
-							}
-						}
-					}
-					if tt.emptyPending {
-						input.PendingGrade = nil
-						input.PendingGradeChecked = true
-					}
-					return input, true, nil
-				},
-				ReadRuns: func(context.Context, ordinarygrade.InstallAdmission, time.Time, time.Time, string, int) ([]ordinarygrade.ForwardRunHint, bool, error) {
-					t.Fatal("ranking fetched the exact-run provider feed")
-					return nil, false, nil
-				},
-				InstallationToken: func(context.Context, int64, int64) (string, error) {
-					t.Fatal("ranking asked for a GitHub token")
-					return "", nil
-				},
-			}
-			key, err := proof.NewKey()
-			if err != nil {
-				t.Fatal(err)
-			}
-			thumbprint, err := proof.Thumbprint(&key.PublicKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var launcher, enrollment string
-			if err := st.Pool.QueryRow(ctx, `insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, expires_at)
-				values (gen_random_uuid(), $1, 'fixture', $2, '{}', now() + interval '1 hour') returning id::text`, service, thumbprint).Scan(&launcher); err != nil {
-				t.Fatal(err)
-			}
-			if err := st.Pool.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, subject, issuer)
-				values (gen_random_uuid(), 'pod', 'fixture', $1, $2, now() + interval '1 hour', $3, $4) returning id::text`, thumbprint, launcher, account, issuer).Scan(&enrollment); err != nil {
-				t.Fatal(err)
-			}
-			enroller := &enroll.Service{Store: st}
-			mux := http.NewServeMux()
-			transport := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
-				t.Fatal("roster spent an upstream request")
-				return nil, nil
-			})
-			Register(mux, Deps{PublicURL: publicURL, OrdinaryGrades: newOrdinaryGrades(st, sources, transport),
-				Proof:   &proof.Verifier{Skew: time.Minute, Lookup: enroller.Lookup, Replay: enroller.Replay},
-				Machine: &requests.Machine{ServicesByAccount: map[string]string{account: service}},
-			})
-			request := func(method, path string, body []byte) *httptest.ResponseRecorder {
-				t.Helper()
-				signed, err := proof.Sign(key, enrollment, method, publicURL+path, time.Now())
-				if err != nil {
-					t.Fatal(err)
-				}
-				req := httptest.NewRequest(method, path, bytes.NewReader(body)).WithContext(ctx)
-				req.Header.Set("Proof", signed)
-				out := httptest.NewRecorder()
-				mux.ServeHTTP(out, req)
-				return out
-			}
-			out := request(http.MethodGet, installs, nil)
+			out := f.do(t, http.MethodGet, rosterInstalls, nil)
 			var created int
-			if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_observations`).Scan(&created); err != nil {
+			if err := f.st.Pool.QueryRow(t.Context(), `select count(*) from ordinary_grade_observations`).Scan(&created); err != nil {
 				t.Fatal(err)
 			}
-			if tt.admissions == 0 {
-				var body struct {
-					Code string `json:"code"`
-				}
-				if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || body.Code != "population_unknown" ||
-					out.Code != http.StatusServiceUnavailable || readCount != 0 || created != 0 {
-					t.Fatalf("empty source = status %d, reads %d, created %d, body %s (%v)", out.Code, readCount, created, out.Body, err)
+			if tt.noPending {
+				var body map[string]string
+				if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || body["code"] != "install_unverified" ||
+					out.Code != http.StatusServiceUnavailable || created != 0 || len(f.calls) != 0 {
+					t.Fatalf("rate evidence failure looked like an empty queue: %d (%s, %v), tickets %d, calls %d",
+						out.Code, out.Body, err, created, len(f.calls))
 				}
 				return
 			}
-			if tt.invalidPending || tt.invalidScope != "" || tt.scopeOutage || tt.scopeExcluded {
-				wantReads := tt.admissions
-				if tt.scopeOutage || tt.scopeExcluded {
-					wantReads = 1
-				}
-				wantUnavailable := !tt.scopeExcluded
-				var roster OrdinaryGradeRoster
-				if err := json.Unmarshal(out.Body.Bytes(), &roster); err != nil || out.Code != http.StatusOK ||
-					roster.PendingEvidenceUnavailable != wantUnavailable || len(roster.Rows) != tt.wantRows ||
-					readCount != wantReads || created != tt.wantRows || roster.OldestDeferred != nil {
-					t.Fatalf("unavailable evidence affected valid admissions: status %d (%v), coverage missing %t, rows %d, reads %d, tickets %d, deferred %+v",
-						out.Code, err, roster.PendingEvidenceUnavailable, len(roster.Rows), readCount, created, roster.OldestDeferred)
+			var roster OrdinaryGradeRoster
+			if err := json.Unmarshal(out.Body.Bytes(), &roster); err != nil || out.Code != http.StatusOK {
+				t.Fatalf("roster = status %d (%v), body %s", out.Code, err, out.Body)
+			}
+			if tt.invalidPending || tt.tipFailure || tt.excluded {
+				wantUnavailable := !tt.excluded
+				if roster.PendingEvidenceUnavailable != wantUnavailable || len(roster.Rows) != tt.wantRows ||
+					created != tt.wantRows || roster.OldestDeferred != nil {
+					t.Fatalf("unavailable evidence affected valid admissions: coverage missing %t, rows %d, tickets %d, deferred %+v",
+						roster.PendingEvidenceUnavailable, len(roster.Rows), created, roster.OldestDeferred)
 				}
 				for _, row := range roster.Rows {
 					if row.Install.RunUUID == lastUUID || row.PendingGrade == nil {
@@ -217,39 +109,21 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 				}
 				return
 			}
-			if tt.emptyPending {
-				var body struct {
-					Code string `json:"code"`
-				}
-				if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || body.Code != "install_unverified" ||
-					out.Code != http.StatusServiceUnavailable || readCount != tt.admissions || created != 0 {
-					t.Fatalf("rate evidence failure looked like an empty queue: %d (%s, %v), reads %d, tickets %d",
-						out.Code, out.Body, err, readCount, created)
-				}
-				return
-			}
-			if out.Code != http.StatusOK {
-				t.Fatalf("roster = status %d with %d evidence reads and %d persisted tickets, body %s", out.Code, readCount, created, out.Body)
-			}
-			if out.Body.Len() > ordinaryGradeRosterBytes {
-				t.Fatalf("roster is %d bytes, limit %d", out.Body.Len(), ordinaryGradeRosterBytes)
-			}
-			var roster OrdinaryGradeRoster
 			wantTickets := tt.wantRows
 			if tt.noBudget {
 				wantTickets = 0
 			}
-			if err := json.Unmarshal(out.Body.Bytes(), &roster); err != nil || len(roster.Rows) != tt.wantRows || created != wantTickets {
-				t.Fatalf("roster rows %d, persisted tickets %d, want %d rows and %d tickets of %d eligible (%v)",
-					len(roster.Rows), created, tt.wantRows, wantTickets, tt.admissions, err)
+			if len(roster.Rows) != tt.wantRows || created != wantTickets || roster.PendingEvidenceUnavailable {
+				t.Fatalf("roster rows %d, persisted tickets %d, want %d rows and %d tickets of %d eligible, flag %t",
+					len(roster.Rows), created, tt.wantRows, wantTickets, tt.admissions, roster.PendingEvidenceUnavailable)
 			}
-			if got := roster.Rows[0].Install.RunUUID; got != lastUUID {
-				t.Errorf("first row %s, want oldest-job UUID %s from the end of database order", got, lastUUID)
+			if tt.noBudget && len(f.calls) != 0 {
+				t.Fatalf("roster without a verified allowance read GitHub: %v", f.calls[:min(len(f.calls), 3)])
 			}
 			oldest := roster.Rows[0]
-			if oldest.PendingGrade == nil || oldest.PendingGrade.JobID != int64(tt.admissions)+2100 ||
+			if oldest.Install.RunUUID != lastUUID || oldest.PendingGrade == nil || oldest.PendingGrade.JobID != int64(tt.admissions)+2100 ||
 				!oldest.PendingGrade.CompletedAt.Equal(cutoff.Add(-26*time.Hour)) {
-				t.Fatalf("oldest pending producer is %v", oldest.PendingGrade)
+				t.Fatalf("first row %s with producer %+v, want the oldest producer of %s", oldest.Install.RunUUID, oldest.PendingGrade, lastUUID)
 			}
 			if tt.noBudget && (oldest.ReadID != "" || roster.Remaining != 0 || roster.WriterRemaining != 0) {
 				t.Fatalf("roster issued a ticket or allowance with unavailable budget: %q, %d, %d",
@@ -268,7 +142,7 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 			if !tt.checkAck {
 				return
 			}
-			ackPath := fmt.Sprintf("%s/%s/observations/%s/import", installs, oldest.AdmissionID, oldest.ReadID)
+			ackPath := fmt.Sprintf("%s/%s/observations/%s/import", rosterInstalls, oldest.AdmissionID, oldest.ReadID)
 			receipt := ordinarygrade.GradeImportReceipt{PendingGrade: *oldest.PendingGrade,
 				JournalSequence: 7, JournalGeneration: 20, JournalDigest: strings.Repeat("d", 64)}
 			ack := func(want int, receipt ordinarygrade.GradeImportReceipt) {
@@ -277,7 +151,7 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := request(http.MethodPost, ackPath, wire); got.Code != want {
+				if got := f.do(t, http.MethodPost, ackPath, wire); got.Code != want {
 					t.Fatalf("ack returned %d (%s), want %d", got.Code, got.Body, want)
 				}
 			}
@@ -286,38 +160,41 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 			ack(http.StatusForbidden, crossed)
 			ack(http.StatusNoContent, receipt)
 			ack(http.StatusNoContent, receipt)
-			var next OrdinaryGradeRoster
-			out = request(http.MethodGet, installs, nil)
-			if err := json.Unmarshal(out.Body.Bytes(), &next); err != nil || out.Code != http.StatusOK ||
-				len(next.Rows) != 2 || next.Rows[0].Install.RunUUID == lastUUID ||
+			next, _ := f.roster(t)
+			if len(next.Rows) != 2 || next.Rows[0].Install.RunUUID == lastUUID ||
 				next.Rows[1].Install.RunUUID != lastUUID || next.Rows[1].PendingGrade != nil || next.Rows[1].ReadID == "" {
-				t.Fatalf("acknowledged admission did not remain available for observation: %d (%s, %v)", out.Code, out.Body, err)
+				t.Fatalf("acknowledged admission did not remain available for observation: %+v", next)
 			}
 			nextOldest := next.Rows[0]
 			if nextOldest.PendingGrade == nil || nextOldest.ReadID == "" {
 				t.Fatalf("second producer lacks scheduling evidence or a ticket: %+v", nextOldest)
 			}
-			ackPath = fmt.Sprintf("%s/%s/observations/%s/import", installs, nextOldest.AdmissionID, nextOldest.ReadID)
+			ackPath = fmt.Sprintf("%s/%s/observations/%s/import", rosterInstalls, nextOldest.AdmissionID, nextOldest.ReadID)
 			receipt.PendingGrade = *nextOldest.PendingGrade
 			ack(http.StatusNoContent, receipt)
-			out = request(http.MethodGet, installs, nil)
-			var empty OrdinaryGradeRoster
-			if err := json.Unmarshal(out.Body.Bytes(), &empty); err != nil || out.Code != http.StatusOK ||
-				len(empty.Rows) != 2 || empty.PendingEvidenceUnavailable || empty.OldestDeferred != nil {
-				t.Fatalf("verified empty import queue = %d (%s, %v)", out.Code, out.Body, err)
+			empty, _ := f.roster(t)
+			if len(empty.Rows) != 2 || empty.PendingEvidenceUnavailable || empty.OldestDeferred != nil {
+				t.Fatalf("verified empty import queue = %+v", empty)
 			}
 			for _, row := range empty.Rows {
 				if row.PendingGrade != nil || row.ReadID == "" {
 					t.Fatalf("empty import queue lost a background observation: %+v", row)
 				}
 			}
-			rerun = true
-			out = request(http.MethodGet, installs, nil)
-			var retried OrdinaryGradeRoster
-			if err := json.Unmarshal(out.Body.Bytes(), &retried); err != nil || out.Code != http.StatusOK ||
-				len(retried.Rows) != 2 || retried.Rows[0].Install.RunUUID != lastUUID ||
+			last := empty.Rows[1]
+			if last.Install.RunUUID != lastUUID {
+				last = empty.Rows[0]
+			}
+			rerun, found, err := f.st.GetOrdinaryGradeInstall(t.Context(), last.AdmissionID)
+			if err != nil || !found {
+				t.Fatalf("admission %s: %v, %v", last.AdmissionID, found, err)
+			}
+			f.recordProducer(t, rerun, ordinarygrade.PendingGrade{RunID: rerun.Install.Push.EventID + 1000, ProducerAttempt: 2,
+				JobID: rerun.Install.Push.EventID + 3000, Push: rerun.Install.Push.After, CompletedAt: cutoff.Add(-time.Minute)})
+			retried, _ := f.roster(t)
+			if len(retried.Rows) != 2 || retried.Rows[0].Install.RunUUID != lastUUID ||
 				retried.Rows[0].PendingGrade == nil || retried.Rows[0].PendingGrade.ProducerAttempt != 2 {
-				t.Fatalf("new attempt did not enter roster: %d (%s, %v)", out.Code, out.Body, err)
+				t.Fatalf("new attempt did not enter roster: %+v", retried)
 			}
 		})
 	}

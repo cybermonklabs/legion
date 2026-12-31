@@ -576,19 +576,23 @@ func routes() []apiRoute {
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
 		// Verify and record a Linux grading installation from its experiment identity, resolved
-		// workflow pins and exact push. Requires a configured installation verifier.
+		// workflow pins and exact push. The broker reads the push and the caller file from GitHub
+		// through its own App. A new operation must push after every admission of its run.
 		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
 		// List verified installations and their scheduled observation tickets, cutoffs and read
 		// budgets. With exactly one admission, observation and previous query parameter, resume
 		// that installation from the previous closed observation. Requires the configured writer.
 		{http.MethodGet, ordinaryInstallRoute, sessionAuth((*server).ordinaryGradeInstalls)},
+		// Retire a stored admission once its run has ended: 204, also when it is already retired.
+		// No query and no body. A retired admission gets no ticket, resume, import or read. An
+		// unknown admission is 403 install_unverified. Requires the configured writer.
+		{http.MethodPost, ordinaryInstallRoute + "/{admission}/retire", sessionAuth((*server).retireOrdinaryGradeInstall)},
 		// Read candidate workflow runs for the named admission and observation. The start and end
 		// query parameters are RFC 3339 timestamps. Requires the configured writer.
 		{http.MethodGet, ordinaryObservationRoute + "/runs", sessionAuth((*server).ordinaryGradeRuns)},
-		// Read the current migration clearance for the exact admission and observation. The
-		// expiry is null when no clearance is active. Requires the configured writer.
-		{http.MethodGet, ordinaryObservationRoute + "/activation", sessionAuth((*server).ordinaryGradeActivation)},
-		// Record the configured writer's durable import receipt for this observation.
+		// Record the configured writer's durable import receipt for this observation: 204, also for
+		// the same receipt again. A receipt with another journal reference for a producer that
+		// already has one is 409 import_conflict and changes nothing.
 		{http.MethodPost, ordinaryObservationRoute + "/import", sessionAuth((*server).acknowledgeOrdinaryGradeImport)},
 		// Read the GitHub resource permitted by the named admission and observation. Requires the
 		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive

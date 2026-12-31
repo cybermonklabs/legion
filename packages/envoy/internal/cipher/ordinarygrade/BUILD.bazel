@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "forward_test.go",
         "install_test.go",
+        "ordinary_grade_producer_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":ordinarygrade"],

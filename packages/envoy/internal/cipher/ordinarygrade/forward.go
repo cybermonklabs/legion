@@ -39,7 +39,6 @@ const (
 // WorkflowSHA records the installation-time revision of the protected workflow.
 // BoundaryPosition is the absolute position of Boundary. New installations start at 1.
 // CopyLayout and CopyBucket are required for retained publication recovery.
-// DownloadHosts lists exact allowed GitHub Actions or Azure Blob storage hostnames.
 // An empty TargetActivityID selects the newest verified activity at the cutoff.
 type ForwardScope struct {
 	AdmissionID, ObservationID, ExperimentID             string
@@ -56,7 +55,6 @@ type ForwardScope struct {
 	VerifiedCallerRevisions                              map[string]string
 	GradingImages                                        []string
 	CopyLayout, CopyBucket                               string
-	DownloadHosts                                        []string
 }
 
 // ForwardPush identifies an authenticated installation or continuation boundary.
@@ -201,7 +199,7 @@ func NewForward(scope ForwardScope) (*Forward, error) {
 		scope.BoundaryPosition <= 0 ||
 		(scope.TargetActivityID != "" && !validForwardActivityID(scope.TargetActivityID)) ||
 		len(scope.VerifiedCallerRevisions) > forwardMaxPages*forwardPageSize || len(scope.GradingImages) > 32 ||
-		len(scope.DownloadHosts) > 32 || (scope.CopyLayout == "") != (scope.CopyBucket == "") ||
+		(scope.CopyLayout == "") != (scope.CopyBucket == "") ||
 		(scope.CopyLayout != "" && (!validForwardSegment(scope.CopyLayout) || !validForwardSegment(scope.CopyBucket))) {
 		return nil, ErrForwardDenied
 	}
@@ -217,13 +215,6 @@ func NewForward(scope ForwardScope) (*Forward, error) {
 	slices.Sort(scope.GradingImages)
 	for _, image := range scope.GradingImages {
 		if !forwardImage.MatchString(image) {
-			return nil, ErrForwardDenied
-		}
-	}
-	scope.DownloadHosts = slices.Clone(scope.DownloadHosts)
-	slices.Sort(scope.DownloadHosts)
-	for _, host := range scope.DownloadHosts {
-		if !ValidDownloadHost(host) {
 			return nil, ErrForwardDenied
 		}
 	}
