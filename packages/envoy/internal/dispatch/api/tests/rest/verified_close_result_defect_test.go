@@ -102,11 +102,22 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				t.Fatalf("close basis returned %+v for late result %s, want open=%t", state.Blockers, late.ID, tc.verified && !tc.retract)
 			}
 			if tc.verified && !tc.retract {
-				refused := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+				request, revision := uuid.NewString(), rig.Revision(t)
+				refused := rig.Close(t, rig.Daemon, request, revision)
 				testserver.WantCloseRefused(t, refused, apicode.CloseDefectOpen, says)
 				if state := rig.CloseState(t, rig.Daemon); state.Request == nil || !strings.Contains(state.Request.Reason, says) ||
 					strings.Contains(refused.Body.String()+state.Request.Reason, late.ID) != (tc.private == "") {
 					t.Fatalf("the refused close answers %s and stays as %+v, want %q in both, and the late result %s only where the closer sees it", refused.Body, state.Request, says, late.ID)
+				}
+				listed := rig.Issue + " stays open: its defects " + late.ID + " still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason."
+				apitest.SeedExec(t, rig.Database, "keep the refusal as an older build stored it", `update issue_close_requests set children = '[]', reason = $2 where request_id::text = $1`, request, listed)
+				again, state := rig.Close(t, rig.Daemon, request, revision), rig.CloseState(t, rig.Daemon)
+				testserver.WantCloseRefused(t, again, apicode.CloseDefectOpen, says)
+				if again.Body.String() != refused.Body.String() || state.Request == nil || state.Request.Reason != apitest.DecodeBody[struct{ Reason string }](t, refused).Reason {
+					t.Errorf("the refusal of an older build repeats as %s and reads as %+v, want the refusal %s", again.Body, state.Request, refused.Body)
+				}
+				if state := rig.CloseState(t, testserver.TourPerson("alice")); state.Request == nil || state.Request.Reason != listed {
+					t.Errorf("a person who sees the late result reads the older refusal %+v, want %q", state.Request, listed)
 				}
 			}
 			plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": late.ID})}})
