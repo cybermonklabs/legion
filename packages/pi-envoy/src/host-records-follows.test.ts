@@ -698,6 +698,31 @@ describe("the topics of a role asked for just before a kill", () => {
   );
 
   test(
+    "a start that cannot read the branch opens the relay at once and keeps their start time",
+    inRow(async () => {
+      const { askedAt, kept } = await killedWhileAsking("unreadable-branch");
+      kept.failReads(() => {
+        kept.failBranch(new Error("the session store is closed"));
+        return false;
+      });
+      const { host, post } = await nextStart("unreadable-branch", kept, {
+        followedAtListener: [RECORDED_AGENT, HELD_TOPIC, ASKED_TOPIC],
+        meets: async (path, { role }) =>
+          path === CLAIM && role === ASKED ? unanswered() : undefined,
+      });
+      kept.failReads(undefined);
+      expect(() => kept.readBranch()).toThrow("the session store is closed");
+      expect(await post("post before the ask", ASKED_TOPIC, askedAt - MINUTE)()).toBe(0);
+
+      kept.failBranch(undefined);
+      await host.beat();
+      const owed = post("owed post", ASKED_TOPIC, askedAt + MINUTE);
+      expect(await owed()).toBe(1);
+      expect(await owed()).toBe(1);
+    })
+  );
+
+  test(
     "none of them is left once the conversation goes back to before the ask",
     inRow(async () => {
       const { host, post } = await unansweredStart("left-branch");

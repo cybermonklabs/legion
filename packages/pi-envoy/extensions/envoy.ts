@@ -8730,7 +8730,7 @@ function installReconcile(
       }
       vars.openingRecords = undefined;
       vars.relay = createRelay(host, records, opened.value, ledger);
-      followAskedTopics(vars.relay, context.sessionManager.getBranch?.() ?? []);
+      followAskedTopics(vars.relay, context);
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
       vars.relay.removals.start();
@@ -8871,8 +8871,16 @@ function installReconcile(
       holdsRole,
     });
 
-  const followAskedTopics = (relay: Relay, branch: readonly unknown[]): void => {
-    const asked = openAsk(relay.sessionID, branch, false);
+  const branchOrWholeJournal = ({ sessionManager }: SessionContext): readonly unknown[] => {
+    try {
+      return sessionManager.getBranch?.() ?? [];
+    } catch {
+      return sessionManager.getEntries();
+    }
+  };
+
+  const followAskedTopics = (relay: Relay, context: SessionContext): void => {
+    const asked = openAsk(relay.sessionID, branchOrWholeJournal(context), false);
     if (asked === undefined) return;
     const topics = expandSubscriptionTopics(roleTopics.topicsFor(asked.role));
     relay.delivery.resumeFollows(topics);

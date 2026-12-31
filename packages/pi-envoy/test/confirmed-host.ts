@@ -50,6 +50,7 @@ export class ConfirmedJournal {
   #failure: Error | undefined;
   #fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true;
   #failsReads: (() => boolean) | undefined;
+  #branchFailure: Error | undefined;
   #refusals = 0;
   #written = true;
   #changed = Promise.withResolvers<void>();
@@ -138,6 +139,15 @@ export class ConfirmedJournal {
 
   failReads(fails: (() => boolean) | undefined): void {
     this.#failsReads = fails;
+  }
+
+  failBranch(failure: Error | undefined): void {
+    this.#branchFailure = failure;
+  }
+
+  readBranch(): JournalRow[] {
+    if (this.#branchFailure !== undefined) throw this.#branchFailure;
+    return this.branch();
   }
 
   isReadable(): boolean {
@@ -426,7 +436,7 @@ export async function bootRecordedHost(
   const base = sessionContext(first.sessionId, false);
   const sessionManager = {
     ...base.sessionManager,
-    getBranch: () => journal.branch(),
+    getBranch: () => journal.readBranch(),
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
     getLeafId: () => journal.branch().at(-1)?.id ?? null,

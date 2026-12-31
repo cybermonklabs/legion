@@ -52,6 +52,7 @@ claude-envoy is the same design for Claude Code.
   After a kill, the next process of the session first restores the role that the file records, then claims the noted role softly, with the note's session as the previous one.
   It asks again at each pass until the listener answers, and tells the agent if another session holds the role.
   Until then it follows the noted role's topics from the noted time, from before the first message can come and beside those of the restored role: a post that the killed process was owed would otherwise be confirmed without showing.
+  If Oh My Pi cannot give the branch at that moment, the last note in the whole session file counts until the branch can be read, so the relay does not wait for it.
   A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
   A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
   The role of a Legion worker or controller gets no note, since the Legion plugin claims it only after it has registered with the daemon, and does both again after a restart.
