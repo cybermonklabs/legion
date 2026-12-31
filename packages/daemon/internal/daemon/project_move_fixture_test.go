@@ -249,16 +249,32 @@ func (m *projectMove) awaitController(t *testing.T) {
 	})
 }
 
+// awaitSettled waits until the setup's wakes have run. A seeded task worker's claim keeps its task-launch delivery
+// after the turn that takes it, for the life of the launch (supervise/delivery.go:1612-1614), so a claim of a seeded
+// role may hold its role's own taken task (idleRigNoUntakenTask); any other held delivery is a wake still running.
 func (m *projectMove) awaitSettled(t *testing.T) {
 	t.Helper()
 	r := m.rig
 	turn, unstarted := r.token(m.turn), r.token(m.unstarted)
-	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's and the held-back pod's", func() bool {
+	type seededRole struct {
+		issue idleRigIssue
+		role  claim.Role
+	}
+	seeded := map[claim.Token]seededRole{}
+	for _, issue := range m.issues() {
+		for _, role := range issue.roles {
+			seeded[r.roleToken(issue, role)] = seededRole{issue: issue, role: role}
+		}
+	}
+	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's, the held-back pod's and each role's own taken task", func() bool {
 		if !m.startsSettled(t, m.unstarted) {
 			return false
 		}
 		for token, c := range r.claimsByToken() {
-			if token != turn && token != unstarted && c.Pending != nil {
+			if token == turn || token == unstarted || c.Pending == nil {
+				continue
+			}
+			if held, ok := seeded[token]; !ok || !idleRigNoUntakenTask(c, held.issue, held.role) {
 				return false
 			}
 		}
