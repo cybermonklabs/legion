@@ -1418,12 +1418,12 @@ module wayALossNearValueOrders {
 
 
 
-  action valueKeyStale(next: bool): bool =
+  action valueKeyStale(newTaker: bool): bool =
     valueAboveBack("young").then(rsKeyStale(false)).then(rsDrawReadBack).then(valueLearns).then(valueAgain("r2"))
       .then(rsTakesStale("r2")).then(valueReads("r2")).then(rowOr("r2", "s1")).then(rowOr("r2", "s2"))
       .then(rsLooksStale("r2")).then(writePlace("r2"))
-      .then(if (next) pause("r2").then(valueAgain("r1")).then(takeover("r1")).then(valueReads("r1")) else unchangedAll)
-      .then(tick(MIN)).then(valuePlaced(if (next) "r1" else "r2"))
+      .then(if (newTaker) pause("r2").then(valueAgain("r1")).then(takeover("r1")).then(valueReads("r1")) else unchangedAll)
+      .then(tick(MIN)).then(valuePlaced(if (newTaker) "r1" else "r2"))
   val valueKeptSigned: bool = AtLeastOnce and SignOnlyAfterLoss and bkt.sign and LostKeyTold and StoredReadLossTold
     and log.id == 2 and rs.logRecovery.through == 3 and bkt.pseq == 4
   run valueKeyStaleSignedOrder = valueKeyStale(false).expect(valueKeptSigned)
