@@ -477,7 +477,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 		// them, facts rows first.
 		if _, err := tx.Exec(ctx, `with owed as (
 				select repo, number from pull_request_window_facts
-				where repo = any($3::text[])
+				where repo = any($3::text[]) and github_readiness is not null
 				order by repo, number for update),
 			invalidated as (
 				update pull_request_window_facts f
