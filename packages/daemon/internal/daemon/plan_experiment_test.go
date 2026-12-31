@@ -173,15 +173,26 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	logPhase("fixture created")
 	r.boot()
 	logPhase("daemon booted")
+	drawInOrder := slices.ContainsFunc(experiments, func(e config.Experiment) bool {
+		return e.Mode == config.ExperimentRandom
+	})
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	for i, title := range experimentTitles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
-		r.waitForExperimentRecord(created[i].Key)
+		if drawInOrder {
+			r.waitForExperimentRecord(created[i].Key)
+		}
 		issues[i].key = created[i].Key
 	}
-	logPhase("roots recorded in order")
+	logPhase("root writes done")
+	if !drawInOrder {
+		for _, issue := range created {
+			r.waitForExperimentRecord(issue.Key)
+		}
+	}
+	logPhase("roots recorded")
 	settled(t, r.d, "admit all experiment roots into slots through "+issues[len(issues)-1].key, func(s api.State) bool {
 		for _, issue := range issues {
 			if !slices.Contains(s.Admission.Active, issue.key) {
