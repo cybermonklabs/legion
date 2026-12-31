@@ -584,9 +584,13 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	require.Equal(t, []string{team}, l.wants().Topics)
 	put := i.one()
 	require.True(t, put.Quiet)
-	i.settle[put.ID]("")
-	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended", reported))
+	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended, before the agent reads the notice", reported))
+	i.read(func() { require.NotContains(t, i.replies, "reply-1 done") })
 	i.isSaved(put.ID)
+	testwait.Eventually(t, "the listener to hear that the agent has the notice", func() (done bool) {
+		i.read(func() { done = slices.Contains(i.replies, "reply-1 done") })
+		return done
+	})
 	require.Len(t, l.changed, 1, "the listener hears of it only at the next heartbeat")
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)

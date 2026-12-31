@@ -148,6 +148,8 @@ type delivery struct {
 	event    dispatchEvent
 	// attempt is Dispatch's attempt to send this person's message, or 0.
 	attempt int
+	// left gets whether Dispatch heard that the subscriptions ended which this event took away.
+	left chan bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -238,6 +240,12 @@ func (m *Mail) take(d *delivery, data []byte) {
 		}
 		if d.event.Type == subscriptionRemoved {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
+			// The notice waits for the agent's next turn, and a person looks at an open request until Dispatch
+			// hears of the end.
+			d.left = make(chan bool, 1)
+			if !m.finished {
+				m.telling.Go(func() { d.left <- m.cfg.Left(e.EventID) })
+			}
 		}
 		if d.event.personsMessage() {
 			d.attempt = d.event.Delivery.Attempt
@@ -272,8 +280,8 @@ func (m *Mail) put(d *delivery, message Message) {
 			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
 		case refused != "" && refused != "taken_back" && fromAgent(e):
 			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
-		case d.event.Type == subscriptionRemoved:
-			m.tell(d, func() bool { return m.cfg.Left(e.EventID) })
+		case d.left != nil:
+			m.tell(d, func() bool { return <-d.left })
 		default:
 			m.close(d)
 		}
