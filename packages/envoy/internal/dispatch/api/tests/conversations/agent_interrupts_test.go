@@ -1083,6 +1083,142 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
+// failingRegistry is the delivering listener (withdrawalListenerURL) behind a front that answers
+// a read of the stop target's registry record, which is how Dispatch reads the roles a session
+// holds, with a failure: fail(status, reads) fails the next reads reads, or every read for -1.
+type failingRegistry struct {
+	URL                  string
+	mu                   sync.Mutex
+	status, left, failed int
+}
+
+func newFailingRegistry(t *testing.T) *failingRegistry {
+	t.Helper()
+	delivering, err := url.Parse(withdrawalListenerURL(t))
+	if err != nil {
+		t.Fatalf("parse the delivering listener's URL: %v", err)
+	}
+	relayed := httputil.NewSingleHostReverseProxy(delivering)
+	registry := &failingRegistry{}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+apitest.InterruptTestSession {
+			if status, failing := registry.take(); failing {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":"the registry cannot be read now"}`)
+				return
+			}
+		}
+		relayed.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	registry.URL = front.URL
+	return registry
+}
+
+func (f *failingRegistry) fail(status, reads int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.left, f.failed = status, reads, 0
+}
+
+func (f *failingRegistry) take() (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.left == 0 {
+		return 0, false
+	}
+	if f.left > 0 {
+		f.left--
+	}
+	f.failed++
+	return f.status, true
+}
+
+func (f *failingRegistry) Failed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed
+}
+
+// A read of the stopping session's roles that the listener does not answer, here two 503s, is
+// made again until the listener answers, and the stop then records the withdrawal of the message
+// queued for the role the session holds.
+func TestAStopReadsTheSessionsRolesAgainUntilTheListenerAnswers(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	registry := newFailingRegistry(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: registry.URL})
+	issue := apitest.CreateInteractionIssue(t, handler, "STOP", "Test role withdrawal", "Spec").Key
+	held := seedRoleQueuedMessage(t, database, issue, withdrawalHeldRole)
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, held)
+	registry.fail(http.StatusServiceUnavailable, 2)
+	expectInterrupt(t, postInterrupt(t, handler, "role turn"), "role turn", agentstream.Stopped, []string{held}, "")
+	if failed := registry.Failed(); failed != 2 {
+		t.Fatalf("the listener failed %d reads of the session's roles, want 2", failed)
+	}
+	if got := readWithdrawnMessage(t, handler, held).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+		t.Fatalf("withdrawal marks on the message queued for role:%s = %+v, want one", withdrawalHeldRole, got)
+	}
+	want := model.MessageWithdrawnEventPayload{MessageID: held, Attempt: 1, SessionID: apitest.InterruptTestSession, Target: "role:" + withdrawalHeldRole, TurnID: "role turn"}
+	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+		t.Fatalf("withdrawal events = %+v, want one with payload %+v", got, want)
+	}
+}
+
+// A stop whose read of the session's roles fails answers 503 ENVOY_UNAVAILABLE and records none of
+// its withdrawals, not even that of the message sent to the session itself. A listener that does
+// not answer is asked again after a wait on the server's clock, and the stop answers once the
+// withdrawal write's deadline has passed on it. When the listener answers the read with a failure
+// of its own, a 500, which asking again repeats, the stop answers at once, the fake clock never moved.
+func TestAStopWhoseRoleReadFailsRecordsNoWithdrawal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		status   int
+		deadline bool
+	}{
+		{name: "the listener does not answer until the write's deadline", status: http.StatusServiceUnavailable, deadline: true},
+		{name: "the listener refuses the read", status: http.StatusInternalServerError},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stream := agentstream.NewMemory()
+			registry := newFailingRegistry(t)
+			fake := clocktest.New(time.Now())
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, Clock: fake, EnvoyURL: registry.URL})
+			direct := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+			issue := apitest.CreateInteractionIssue(t, handler, "STOP", "Test role withdrawal", "Spec").Key
+			held := seedRoleQueuedMessage(t, database, issue, withdrawalHeldRole)
+			apitest.SetStopped(t, stream, apitest.InterruptTestSession, direct.ID, held)
+			registry.fail(row.status, -1)
+			start := fake.Now()
+			stopped := make(chan *httptest.ResponseRecorder, 1)
+			go func() { stopped <- postInterrupt(t, handler, "role turn") }()
+			if row.deadline {
+				firstWait := start.Add(conversations.StoppingRolesBackoffForTest.Base)
+				testwait.UntilBeforeAnswer(t, "the stop's wait to read the session's roles again, armed on the server's clock", "the stop", stopped, func() ([]time.Time, bool) {
+					armed := fake.Armed()
+					return armed, slices.ContainsFunc(armed, firstWait.Equal)
+				})
+				fake.Set(start.Add(api.ServerKeyedRunLimitForTest(served)))
+			}
+			expectStopRefusal(t, testwait.Receive(t, "the stop to answer", stopped), apicode.EnvoyUnavailable, "its withdrawals were not recorded")
+			awaitStopWork(t, served)
+			for _, id := range []string{direct.ID, held} {
+				for _, attempt := range readWithdrawnMessage(t, handler, id).Deliveries {
+					if attempt.WithdrawnAt != nil {
+						t.Errorf("attempt %d of message %s is withdrawn at %v, want no withdrawal recorded", attempt.Attempt, id, attempt.WithdrawnAt)
+					}
+				}
+			}
+			if got := withdrawalEvents(t, database); len(got) != 0 {
+				t.Fatalf("a stop whose role read failed wrote withdrawal events %+v", got)
+			}
+		})
+	}
+}
+
 // The session has stopped before its answer is recorded, and a second request would find no turn to
 // stop. So neither limit of a request holds for that record: behind a busy issue it outlasts the
 // longest wait of a request, and it waits where a full queue refuses the next request.

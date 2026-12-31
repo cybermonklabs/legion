@@ -16,9 +16,11 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -341,15 +343,8 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
 		}
 		if roleQueued {
-			session, err := s.Deps.Envoy.Session(ctx, sessionID)
-			switch {
-			case err == nil:
-				roleTargets = make([]string, len(session.Roles))
-				for i, role := range session.Roles {
-					roleTargets[i] = "role:" + role
-				}
-			case !errors.Is(err, envoy.ErrNotFound):
-				slog.WarnContext(ctx, "dispatch: read the roles of a stopping session", "session_id", sessionID, "error", err)
+			if roleTargets, err = s.stoppingRoleTargets(ctx, sessionID); err != nil {
+				return nil, withdrawalCounts{}, err
 			}
 		}
 	}
@@ -446,4 +441,45 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	}
 	s.Publish(ctx, changes...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
+}
+
+// stoppingRolesBackoff spaces the reads of a stopping session's roles that the Envoy listener did
+// not answer: 100 ms, doubling to 2 s.
+var stoppingRolesBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: 2 * time.Second}
+
+// stoppingRoleTargets answers the targets, "role:<name>", of the roles the stopping session holds,
+// and none for a session the listener holds no record of. A read the listener did not answer
+// (envoy.ErrUnreachable: no connection, a lost one, no answer in time or an outage status) is made
+// again after each wait of stoppingRolesBackoff on the server's clock, until ctx ends. A read
+// still unanswered then, and any other failure, which is the listener's own answer and which
+// asking again only repeats, is ENVOY_UNAVAILABLE: without the roles Dispatch cannot tell which
+// queued attempt the session withdrew, so it records none of the withdrawals rather than a part.
+func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]string, error) {
+	clock := s.Clock()
+	var wait time.Duration
+	for reads := 1; ; reads++ {
+		session, err := s.Deps.Envoy.Session(ctx, sessionID)
+		switch {
+		case err == nil:
+			targets := make([]string, len(session.Roles))
+			for i, role := range session.Roles {
+				targets[i] = "role:" + role
+			}
+			return targets, nil
+		case errors.Is(err, envoy.ErrNotFound):
+			return []string{}, nil
+		case errors.Is(err, envoy.ErrUnreachable):
+			wait = stoppingRolesBackoff.Next(wait)
+			if clock.Sleep(ctx, wait) == nil {
+				continue
+			}
+		}
+		s.Log().Warn("dispatch: the Envoy listener did not answer the roles of a stopping session, so its withdrawals are not recorded",
+			append([]any{"code", apicode.EnvoyUnavailable.Name(), "session_id", sessionID, "reads", reads}, apirefusal.LogFields(err)...)...)
+		return nil, &apicode.Refused{
+			Code:    apicode.EnvoyUnavailable,
+			Message: "the session stopped, but the Envoy listener did not answer which roles it holds, so its withdrawals were not recorded",
+			Cause:   err,
+		}
+	}
 }

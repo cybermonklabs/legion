@@ -147,4 +147,6 @@ const StopAnswerWaitForTest = stopAnswerWait
 
 const StopPressTimeQueryForTest = stopPressTimeQuery
 
+var StoppingRolesBackoffForTest = stoppingRolesBackoff
+
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
