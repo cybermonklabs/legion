@@ -100,3 +100,41 @@ func TestMsgReviewStoppedMessageSurvivesOwnRefusal(t *testing.T) {
 		wantPrompts(t, r, "Seed.")
 	})
 }
+
+func TestMsgReviewUnreadSavedMessageSurvivesRestart(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint(restart), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown, s.silent = true, true, true
+				s.unseen.Store(true)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Seed." {
+						turn.ShowSteered(<-turn.Steers())
+						<-finish
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("seed", "Seed.").next()
+				v := r.viewAs(ana, "write")
+				v.steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+				pass(200 * time.Millisecond)
+				v.wantStates("unread-id", "saved")
+				close(finish)
+				synctest.Wait()
+				if restart {
+					r.dies()
+				}
+				pass(time.Minute)
+				r.viewAs(ana, "write").steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+				t.Logf("restart=%v prompts=%q", restart, r.prompts())
+				if got := r.prompts(); len(got) != 2 || !strings.Contains(got[1], "at the very end of your turn") {
+					t.Fatalf("a saved message with no later model request got no continuation turn")
+				}
+			})
+		})
+	}
+}
