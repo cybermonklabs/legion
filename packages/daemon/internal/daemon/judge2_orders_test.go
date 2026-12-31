@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,8 +80,9 @@ type j2Own struct {
 }
 
 type j2Begun struct {
-	row record.OutboxRow
-	err error
+	row  record.OutboxRow
+	err  error
+	sent bool
 }
 
 type j2Orders struct {
@@ -267,6 +269,11 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 	} else {
 		o.heard = append(o.heard, h)
 		o.note("    the %s hears row %d: %v", to.name, o.running, h.news)
+		for _, owed := range j2OwedVersion.FindAllStringSubmatch(j2Tree(msg.Text), -1) {
+			if gate.ApprovedVersion == nil || owed[1] != strconv.Itoa(*gate.ApprovedVersion) {
+				o.bad("row %d says of an issue that it is %q while %v is approved: %q", o.running, owed[0], gate.ApprovedVersion, j2Tree(msg.Text))
+			}
+		}
 		if o.losing && o.lose == 0 {
 			o.lose = 1
 		}
@@ -353,9 +360,12 @@ func (o *j2Orders) runID(id int64) {
 	was, wasNews := o.running, o.news
 	o.running, o.news = id, map[claim.Token][]byte{}
 	o.later(10 * time.Minute)
+	tries := len(o.tried[id])
 	runLeased(o.t, o.runner, id)
 	o.settled()
-	o.confirm(id)
+	if len(o.tried[id]) > tries {
+		o.confirm(id)
+	}
 	o.running, o.news = was, wasNews
 }
 
@@ -364,9 +374,10 @@ func (o *j2Orders) begin(id int64) {
 	o.running, o.news = id, map[claim.Token][]byte{}
 	o.later(10 * time.Minute)
 	row := claimedRow(o.t, o.runner, id)
+	tries := len(o.tried[id])
 	err := o.runner.execute(o.ctx, row)
 	o.settled()
-	o.begun = append(o.begun, j2Begun{row, err})
+	o.begun = append(o.begun, j2Begun{row, err, len(o.tried[id]) > tries})
 }
 
 func (o *j2Orders) end(i int) {
@@ -376,7 +387,7 @@ func (o *j2Orders) end(i int) {
 	_, _, held := rowUnder(o.t, o.pool, begun.row.ID)
 	o.running = begun.row.ID
 	o.runner.settle(o.ctx, begun.row, begun.err)
-	if held {
+	if held && begun.sent {
 		o.confirm(begun.row.ID)
 	}
 }
@@ -996,7 +1007,7 @@ func (o *j2Orders) atRest() {
 				if first.text == next.text && !o.readBetween(first, next) && !o.openedAgain(first, next, a) {
 					o.bad("the %s reads one text twice, under the keys %s and %s, and the gate did not open in between: %q", a.name, first.key, next.key, next.text)
 				}
-				if first.row == next.row && first.text != next.text && j2WithoutTree(first.text) == j2WithoutTree(next.text) {
+				if first.row == next.row && first.text != next.text && maps.Equal(first.news, next.news) && j2WithoutTree(first.text) == j2WithoutTree(next.text) {
 					o.bad("the %s reads the text of row %d twice, under the keys %s and %s, and only the list of the tree's issues differs: %q and %q", a.name, first.row, first.key, next.key, first.text, next.text)
 				}
 				if !first.confirmed {
@@ -1034,14 +1045,27 @@ func (o *j2Orders) atRest() {
 	}
 }
 
-// j2WithoutTree is a text without its list of the tree's issues.
+var j2OwedVersion = regexp.MustCompile(`owed version (\d+)`)
+
+// j2Tree is the list of the tree's issues in a text.
+func j2Tree(text string) string {
+	_, list, _ := strings.Cut(text, "Each issue of the tree of ")
+	list, _, _ = strings.Cut(list, "\n\n")
+	return list
+}
+
+// j2WithoutTree is a text without what it says of the tree's other issues: their list, and the paragraph of the changed
+// versions, which also names the pairs of those issues and appears when the daemon has read what changed.
 func j2WithoutTree(text string) string {
-	before, list, found := strings.Cut(text, "Each issue of the tree of ")
-	if !found {
-		return text
+	var kept []string
+	for _, paragraph := range strings.Split(text, "\n\n") {
+		if strings.HasPrefix(paragraph, "Each issue of the tree of ") || strings.HasPrefix(paragraph, "A person approved a new version of the design of ") ||
+			strings.HasPrefix(paragraph, "A new version of the design of ") {
+			continue
+		}
+		kept = append(kept, paragraph)
 	}
-	_, after, _ := strings.Cut(list, "\n\n")
-	return before + after
+	return strings.Join(kept, "\n\n")
 }
 
 // readBetween reports whether the row of first tried another text between first and next, which are of one row.

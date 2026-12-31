@@ -183,7 +183,8 @@ func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
 	o.settled()
 	o.rounds(4)
 	if waits := messages(); len(waits) != 0 {
-		o.bad("the issue left the workflow and these messages still wait for the failed tester: %v", waits)
+		c, _, _ := o.claimOf(tester)
+		o.bad("the issue left the workflow and these messages still wait for the failed tester, whose claim is %s and over=%t: %v", c.State, c.Over, waits)
 	}
 	o.report()
 }
@@ -552,6 +553,8 @@ var judge2FaultNames = []string{
 	"no-look-after-a-launch-cut-short",
 	"news-of-a-failed-agent-ends",
 	"the-tree-is-read-again",
+	"an-old-picture-under-new-words",
+	"the-picture-forgets-what-changed",
 }
 
 // TestJudge2Faults runs this test program again for each planted fault, first against the repository's tests and then
