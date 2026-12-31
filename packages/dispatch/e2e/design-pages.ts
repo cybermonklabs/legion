@@ -103,7 +103,6 @@ export async function walkFocus(
   expect(step, `${route.name} did not finish`).toBeLessThan(400);
   expect(checked, `UNKNOWN: no focused stop in ${root}`).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.__walkText())).toEqual(initial);
-  console.log("DESIGN_FOCUS", route.name, checked, step, editor);
   return { checked, steps: step + 1, editor };
 }
 

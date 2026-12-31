@@ -218,6 +218,55 @@ test("a press on an empty place puts Dispatch back for a menu whose code could n
   expect(screen.getByRole("button", { name: "Dispatch" })).toBeVisible();
 });
 
+test("the links of a menu whose code could not load stay while a press on another control is held, and close with its click", async () => {
+  spyOn(loader, "importAccountActions").mockRejectedValue(new Error("the chunk is gone"));
+  const onSearch = jest.fn();
+  render(
+    <Menu
+      onSignOut={jest.fn()}
+      page={
+        <button onClick={onSearch} type="button">
+          Search
+        </button>
+      }
+    />
+  );
+  await pressDispatch();
+  const profile = await screen.findByRole("link", { name: "alice" });
+  await waitFor(() => expect(document.activeElement).toBe(profile));
+
+  const user = userEvent.setup();
+  const search = screen.getByRole("button", { name: "Search" });
+  await user.pointer({ keys: "[MouseLeft>]", target: search });
+  expect(document.activeElement).toBe(search);
+  expect(profile).toBeVisible();
+  await user.pointer({ keys: "[/MouseLeft]", target: search });
+  expect(onSearch).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("link", { name: "alice" })).toBeNull();
+  expect(document.activeElement).toBe(search);
+});
+
+test("after a press that became no click, the links of a menu whose code could not load close as Tab leaves them", async () => {
+  spyOn(loader, "importAccountActions").mockRejectedValue(new Error("the chunk is gone"));
+  render(<Menu onSignOut={jest.fn()} page={<button type="button">Search</button>} />);
+  await pressDispatch();
+  const profile = await screen.findByRole("link", { name: "alice" });
+  await waitFor(() => expect(document.activeElement).toBe(profile));
+
+  act(() => {
+    const press = { bubbles: true };
+    document.body.dispatchEvent(new PointerEvent("pointerdown", press));
+    document.body.dispatchEvent(new PointerEvent("pointercancel", press));
+  });
+  expect(profile).toBeVisible();
+  const user = userEvent.setup();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Sign out" }));
+  await user.tab();
+  expect(screen.queryByRole("link", { name: "alice" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search" }));
+});
+
 test.each([
   { compact: false, place: "the column" },
   { compact: true, place: "the drawer, with Close beside it" },
