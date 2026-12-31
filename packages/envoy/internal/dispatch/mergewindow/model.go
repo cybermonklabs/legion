@@ -271,7 +271,8 @@ type Readiness struct {
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
 // MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
 // in the queue against a held verdict: the window's check posted at Head
-// was a failure when a read of the queue first found it there.
+// was a failure when a read of the queue first found it there. Titles that say the window
+// could not judge leave AgainstHeld clear.
 type QueueEntry struct {
 	Number, Position   int
 	Head, Group, State string
