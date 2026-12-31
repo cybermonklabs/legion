@@ -382,6 +382,31 @@ def test_a_look_of_c_code_at_a_link_that_leads_to_itself_counts(
     assert record["links"] == ["loop"]
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["n" * 300, "notes/" + "n" * 300, "notes/" * 1000, "loop/below"],
+    ids=["a name", "one below a directory", "too many parts", "below a loop"],
+)
+def test_a_path_at_which_c_code_cannot_look_leaves_the_way_there(
+    path: str, root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "loop").symlink_to("loop")
+    time.sleep(0.05)  # whoever sees the link knows that it is older
+    its_own, a_program = stages(
+        f"import ctypes; assert ctypes.CDLL(None).access(b'{path}', 0) == -1",
+        f"import subprocess; assert subprocess.run(['test', '-e', '{path}']).returncode == 1",
+    )
+    way = path.partition("/")[0]
+    kinds = {"notes": "directory", "loop": "nowhere"}
+    for record in (its_own, a_program):
+        looks = [link for link in record["links"] if not link.startswith("/")]
+        assert looks == ([way] if way in kinds else [])
+        assert {link: record["got"].get(link) for link in looks} == {
+            link: kinds[link] for link in looks
+        }
+        assert "n" * 256 not in repr(record)
+
+
 # Who opens `{0}` to read, and does `{1}` while it is open.
 OPENS = {
     "the stage": "at = os.open('{0}', os.O_RDONLY); {1}; os.close(at)",

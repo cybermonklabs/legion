@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import collections
 import contextlib
+import errno
 import functools
 import hashlib
 import itertools
@@ -1245,6 +1246,7 @@ def _hear_late() -> None:
             late = live.beyond({what: counts[what] for what in _CAN_COME_LATE})
             counts.update({what: len(getattr(late, what)) for what in _CAN_COME_LATE})  # adds
             _find_modules(late)
+            _find_ways(late)
             _earlier.take_over(late)
 
 
@@ -1268,6 +1270,7 @@ def _settle() -> Seen | None:
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
         _find_modules(seen)
+        _find_ways(seen)
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
@@ -1309,6 +1312,51 @@ def _find_modules(seen: Seen) -> None:
                 seen.links.setdefault(path)
                 is_nowhere = _hooks.was_nowhere(entry)
                 seen.found(path, _hooks.NOTHING if is_nowhere else _hooks.SOMETHING)
+
+
+def _find_ways(seen: Seen) -> None:
+    """At a path below a link to itself, or where a name is too long, nobody can look, so no look
+    could tell whether something changed there. The last part of the way there that is something
+    says it: nothing can be at the path while that part is what it is."""
+    absent = [path for path, what in seen.got.items() if what == _hooks.NOTHING]
+    known = set[str]()  # directories to which the way leads
+    for path in dict.fromkeys([*absent, *seen.lists]):
+        folder, _, name = path.rpartition("/")
+        if folder in known and len(path) <= _MOST_LETTERS and path.isascii():
+            continue
+        if (way := _way_to(path)) is None:
+            known.add(folder)
+            continue
+        for looks in (seen.reads, seen.links, seen.lists, seen.got):
+            looks.pop(path, None)
+        if way not in seen.links and way not in seen.reads:
+            seen.links[way] = None
+            at = there(way, follow=False)
+            is_directory = at is not None and stat.S_ISDIR(at.st_mode)
+            seen.found(way, _hooks.DIRECTORY if is_directory else _hooks.NOTHING)
+        _kept.is_asked_as(folder, name, way)
+
+
+_MOST_LETTERS = 255  # of a name in most file systems, each a byte
+
+
+def _way_to(path: str) -> str | None:
+    """The last part of the way that is something, or None where it can be looked at."""
+    try:
+        posix.lstat(path)
+    except ValueError:  # no name has an empty byte
+        pass
+    except OSError as error:
+        if error.errno not in (errno.ELOOP, errno.ENAMETOOLONG):
+            return None
+    else:
+        return None
+    way = ""
+    for part in path.split("/")[1:]:  # from the top: a long text can have very many parts
+        if there(f"{way}/{part}", follow=False) is None:
+            break
+        way += f"/{part}"
+    return way or "/"
 
 
 # -- the notes of the library ---------------------------------------------------------------------
@@ -1662,7 +1710,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
         if path not in seen.folders  # of which only the list can count
-        if not _places.root.startswith(path + "/")  # which is there, since the project is
+        if not _places.root.startswith(os.path.join(path, ""))  # there, since the project is
         if not (listed & {path, _folder(path)} and _is_named(path))
         or _hooks.NOTHING in (seen.got.get(path), before.got.get(path))
     ]
