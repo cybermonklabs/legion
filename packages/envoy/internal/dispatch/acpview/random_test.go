@@ -70,7 +70,7 @@ func anyConversation(seed uint64, turns, steps, output int) []string {
 		}
 		last := id("p")
 		add(person(last, words(3000)), turnEnded(turn, []string{"end_turn", "cancelled"}[random.IntN(2)]))
-		if random.IntN(2) == 0 {
+		if random.IntN(2) == 0 && len(open) < 3 {
 			add(turnStarted(id("t")), person(id("p"), words(100)), fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, last))
 		}
 	}

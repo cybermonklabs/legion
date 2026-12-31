@@ -112,7 +112,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			views, err := dispatchViews(boot, envoyConfig.Envoy.NatsURLs, env)
+			views, err := dispatchViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env)
 			if err != nil {
 				slog.Error("dispatch: connect the views of agents", "error", err)
 				state.exitBoot()

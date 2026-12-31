@@ -915,12 +915,14 @@ func TestLinesThatALostConnectionStillHeldAreNotLost(t *testing.T) {
 	page := newScreen(t).apply(v.replay().Frames)
 	source.clock.(*clocktest.Fake).Advance(joinTimeout)
 	view := source.view(dispatchSession)
+	conn := view.joined().conn
 	view.mu.Lock()
 	for i := range 200 {
 		l.say(programSession, said("m1", fmt.Sprintf("%d ", i)))
 	}
 	l.dropClients()
-	time.Sleep(5 * time.Millisecond)
+	<-conn.Done()
+	time.Sleep(20 * time.Millisecond)
 	view.mu.Unlock()
 	opened := newScreen(t).apply(watch(t, source).replay().Frames)
 	l.say(programSession, person("d2", "Two."))
