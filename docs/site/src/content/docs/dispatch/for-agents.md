@@ -228,16 +228,26 @@ EOF
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
 `--body-file -`.
 
-A `-file` flag reads at most 1,048,576 bytes, the most one Dispatch request carries, from a file or
-from stdin. Two flags read more. `artifact --content-file` reads at most 26,214,400 bytes (25 MiB),
-the most one stored file holds. `api --body-file` reads at most 27,262,976 bytes (25 MiB and
-1 MiB), the most an upload route takes, because `dispatch api` can reach those routes. A longer
-input, such as `--body-file /dev/zero`, exits 2 before any request, and the refusal names the flag
-and its bound. The bound counts the bytes read, not the bytes sent. So the command refuses a JSON
-file padded with spaces past it even when its JSON is short, a text file that the command trims to
-less, and a `result --observed-file` log past it even though `result --project` keeps only 2,000
+A `-file` flag reads at most 1,048,576 bytes from a file or from stdin. Two flags read more.
+`artifact --content-file` reads at most 26,214,400 bytes (25 MiB), the most one stored file holds.
+`api --body-file` reads at most 27,262,976 bytes (25 MiB and 1 MiB), the most an upload route
+takes, because `dispatch api` can reach those routes. A longer input, such as
+`--body-file /dev/zero`, exits 2 before any request, and the refusal names the flag and its bound.
+The bound counts the bytes read, not the bytes sent. So the command refuses an input padded with
+white space past the bound even where the value it would send is short: a JSON file whose JSON is
+short, a `plans --since-file` of only white space that the command trims to no `--since`, an
+`issues --project-file` that the command trims to the key, an `artifact --name-file` whose name
+Dispatch trims, and a `result --observed-file` log even though `result --project` keeps only 2,000
 characters of it. `artifact --summary-file` keeps the 1,048,576-byte bound. `--help` still prints
 the help in place of any refusal. `artifact --path` and `--image` keep their own bounds.
+
+A file or stdin that a `-file` flag reads exits 1 before any request when it holds a NUL character
+or a byte that is not UTF-8, and the refusal names the field and the character. Two flags differ.
+`result --observed-file` reads each NUL and each sequence that is not UTF-8 as U+FFFD, because a CI
+job pipes a test's raw output to it, after the read bound and before `result --project` keeps the
+start and the end of the text; an inline `--observed` reads each NUL as U+FFFD too.
+`api --body-file` sends its bytes unchanged, a NUL included, and still refuses a byte that is not
+UTF-8.
 
 ## Reading delivery rank
 

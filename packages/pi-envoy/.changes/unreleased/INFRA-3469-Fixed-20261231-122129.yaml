@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `dispatch` now refuses a NUL character in a file or in standard input that a `-file` flag reads
+  with exit 1 before any request, and names the field and the character, as it refuses a byte that
+  is not UTF-8. Before, the command sent the NUL and Dispatch refused it with `NUL_CHARACTER`, and a
+  JSON file holding one exited 2 as not JSON. Two flags differ. `result --observed-file` now reads
+  each NUL and each byte sequence that is not UTF-8 as U+FFFD, and an inline `--observed` reads
+  each NUL as U+FFFD. Before, the command refused such a sequence with exit 1, so a CI job whose
+  test printed one lost its result, and `result --issue` sent a NUL on to Dispatch, which refused
+  it. `api --body-file` still sends its bytes unchanged, a NUL included.
+time: 2026-12-31T12:21:29Z
+custom:
+  Issue: INFRA-3469

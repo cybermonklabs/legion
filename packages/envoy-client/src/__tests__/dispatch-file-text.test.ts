@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { NotUtf8Error, REQUEST_BOUND, readFileText, unstorableBytes } from "../dispatch-file-text";
+import { NotUtf8Error, readFileText, unstorableBytes } from "../dispatch-file-text";
 
 const bytesOf = (...parts: (string | number)[]): Uint8Array =>
   Buffer.concat(
@@ -42,13 +42,13 @@ describe("readFileText", () => {
     const bytes = bytesOf("A", 0x00, "B", 0xff);
     let thrown: unknown;
     try {
-      readFileText("-", REQUEST_BOUND, () => bytes);
+      readFileText("-", 1_048_576, () => bytes);
     } catch (error) {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(NotUtf8Error);
     expect((thrown as NotUtf8Error).bytes).toEqual(bytes);
-    expect(readFileText("-", REQUEST_BOUND, () => bytesOf("\uFEFFA", 0x00, "B"))).toBe(
+    expect(readFileText("-", 1_048_576, () => bytesOf("\uFEFFA", 0x00, "B"))).toBe(
       "\uFEFFA\u0000B"
     );
   });

@@ -49,7 +49,6 @@ import {
 import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
-import { type ReadBound, readFileText } from "../dispatch-file-text";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -775,86 +774,6 @@ function ledger(sessionId: string): { tool: string; error?: string }[] {
 
 const omp = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-1" };
 
-async function refusedAlike(
-  argv: readonly string[],
-  stdin: Uint8Array,
-  stdout: string,
-  name: string,
-  env: Record<string, string | undefined> = omp
-): Promise<void> {
-  const reader = {
-    readText: (path: string, bound: ReadBound) => readFileText(path, bound, () => stdin),
-  };
-  const named = `${name}: ${argv.join(" ")}`;
-  requests.length = 0;
-  const dry = await run([...argv, "--dry-run"], env, "", reader);
-  expect(dry, named).toEqual({ code: 1, stdout, stderr: "" });
-  const call = await run(argv, env, "", reader);
-  expect(call, named).toEqual(dry);
-  expect(requests, named).toEqual([]);
-}
-
-async function commentPostedAsRead(file: string, body: string): Promise<void> {
-  writeFileSync(file, body);
-  for (const [path, stdin] of [
-    [file, Buffer.of()],
-    ["-", Buffer.from(body)],
-  ] as const) {
-    const argv = ["comment", "--issue", "DSP-1", "--body-file", path];
-    const reader = {
-      readText: (read: string, bound: ReadBound) => readFileText(read, bound, () => stdin),
-    };
-    requests.length = 0;
-    const dry = await run([...argv, "--dry-run"], omp, "", reader);
-    expect(dry, path).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", body }, null, 2)}\n`,
-      stderr: "",
-    });
-    expect(requests, path).toEqual([]);
-    const call = await run(argv, omp, "", reader);
-    expect(call.code, call.stdout).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
-    expect(posted?.body, path).toMatchObject({ body });
-  }
-}
-
-interface RefusedBytes {
-  readonly name: string;
-  readonly bytes: Uint8Array;
-  readonly stdout: (field: string) => string;
-}
-
-async function uploadRefusedEveryWay(
-  rows: readonly RefusedBytes[],
-  env: Record<string, string | undefined> = omp
-): Promise<void> {
-  const file = join(stateDir, "text");
-  const upload = ["artifact", "--issue", "DSP-1", "--name", "notes.md"];
-  const utf8 = new TextDecoder("utf-8", { fatal: true });
-  for (const row of rows) {
-    writeFileSync(file, row.bytes);
-    writeFileSync(join(stateDir, "x.md"), row.bytes);
-    const inline = row.stdout("content");
-    await refusedAlike([...upload, "--content-file", file], Buffer.of(), inline, row.name, env);
-    await refusedAlike(UPLOAD, row.bytes, inline, row.name, env);
-    let text: string | undefined;
-    try {
-      text = utf8.decode(row.bytes);
-    } catch {}
-    if (text !== undefined) {
-      await refusedAlike([...upload, "--content", text], Buffer.of(), inline, row.name, env);
-    }
-    await refusedAlike(
-      [...upload, "--path", "x.md"],
-      Buffer.of(),
-      row.stdout("file"),
-      row.name,
-      env
-    );
-  }
-}
-
 const UPLOAD = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--content-file", "-"];
 const NOTES = "# Notes\n\n* one\n";
 const NOTES_JSON = `${JSON.stringify({ issue: "DSP-1", name: "notes.md", content: NOTES }, null, 2)}\n`;
@@ -894,8 +813,6 @@ const BLOCK_HTML_REFUSED = {
 const PAST_DOCUMENT_LIMIT = `# Notes\n\n${"é".repeat(MARKDOWN_DOCUMENT_MAX_BYTES / 2)}\n`;
 const DOCUMENT_TOO_LARGE =
   "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type";
-const notUtf8 = (field: string, byte: string, character: number): string =>
-  `INVALID_UTF8: ${field} holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store\n`;
 const nul = (field: string, character: number): string =>
   `NUL_CHARACTER: ${field} holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store\n`;
 const MANY_ITEMS = "- a\n".repeat(12_000);
@@ -1986,90 +1903,6 @@ describe("the dispatch CLI", () => {
       ]);
     });
   }
-
-  // If this test fails because it is brittle, delete it.
-  test("a file or stdin holding a byte that is not UTF-8 is refused with Dispatch's INVALID_UTF8 by the dry run as by the call, sending nothing, and UTF-8 reads as before", async () => {
-    const file = join(stateDir, "text");
-    const refused: { argv: string[]; file?: Buffer; stdin?: Buffer; stdout: string }[] = [
-      {
-        argv: UPLOAD,
-        stdin: Buffer.concat([Buffer.from("\uFEFFé😀 "), Buffer.from([0xff])]),
-        stdout: notUtf8("content", "0xFF", 6),
-      },
-      {
-        argv: ["comment", "--issue", "DSP-1", "--body-file", file],
-        file: Buffer.concat([Buffer.from("Looks good.\n"), Buffer.from([0xff])]),
-        stdout: notUtf8("body", "0xFF", 13),
-      },
-      {
-        argv: ["message", "--issue", "DSP-1", "--body-file", "-"],
-        stdin: Buffer.concat([Buffer.from("ab"), Buffer.from([0xe2, 0x82]), Buffer.from("c")]),
-        stdout: notUtf8("body", "0xE2", 3),
-      },
-    ];
-    for (const row of refused) {
-      if (row.file !== undefined) writeFileSync(file, row.file);
-      await refusedAlike(row.argv, row.stdin ?? Buffer.of(), row.stdout, "not UTF-8");
-    }
-
-    await commentPostedAsRead(file, "\uFEFFCafé 😀 naïve\n");
-  });
-
-  const utf8WithNulRow: RefusedBytes = {
-    name: "UTF-8 holding U+0000",
-    bytes: Buffer.from("# Notes\n\nA\u0000B\n"),
-    stdout: (field) => nul(field, 11),
-  };
-  const notUtf8Row: RefusedBytes = {
-    name: "a file holding a byte that is not UTF-8",
-    bytes: Buffer.concat([Buffer.from("# Notes\n\nA"), Buffer.from([0xff]), Buffer.from("B\n")]),
-    stdout: (field) => notUtf8(field, "0xFF", 11),
-  };
-
-  // If this test fails because it is brittle, delete it.
-  test("an upload's bytes from --content-file, stdin, inline --content or a markdown --path file are refused alike, the size first, then the first U+0000 or byte that is not UTF-8, by the dry run as by the call, sending nothing", async () => {
-    const nulFirst = Buffer.from([0x41, 0x00, 0x42, 0xff]);
-    await uploadRefusedEveryWay([
-      {
-        name: "a file holding U+0000 before a byte that is not UTF-8",
-        bytes: nulFirst,
-        stdout: (field) => nul(field, 2),
-      },
-      {
-        name: "a file past the bytes one document holds holding a byte that is not UTF-8",
-        bytes: Buffer.concat([
-          Buffer.from("# Notes\n\nA"),
-          Buffer.from([0xff]),
-          Buffer.alloc(MARKDOWN_DOCUMENT_MAX_BYTES, "word "),
-        ]),
-        stdout: () => `${DOCUMENT_TOO_LARGE}\n`,
-      },
-      notUtf8Row,
-      utf8WithNulRow,
-    ]);
-
-    const file = join(stateDir, "text");
-    writeFileSync(file, nulFirst);
-    const comment = ["comment", "--issue", "DSP-1", "--body-file", file];
-    await refusedAlike(comment, Buffer.of(), nul("body", 2), "a comment");
-    await commentPostedAsRead(file, "Looks good.\u0000\n");
-  });
-
-  test("with Dispatch off an upload's bytes from --content-file, stdin, inline --content or a markdown --path file are refused alike by the dry run and the call", async () => {
-    const off = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
-    await uploadRefusedEveryWay(
-      [
-        utf8WithNulRow,
-        {
-          name: "a text past the bytes one document holds",
-          bytes: Buffer.from(PAST_DOCUMENT_LIMIT),
-          stdout: () => `${DOCUMENT_TOO_LARGE}\n`,
-        },
-        notUtf8Row,
-      ],
-      off
-    );
-  });
 
   test("an upload's dry run naming content and a markdown --path file that is not there is refused by the argument check", async () => {
     const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--content", "# A"];

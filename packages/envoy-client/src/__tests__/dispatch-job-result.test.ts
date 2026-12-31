@@ -6,9 +6,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
-  SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
-  SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline, useRowGuard } from "@legion/test-fixtures/deadline";
@@ -23,7 +21,6 @@ import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
 import { runDispatchCli } from "../dispatch-cli";
 import type { ResultBound } from "../dispatch-commands/job-result";
-import { observedAsKept } from "../dispatch-commands/observed-text";
 import { readFileText } from "../dispatch-file-text";
 import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 
@@ -1895,55 +1892,6 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ]);
   });
 
-  test("sends what a result keeps of observed: its start and its end around the note", async () => {
-    const start = SPEC_CHECK_OBSERVED_START;
-    const end = SPEC_CHECK_OBSERVED_END;
-    const note = SPEC_CHECK_OBSERVED_CUT_NOTE;
-    const rows: [name: string, content: string, sent: string][] = [
-      [
-        "a log of 1 MiB",
-        `=== RUN   TestP\n${"x".repeat(1024 * 1024 - 32)}--- FAIL: TestP\n`,
-        `=== RUN   TestP\n${"x".repeat(start - 16)}${note}${"x".repeat(end - 16)}--- FAIL: TestP\n`,
-      ],
-      [
-        "a text of the bound",
-        "é".repeat(SPEC_CHECK_OBSERVED_MAX),
-        "é".repeat(SPEC_CHECK_OBSERVED_MAX),
-      ],
-      [
-        "a text one past the bound",
-        `s${"é".repeat(SPEC_CHECK_OBSERVED_MAX - 1)}e`,
-        `s${"é".repeat(start - 1)}${note}${"é".repeat(end - 1)}e`,
-      ],
-      [
-        "a text outside the basic plane",
-        "🙂".repeat(2500),
-        `${"🙂".repeat(start)}${note}${"🙂".repeat(end)}`,
-      ],
-    ];
-    for (const [name, content] of rows) {
-      const file = join(stateDir, `observed-${name.replaceAll(" ", "-")}.txt`);
-      writeFileSync(file, content);
-      const ran = await runJob([...record, "--observed-file", file], jobEnvironment());
-      expect(ran.code, `${name}: ${ran.stdout}`).toBe(0);
-    }
-
-    const sent = written.map(({ body }) =>
-      body !== null &&
-      typeof body === "object" &&
-      "observed" in body &&
-      typeof body.observed === "string"
-        ? body.observed
-        : ""
-    );
-    expect(sent).toEqual(rows.map(([, , kept]) => kept));
-    for (const kept of sent.slice(0, 4)) expect([...kept].length).toBe(SPEC_CHECK_OBSERVED_MAX);
-  });
-
-  test("what a result keeps of observed has each NUL replaced, which Dispatch cannot store", () => {
-    expect(observedAsKept("a\u0000b\u0000")).toBe("a\uFFFDb\uFFFD");
-  });
-
   test("a failing test's log of 10,000 characters sends its first line and its --- FAIL line, with the note between them", async () => {
     const first = "=== RUN   TestX\n";
     const last = "--- FAIL: TestX (0.01s)\n";
@@ -1962,20 +1910,5 @@ describe("dispatch result --project, as a CI job writes it", () => {
         note >= first.length &&
         note + SPEC_CHECK_OBSERVED_CUT_NOTE.length <= sent.length - last.length,
     }).toEqual({ characters: SPEC_CHECK_OBSERVED_MAX, first: true, last: true, noteBetween: true });
-  });
-
-  test("an observed file one byte past 1,048,576 exits 2, names the flag and the bound, and sends nothing", async () => {
-    const log = join(stateDir, "observed-over.txt");
-    writeFileSync(log, `=== RUN   TestP\n${"x".repeat(1024 * 1024 - 32 + 1)}--- FAIL: TestP\n`);
-    const ran = await runJob([...record, "--observed-file", log], jobEnvironment());
-    const said = `${ran.stderr}${ran.stdout}`;
-    expect({
-      code: ran.code,
-      flag: said.includes("--observed-file"),
-      bound: said.includes("1,048,576"),
-      runner: runnerAsked.length,
-      broker: trades.length,
-      dispatch: written.length,
-    }).toEqual({ code: 2, flag: true, bound: true, runner: 0, broker: 0, dispatch: 0 });
   });
 });

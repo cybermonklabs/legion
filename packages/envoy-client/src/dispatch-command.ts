@@ -1,4 +1,11 @@
-import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
+import {
+  type DispatchToolSpec,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  JSON_REQUEST_MAX_BYTES,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_REQUEST_MAX_BYTES,
+} from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
@@ -19,13 +26,7 @@ import {
   ENVOY_CREDENTIAL_SENTENCE,
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
-import {
-  NotUtf8Error,
-  REQUEST_BOUND,
-  type ReadBound,
-  UPLOAD_BOUND,
-  UPLOAD_REQUEST_BOUND,
-} from "./dispatch-file-text";
+import { capturedText, fileTextBytes, NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
@@ -119,21 +120,36 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
-const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
+const FILE_BYTES_RULE =
+  "Use UTF-8 without NUL. A NUL or invalid UTF-8 prevents the Dispatch request.";
+const CAPTURED_BYTES_RULE = "Each NUL and each invalid UTF-8 sequence is read as U+FFFD.";
+const SENT_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const OPTION_SEPARATOR = ": ";
 
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
-// Each -file read stops one byte past the limit of the request that carries its bytes unchanged:
-// one Dispatch request, except these two.
-const READ_BOUNDS: readonly {
-  readonly tool: string;
-  readonly field: string;
-  readonly bound: ReadBound;
-}[] = [
-  { tool: "dispatch_artifact", field: "content", bound: UPLOAD_BOUND },
-  { tool: "dispatch_api", field: "body", bound: UPLOAD_REQUEST_BOUND },
-];
+interface FileRead {
+  readonly bound: number;
+  readonly bytes: "stored" | "captured" | "sent";
+}
+
+const STORED_TEXT: FileRead = { bound: JSON_REQUEST_MAX_BYTES, bytes: "stored" };
+
+const FILE_READS: Readonly<Record<string, FileRead>> = {
+  "dispatch_artifact content": { bound: UPLOAD_MAX_BYTES, bytes: "stored" },
+  "dispatch_api body": { bound: UPLOAD_REQUEST_MAX_BYTES, bytes: "sent" },
+  "dispatch_result observed": { bound: JSON_REQUEST_MAX_BYTES, bytes: "captured" },
+};
+
+function fileRead(tool: string, field: string): FileRead {
+  return FILE_READS[`${tool} ${field}`] ?? STORED_TEXT;
+}
+
+const BYTES_RULE: Readonly<Record<FileRead["bytes"], string>> = {
+  stored: FILE_BYTES_RULE,
+  captured: CAPTURED_BYTES_RULE,
+  sent: SENT_BYTES_RULE,
+};
 
 const LOCAL_PICTURES_FIELD = "images";
 
@@ -388,7 +404,7 @@ function flagTable(
           field,
           action: "file",
           value: "<path>",
-          text: `Read --${name} from a file. Use - for stdin. ${FILE_BYTES_RULE}`,
+          text: `Read --${name} from a file. Use - for stdin. ${BYTES_RULE[fileRead(spec.name, field).bytes]}`,
         });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
@@ -502,7 +518,7 @@ const RETIRED_FLAGS: readonly {
 
 export function parseCommand(
   argv: readonly string[],
-  io: { readText(path: string, bound: ReadBound): string }
+  io: { readText(path: string, bound: number): string }
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
@@ -550,22 +566,26 @@ export function parseCommand(
   };
   const read = (flag: string, field: string, path: string): string | undefined => {
     if (STDIN_PATHS.has(path) && !takesStdin(`${flag} ${path}`)) return undefined;
+    const { bound, bytes: kind } = fileRead(tool, field);
+    let bytes: Uint8Array;
     try {
-      return io.readText(
-        path,
-        READ_BOUNDS.find((row) => row.tool === tool && row.field === field)?.bound ?? REQUEST_BOUND
-      );
+      const text = io.readText(path, bound);
+      if (kind === "captured") return capturedText(text);
+      if (kind === "sent" || !text.includes("\u0000")) return text;
+      bytes = fileTextBytes(text);
     } catch (error) {
-      if (error instanceof NotUtf8Error) {
-        claim(field, flag, false);
-        unstorable ??= { field, bytes: error.bytes };
+      if (!(error instanceof NotUtf8Error)) {
+        problems.push(
+          `${flag} could not read ${path === STDIN ? "stdin" : path}: ${messageFor(error)}`
+        );
         return undefined;
       }
-      problems.push(
-        `${flag} could not read ${path === STDIN ? "stdin" : path}: ${messageFor(error)}`
-      );
-      return undefined;
+      if (kind === "captured") return capturedText(error.bytes);
+      bytes = error.bytes;
     }
+    claim(field, flag, false);
+    unstorable ??= { field, bytes };
+    return undefined;
   };
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
@@ -681,7 +701,12 @@ export function parseCommand(
     switch (action) {
       case "set": {
         const claimed = claim(field, flag, false);
-        const parsed = info.kind === "number" ? number(flag, value) : value;
+        const parsed =
+          info.kind === "number"
+            ? number(flag, value)
+            : fileRead(tool, field).bytes === "captured"
+              ? capturedText(value)
+              : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {

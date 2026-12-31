@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { closeSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
@@ -6,7 +7,8 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { commandFlags, commandName, parseCommand } from "../dispatch-command";
-import { FileTooLongError, REQUEST_BOUND, readFileText } from "../dispatch-file-text";
+import { FileTooLongError, readFileText } from "../dispatch-file-text";
+import { schemaFileFlags, schemaFlagsWithoutAFile } from "./file-flags";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const BOUND = 1_048_576;
@@ -54,8 +56,8 @@ describe("readFileText stops one byte past the request bound", () => {
       asked.push(limit ?? -1);
       return new Uint8Array(length).fill(0x61);
     };
-    expect(readFileText("-", REQUEST_BOUND, stdin(BOUND))).toHaveLength(BOUND);
-    expect(thrownBy(() => readFileText("-", REQUEST_BOUND, stdin(BOUND + 1)))).toBeInstanceOf(
+    expect(readFileText("-", BOUND, stdin(BOUND))).toHaveLength(BOUND);
+    expect(thrownBy(() => readFileText("-", BOUND, stdin(BOUND + 1)))).toBeInstanceOf(
       FileTooLongError
     );
     expect(asked).toEqual([BOUND + 1, BOUND + 1]);
@@ -66,45 +68,67 @@ describe("readFileText stops one byte past the request bound", () => {
   });
 });
 
-describe("every -file flag of every command", () => {
-  test("refuses one byte past the bound of the request that carries it, with one problem that names the flag and the bound, and takes the bound", () => {
-    let flags = 0;
-    for (const spec of dispatchToolSpecs) {
-      const words = commandName(spec.name).split(" ");
-      for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
-        flags += 1;
-        const [bytes, text] = boundOf(`${words.join(" ")} ${flag}`);
-        const read: number[] = [];
-        const given = (length: number) => {
-          read.length = 0;
-          const parsed = parseCommand([...words, flag, "-"], {
-            readText: (path, bound) => {
-              const kept = readFileText(path, bound, () => new Uint8Array(length).fill(0x61));
-              read.push(kept.length);
-              return kept;
-            },
-          });
-          return parsed.kind === "refused" ? parsed.problems : [];
-        };
-        const problems = given(bytes + 1);
-        expect(
-          problems.filter((problem) => problem.includes(flag) && problem.includes(text)),
-          `${words.join(" ")} ${flag}`
-        ).toHaveLength(1);
-        // At the bound the reader hands the parser every byte, and the parse has as many problems
-        // as it has one byte under the bound, whatever their words.
-        const under = given(bytes - 1).length;
-        const whole = given(bytes);
-        expect({ read, problems: whole.length }, `${words.join(" ")} ${flag}`).toEqual({
-          read: [bytes],
-          problems: under,
-        });
-      }
-    }
-    expect(flags).toBeGreaterThan(100);
+describe("the -file flags that the tool schemas name", () => {
+  test("each text field of a tool's schema is read by --<field>-file and each JSON field by --<field>-json-file, and these are the command's -file flags", () => {
+    const declared = dispatchToolSpecs.flatMap((spec) =>
+      commandFlags(spec.name)
+        .filter((flag) => flag.endsWith("-file"))
+        .map((flag) => `${commandName(spec.name)} ${flag}`)
+    );
+    const named = schemaFileFlags().map((row) => row.label);
+    expect(named.length).toBeGreaterThan(250);
+    expect([...named].sort()).toEqual([...declared].sort());
   });
 
-  test("every flag whose bare - refusal names a -file twin has that twin, so the census above holds it", () => {
+  test("config takes its fields as words and --project as given, and an options list is given by --option or --options-json, so none of them reads a file", () => {
+    const refused: Record<string, boolean> = {};
+    for (const row of schemaFlagsWithoutAFile()) {
+      const parsed = parseCommand([...row.words, row.flag, "notes.txt"], {
+        readText: () => {
+          throw new Error("no file is read");
+        },
+      });
+      refused[row.label] =
+        parsed.kind === "refused" && parsed.problems.includes(`unknown flag ${row.flag}`);
+    }
+    expect(refused).toEqual({
+      "ask --options-json-file": true,
+      "edit-ask --options-json-file": true,
+      "config --action-file": true,
+      "config --setting-file": true,
+      "config --value-file": true,
+      "config --project-file": true,
+    });
+  });
+
+  test("each refuses one byte past the bound of the request that carries it, with one problem that names the flag and the bound, and takes the bound", () => {
+    const filled = new Uint8Array(API_BYTES + 1).fill(0x61);
+    for (const { words, flag, label } of schemaFileFlags()) {
+      const [bytes, text] = boundOf(label);
+      const read: number[] = [];
+      const given = (length: number) => {
+        read.length = 0;
+        const parsed = parseCommand([...words, flag, "-"], {
+          readText: (path, bound) => {
+            const kept = readFileText(path, bound, () => filled.subarray(0, length));
+            read.push(kept.length);
+            return kept;
+          },
+        });
+        return parsed.kind === "refused" ? parsed.problems : [];
+      };
+      const problems = given(bytes + 1);
+      expect(
+        problems.filter((problem) => problem.includes(flag) && problem.includes(text)),
+        label
+      ).toHaveLength(1);
+      const under = given(bytes - 1).length;
+      const whole = given(bytes);
+      expect({ read, problems: whole.length }, label).toEqual({ read: [bytes], problems: under });
+    }
+  });
+
+  test("every flag whose bare - refusal names a -file twin has that twin", () => {
     let pointed = 0;
     for (const spec of dispatchToolSpecs) {
       const words = commandName(spec.name).split(" ");
@@ -184,81 +208,20 @@ describe("the flags whose bound is not one request's, at the bound and one byte 
   });
 });
 
-describe("the real reader, counted by the kernel", () => {
-  test("every -file flag, and each stdin spelling in both forms, reads exactly one byte past its bound of a longer regular file", () => {
-    const big = join(makeDirectory(), "big.txt");
-    writeFileSync(big, "a".repeat(API_BYTES + 1 + 65_536));
-    const script = `
-      import { readFileSync } from "node:fs";
-      import { dispatchToolSpecs } from ${JSON.stringify(Bun.resolveSync("@legion/contracts", import.meta.dir))};
-      import { commandFlags, commandName, parseCommand } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-command.ts"))};
-      import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
-      const rchar = () => Number(/rchar: (\\d+)/.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
-      const count = (argv) => {
-        const earlier = rchar();
-        const before = rchar();
-        const parsed = parseCommand(argv, { readText: readFileText });
-        const after = rchar();
-        return { bytes: after - before - (before - earlier), problems: parsed.kind === "refused" ? parsed.problems : [] };
-      };
-      const counted = {};
-      for (const spec of dispatchToolSpecs) {
-        const words = commandName(spec.name).split(" ");
-        for (const flag of commandFlags(spec.name).filter((name) => name.endsWith("-file"))) {
-          counted[words.join(" ") + " " + flag] = count([...words, flag, ${JSON.stringify(big)}]);
-        }
-      }
-      for (const path of ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"]) {
-        counted["comment --body-file " + path] = count(["comment", "--body-file", path]);
-        counted["comment --body-file=" + path] = count(["comment", "--body-file=" + path]);
-      }
-      process.stdout.write(JSON.stringify(counted));
-    `;
-    const stdin = openSync(big, "r");
-    try {
-      const child = Bun.spawnSync([process.execPath, "-e", script], {
-        stdin,
-        env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
-        timeout: 120_000,
-      });
-      expect(child.stderr.toString()).toBe("");
-      expect(child.exitCode).toBe(0);
-      const counted = JSON.parse(child.stdout.toString()) as Record<
-        string,
-        { bytes: number; problems: string[] }
-      >;
-      expect(Object.keys(counted).length).toBeGreaterThan(100);
-      for (const [label, { bytes, problems }] of Object.entries(counted)) {
-        const flag = label.split(" ").find((word) => word.startsWith("--")) ?? "";
-        const [bound, text] = boundOf(label);
-        expect(bytes, label).toBeGreaterThanOrEqual(bound + 1);
-        expect(bytes, label).toBeLessThan(bound + 1 + 1024);
-        expect(
-          problems.filter(
-            (problem) => problem.includes(flag.split("=")[0] ?? "") && problem.includes(text)
-          ),
-          label
-        ).toHaveLength(1);
-      }
-    } finally {
-      closeSync(stdin);
-    }
-  });
-});
-
 const TOKEN = fixtureSecret("dfb");
 const BIN = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 const requests: string[] = [];
-const bodies: string[] = [];
+const bodies: Buffer[] = [];
 let serverPort = 0;
 let stopServer = (): void => {};
 beforeAll(() => {
   const server = Bun.serve({
     port: 0,
+    maxRequestBodySize: API_BYTES * 2,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
-      bodies.push(await request.text());
-      requests.push(`${request.method} ${url.pathname}`);
+      bodies.push(Buffer.from(await request.arrayBuffer()));
+      requests.push(`${request.method} ${url.pathname}${url.search}`);
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
       return Response.json(
         { code: "TEST_REFUSED", error: "the test server takes no write" },
@@ -306,19 +269,23 @@ async function run(argv: readonly string[], stdinPath: string) {
   }
 }
 
+function sha256(bytes: Uint8Array | string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 describe("the command against a server that records every request", () => {
-  test("each stdin path on --body-file, as a separate value and after =, with /dev/zero as stdin, exits 2 before any request and names the flag and the bound", async () => {
-    for (const path of STDIN_PATHS) {
-      for (const given of [["--body-file", path], [`--body-file=${path}`]]) {
-        requests.length = 0;
+  for (const path of STDIN_PATHS) {
+    for (const given of [["--body-file", path], [`--body-file=${path}`]]) {
+      test(`comment ${given.join(" ")} with /dev/zero as stdin exits 2 before any request and names the flag and the bound`, async () => {
         const result = await run(["comment", "--issue", "DSP-1", ...given], "/dev/zero");
-        expect(result.code, given.join(" ")).toBe(2);
-        expect(result.output, given.join(" ")).toContain("--body-file");
-        expect(result.output, given.join(" ")).toContain(BOUND_TEXT);
-        expect(requests, given.join(" ")).toEqual([]);
-      }
+        expect({
+          code: result.code,
+          named: result.output.includes("--body-file") && result.output.includes(BOUND_TEXT),
+          requests,
+        }).toEqual({ code: 2, named: true, requests: [] });
+      });
     }
-  });
+  }
 
   test("a JSON file twin given /dev/zero exits 2 before any request and names the flag and the bound", async () => {
     const result = await run(
@@ -379,7 +346,7 @@ describe("the command against a server that records every request", () => {
     writeFileSync(whole, text);
     const result = await run(["comment", "--issue", "DSP-1", "--body-file", whole], "/dev/null");
     expect(result.output).not.toContain(BOUND_TEXT);
-    const sent = bodies[requests.indexOf("POST /api/v1/issues/DSP-1/comments")] ?? "{}";
+    const sent = bodies[requests.indexOf("POST /api/v1/issues/DSP-1/comments")]?.toString() ?? "{}";
     const request: unknown = JSON.parse(sent);
     const body =
       request !== null && typeof request === "object" && "body" in request
@@ -387,5 +354,38 @@ describe("the command against a server that records every request", () => {
         : undefined;
     expect(typeof body === "string" ? body.length : body).toBe(BOUND);
     expect(body === text).toBe(true);
+  });
+
+  for (const [length, holding] of [
+    [40, "a NUL"],
+    [API_BYTES, "letters"],
+  ] as const) {
+    test(`api --body-file sends ${length.toLocaleString("en-US")} bytes holding ${holding} as they are, the spaces and the newline at the end included`, async () => {
+      const route = "POST /api/v1/issues/DSP-1/artifacts";
+      const argv = ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/artifacts"];
+      const head = '{"name":"notes.txt","content":"';
+      const tail = '"}   \n';
+      const middle = length - head.length - tail.length;
+      const body = `${head}${length === 40 ? "a\u0000".padEnd(middle, "a") : "a".repeat(middle)}${tail}`;
+      const file = join(makeDirectory(), "body.json");
+      writeFileSync(file, body);
+      await run([...argv, "--body-file", file], "/dev/null");
+      const received = bodies[requests.indexOf(route)];
+      expect(received === undefined ? requests : [received.length, sha256(received)]).toEqual([
+        length,
+        sha256(body),
+      ]);
+    });
+  }
+
+  test("plans --since-file of 1,048,577 spaces, which the command would trim to no --since, exits 2 before any request and names the flag and the bound", async () => {
+    const spaces = join(makeDirectory(), "since.txt");
+    writeFileSync(spaces, " ".repeat(BOUND + 1));
+    const result = await run(["plans", "--project", "INFRA", "--since-file", spaces], "/dev/null");
+    expect({
+      code: result.code,
+      named: result.output.includes("--since-file") && result.output.includes(BOUND_TEXT),
+      requests,
+    }).toEqual({ code: 2, named: true, requests: [] });
   });
 });

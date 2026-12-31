@@ -85,7 +85,7 @@ export function renderCommandsHelp(
     "Exit codes for Dispatch calls:",
     "  0  The call succeeded. For a confirmed session write without its answer, read back the change.",
     "  1  Dispatch refused or failed, the command could not reach Dispatch, or the secrets broker did not issue a token.",
-    "     The command also exits 1 for invalid UTF-8 file or stdin input, or a failed Markdown size or byte check.",
+    "     The command also exits 1 for a NUL or invalid UTF-8 in file or stdin input, or a failed Markdown size or byte check.",
     "     On ANSWER_NOT_KEPT for a read-only call, run the call again.",
     "     Blocker add and remove exit 1 if they lose the answer. Read the links with dispatch read --issue <KEY>.",
     "     They also exit 1 if the answer omits needs_change. Upgrade Dispatch in that case.",

@@ -1,10 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { closeSync, openSync, readSync } from "node:fs";
-import {
-  JSON_REQUEST_MAX_BYTES,
-  UPLOAD_MAX_BYTES,
-  UPLOAD_REQUEST_MAX_BYTES,
-} from "@legion/contracts";
+import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
@@ -85,34 +81,33 @@ function utf8Text(bytes: Uint8Array): string {
   }
 }
 
-export interface ReadBound {
-  readonly bytes: number;
+const replacingDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+export function capturedText(read: string | Uint8Array): string {
+  const text = typeof read === "string" ? read : replacingDecoder.decode(read);
+  return text.replaceAll("\u0000", "\uFFFD");
 }
-
-// The bound of a -file flag is the most bytes of the one request that carries its bytes unchanged.
-export const REQUEST_BOUND: ReadBound = { bytes: JSON_REQUEST_MAX_BYTES };
-
-// artifact --content-file carries one stored object.
-export const UPLOAD_BOUND: ReadBound = { bytes: UPLOAD_MAX_BYTES };
-
-// api --body-file can reach the upload routes, which take one object and 1 MiB more.
-export const UPLOAD_REQUEST_BOUND: ReadBound = { bytes: UPLOAD_REQUEST_MAX_BYTES };
 
 export class FileTooLongError extends Error {
   override readonly name = "FileTooLongError";
 
-  constructor(bound: ReadBound) {
-    super(
-      `it holds more than ${bound.bytes.toLocaleString("en-US")} bytes, the most this flag reads`
-    );
+  constructor(bound: number) {
+    super(`it holds more than ${bound.toLocaleString("en-US")} bytes, the most this flag reads`);
   }
 }
 
+const FIRST_READ_BYTES = 65_536;
+
 function readAtMost(fd: number, limit: number): Uint8Array {
-  const buffer = Buffer.alloc(limit);
+  let buffer = Buffer.allocUnsafe(Math.min(FIRST_READ_BYTES, limit));
   let length = 0;
   while (length < limit) {
-    const read = readSync(fd, buffer, length, limit - length, null);
+    if (length === buffer.length) {
+      const grown = Buffer.allocUnsafe(Math.min(buffer.length * 2, limit));
+      buffer.copy(grown, 0, 0, length);
+      buffer = grown;
+    }
+    const read = readSync(fd, buffer, length, buffer.length - length, null);
     if (read === 0) break;
     length += read;
   }
@@ -130,12 +125,11 @@ function readPathAtMost(path: string, limit: number): Uint8Array {
 
 export function readFileText(
   path: string,
-  bound: ReadBound = REQUEST_BOUND,
+  bound: number = JSON_REQUEST_MAX_BYTES,
   readStdin: (limit: number) => Uint8Array = (limit) => readAtMost(0, limit)
 ): string {
-  const limit = bound.bytes + 1;
-  const bytes = path === "-" ? readStdin(limit) : readPathAtMost(path, limit);
-  if (bytes.length > bound.bytes) throw new FileTooLongError(bound);
+  const bytes = path === "-" ? readStdin(bound + 1) : readPathAtMost(path, bound + 1);
+  if (bytes.length > bound) throw new FileTooLongError(bound);
   return utf8Text(bytes);
 }
 

@@ -19,6 +19,9 @@ API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file under its own 60-second limit, so neither file's process starts
 count against the other's deadline or against `:bun_test_dispatch_io`'s.
+`:bun_test_dispatch_file_read_count` runs `dispatch-file-read-count.test.ts` under its own
+60-second limit: its processes read several hundred MiB through stdin and pipes to count each
+`-file` flag's read to the byte.
 In `BUILD.bazel`, the `bin/dispatch.ts` entry of
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public

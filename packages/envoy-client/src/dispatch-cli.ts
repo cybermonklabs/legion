@@ -43,7 +43,7 @@ import {
   type ExecuteDispatchToolInput,
   executeDispatchTool,
 } from "./dispatch-execute";
-import { type ReadBound, unstorableBytes } from "./dispatch-file-text";
+import { unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
   DispatchWriteLandedError,
@@ -83,7 +83,7 @@ export interface DispatchCliIo {
   stdout(text: string): void;
   stdoutBytes?(bytes: Uint8Array): void;
   stderr(text: string): void;
-  readText(path: string, bound: ReadBound): string;
+  readText(path: string, bound: number): string;
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
   readonly userAgent?: string;
@@ -296,13 +296,6 @@ async function runProxyCommand(
   });
 }
 
-/** The HTTP status an error carries, where an answer came, else undefined.
- *
- * It reads the number rather than the class, because more than one class carries one: a refusal of
- * Dispatch's own, and a listener's, which holds it under `details`. Only 4xx and 5xx count: a 2xx
- * on an error of another kind, such as a body that did not parse, is not what a reader of a
- * refusal needs.
- */
 function answeredStatus(error: unknown): number | undefined {
   const held = (value: unknown): unknown =>
     typeof value === "object" && value !== null
@@ -455,13 +448,6 @@ export async function runDispatchCli(
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse, refuseUnset);
 
-  /** State on standard error the status of an answer `dispatch api` could not use.
-   *
-   * A refusal's code word does not always name one status: the server answers
-   * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
-   * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
-   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
-   */
   const stateStatus = (error: unknown): void => {
     if (parsed.tool !== "dispatch_api") return;
     const answered = answeredStatus(error);
@@ -502,8 +488,6 @@ export async function runDispatchCli(
       else writeBody(result.body);
       return OK;
     } catch (error) {
-      // The hostless call returns here, not through the tail below, so the status is stated here
-      // too: a reader of this command needs the number from every path it refuses by.
       stateStatus(error);
       print(messageFor(error));
       return REFUSED;
@@ -585,8 +569,6 @@ export async function runDispatchCli(
   });
   const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
   const note = (line: string): void => {
-    // `dispatch api` writes one machine-readable answer, so every word of ours goes to standard
-    // error: a reader of its standard output must not have to tell an answer from a note.
     if (wholeJson || parsed.tool === "dispatch_api") io.stderr(`${line}\n`);
     else print(line);
   };
@@ -724,8 +706,6 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // Here, where the status is known, and not at a later return: a refusal leaves this command
-    // by more than one path, and a reader needs the number from every one of them.
     stateStatus(error);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
@@ -762,9 +742,6 @@ export async function runDispatchCli(
       text,
       pictures,
       machineReadable ? [] : kept,
-      // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
-      // output as one JSON value, and a cut body with a notice after it is neither the answer
-      // nor an error. Only a person's view is bounded.
       (host === "claude" || host === "codex") && !machineReadable
         ? CLAUDE_OUTPUT_MAX
         : Number.POSITIVE_INFINITY,
