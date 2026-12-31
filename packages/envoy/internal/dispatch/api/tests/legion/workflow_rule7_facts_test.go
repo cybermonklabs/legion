@@ -136,13 +136,13 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
 			t.Fatal(err)
 		}
-		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, map[string]any{"expected_sequence": sequence, "check_admission": true})
+		body := map[string]any{"expected_sequence": sequence, "check_admission": true}
+		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, body)
 		if step.Verdict != want.Verdict || step.Code != want.Code {
 			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
 		}
 		apitest.RequireStepAsCall(t, state, step, call, want)
-		answer := httptest.NewRecorder()
-		core.WriteJSON(answer, call.Status, json.RawMessage(call.Body))
+		answer := apitest.WantStatus(t, state+", sent again", rig.Serve(daemon.Request(t, http.MethodPatch, "/api/v2/issues/"+key, body)), call.Status)
 		contract.HoldStatusOrDefault(t, route, answer)
 		if want.Verdict != "denied" {
 			return
