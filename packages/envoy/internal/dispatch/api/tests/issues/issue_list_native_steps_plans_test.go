@@ -27,6 +27,8 @@ func nativeStepSQLPhase(sql string) string {
 		return ""
 	}
 	switch {
+	case strings.Contains(sql, "workflow_task_attempts unchanged_attempt"):
+		return ""
 	case strings.Contains(sql, "with picked as materialized"):
 		return "picker"
 	case strings.Contains(sql, "count(*) as runs"):
@@ -369,7 +371,7 @@ func checkMountedNativeStepPhase(t *testing.T, target string, backend uint32, ph
 		}
 	}
 	plan := statement.plan
-	blocks, diskSorts := planSpills(t, plan)
+	blocks, diskSorts := apitest.PlanSpills(t, plan)
 	t.Logf("%s %s backend %d temp written blocks %.0f disk sorts %d, planner settings %s\nSQL: %s\nPlan: %s",
 		target, phase.name, backend, blocks, diskSorts, statement.settings, statement.text, plan)
 	nodes := explaintest.Nodes(t, plan)

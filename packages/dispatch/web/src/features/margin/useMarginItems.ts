@@ -6,7 +6,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { issueCommentsKey, userStateQuery } from "../../api/queries";
-import { readFailed } from "../../api/query-client";
+import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
   Anchor,
@@ -400,6 +400,7 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  const commentsError = useFailedRead(commentsQueryKey) !== undefined;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -667,6 +668,7 @@ export function useMarginItems(
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
+    comments: comments.data,
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
     onError: (_error, _input, context) => {
@@ -712,12 +714,12 @@ export function useMarginItems(
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+    answeredAskError === undefined ? undefined : () => answeredAskError.refetch();
 
   return {
     actionFailures,
     answeredAsksPending: answeredAsks.pending,
-    commentsError: readFailed(queryClient, commentsQueryKey),
+    commentsError,
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
     commentRecords: comments.data ?? [],
@@ -740,7 +742,7 @@ export function useMarginItems(
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
     retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
+    retryComments: () => comments.refetch(),
     retryItem,
     threads,
   };

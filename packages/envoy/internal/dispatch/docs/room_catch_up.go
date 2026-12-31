@@ -215,9 +215,7 @@ func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt
 	}
 	through, above := instance.cursor.held()
 	bounds, rows, err := read(through)
-	if s.catchUps.afterRead != nil {
-		s.catchUps.afterRead(room)
-	}
+	s.catchUps.noteRead(room)
 	if err != nil {
 		return 0, err
 	}
@@ -267,7 +265,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoom(room, err)
@@ -341,11 +339,10 @@ const (
 )
 
 type roomCatchUps struct {
-	service   *Service
-	now       func() time.Time
-	decided   func(room string)
-	afterRead func(room string)
-	ownHead   string
+	catchUpSeams
+	service *Service
+	now     func() time.Time
+	ownHead string
 
 	mu       sync.Mutex
 	lane     *roomSyncLane
@@ -465,12 +462,6 @@ func (c *roomCatchUps) changed(_ context.Context, room string) {
 	c.request(room, catchUpNotified)
 }
 
-func (c *roomCatchUps) noteDecided(room string) {
-	if c.decided != nil {
-		c.decided(room)
-	}
-}
-
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
@@ -484,10 +475,6 @@ const (
 	catchUpNotified catchUpCause = 1 << 0
 	catchUpSwept    catchUpCause = 1 << 1
 )
-
-func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
-	c.catchUpFor(ctx, room, catchUpAsked)
-}
 
 func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
 	service := c.service

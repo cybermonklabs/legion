@@ -7,8 +7,10 @@ depends_on:
   dispatch-api: build
   dispatch-asks-rows: build
   dispatch-broadcast: runtime
+  dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
+  dispatch-going: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build

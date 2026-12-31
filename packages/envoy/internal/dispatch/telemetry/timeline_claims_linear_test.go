@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -21,27 +22,31 @@ var claimsLinearColumns = map[string]string{
 		"kind, segment, state, person, detail, ref, open",
 }
 
+// viewControl is a change of a view's text that must change the compared view's rows: in is the view
+// whose statement holds the text, a view the compared view reads (events.stage_visit_lists), or empty
+// for the compared view itself.
 type viewControl struct {
 	what         string
 	replacements []string
+	in           string
 }
 
 var (
 	stageVisitsWideControls = []viewControl{
-		{"counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
+		{"counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}, ""},
 	}
 	stageVisitsEdgeControls = []viewControl{
 		{"reads no claim state that ends before it starts", []string{
-			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
+			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}, ""},
 		{"reads a visit that ends before it starts against no state but those", []string{
-			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
+			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}, ""},
 	}
 	issueIntervalsWideControls = []viewControl{
-		{"labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
-		{"labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
+		{"labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}, ""},
+		{"labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}, ""},
 	}
 	issueIntervalsEdgeControls = []viewControl{
-		{"starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
+		{"starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}, ""},
 	}
 )
 
@@ -138,16 +143,14 @@ func viewMatchesFormer(t *testing.T, store *telemetrytest.Store, view, former, c
 	if missing != 0 || extra != 0 {
 		t.Errorf("events.%s of %s: %d of the former view's rows missing and %d rows it lacks, want none", view, project, missing, extra)
 	}
-	var restore func()
 	for _, control := range controls {
-		restore = changedView(t, store, view, control.replacements...)
+		changed := cmp.Or(control.in, view)
+		restore := changedView(t, store, changed, control.replacements...)
 		_, missing, extra := differ()
-		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", view, control.what, missing, extra)
+		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", changed, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
-			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, project)
+			t.Errorf("control: events.%s that %s still gives the former view's rows of %s in events.%s", changed, control.what, project, view)
 		}
-	}
-	if restore != nil {
 		restore()
 	}
 }

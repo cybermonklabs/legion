@@ -576,7 +576,7 @@ const keeperBound = 30 * time.Second
 func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthService(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, daemonServices, readServiceToken)
-	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
+	first := testnkeys.ServiceToken(daemonAccount, time.Now().Add(natscred.ServiceLoginRenewBefore))
 	file := tokenFile(t, first)
 	conn := connectService(t, hub, file, nil)
 
