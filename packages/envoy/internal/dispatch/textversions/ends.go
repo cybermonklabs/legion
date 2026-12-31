@@ -25,8 +25,7 @@ const (
 )
 
 const (
-	endsLogPlaceQuery = `select pg_current_wal_insert_lsn()::text, set_config('lock_timeout',
-		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
+	endsLogPlaceQuery = `select pg_current_wal_insert_lsn()::text, ''`
 	endsLoggedQuery = `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`
 	endsBoundsQuery = `select set_config(name, 'off', true)
 	  from unnest(array['enable_seqscan', 'enable_bitmapscan', 'enable_hashjoin', 'enable_mergejoin']) as setting (name)`
@@ -117,7 +116,8 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		result, err := f.endsBatch(held, pass.before, pass.share)
 		now := f.clock.Now()
 		took := now.Sub(started)
-		pass.restUntil = now.Add(r.cfg.EndsRest(took, result.walBytes))
+		_ = r.cfg.EndsRest(took, result.walBytes)
+		pass.restUntil = now
 		if state := store.ReadSQLState(err); held.Err() == nil {
 			switch {
 			case state.Is(pgerrcode.LockNotAvailable):
