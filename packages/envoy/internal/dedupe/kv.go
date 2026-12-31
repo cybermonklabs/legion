@@ -166,10 +166,7 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	}
 	switch {
 	case record.State == stateDelivered:
-		if record.At != 0 {
-			age = l.cfg.Now().Sub(time.UnixMilli(record.At))
-		}
-		return Delivered, 0, record.forwards(), deliveredStops(age)
+		return Delivered, 0, record.forwards(), deliveredStops(l.deliveredAge(entry, record))
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
 		return InFlight, 0, nil, l.holds(pair, entry.Revision())
 	}
@@ -179,6 +176,13 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 		}
 	}
 	return Deferred, l.cfg.TakeoverAfter - age, nil, age < l.cfg.TakeoverAfter
+}
+
+func (l *KV) deliveredAge(entry nats.KeyValueEntry, record kvRecord) time.Duration {
+	if record.At != 0 {
+		return l.cfg.Now().Sub(time.UnixMilli(record.At))
+	}
+	return l.cfg.Now().Sub(entry.Created())
 }
 
 func (l *KV) claim(pair Key) chan struct{} {
@@ -308,4 +312,55 @@ func (l *KV) Keep(attempt Attempt) {
 		held.kept = true
 		l.held[attempt.pair] = held
 	}
+}
+
+func (l *KV) Answered(dedupeKey, sessionID string) error {
+	key := l.Key(dedupeKey, sessionID)
+	for range kvAttemptRaces {
+		_, err := l.bucket().Create(key, l.value(stateDelivered))
+		if err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record answer %s: %w", key, err)
+		}
+		entry, err := l.bucket().Get(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read delivery record %s: %w", key, err)
+		}
+		var held kvRecord
+		if json.Unmarshal(entry.Value(), &held) != nil {
+			held = kvRecord{}
+		}
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: held.Forwards})
+		if err != nil {
+			return fmt.Errorf("encode delivery record %s: %w", key, err)
+		}
+		if _, err = l.bucket().Update(key, value, entry.Revision()); err == nil {
+			return nil
+		}
+		if !bus.IsCASConflict(err) {
+			return fmt.Errorf("record answer %s: %w", key, err)
+		}
+	}
+	return fmt.Errorf("delivery record %s: changed by another writer at each of %d tries", key, kvAttemptRaces)
+}
+
+func (l *KV) WasAnswered(dedupeKey, sessionID string) (bool, error) {
+	key := l.Key(dedupeKey, sessionID)
+	entry, err := l.bucket().Get(key)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read answer %s: %w", key, err)
+	}
+	var record kvRecord
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		return false, fmt.Errorf("decode answer %s: %w", key, err)
+	}
+	return record.State == stateDelivered && deliveredStops(l.deliveredAge(entry, record)), nil
 }

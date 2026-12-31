@@ -1169,6 +1169,10 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.TakeoverKeyPrefix, "dedupe_key")
 		return
 	}
+	if strings.HasPrefix(request.DedupeKey, contracts.RelayAnswerKeyPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.RelayAnswerKeyPrefix, "dedupe_key")
+		return
+	}
 	if contracts.IsLegionDaemonKey(request.DedupeKey) {
 		record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
 		if record.legionKey.refuses() {

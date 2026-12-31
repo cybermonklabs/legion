@@ -641,6 +641,7 @@ type relayRun struct {
 	filter            []string
 	unfollowed        bool
 	answered          atomic.Bool
+	ackEnded          chan struct{}
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
 	listAsked         time.Time
@@ -2402,7 +2403,12 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 			return false, relayCancelUnknown
 		}
 	}
-	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { m.acknowledgeAnswered(frame) })
+	settle := m.acknowledgeAnswered
+	if frame.write == nil && !frame.probeReceipt {
+		m.recordAnswer(frame)
+		settle = m.ackRecorded
+	}
+	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { settle(frame) })
 	return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
 }
 
@@ -2743,7 +2749,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
 			return readyFrame{}, false
 		}
-		if m.answersRepeat(run, streamID, msg) {
+		if m.answersRepeat(run, streamID, msg) || m.answeredBefore(run, streamID, msg, start) {
 			return readyFrame{}, false
 		}
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
@@ -2974,6 +2980,15 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 	}
 	if pull.MayLeaveRequest() {
 		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+	}
+	m.framesMu.Lock()
+	acked := run.ackEnded
+	m.framesMu.Unlock()
+	if acked != nil {
+		select {
+		case <-acked:
+		case <-m.handOverCtx.Done():
+		}
 	}
 	whole, failed := relayHandOverLines(reason)
 	fields := []slog.Attr{
@@ -3648,6 +3663,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		notedAt      time.Time
 		owesReceipt  bool
 	)
+	var ackAfter, ackEnded chan struct{}
 	if acts {
 		switch reply {
 		case bus.RelayReplyNak:
@@ -3661,8 +3677,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				takenLine = false
 			}
 			owesReceipt = !notice && !withheld && frame.receipt.ID != ""
-			if (owesReceipt || write != nil) && !frame.probed {
+			if !frame.probed {
 				m.lines.Add()
+				if !owesReceipt && write == nil {
+					ackAfter, ackEnded = frame.run.ackEnded, make(chan struct{})
+					frame.run.ackEnded = ackEnded
+				}
 			}
 		}
 	}
@@ -3710,7 +3730,14 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				m.acknowledgeAnswered(frame)
 			}()
 		default:
-			m.acknowledgeAnswered(frame)
+			go func() {
+				defer m.lines.Done()
+				defer close(ackEnded)
+				if ackAfter != nil {
+					<-ackAfter
+				}
+				m.acknowledgeAnswered(frame)
+			}()
 		}
 	case reply == bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))

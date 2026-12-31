@@ -587,7 +587,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A refusal or a give-up stays reported only in the process of the pod that reported it, which keeps that attempt (`dedupe.Ledger.Keep`, below):
   another pod that reaches the same pair takes the attempt over once it is 35 s old, or sooner as a former holder's, and handles it again, so the same refusal or give-up is reported again under the same id ("Delivery exceptions" below).
   An ask on the durable lane holds its message: while the ledger cannot answer, the message is NAKed and retried every 30 s (`durableRetryDelay`).
-  The relay of a session's own consumer asks it for nothing ("When a session can see a message twice" below).
+  The relay of a session's own consumer makes no attempt there: it writes the session's `done` of a frame delivered and reads it back only for a message its consumer sends again ("When a session can see a message twice" below).
 
 - **Delivery ledger skips, take-overs and an unreadable ledger.**
   A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
@@ -681,7 +681,8 @@ A listener without the delivery lease's bucket, an edge listener among them, kee
 
 ### When a session can see a message twice
 
-The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor, not the delivery ledger, is what says the session has it.
+The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
+Under a delivery lease the relay also writes each `done` the session sends, other than one for a frame withheld from it, to the delivery ledger (`relay.<stream id>.<stream sequence>` for the session, `sessionRelays.recordAnswer`) before it acks the frame with an ack the server confirms (`AckSync`, 2 s), both off the reply callback that every session shares (a pause probe's `done` that owes no receipt and no expiry write is written before the relay takes the session's delivery lock to check and ack it); a run's dones that owe no receipt and no expiry write are written and acked in the order the session sent them, and the run's hand-over ends only once the last of them is (`sessionRelays.handOver`), and a relay that is handed a message again (a delivery count over one, or a sequence the consumer had delivered before its restart) acks it rather than relay it when the ledger holds that answer, for `dedupe.DeliveredAge` (10 min; `sessionRelays.answeredBefore`).
 Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
 Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
 A few delete it and create it again after its ack floor; `docs/architecture.md` names them.
@@ -713,7 +714,7 @@ A relay restarts when:
 - its session-consumer link drops and comes back.
   The frame's reply and the consumer's acknowledgement ride that one link, so a frame answered under the drop was recorded nowhere, and the relay restarts at the ack floor as soon as the link is back;
 
-- a pod is killed or its node is lost: nothing settled the frames it had out, and the pod that takes the lease over restarts the consumer at the floor;
+- a pod is killed or its node is lost: nothing settled the frames it had out, and the pod that takes the lease over restarts the consumer at the floor; a frame the session answered `done` whose ack died with the pod is acked from the delivery ledger and not sent again, while a frame it had not answered, or whose answer the ledger did not take, is sent once more;
 
 - a frame drew no reply inside the relay's receipt wait, so the relay pauses and probes again after 2, 4, 8, 16 and then every 30 s.
   This one can therefore repeat a frame more than once.

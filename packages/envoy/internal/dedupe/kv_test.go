@@ -694,6 +694,112 @@ func TestALedgersForwardRecordRestartsTheDeliveredWindow(t *testing.T) {
 	}
 }
 
+func TestKV_AnAnswerIsReadByEveryBootUntilDeliveredAgeAndAnAttemptIsNoAnswer(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	a := newTestKV(kv, "boot-a", clock)
+	b := newTestKV(kv, "boot-b", clock)
+	answered := func(ledger *KV, key, sessionID string, want bool) {
+		t.Helper()
+		got, err := ledger.WasAnswered(key, sessionID)
+		if err != nil || got != want {
+			t.Fatalf("WasAnswered(%s, %s) = %v, %v; want %v", key, sessionID, got, err, want)
+		}
+	}
+	answered(b, "relay.stream.7", "ses_target", false)
+	if err := a.Answered("relay.stream.7", "ses_target"); err != nil {
+		t.Fatalf("Answered: %v", err)
+	}
+	if record := readRecord(t, kv, a.Key("relay.stream.7", "ses_target")); record.State != stateDelivered || record.Boot != "boot-a" {
+		t.Fatalf("record after Answered = %+v, want delivered by boot-a", record)
+	}
+	answered(b, "relay.stream.7", "ses_target", true)
+	answered(b, "relay.stream.7", "ses_other", false)
+	answered(b, "relay.stream.8", "ses_target", false)
+	mustAttempt(t, a, "relay.stream.9", "ses_target", Proceed)
+	answered(b, "relay.stream.9", "ses_target", false)
+	if _, err := kv.Put(a.Key("relay.stream.10", "ses_target"), []byte("not json")); err != nil {
+		t.Fatalf("write an unreadable record: %v", err)
+	}
+	if got, err := b.WasAnswered("relay.stream.10", "ses_target"); got || err == nil {
+		t.Fatalf("WasAnswered of a record that is not JSON = %v, %v; want false and an error", got, err)
+	}
+	clock.Advance(DeliveredAge + 5*time.Second)
+	answered(b, "relay.stream.7", "ses_target", false)
+
+	failing := newTestKV(bus.NewKeyValue(failingKV{KeyValue: kv.Legacy(), err: nats.ErrTimeout}, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	if err := failing.Answered("relay.stream.11", "ses_target"); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("Answered on a bucket that times out: %v, want nats.ErrTimeout", err)
+	}
+	if _, err := failing.WasAnswered("relay.stream.11", "ses_target"); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("WasAnswered on a bucket that times out: %v, want nats.ErrTimeout", err)
+	}
+}
+
+func TestKV_AnAnswerKeepsTheForwardsOfItsRecordAndAForwardKeepsTheAnswer(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	a := newTestKV(kv, "boot-a", clock)
+	b := newTestKV(kv, "boot-b", clock)
+	forward := Forward{Digest: "digest of the forward", Holder: "ses_target", Sequence: 5}
+	if err := b.Record(mustAttempt(t, b, "relay.stream.12", "ses_target", Proceed)); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := b.RecordForward("relay.stream.12", "ses_target", forward); err != nil {
+		t.Fatalf("RecordForward: %v", err)
+	}
+	if err := a.Answered("relay.stream.12", "ses_target"); err != nil {
+		t.Fatalf("Answered over a record that holds a forward: %v", err)
+	}
+	if record := readRecord(t, kv, a.Key("relay.stream.12", "ses_target")); record.State != stateDelivered || record.Boot != "boot-a" || !slices.Equal(record.forwards(), []Forward{forward}) {
+		t.Fatalf("record after Answered = %+v, want delivered by boot-a with the forward it held", record)
+	}
+	if err := a.Answered("relay.stream.13", "ses_target"); err != nil {
+		t.Fatalf("Answered: %v", err)
+	}
+	if err := b.RecordForward("relay.stream.13", "ses_target", forward); err != nil {
+		t.Fatalf("RecordForward over an answer: %v", err)
+	}
+	if answered, err := b.WasAnswered("relay.stream.13", "ses_target"); err != nil || !answered {
+		t.Fatalf("WasAnswered after RecordForward = %v, %v; want the answer kept", answered, err)
+	}
+	if got := mustAttempt(t, b, "relay.stream.13", "ses_target", Delivered).Forwards; !slices.Equal(got, []Forward{forward}) {
+		t.Fatalf("forwards over an answer = %+v, want the one recorded", got)
+	}
+}
+
+func TestKV_AForwardOrAnAnswerOnTheSameRecordRestartsTheAnswersWindow(t *testing.T) {
+	kv := openTestBucket(t)
+	clock := newTestClock()
+	timed := &writeTimedKV{KeyValue: kv.Legacy(), now: clock.Now, written: map[uint64]time.Time{}}
+	ledger := newTestKV(bus.NewKeyValue(timed, kv.WatchHandle(), kv.Streams()), "boot-a", clock)
+	answered := func(key string, want bool, when string) {
+		t.Helper()
+		if got, err := ledger.WasAnswered(key, "ses_target"); err != nil || got != want {
+			t.Fatalf("WasAnswered(%s) %s = %v, %v; want %v", key, when, got, err, want)
+		}
+	}
+	if err := ledger.Answered("relay.stream.14", "ses_target"); err != nil {
+		t.Fatalf("Answered: %v", err)
+	}
+	if err := ledger.Record(mustAttempt(t, ledger, "relay.stream.15", "ses_target", Proceed)); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	clock.Advance(DeliveredAge - time.Second)
+	if err := ledger.RecordForward("relay.stream.14", "ses_target", Forward{Digest: "digest", Holder: "ses_target", Sequence: 7}); err != nil {
+		t.Fatalf("RecordForward a second before the answer's window ends: %v", err)
+	}
+	if err := ledger.Answered("relay.stream.15", "ses_target"); err != nil {
+		t.Fatalf("Answered a second before the delivery's window ends: %v", err)
+	}
+	clock.Advance(2 * time.Second)
+	answered("relay.stream.14", true, "a second after the answer's first window ended, with a forward recorded in it")
+	answered("relay.stream.15", true, "a second after the delivery's window ended, with an answer recorded in it")
+	clock.Advance(DeliveredAge - time.Second)
+	answered("relay.stream.14", false, "a second after the window the forward restarted ended")
+	answered("relay.stream.15", false, "a second after the window the answer restarted ended")
+}
+
 // A listener that joins the machine's lease after it started without the bucket keeps every pair
 // it forwarded, attempted or kept in process before the join out of a second delivery for as long
 // as that record stops one (Joining): a pair its Memory delivered, or has an attempt of in flight,
