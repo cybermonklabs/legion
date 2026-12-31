@@ -297,6 +297,7 @@ go_test(
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/sqlstate",
