@@ -15,7 +15,11 @@ HOUR = dt.timedelta(hours=1)
 INGESTION_ALLOWANCE = dt.timedelta(minutes=15)
 READ_ERRORS = (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError)
 ACTIONS_REQUEST_CAP = 60
-ACTIONS_LOG_MAX_BYTES = 16 * 1024**2
+# A signed log has no size cap. It goes to a file and is read one line at a time, so one line, not the whole log,
+# bounds the memory a read takes, with the rate-limit lines it keeps, which the collector stops at 16 MiB. A single
+# line longer than this leaves the log UNKNOWN.
+ACTIONS_LOG_LINE_LIMIT = 16 * 1024**2
+ACTIONS_LOG_SECONDS = 900
 ACTIONS_SOURCE = ('Envoy ENVOY_NOTIFICATIONS pull-request check settlements and ENVOY_CI_EVENTS '
                   'workflow-job completions, through their public ClickHouse projections')
 ACTIONS_SOURCES = {
@@ -62,7 +66,11 @@ def read_actions_events(end):
     start_time, end_time, high_water_end = map(iso, (end - HOUR, end, end + HOUR))
     in_hour = (f"completed_at >= parseDateTimeBestEffort('{start_time}') "
                f"AND completed_at < parseDateTimeBestEffort('{end_time}')")
-    # Include receipts after the hour to tell a lagging projection from a quiet hour.
+    after_hour = (f"received_at >= parseDateTimeBestEffort('{end_time}') "
+                  f"AND received_at < parseDateTimeBestEffort('{high_water_end}')")
+    # Include receipts after the hour to tell a lagging projection from a quiet hour. receipt_after_hour_end is the
+    # latest receipt in the hour after the hour end, of any job, and null where that hour holds none: a late receipt of
+    # a job of the hour can pass that hour, so latest_receipt alone does not show the projection reached it.
     sql = f"""
         SELECT repository, uniqExactIf(job_id, {in_hour}) AS settled,
                arraySort(groupUniqArrayIf(tuple(run_id, job_id),
@@ -70,11 +78,12 @@ def read_actions_events(end):
                groupArrayIf(tuple(job_id, toUnixTimestamp64Milli(assumeNotNull(completed_at))),
                             ({in_hour}) AND conclusion = 'failure') AS failure_times,
                formatDateTime(max(received_at), '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS latest_receipt,
+               if(countIf({after_hour}) > 0,
+                  formatDateTime(maxIf(received_at, {after_hour}), '%Y-%m-%dT%H:%i:%SZ', 'UTC'),
+                  NULL) AS receipt_after_hour_end,
                argMax(dateDiff('second', received_at, written_at), received_at) AS projection_lag_seconds
         FROM events.ci_jobs_public
-        WHERE action = 'completed' AND status = 'completed' AND (({in_hour}) OR
-              (received_at >= parseDateTimeBestEffort('{end_time}') AND
-               received_at < parseDateTimeBestEffort('{high_water_end}')))
+        WHERE action = 'completed' AND status = 'completed' AND (({in_hour}) OR ({after_hour}))
         GROUP BY repository
         ORDER BY repository
     """
@@ -87,6 +96,9 @@ def read_actions_events(end):
                        for pair in row['failed_jobs'])):
             raise ValueError('invalid workflow-job event identity or count')
         dt.datetime.fromisoformat(row['latest_receipt'])
+        after = row['receipt_after_hour_end']
+        if after is not None and not end <= dt.datetime.fromisoformat(after) < end + HOUR:
+            raise ValueError('workflow-job receipt after the hour end is outside the hour after it')
     return rows
 
 
@@ -166,7 +178,8 @@ def actions_credential(owner):
     return installation, token
 
 
-def read_signed_actions_log(location):
+def download_signed_actions_log(location, path):
+    """Download the signed job log to path. Raise unless the download answered 200."""
     url = urlsplit(location)
     if (url.scheme != 'https' or url.username is not None or url.password is not None
             or not url.hostname or not url.hostname.endswith(('.actions.githubusercontent.com',
@@ -174,20 +187,35 @@ def read_signed_actions_log(location):
             or url.port not in (None, 443)):
         raise RuntimeError('GitHub log API returned an unexpected download host')
     # The signed log URL goes through stdin and the App credential stays at api.github.com.
-    curl = ['curl', '-q', '--silent', '--show-error', '--proto', '=https', '--max-time', '15']
-    log = subprocess.run(curl + ['--max-filesize', str(ACTIONS_LOG_MAX_BYTES), '--write-out', '\n%{http_code}',
-                                 '--config', '-'],
-                         input=f'url = {json.dumps(location)}\n'.encode(), capture_output=True, timeout=20)
+    curl = ['curl', '-q', '--silent', '--show-error', '--proto', '=https', '--max-time', str(ACTIONS_LOG_SECONDS),
+            '--speed-limit', '16384', '--speed-time', '60', '--output', str(path), '--write-out', '%{http_code}',
+            '--config', '-']
+    log = subprocess.run(curl, input=f'url = {json.dumps(location)}\n'.encode(), capture_output=True,
+                         timeout=ACTIONS_LOG_SECONDS + 30)
     if log.returncode:
         raise RuntimeError(f'signed job log unreadable (curl exit {log.returncode})')
-    body, _, status = log.stdout.rpartition(b'\n')
-    if not re.fullmatch(rb'\d{3}', status):
+    if not re.fullmatch(rb'\d{3}', log.stdout):
         raise RuntimeError('signed job log returned no HTTP status')
-    if status != b'200':
-        raise RuntimeError(f'signed job log HTTP {status.decode()}')
-    if not body.strip():
+    if log.stdout != b'200':
+        raise RuntimeError(f'signed job log HTTP {log.stdout.decode()}')
+
+
+def signed_log_lines(path, keepends=False):
+    """Yield the downloaded log's lines as the whole log would split. At the end, raise if the log is empty."""
+    content = False
+    with open(path, 'rb') as log:
+        # Two more bytes than the bound hold a whole line's CRLF, so CRLF and LF lines have the same bound.
+        while chunk := log.readline(ACTIONS_LOG_LINE_LIMIT + 2):
+            ending = 2 if chunk.endswith(b'\r\n') else 1 if chunk.endswith(b'\n') else 0
+            if len(chunk) - ending > ACTIONS_LOG_LINE_LIMIT:
+                raise RuntimeError('signed job log has a line over 16 MiB')
+            # A chunk ends only at a newline byte or the log's end, so it decodes and splits as the whole log would.
+            text = chunk.decode('utf-8', errors='replace')
+            # Whitespace is any Unicode whitespace, so a log of no-break spaces is empty too.
+            content = content or bool(text.strip())
+            yield from text.splitlines(keepends)
+    if not content:
         raise RuntimeError('signed job log is empty')
-    return body.decode('utf-8', errors='replace')
 
 
 def structured_http_refusal(line):
