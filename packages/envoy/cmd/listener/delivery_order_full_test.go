@@ -9,19 +9,19 @@ func orderSplits() []orderSplit {
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFiveAsTheOracleDoes,
-		}, twoCopiesUnderOneFrameScope().onlyLayouts(0), 241_720},
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(0), 241_220},
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSixAsTheOracleDoes,
-		}, twoCopiesUnderOneFrameScope().onlyLayouts(1), 288_320},
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(1), 287_820},
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartSevenAsTheOracleDoes,
-		}, twoCopiesUnderOneFrameScope().onlyLayouts(2, 3), 267_830},
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(2, 3), 267_250},
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartEightAsTheOracleDoes,
-		}, twoCopiesUnderOneFrameScope().onlyLayouts(4, 5), 273_030},
+		}, twoCopiesUnderOneFrameScope().onlyLayouts(4, 5), 272_450},
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes,
@@ -29,7 +29,7 @@ func orderSplits() []orderSplit {
 		{[]func(*testing.T){
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes,
-		}, changedClient(probeLayouts(), orderWithheldAnswers[:1], 2), 286_300},
+		}, changedClient(probeLayouts(), orderWithheldAnswers[:1], 2), 285_400},
 	}
 }
 

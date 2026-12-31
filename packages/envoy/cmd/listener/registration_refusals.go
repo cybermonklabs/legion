@@ -15,8 +15,6 @@ const registrationsRefusedMetric = "envoy_registrations_refused_total"
 
 const subscribeRoute = "/v1/interests/subscribe"
 
-var refusedPrivateProjectsUnknown = refusal.PrivateProjectsUnknown
-
 type registrationRefusals struct {
 	refused *metrics.FixedCounter
 }
