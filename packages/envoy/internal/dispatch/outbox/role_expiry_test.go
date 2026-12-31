@@ -345,7 +345,7 @@ func TestTheFinalExpiryOfADeferredRoutineCopyStaysOwed(t *testing.T) {
 	}
 	recv := rig.receiver(t, feedHolder)
 	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
-	deferredID := fmt.Sprintf("envoy.kept-ordinary.%d.%d", notice.Sequence, notice.Attempt)
+	deferredID := bus.KeptCopyIdentity{Key: bus.MsgIDKey(envelopeOf(t, final)).String(), Role: role, Attempt: notice.Attempt, After: notice.Sequence}.LogicalID()
 	if err := rig.client.PublishStoredAs(ctx, "notifications.envoy.kept.for.ordinary.role."+role, envelopeOf(t, final), deferredID); err != nil {
 		t.Fatalf("store the copy for the next ordinary holder: %v", err)
 	}

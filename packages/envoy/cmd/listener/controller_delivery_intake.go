@@ -323,9 +323,9 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 		return frameGivesBack()
 	}
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Time: msg.StoredAt, MsgID: msg.Header.Get("Nats-Msg-Id"), Keep: bus.KeepOf(msg.Subject, msg.Header)}
-	if err := keepForOrdinaryHolder(ctx, m.cfg, claim.Role, sessionID, stored, item); err != nil {
+	if err := keepForOrdinaryHolder(ctx, m.cfg, claim.Key, sessionID, stored, item); err != nil {
 		m.logger.Warn("could not park a routine notice refused at controller intake",
-			slog.String("role", claim.Role), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+			slog.String("role", claim.Key), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
 		return frameGivesBack()
 	}
 	return frameDrops("controller_delivery_epoch")

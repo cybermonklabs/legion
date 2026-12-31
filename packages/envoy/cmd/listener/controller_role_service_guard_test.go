@@ -143,7 +143,7 @@ func (s *testRoleServiceListener) Send(ctx context.Context, request rolesend.Req
 	item := request.Envelope
 	record.item = &item
 	keep := false
-	sendToRole(ctx, w, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, request.Role, s.deps.clk().Now(), nil, bus.Keep{}, "")
+	sendToRole(ctx, w, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, request.Role, s.deps.clk().Now(), nil, bus.Keep{}, "", nil)
 	if s.response.Code == http.StatusOK {
 		return rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID}
 	}

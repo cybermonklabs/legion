@@ -241,7 +241,7 @@ func TestKeptWalkRetriesLaterOwedExpiryWhileRoutineParkingIsRefused(t *testing.T
 	parked, err = readStored(ctx, reader, ordinary.subject())
 	require.NoError(t, err)
 	require.Len(t, parked, 1)
-	require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", routine.Sequence), parked[0].MsgID)
+	require.Equal(t, bus.KeptCopyIdentity{Key: "dispatch-51", Role: role, Attempt: 1, After: routine.Sequence}.LogicalID(), parked[0].MsgID)
 	notices, err = readStored(ctx, reader, expirySubject)
 	require.NoError(t, err)
 	require.Len(t, notices, 1)

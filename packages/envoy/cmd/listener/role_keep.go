@@ -1634,10 +1634,27 @@ func keepForOrdinaryHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	keep := stored.Keep
 	keep.Since = keptCopyStart(stored)
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
-	attempt := bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role)
-	msgID := fmt.Sprintf("%s%d.%d", keptOrdinaryMsgPrefix, stored.Sequence, attempt)
-	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, bus.KeptRoleOrdinarySubject(role), item, msgID, keep)
+	attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role)
+	if !known {
+		attempt = bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role)
+	}
+	identity := bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: role, Attempt: attempt, After: stored.Sequence}
+	var msgID string
+	_, err := bus.StoreKeptCopy(identity, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
+		msgID, keep.WriterCopy = identity.LogicalID(), &identity
+		return publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+			return cfg.keepPublish(ctx, bus.KeptRoleOrdinarySubject(role), item, msgID, keep)
+		})
+	}, func(seq uint64) (bool, error) {
+		parked, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
+		}
+		_, reaches := readKeptCopy(cfg, parked, role)
+		return reaches, nil
 	})
 	if err != nil {
 		return fmt.Errorf("keep role %s's routine notice at %d for an ordinary holder: %w", role, stored.Sequence, err)
@@ -2257,10 +2274,15 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		DroppedAt:          dropped.UnixMilli(),
 		ForwardUnconfirmed: forwardUnconfirmed,
 	}
-	if attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role); known {
+	parkedLane := stored.Subject == bus.KeptRoleOrdinarySubject(role)
+	if attempt, after, known := bus.ValidatedKeptAttempt(stored, item, role); known {
 		notice.Attempt = attempt
+		if parkedLane && after > 0 && after < stored.Sequence {
+			notice.Sequence = after
+			notice.DeferredForOrdinaryHolder = true
+		}
 	}
-	if stored.Subject == bus.KeptRoleOrdinarySubject(role) {
+	if parkedLane {
 		origin, deferred := strings.CutPrefix(stored.MsgID, keptOrdinaryMsgPrefix)
 		sequence, attempt, separate := strings.Cut(origin, ".")
 		seq, seqErr := strconv.ParseUint(sequence, 10, 64)
