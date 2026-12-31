@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,6 +163,22 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 			gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
 			if !taken() || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 {
+				issues := []record.Issue{gotRoot, gotChild}
+				_, err := store.ReadOnly(t.Context(), r.st.Pool(), "diagnose reopened root admission", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					facts, err := record.ReadLineFacts(ctx, tx, r.records, r.cfg.Project, issues, nil)
+					if err != nil {
+						return false, err
+					}
+					line, held := record.Waiting(issues, nil, facts)
+					lifecycle, gate := facts.Lifecycles[root], facts.Gates[root]
+					t.Logf("DIAG root admitted at generation %d, lifecycle %+v open %t, gate %+v open %t ever opened %t, queued root %t, live roots %v, line %+v, held %+v",
+						gotRoot.Generation, lifecycle, lifecycle.OpenUnderWorkflow(), gate, gate.Open(), gate.EverOpened(),
+						record.QueuedRoot(gotRoot, lifecycle, gate), record.LiveRoots(issues, facts), line, held)
+					return true, nil
+				})
+				if err != nil {
+					t.Logf("DIAG admission facts unavailable: %v", err)
+				}
 				t.Fatalf("after the reopen: root %s/%s (dispatch %s) generation %d at %d, re-admitted at %d, linger %v; child %s/%s (dispatch %s) generation %d at %d in tree %s; "+
 					"slots %v; want the root at generation %d, in_progress, re-admitted on the rule's move at 4, and the child at generation %d, each holding a slot\nlog:\n%s",
 					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq, gotRoot.LingerUntil,
