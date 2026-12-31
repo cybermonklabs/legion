@@ -33,7 +33,7 @@ func (m Migration) RecordedIdentity() Identity {
 }
 
 func (m Migration) acceptsText(checksum string) bool {
-	return checksum == m.Checksum || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Checksum == checksum })
+	return checksum == m.Checksum
 }
 
 func (m Migration) AppliedChecksum() string {
