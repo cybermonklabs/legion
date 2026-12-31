@@ -17,3 +17,12 @@ const OwnerReadsProjectRepositories OwnerRule = "read a private project's reposi
 // names, and the answer is those two facts, with no project or issue in it. It also reads the name
 // that a renamed repository has now, which the caller is judged by and never told.
 const OwnerReadsRepositoryReferences OwnerRule = "read whether a hidden project names a repository"
+
+// OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
+// them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
+// its source became private.
+const OwnerFillsCopiedSources OwnerRule = "give the sources of a run's copies their keys"
+
+// OwnerFindsCopiedProjects reads which of the names in a copy are projects. To the caller a hidden project looks like a name
+// that no project has, and the copy would lose its protection.
+const OwnerFindsCopiedProjects OwnerRule = "find which names in a copy are projects"

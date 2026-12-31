@@ -168,7 +168,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := []string{
-		"github_repository_identity_cursor", "github_repository_observations",
+		"github_repository_identity_cursor", "github_repository_observations", "key_fill_control",
 		"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items",
 		"question_document_removals", "session_history_complete", "session_tuple_marks",
 	}

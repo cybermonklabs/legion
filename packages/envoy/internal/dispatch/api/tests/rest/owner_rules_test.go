@@ -36,6 +36,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	} {
 		var ran bool
 		var got error
+		var heard atomic.Int64
 		var roles []string
 		var heard atomic.Int64
 		made := testserver.MadeUpRow()
@@ -71,6 +72,9 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		}
 		if !errors.Is(got, row.want) || ran != (row.want == nil) {
 			t.Errorf("%s: the owner read answered %v and ran: %t, want %v", row.pattern, got, ran, row.want)
+		}
+		if refused := heard.Load(); refused != 0 != (row.want != nil) {
+			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
 		}
 		if refused := heard.Load(); refused != 0 != (row.want != nil) {
 			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)

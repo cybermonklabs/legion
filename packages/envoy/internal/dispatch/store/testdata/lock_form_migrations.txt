@@ -112,5 +112,7 @@
 20261229080229_word_questions_event.up.sql
 20261229080235_issue_list_and_run_security.up.sql
 20261229080239_keys_queue_nothing.up.sql
+20261229080300_role_holder_revision_keys.up.sql
+20261229080306_doc_room_state_keys.up.sql
 20261229080759_staging_unknown_names.up.sql
 20261230064514_asks_turn.up.sql
