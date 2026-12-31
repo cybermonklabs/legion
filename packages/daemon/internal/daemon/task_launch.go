@@ -316,12 +316,62 @@ func (w *workflowRuntime) deferBehindPreviousTree(ctx context.Context, m *superv
 }
 
 func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, why string, reason error) {
+	w.deferTaskRead(launch.Issue, revision, why, reason, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch)
+}
+
+func (w *workflowRuntime) deferTaskRead(issue string, revision int64, why string, reason error, attrs ...any) {
 	if w.taskIssues == nil {
 		return
 	}
 	w.log.Warn("task launch: "+why+"; its claim waits for the next paced read of the issue",
-		"issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch, "error", reason)
-	w.taskIssues.deferRead(intake.IssueHint{Issue: launch.Issue, Revision: revision})
+		slices.Concat([]any{"issue", issue}, attrs, []any{"error", reason})...)
+	w.taskIssues.deferRead(intake.IssueHint{Issue: issue, Revision: revision})
+}
+
+func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, tree string) (bool, error) {
+	machines := w.outbox.claimsOfIssue(issue)
+	var left []string
+	for _, machine := range machines {
+		if c := machine.View().Claim; c.Tree != tree && !c.RunsNothing() {
+			left = append(left, fmt.Sprintf("%s:%s in tree %s", c.Token, c.State, c.Tree))
+		}
+	}
+	if len(left) > 0 {
+		if err := w.outbox.stopElsewhere(ctx, record.Issue{Key: issue, Tree: tree}); err != nil {
+			return false, err
+		}
+	}
+	for _, machine := range machines {
+		if c := machine.View().Claim; c.Tree != tree && c.RunsNothing() && !c.Gone() {
+			if err := machine.Retree(ctx, tree); err != nil {
+				return false, err
+			}
+		}
+	}
+	if len(left) == 0 {
+		return false, nil
+	}
+	w.deferTaskRead(snapshot.Issue, snapshot.Revision, "the workers of its issue in a tree the issue left ended",
+		fmt.Errorf("%s is placed in tree %s; ended %s", issue, tree, strings.Join(left, ", ")))
+	return true, nil
+}
+
+func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim) error {
+	placed, err := w.bootStore.IssueTree(ctx, issue)
+	if err != nil {
+		return err
+	}
+	if placed != c.Tree {
+		return fmt.Errorf("%w: %s is placed in tree %s, not in tree %s where %s would start", errTaskLaunchHeld, issue, placed, c.Tree, c.Token)
+	}
+	begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, issue)
+	if err != nil {
+		return err
+	}
+	if begun {
+		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
+	}
+	return nil
 }
 
 func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.WorkflowAttempt, bool) {
@@ -437,6 +487,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if lost, err := w.retroLostToCleanup(ctx, issue, attempt.ID); lost || err != nil {
 			return err
 		}
+	}
+	if stopped, err := w.stopTaskIssueElsewhere(ctx, snapshot, issue, tree); err != nil || stopped {
+		return err
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
@@ -1013,6 +1066,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 			return err
 		}
+		if err := w.taskTreeHold(ctx, issue, m.View().Claim); err != nil {
+			return err
+		}
 		if adopted != "" {
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 		}
@@ -1062,7 +1118,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return runtime.ErrProjectReleased
 			}
 		}
-		return w.taskLaunchHold(ctx, issue)
+		if err := w.taskLaunchHold(ctx, issue); err != nil {
+			return err
+		}
+		return w.taskTreeHold(ctx, issue, m.View().Claim)
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
