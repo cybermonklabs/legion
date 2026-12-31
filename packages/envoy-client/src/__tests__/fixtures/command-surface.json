@@ -1100,7 +1100,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/constraints",
+          "path": "/api/v2/issues/DSP-1/constraints",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1137,7 +1137,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/constraints",
+          "path": "/api/v2/issues/DSP-1/constraints?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1725,7 +1725,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/findings",
+          "path": "/api/v2/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/findings",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2744,7 +2744,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/pointers",
+          "path": "/api/v2/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/pointers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2939,7 +2939,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/proposed",
+          "path": "/api/v2/issues/DSP-1/nodes?limit=200&offset=0&state=proposed",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3916,7 +3916,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/risks",
+          "path": "/api/v2/issues/DSP-1/risks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4018,8 +4018,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/settle",
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4036,7 +4036,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "settled"
           }
         }
       ],
@@ -4114,8 +4115,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/state",
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
