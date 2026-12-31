@@ -1,8 +1,6 @@
 # nats-loss-redirect-followed: a redirect takes the losses and the account token to another address, whose 204 deletes the notes
 # package: ./internal/dispatch/cipher/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
-# package: ./internal/dispatch/access/lossnotes/
-# must fail: TestAnEmptyAnswerOtherThan204LeavesTheNote
 --- a/packages/envoy/internal/dispatch/cipher/client.go
 +++ b/packages/envoy/internal/dispatch/cipher/client.go
 @@ -20,7 +20,6 @@

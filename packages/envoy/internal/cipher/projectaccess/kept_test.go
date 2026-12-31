@@ -431,7 +431,7 @@ func stalledDispatch(t *testing.T) (url string, calls func() int) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
+func TestAKeptFullIsServedOnlyWhereDispatchDidNotAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	answered := keepingClientOf(dispatch, st)

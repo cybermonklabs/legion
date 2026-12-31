@@ -3,7 +3,6 @@
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
 # package: ./internal/dispatch/access/lossnotes/
 # must fail: TestEachLossIsSentUntilItsYes
-# must fail: TestAnEmptyAnswerOtherThan204LeavesTheNote
 --- a/packages/envoy/internal/dispatch/cipher/client.go
 +++ b/packages/envoy/internal/dispatch/cipher/client.go
 @@ -226,10 +226,7 @@

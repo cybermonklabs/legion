@@ -1203,6 +1203,7 @@ go_test_part(
 
 # The tests of loss_notes_live_test.go link Dispatch's server, which no other test here needs. So
 # Gazelle leaves that file out of cipherd_test, and these parts build it with the rest of the package.
+# The file refuses to run while a test of it is not in CIPHERD_LOSS_TESTS: such a test would run nowhere.
 # keep
 go_test(
     name = "cipherd_loss_away_test",
@@ -1216,7 +1217,11 @@ go_test(
     data = existing_rule("cipherd_test_inner")["data"],
     deadline = 60,
     embed = [":cipherd_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},
+    embedsrcs = ["loss_notes_live_test.go"],
+    env = {
+        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },
     glob_test_srcs = True,
     services = ["postgres_dispatch"],
     shared_inner = True,
