@@ -600,6 +600,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
+- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
+  It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
+  A failed read fails each bundle as before, and no list is served past its five minutes.
+  A mint within a minute of the list (`listedGrantFresh`) asks for the permissions the list carries instead of reading the installation (`exchangeGranted` in `internal/appauth/permissions.go`); a 403 or 422 on that exchange, or a grant of none, reads the installation and mints as before, and a repository-only token always reads it.
+  So a new installation of an owner no pod names, an uninstall, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes, and a grant raised in the minute between a list and a mint gives a token as narrow as the list until its next mint.
+  An App on `token_command` reads its installations as before.
+
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
