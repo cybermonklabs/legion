@@ -269,10 +269,12 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if facts.Verdict != "" {
 			result.Notice = testerVerdictNotice
 		}
-		// A failure that the checks do not trace to an attested input returns no task, so a live
-		// report that fails so now must name the tasks it failed. A report that waits is accepted.
+		// A failure that the checks do not trace to an attested input returns no task. So a live
+		// report must name the tasks it failed when such a failure shows now, or when it states a
+		// failure while the checks wait. Any other report that waits is accepted.
 		if _, single := workflowstore.TaskFailureTargets(workflow, a, nil); liveSubmission && !historical && !single &&
-			len(facts.FailedTasks) == 0 && !result.Tested.Traced && result.Decision == report.TaskFail {
+			len(facts.FailedTasks) == 0 && !result.Tested.Traced &&
+			(result.Decision == report.TaskFail || result.Decision == report.TaskWaiting && facts.Verdict == "fail") {
 			return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: this test attests several tasks, and its checks do not show which of them a failure belongs to; name each failed task in failed_tasks, or report again once the checks pass")
 		}
 	} else if facts.Verdict == "fail" {

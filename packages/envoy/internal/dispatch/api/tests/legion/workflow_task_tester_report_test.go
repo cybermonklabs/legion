@@ -746,12 +746,13 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 }
 
 // R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
-// Dispatch refuses a report that names no failed task while the checks fail, and asks for
-// failed_tasks. A report sent while the checks wait is accepted. A later failure that the checks
-// do not trace returns no task, since nothing shows which input failed: the task stays in testing
-// with no standing pass, and the architect is told once, with the failed check's name, however
-// often the check fails. Control: refuse the waiting report, fail every input on the untraced
-// failure, or tell the architect at each failure, and the test fails.
+// Dispatch refuses a report that names no failed task while the checks fail, or while they wait
+// if the report states a failure, and asks for failed_tasks. Any other report sent while the
+// checks wait is accepted. A later failure that the checks do not trace returns no task, since
+// nothing shows which input failed: the task stays in testing with no standing pass, and the
+// architect is told once, with the failed check's name, however often the check fails. Control:
+// refuse the waiting report, fail every input on the untraced failure, or tell the architect at
+// each failure, and the test fails.
 func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
@@ -786,6 +787,10 @@ func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) 
 	apitest.RequireRefusedNaming(t, "a report with the check failed and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
 		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "no_result"))
+	stated := facts
+	stated.Verdict = "fail"
+	apitest.RequireRefusedNaming(t, "a waiting report that states a failure and names no failed_tasks", f.Submit(t, attempt, binding, tester, stated),
+		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 	receipt := f.ReportFor(t, attempt, binding, tester, facts)
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	requireUntracedFailureWaits := func(stage string) {
