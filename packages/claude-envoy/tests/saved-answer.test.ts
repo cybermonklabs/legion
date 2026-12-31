@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-constants"
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import {
   type DeliveryReplyArgs,
