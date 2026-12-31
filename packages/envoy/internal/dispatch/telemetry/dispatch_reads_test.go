@@ -296,15 +296,15 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	}
 	var got []string
 	for _, row := range segments {
-		minutes := figure(&row.Minutes)
-		if row.Open == 1 {
+		minutes := figure(row.Minutes)
+		if row.Open == 1 && row.Minutes != nil {
 			// The open segment's minutes run to now: its first 30 minutes and the open one's time.
-			if open := row.Minutes - 30; open < since || open > since+10 {
-				t.Errorf("%s's %s %s minutes = %v, want 30 and the %v minutes since 10:45 at the read", row.IssueKey, row.Kind, row.Segment, row.Minutes, since)
+			if open := *row.Minutes - 30; open < since || open > since+10 {
+				t.Errorf("%s's %s %s minutes = %v, want 30 and the %v minutes since 10:45 at the read", row.IssueKey, row.Kind, row.Segment, *row.Minutes, since)
 			}
 			minutes = "to now"
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %d %s %d %s", row.IssueKey, row.IssueType, row.Kind, row.Segment, row.Segments, minutes, row.Open, moment(&row.ComputedAt)))
+		got = append(got, fmt.Sprintf("%s %s %s %s %d %s %d %s", row.IssueKey, row.IssueType, row.Kind, row.Segment, row.Segments, minutes, row.Open, moment(row.ComputedAt)))
 	}
 	want := []string{
 		"DR-1 feature stage architect 1 30 0 12-15 11:00",
@@ -324,8 +324,8 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	}
 	got = nil
 	for _, row := range stages {
-		got = append(got, fmt.Sprintf("%s %s %s %d %d %s %d %d %s %s %s", row.IssueKey, row.IssueType, row.Stage, row.Visits, row.OpenVisits, figure(&row.Minutes),
-			row.SendBacks, row.RepeatVisits, figure(&row.RepeatMinutes), moment(row.OpenSince), moment(&row.ComputedAt)))
+		got = append(got, fmt.Sprintf("%s %s %s %d %d %s %d %d %s %s %s", row.IssueKey, row.IssueType, row.Stage, row.Visits, row.OpenVisits, figure(row.Minutes),
+			row.SendBacks, row.RepeatVisits, figure(row.RepeatMinutes), moment(row.OpenSince), moment(row.ComputedAt)))
 	}
 	want = []string{
 		"DR-1 feature architect 1 0 30 0 0 0 NULL 12-15 11:00",
@@ -561,9 +561,10 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []telemetry.IssueStage{
-		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "tester", Visits: 2, OpenVisits: 1, Minutes: 30, SendBacks: 1, RepeatVisits: 1,
-			OpenSince: new(time.Date(2026, 12, 15, 10, 45, 0, 0, time.UTC)), ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
-		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "architect", Visits: 1, Minutes: 30, ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
+		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "tester", Visits: 2, OpenVisits: 1, Minutes: new(30.0), SendBacks: 1, RepeatVisits: 1,
+			RepeatMinutes: new(0.0), OpenSince: new(time.Date(2026, 12, 15, 10, 45, 0, 0, time.UTC)), ComputedAt: new(time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC))},
+		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "architect", Visits: 1, Minutes: new(30.0), RepeatMinutes: new(0.0),
+			ComputedAt: new(time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC))},
 	}
 	// The api serves the rows as they are, so their JSON is what Dispatch shows.
 	got, err := json.Marshal(stages)
