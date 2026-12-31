@@ -42,6 +42,7 @@ type exactCloseRig struct {
 	github        *githubtest.Counter
 	head          *atomic.Pointer[string]
 	moves, unread *atomic.Bool
+	refUnread     *atomic.Bool
 	refAsks       *atomic.Int64
 }
 
@@ -53,7 +54,7 @@ func newExactCloseRig(t *testing.T) exactCloseRig {
 func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 	t.Helper()
 	merge := apitest.MergeCommit
-	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refAsks: &atomic.Int64{}}
+	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refUnread: &atomic.Bool{}, refAsks: &atomic.Int64{}}
 	rig.head.Store(&merge)
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
@@ -72,6 +73,11 @@ func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, apitest.TestRepositoryIDOf(apitest.CloseCheckRepo), apitest.CloseCheckRepo)
 		}},
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/git/ref/heads/{branch}", Handler: func(w http.ResponseWriter, r *http.Request) {
+			if rig.refUnread.Load() {
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+				return
+			}
 			if rig.refAsks.Add(1) == 2 && rig.moves.Load() {
 				moved := apitest.NewHeadCommit
 				rig.head.Store(&moved)
@@ -223,6 +229,28 @@ func TestAVerifiedCloseAnInstallOvertakesAsksAgainForALookupThatFailed(t *testin
 		t.Fatalf("the close answered %d %s and reached no commit, so no install overtook it", response.Code, response.Body)
 	}
 	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAVerifiedCloseConfirmsAnExactBranchThatItReadsOnlyAfterAnInstall(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := newExactCloseRig(t)
+	rig.refUnread.Store(true)
+	rig.moves.Store(true)
+	docs.OnTransactionSchemaCheckForTest(func() {
+		if rig.refUnread.CompareAndSwap(true, false) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install a schema while the close commits its refusal: %v", err)
+			}
+		}
+	})
+	defer docs.OnTransactionSchemaCheckForTest(nil)
+	response := rig.verifiedClose(t)
+	if rig.refUnread.Load() {
+		t.Fatalf("the close answered %d %s and reached no commit, so no install overtook it", response.Code, response.Body)
+	}
+	testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "k1")
+	apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.

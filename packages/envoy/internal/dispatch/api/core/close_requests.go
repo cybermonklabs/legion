@@ -182,6 +182,7 @@ func (a *closeAnswers) forgetFailures() {
 	a.messages = delivery.CommitMessageReads{}
 	a.carried.ForgetUnread()
 	maps.DeleteFunc(a.defaults, func(_ string, answer defaultBranchAnswer) bool { return answer.read != delivery.RepositoryReadable })
+	maps.DeleteFunc(a.confirmed, func(key [3]string, _ bool) bool { return a.exact[key] == delivery.BranchUnknown })
 	maps.DeleteFunc(a.exact, func(_ [3]string, answer delivery.BranchAnswer) bool { return answer == delivery.BranchUnknown })
 	maps.DeleteFunc(a.pulls, func(_ [2]string, answer commitPullsAnswer) bool {
 		return answer.err != nil || lacksACommitList(answer.pulls)
