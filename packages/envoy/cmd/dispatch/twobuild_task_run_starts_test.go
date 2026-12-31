@@ -60,7 +60,7 @@ func TestThePreviousBuildReadsTheTaskIdentityAfterAVersionWithoutTasksThatDoesNo
 	}
 
 	current := builds.startCurrent(t, referenceEnv())
-	current.WaitForOutput(t, taskRunStartsEndedLine)
+	current.awaitLoggedLine(t, taskRunStartsEndedLine)
 	if got := migrateRead[string](t, builds.database, `
 		select coalesce(f.task_run_starts::text, 'none') || ' ' || exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)::text
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
