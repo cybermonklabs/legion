@@ -1105,14 +1105,23 @@ func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attem
 	return s.KeptRoleHolder(ctx, core.MessageTarget(target))
 }
 
-func PostedUnderAnswer(ctx context.Context, q core.Queryer, answer model.Message, actor model.Actor, body string) (model.Message, error) {
-	return core.ScanMessage(q.QueryRow(ctx, `
-		select `+core.MessageColumns+`
-		from messages
-		where (id = $1 or in_reply_to = $1) and body = $2
-		  and author->>'kind' = 'session' and author->>'id' = $3
-		order by created_at desc limit 1
-	`, answer.ID, body, actor.ID))
+func PostedFollowUp(ctx context.Context, q core.Queryer, message, answer model.Message, actor model.Actor, body *string) (*model.Message, error) {
+	if body != nil {
+		posted, err := core.ScanMessage(q.QueryRow(ctx, `
+			select `+core.MessageColumns+`
+			from messages
+			where (id = $1 or in_reply_to = $1) and body = $2
+			  and author->>'kind' = 'session' and author->>'id' = $3
+			order by created_at desc limit 1
+		`, answer.ID, *body, actor.ID))
+		if err == nil {
+			return &posted, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return nil, core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil)
 }
 
 func (s *Server) replyAfterAnswer(
@@ -1122,15 +1131,12 @@ func (s *Server) replyAfterAnswer(
 	if !post {
 		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
 	}
-	posted, err := PostedUnderAnswer(ctx, tx, answer, actor, plan.body)
-	if err == nil {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(posted, trees), Duplicate: true}, nil, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	posted, err := PostedFollowUp(ctx, tx, message, answer, actor, &plan.body)
+	if err != nil {
 		return core.ReplyRead{}, nil, err
 	}
-	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil); err != nil {
-		return core.ReplyRead{}, nil, err
+	if posted != nil {
+		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(*posted, trees), Duplicate: true}, nil, nil
 	}
 	followUpReply, event, err := s.insertSessionReply(ctx, tx, answer, actor, plan)
 	if err != nil {

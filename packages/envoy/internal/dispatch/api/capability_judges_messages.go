@@ -6,8 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -156,12 +154,8 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			return nil, err
 		}
 		if body && query.FollowUp {
-			if input.Body != nil {
-				if _, err := conversations.PostedUnderAnswer(ctx, q, answer, actor, *input.Body); !errors.Is(err, pgx.ErrNoRows) {
-					return nil, err
-				}
-			}
-			return nil, core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil)
+			_, err := conversations.PostedFollowUp(ctx, q, message, answer, actor, input.Body)
+			return nil, err
 		}
 	case input.Error != nil:
 	default:
