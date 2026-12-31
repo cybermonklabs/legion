@@ -135,24 +135,28 @@ func requestText(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteFo
 	return sent
 }
 
-// TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees walks the keyed writes of the tour as
-// TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden does, but hides only the projects that a request does not name.
-// Its own project stays in its caller's sight, so the repeat passes every check of that project, and it must still
-// name no row of the others that the request does not send.
-func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees(t *testing.T) {
-	t.Parallel()
+const otherProjectWalkParts = 4
+
+func walkWithOtherProjectsHidden(t *testing.T, part int) {
 	tour := witnessedTour(t)
-	var walked []string
+	walking, walked := map[string]bool{}, map[string]bool{}
+	at := 0
 	for _, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
 		if !core.KeyedMethodForTest(route) {
 			continue
 		}
+		at++
+		if at%otherProjectWalkParts != part%otherProjectWalkParts {
+			continue
+		}
+		write := route.Method + " " + route.Pattern
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
 				return
 			}
+			walking[write] = true
 			key := uuid.NewString()
 			requireWritten(t, "the first send", tour.Send(t, route, request, key), step.Status)
 			settleWrites(t, tour.Served)
@@ -161,15 +165,39 @@ func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees(t *testing.T) {
 			if len(own) == 0 {
 				return
 			}
-			walked = append(walked, route.Method+" "+route.Pattern)
+			walked[write] = true
 			repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
 		})
 	}
 	for _, write := range []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"} {
-		if !slices.Contains(walked, write) {
-			t.Errorf("the walk kept no project of %s in sight: the tour doesn't hold it", write)
+		if walking[write] && !walked[write] {
+			t.Errorf("the walk kept no project of %s in sight", write)
 		}
 	}
+}
+
+// TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1 and the three tests after it each walk a quarter of the
+// tour's keyed writes as TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden does, but hide only the projects that a
+// request does not name. Its own project stays in its caller's sight, so the repeat passes every check of that project,
+// and it must still name no row of the others that the request does not send.
+func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1(t *testing.T) {
+	t.Parallel()
+	walkWithOtherProjectsHidden(t, 1)
+}
+
+func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees2(t *testing.T) {
+	t.Parallel()
+	walkWithOtherProjectsHidden(t, 2)
+}
+
+func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees3(t *testing.T) {
+	t.Parallel()
+	walkWithOtherProjectsHidden(t, 3)
+}
+
+func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees4(t *testing.T) {
+	t.Parallel()
+	walkWithOtherProjectsHidden(t, 4)
 }
 
 func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {

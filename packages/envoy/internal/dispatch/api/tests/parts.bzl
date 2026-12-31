@@ -154,7 +154,10 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"] + [
+        "other_project_walk_%d" % part
+        for part in range(1, 5)
+    ]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
