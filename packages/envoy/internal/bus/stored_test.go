@@ -198,7 +198,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 		{"the last message", stored[2], true, false},
 		{"the sequence past the stream's last", stored[2] + 1, false, true},
 	} {
-		result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
+		result := owner.ReadSequencePresence(ctx, Stream, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
 		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
 			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
@@ -206,7 +206,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
+	result := owner.ReadSequencePresence(ctx, Stream, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
 	if !errors.Is(result.Err, nats.ErrStreamNotFound) || result.Presence != SequenceUnknown {
 		t.Fatalf("ReadSequencePresence without the stream = %+v; want unresolved nats.ErrStreamNotFound", result)
 	}
@@ -240,7 +240,7 @@ func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T
 	}
 	follower, answers := testnats.Connect(t, url), "test.one-sequence-follower"
 	t.Cleanup(follower.Close)
-	testnats.RespondOn(t, follower, answers, `{"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
+	testnats.RespondOn(t, follower, answers, `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"`+Stream+`"},"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
 	infos.Misdirect(0, 1, answers)
 	if _, err := client.StoredCopyAt(ctx, deleted); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
 		t.Errorf("a miss that no leader confirmed answered %v, want an error that says nothing of the message", err)

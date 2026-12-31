@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,13 +196,17 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if *info.Total == 0 {
 		return storedEnd{leader: info.leader()}, nil
 	}
-	type sequenceAndTime struct {
+	type newestMessage struct {
+		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
 		Time     time.Time `json:"time"`
 	}
-	last, err := requestStoredMessage[sequenceAndTime](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true}, leaderReadTry)
+	last, err := requestStoredMessage[newestMessage](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true}, leaderReadTry)
 	if err != nil {
 		return storedEnd{}, err
+	}
+	if !SubjectContains(subject, last.Subject) {
+		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s names subject %q, outside %s", Stream, last.Subject, subject)
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
@@ -236,20 +241,97 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, S
 }
 
 type leaderStreamInfo struct {
-	Total  *int `json:"total"`
-	Config struct {
-		Replicas int `json:"num_replicas"`
+	Type   string `json:"type"`
+	Config *struct {
+		Name     string `json:"name"`
+		Replicas int    `json:"num_replicas"`
 	} `json:"config"`
-	State *struct {
-		FirstSeq   uint64            `json:"first_seq"`
-		LastSeq    uint64            `json:"last_seq"`
-		LastTime   time.Time         `json:"last_ts"`
-		NumDeleted uint64            `json:"num_deleted"`
-		Deleted    []uint64          `json:"deleted"`
-		Subjects   map[string]uint64 `json:"subjects"`
-	} `json:"state"`
+	Total   *int                   `json:"total"`
+	State   *streamState           `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
+}
+
+type streamState struct {
+	Messages   uint64            `json:"messages"`
+	FirstSeq   uint64            `json:"first_seq"`
+	LastSeq    uint64            `json:"last_seq"`
+	LastTime   time.Time         `json:"last_ts"`
+	NumDeleted uint64            `json:"num_deleted"`
+	Deleted    []uint64          `json:"deleted"`
+	Subjects   map[string]uint64 `json:"subjects"`
+	Lost       struct {
+		Messages *[]uint64 `json:"msgs"`
+		Bytes    *uint64   `json:"bytes"`
+	} `json:"lost"`
+	given, null, invalid stateKeys
+}
+
+type stateKeys uint8
+
+const (
+	stateMessages stateKeys = 1 << iota
+	stateFirst
+	stateLast
+	stateNumDeleted
+	stateDeleted
+	stateLost
+)
+
+// UnmarshalJSON decodes the state as encoding/json does, and notes which of the keys messages, first_seq, last_seq,
+// num_deleted, deleted and lost the answer carried, and which of them it gave as null. A messages or lost value of
+// another type is noted as invalid instead of failing the decode, since only the epoch proof reads those two.
+func (s *streamState) UnmarshalJSON(data []byte) error {
+	type fields streamState
+	answer := struct {
+		*fields
+		Messages   stateField `json:"messages"`
+		FirstSeq   stateField `json:"first_seq"`
+		LastSeq    stateField `json:"last_seq"`
+		NumDeleted stateField `json:"num_deleted"`
+		Deleted    stateField `json:"deleted"`
+		Lost       stateField `json:"lost"`
+	}{
+		(*fields)(s),
+		stateField{s, stateMessages, &s.Messages},
+		stateField{s, stateFirst, &s.FirstSeq},
+		stateField{s, stateLast, &s.LastSeq},
+		stateField{s, stateNumDeleted, &s.NumDeleted},
+		stateField{s, stateDeleted, &s.Deleted},
+		stateField{s, stateLost, &s.Lost},
+	}
+	return json.Unmarshal(data, &answer)
+}
+
+func (s *streamState) carries(keys stateKeys) bool {
+	return s.given&keys == keys && (s.null|s.invalid)&keys == 0
+}
+
+type stateField struct {
+	state *streamState
+	key   stateKeys
+	into  any
+}
+
+func (f *stateField) UnmarshalJSON(data []byte) error {
+	f.state.given |= f.key
+	null := string(data) == "null"
+	if null {
+		f.state.null |= f.key
+	}
+	var err error
+	if count, ok := f.into.(*uint64); ok {
+		if !null {
+			*count, err = strconv.ParseUint(string(data), 10, 64)
+		}
+	} else {
+		err = json.Unmarshal(data, f.into)
+	}
+	if err != nil && f.key&(stateMessages|stateLost) != 0 {
+		f.state.invalid |= f.key
+		return nil
+	}
+	return err
 }
 
 func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (leaderStreamInfo, error) {
@@ -285,6 +367,9 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if info.Error != nil {
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
+	}
+	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
 	}
 	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
@@ -1064,11 +1149,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		if c != nil {
-			if begins := c.replyWaitBegins.Load(); begins != nil {
-				(*begins)()
-			}
-		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
@@ -1094,11 +1174,21 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
 	if wait == 0 {
+		if c != nil {
+			if begins := c.replyWaitBegins.Load(); begins != nil {
+				(*begins)()
+			}
+		}
 		reply, err = replies.NextMsgWithContext(ctx)
 		return reply, false, err
 	}
 	try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 	defer cancel()
+	if c != nil {
+		if begins := c.replyWaitBegins.Load(); begins != nil {
+			(*begins)()
+		}
+	}
 	reply, err = replies.NextMsgWithContext(try)
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }

@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,8 +58,8 @@ var listedRecordReads = []listedRecordRead{
 		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		heads, err := writer.store.recordsOnLeader(ctx, h.owner, h.repo, h.sha)
-		if err != nil {
+		heads, unread, err := writer.store.recordsOnLeader(ctx, writer.store.newBucketReads(), h.owner, h.repo, h.sha)
+		if err := cmp.Or(err, unread); err != nil {
 			return "", err
 		}
 		return heldAs(len(heads) != 0), nil
@@ -349,8 +350,8 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	var asked atomic.Int32
 	member.Before(func() { asked.Add(1) })
 	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
-	if heads, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrNotFromLeader) || heads != nil {
-		t.Errorf("recordsOnLeader = %v (%v), want bus.ErrNotFromLeader", heads, err)
+	if heads, unread, err := store.recordsOnLeader(ctx, store.newBucketReads(), h.owner, h.repo, h.sha); !errors.Is(err, bus.ErrNotFromLeader) || heads != nil || unread != nil {
+		t.Errorf("recordsOnLeader = %v, unread %v (%v), want bus.ErrNotFromLeader alone", heads, unread, err)
 	}
 	if got := asked.Swap(0); got > 100 {
 		t.Errorf("the %d tries of recordsOnLeader asked %d questions, want one second of them and two for each try", pendingJobsAttempts, got)
@@ -756,12 +757,12 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 	if st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()}); err != nil || st.JobAttempts[checkRunID(job.JobID)] != job.Attempt {
 		t.Fatalf("%s names attempt %d of the job (%v), want %d", h.key(), st.JobAttempts[checkRunID(job.JobID)], err, job.Attempt)
 	}
-	if heads, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); err != nil || len(heads) != 1 || heads[0].Owner != h.owner {
-		t.Fatalf("the records of the commit = %+v (%v), want %s alone", heads, err, h.key())
+	if heads, unread, err := store.recordsOnLeader(ctx, store.newBucketReads(), h.owner, h.repo, h.sha); err != nil || unread != nil || len(heads) != 1 || heads[0].Owner != h.owner {
+		t.Fatalf("the records of the commit = %+v, unread %v (%v), want %s alone", heads, unread, err, h.key())
 	}
 	lines := logtest.JSONLines(t, logged.String())
 	if got := slices.DeleteFunc(lines, func(line map[string]any) bool {
-		return line["key"] != broken.key() || line["msg"] != "ci record of a job's commit does not decode, so the job's attempt is not noted on it"
+		return line["key"] != broken.key() || line["msg"] != "ci record of the event's commit does not decode, so this event is not written onto it"
 	}); len(got) != 2 {
 		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
 	}
