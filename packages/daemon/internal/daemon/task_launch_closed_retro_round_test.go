@@ -325,7 +325,7 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.nextPacedRead(p.dispatch.asked())
-			if resumed := p.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSession != runningRetroSession {
+			if resumed := p.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSessionID != runningRetroSession {
 				t.Fatalf("the retro at work was resumed by %+v, want once in its session %s", resumed, runningRetroSession)
 			}
 			p.bothRunAfterOneRound(s)
