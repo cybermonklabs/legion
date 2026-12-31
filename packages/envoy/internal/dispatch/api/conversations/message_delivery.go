@@ -659,7 +659,7 @@ func messageDeliveryReceipt(
 func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) string {
 	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, []string{sessionID})
 	if err != nil {
-		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
+		slog.Warn("dispatch: read the stored title of a delivery's session; its delivery line names none",
 			"session", sessionID, "error", err)
 		return ""
 	}

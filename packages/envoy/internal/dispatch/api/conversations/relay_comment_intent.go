@@ -64,7 +64,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		for update
 	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
+		return relayAttemptState{missing: true}, nil
 	}
 	if err != nil {
 		return relayAttemptState{}, err
@@ -245,13 +245,13 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	return c.settled(row, true), err
 }
 
-func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (settledAttempt, bool, error) {
+func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
 	var mine bool
 	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
+		select `+inboxsql.CommentDeliveryColumns+`, `+pendingIntentHoldsClaim("comment_deliveries", "$4")+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, c.Intent.PostID, c.Intent.Target, claim.attempt, claim.claimedAt), &mine)
+	`, c.Intent.PostID, c.Intent.Target, c.Intent.Attempt, c.Intent.ID), &mine)
 	return c.settled(row, false), mine, err
 }
 

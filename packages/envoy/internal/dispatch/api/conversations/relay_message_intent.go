@@ -67,7 +67,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		for update
 	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
+		return relayAttemptState{missing: true}, nil
 	}
 	if err != nil {
 		return relayAttemptState{}, err
@@ -273,13 +273,13 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	return m.settled(row), err
 }
 
-func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (settledAttempt, bool, error) {
+func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
 	var mine bool
 	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`, claimed_at is not distinct from $3
+		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
-	`, m.Intent.PostID, claim.attempt, claim.claimedAt), &mine)
+	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
 	return m.settled(row), mine, err
 }
 
