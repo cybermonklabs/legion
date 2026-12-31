@@ -112,7 +112,8 @@ final_census() {
   echo "intended containers:${intended:- none}"
   while true; do
     if ! census_budget "$end" 2000; then
-      echo "listing $((listings + 1)) of $prefix*: UNKNOWN (no time left in the census budget)"
+      ((listings == 0)) || break
+      echo "listing 1 of $prefix*: UNKNOWN (no time left in the census budget)"
       rc=1
       break
     fi
@@ -234,14 +235,17 @@ shielded() {
   local end=$1 floor=$((${EPOCHREALTIME//[!0-9]/} + 2000000)) pid
   shift
   ((end >= floor)) || end=$floor
-  trap '' INT TERM HUP
-  "$@" &
+  set -m
+  {
+    trap '' INT TERM HUP
+    "$@"
+  } </dev/null &
   pid=$!
-  trap exit_signal INT TERM HUP
-  while kill -0 "$pid" 2>/dev/null && ((${EPOCHREALTIME//[!0-9]/} < end)); do sleep 0.1 || true; done
-  if kill -0 "$pid" 2>/dev/null; then
-    echo "daemon-dispatch-skew live: $1 still ran at the end of its exit budget; sent SIGKILL" >&2
-    kill -KILL "$pid" 2>/dev/null || true
+  set +m
+  while kill -0 -- "-$pid" 2>/dev/null && ((${EPOCHREALTIME//[!0-9]/} < end)); do sleep 0.1 || true; done
+  if kill -0 -- "-$pid" 2>/dev/null; then
+    echo "daemon-dispatch-skew live: $1 still ran at the end of its exit budget, or a process it started did; sent SIGKILL to its process group" >&2
+    kill -KILL -- "-$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     return 1
   fi

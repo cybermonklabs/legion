@@ -128,15 +128,23 @@ When a check of an arm fails, the launcher writes the last 80 lines of the scrip
 At exit, also after a failure or a signal, the launcher runs the steps below.
 A SIGTERM, SIGINT or SIGHUP during these steps does not stop them:
 the launcher appends `skew run interrupted during its exit; the exit goes on and the run fails` to `interrupted.txt`, finishes the steps, and exits 1.
-Steps 2 to 4 run in a child process that ignores those signals, and so does step 6, so a signal to the whole process group cannot end them either.
+The launcher keeps its handler for those signals installed for the whole exit, also while it starts each step's child, so no signal in that time is lost.
+Steps 2 to 4 run in a child of their own process group, and so does step 6.
+Bash's job control (`set -m`) gives the child its own process group when it starts it, and the child ignores those signals itself.
+So a signal to the launcher's process group, such as the SIGTERM of `bazel/sh/deadline.sh`, does not reach the child or the processes it starts.
+The child reads its standard input from `/dev/null`, as a background child without job control does.
 
 Each step has a deadline.
 Without a signal before the exit, the census of step 2 ends 15 s after the exit began, steps 2 to 4 together end at 20 s, step 5 at 25 s and step 6 at 27 s.
 After a signal, the exit begins when the test's process group has stopped, at most 10 s after the signal.
 The census then ends 12 s after the exit began or 19 s after the signal, whichever comes first, steps 2 to 4 end 22 s after the signal, step 5 at 27 s and step 6 at 29 s.
 So all of them end before `bazel/sh/deadline.sh`, the target's outer runner, sends SIGKILL 30 s after its SIGTERM.
+That SIGKILL reaches the launcher's process group only, so the launcher stops each child's process group itself, at the child's deadline, which comes first.
 Steps 2 to 4 and step 6 each get at least 2 s, even when the exit begins after their deadline.
-When steps 2 to 4 still run at their deadline, the launcher sends their child SIGKILL, fails the run, and goes on with steps 5 and 6, so the scratch directory and the private copies of the passwords are removed in any case.
+When steps 2 to 4 still run at their deadline, the launcher sends SIGKILL to their child's whole process group, so no process that the child started outlives it.
+It then fails the run and goes on with steps 5 and 6, so the scratch directory and the private copies of the passwords are removed in any case.
+The launcher waits for a process that the child started and left running as it waits for the child,
+so such a process is also stopped at the deadline and fails the run.
 
 1. Stops the memory guard.
 
@@ -148,11 +156,14 @@ When steps 2 to 4 still run at their deadline, the launcher sends their child SI
    It lists again every second, so a container whose create was still in flight when the run stopped is found too.
    Each listing has 2 s and each removal 3 s, less when the census deadline is nearer:
    a call gets the time left before that deadline less 1.1 s, which covers the 1 s between its SIGTERM and its SIGKILL, so no call runs past the deadline.
-   A listing that would get less than 0.2 s is UNKNOWN (`no time left in the census budget`), and a removal that would get less is not tried.
+   A removal that would get less than 0.2 s is not tried.
    The census stops listing when less than 2.3 s is left, which is a 1 s pause and the shortest listing with its grace;
    so without a signal it lists for about 13 of its 15 s.
+   When the pause runs long, the next listing would get less than 0.2 s, and the census also stops there:
+   the listings before it already covered the census.
+   Only a first listing that would get less than 0.2 s is UNKNOWN (`no time left in the census budget`).
    `final-census.txt` then records each listing that failed or found a container and each removal, and a last line `none in <n> listings over <s> s` or `FAILED` with the leftovers.
-   A leftover container, or a listing that fails or has no time left, fails the run.
+   A leftover container, a listing that fails, or no time for the first listing fails the run.
 
 3. Records the cgroup readings again in `cgroups-final.txt`.
 
