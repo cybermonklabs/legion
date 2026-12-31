@@ -344,7 +344,8 @@ func TestTheVerificationDecisionRefusesWorkThatNoTaskAttestsInAnOwnerAlonePlan(t
 // TestTheVerificationRouteTakesAPullRequestThatAReturnedTaskReportNamesAsLegion decides #70 where
 // the only task record that names it is a report returned to its worker, whose launch names no
 // pull request: #70 is a Legion pull request, as any run that names it counts, whether or not it
-// has ended (spec R25). Where that report names #71, #70 is not.
+// has ended (spec R25). Where that report names #71, #70 is not. The merge bot's test
+// (workflowstore.IsLegionPR, which its store calls) gives the decision's answer in both cases.
 func TestTheVerificationRouteTakesAPullRequestThatAReturnedTaskReportNamesAsLegion(t *testing.T) {
 	t.Parallel()
 	r := newTaskVerificationRig(t, func(f testserver.TaskSettlementFixture) {
@@ -368,15 +369,28 @@ func TestTheVerificationRouteTakesAPullRequestThatAReturnedTaskReportNamesAsLegi
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if decided := r.decided(t); !decided.LegionPR {
-		t.Fatalf("with a returned report that names #70: the decision %+v; want a Legion pull request", decided)
+	botTakesLegion := func() bool {
+		t.Helper()
+		var branch string
+		if err := r.Database.Pool.QueryRow(t.Context(), `select head_ref from pull_request_heads where repo = $1 and number = $2 and issue_key = $3`,
+			apitest.SettlementRepo, apitest.SettlementPull, r.Issue.Key).Scan(&branch); err != nil {
+			t.Fatal(err)
+		}
+		legion, err := workflowstore.IsLegionPR(t.Context(), r.Database.Pool, r.Issue.Key, apitest.SettlementRepo, apitest.SettlementPull, branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return legion
+	}
+	if decided, bot := r.decided(t), botTakesLegion(); !decided.LegionPR || !bot {
+		t.Fatalf("with a returned report that names #70: the decision %+v, the merge bot's IsLegionPR %t; want both to take a Legion pull request", decided, bot)
 	}
 	if _, err := r.Database.Pool.Exec(t.Context(), `update workflow_run_reports set result_pull_request = jsonb_set(result_pull_request, '{number}', '71')
 		where issue_key = $1 and id::text = $2`, r.Issue.Key, reported.ID); err != nil {
 		t.Fatal(err)
 	}
-	if decided := r.decided(t); decided.LegionPR {
-		t.Fatalf("with the returned report naming #71: the decision %+v; want no Legion pull request", decided)
+	if decided, bot := r.decided(t), botTakesLegion(); decided.LegionPR || bot {
+		t.Fatalf("with the returned report naming #71: the decision %+v, the merge bot's IsLegionPR %t; want neither to take a Legion pull request", decided, bot)
 	}
 }
 
