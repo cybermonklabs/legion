@@ -96,7 +96,7 @@ func newCheckerRig(t *testing.T, tasks ...checkerTestTask) *checkerRig {
 		attempts: attempts}
 	rig.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: rig.client, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: r.sup}, log: jsonLogger(logs)}
-	rig.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
+	rig.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true}
 	for _, task := range tasks {
 		rig.snapshot.Attempts = append(rig.snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, TaskKey: task.key, TeamRun: team,
 			Definition: dispatch.WorkflowTask{ID: task.key, Role: string(task.role), Agent: string(task.role)},
@@ -445,6 +445,18 @@ func TestAStopReleasesTheCheckerOfAnOpenProductionCheck(t *testing.T) {
 	}
 	rig.reconcile()
 	rig.requireReleased(checkerTask.key, "the stopped done issue's reconcile with an open production check")
+}
+
+// TestALabelRemovalReleasesTheCheckerOfAnOpenProductionCheck: a person removed the legion label of the done
+// root while its production check is open. The removal is a stop (R36), and no stop record carries it for a
+// closed issue, so the reconcile reads the label: it releases the checker's task and stops its process.
+func TestALabelRemovalReleasesTheCheckerOfAnOpenProductionCheck(t *testing.T) {
+	t.Parallel()
+	rig := newCheckerRig(t, checkerTask)
+	rig.openCheck(checkerTask.role)
+	rig.snapshot.Labeled = false
+	rig.reconcile()
+	rig.requireReleased(checkerTask.key, "the done issue's reconcile after a person removed its legion label")
 }
 
 func TestADoneIssueReleasesEachTaskNoOpenProductionCheckKeeps(t *testing.T) {

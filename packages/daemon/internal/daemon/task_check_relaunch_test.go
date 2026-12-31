@@ -22,8 +22,9 @@ func (c checkerSnapshotClient) WorkflowSnapshot(context.Context, string) (dispat
 // still stands (taskLaunchOwed) to Main's ruling on INFRA-10393 (option B): while a done issue's production check
 // is open, the launch of the slot whose claim works that check stands, as a retro's does after the close, so a
 // refused confirm of it waits for the next read and is not dropped. Once the check closes, once the issue is
-// stopped, and for every other task of the done issue, no launch is owed. Each attempt here is current and
-// unreported, as the generated production check's attempt is until the check reports.
+// stopped, once a person removed the legion label of the done root (a stop, R36), and for every other task of
+// the done issue, no launch is owed. Each attempt here is current and unreported, as the generated production
+// check's attempt is until the check reports.
 func TestADoneIssuesCheckerLaunchIsOwedWhileItsCheckIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,6 +41,9 @@ func TestADoneIssuesCheckerLaunchIsOwedWhileItsCheckIsOpen(t *testing.T) {
 			if _, err := rig.st.Pool().Exec(t.Context(), `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{name: "a label removal owes no launch", task: checkerTask.key, change: func(_ *testing.T, rig *checkerRig, _ record.ProductionCheck) {
+			rig.snapshot.Labeled = false
 		}},
 		{name: "a task the check's worker does not hold owes no launch", task: builderTask.key},
 	} {
