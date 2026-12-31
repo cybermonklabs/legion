@@ -13,6 +13,7 @@ import { LabelPill } from "../../components/Pill";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { nextPageRead, retryPages } from "../../components/read-button";
 import { ShowMore } from "../../components/ShowMore";
+import { foldPerson } from "../../lib/fold-person";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
@@ -33,12 +34,13 @@ const RELATION_LABELS: Record<string, string> = {
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   const queryClient = useQueryClient();
+  const person = foldPerson(login.trim());
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
-    getNextPageParam: nextOffsetPage,
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["people", login, "nodes"],
+    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });
 
   const read = usePageRead(["people", login, "nodes"], {
@@ -56,12 +58,12 @@ export function PersonPage(): ReactNode {
     );
   }
   if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;
-  const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+  const rows = nodes.data.pages.flatMap((page) => page.items ?? []);
 
   return (
     <section aria-label="Person">
       <RefreshFailed reads={[read]} what="this page" />
-      <PageHeader back={{ to: "/", words: "Inbox" }} title={nodes.data.pages[0]?.person ?? login}>
+      <PageHeader back={{ to: "/", words: "Inbox" }} title={person}>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
         </p>

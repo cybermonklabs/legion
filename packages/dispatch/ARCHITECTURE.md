@@ -65,6 +65,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
 
+- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+  The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
+  A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
+  `components/EarlyList.tsx` does the same for a list.
+
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+  It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
+
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
@@ -220,6 +228,8 @@ Each concern goes through one module (paths under `web/src/`):
   The shell leaves the screen first, so that its composers keep their words for their owner; then the first person's writes stop and the draft stores change hands, so that no leave prompt asks the second person about them; then the page reloads, once, and shows a Reload button where it is still there after `SAVE_BOUND_MS`.
   From the moment a check names another person, the write store starts and keeps no write: a box that saves as it closes, or an upload that still reads what it replaces, would send the first person's words as the second person.
   Nor does it once that person has signed out, since the write would name nobody and go out as whoever holds the cookie; after a session that ended by itself the check still names them, and the write waits for them.
+
+- Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that writes and removes a control hands the focus on through `components/focus-place.ts`, and one that writes nothing through `components/press-focus.ts` (below).
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, and an answer to one of those reads that comes later starts that bound again, so a removal in that time hands the focus on whoever made it, since the page cannot tell; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.

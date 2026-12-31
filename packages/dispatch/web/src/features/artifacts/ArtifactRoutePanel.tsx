@@ -11,6 +11,7 @@ import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
+import { KeptPanel } from "../shell/KeptPanel";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
@@ -54,13 +55,7 @@ export function ArtifactRoutePanel({
   const error = artifactRead?.error;
   const gone = (error instanceof ApiError && error.status === 404) || isArtifactDeleted(error);
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby="issue-artifacts-tab"
-      hidden={!active}
-      id="issue-artifacts-panel"
-      role="tabpanel"
-    >
+    <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
@@ -135,6 +130,6 @@ export function ArtifactRoutePanel({
           )
         ) : null
       ) : null}
-    </div>
+    </KeptPanel>
   );
 }

@@ -117,17 +117,16 @@ export function useInboxThreadRows({
 }): InboxThreadRows {
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
+  const reads = human && !asksOnly;
   const threads = useQuery({
     ...inboxThreadsQuery(),
-    enabled: human && !asksOnly && show === "inbox",
+    enabled: reads && show === "inbox",
   });
   const threadsRead = usePageRead(inboxThreadsQuery().queryKey, threads);
   const done = show === "done";
-  const dismissed = useInfiniteQuery({
-    ...dismissedThreadsQuery(),
-    enabled: human && !asksOnly && done,
-  });
-  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
+  const readsDone = reads && done;
+  const dismissed = useInfiniteQuery({ ...dismissedThreadsQuery(), enabled: readsDone });
+  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: readsDone });
   const answersRead = usePageRead(myAnswersQuery().queryKey, answers);
   const dismissedRead = usePageRead(dismissedThreadsQuery().queryKey, dismissed);
   const answersFailed = answersRead.kind !== "loading" && answersRead.kind !== "current";
@@ -149,9 +148,9 @@ export function useInboxThreadRows({
   );
   const pages = dismissedRead.replaced ? undefined : dismissed.data?.pages;
   const answerPages = answersRead.replaced ? undefined : answers.data?.pages;
-  const markQueries = (done ? (answerPages ?? []) : []).map((page) => {
+  const markQueries = (readsDone ? (answerPages ?? []) : []).map((page) => {
     const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
-    return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
+    return { ...myAgreementsQuery(askIds), enabled: askIds.length > 0 };
   });
   const marked = useQueries({ combine: marksByAnswer, queries: markQueries });
   const markReads = usePageReads(
@@ -177,7 +176,7 @@ export function useInboxThreadRows({
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
   const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
   const doneRead = useMemo(() => {
-    if (!done) return undefined;
+    if (!readsDone) return undefined;
     if (paged === undefined && !dismissedFailed) return undefined;
     if (answered === undefined && !answersFailed) return undefined;
     if (paged === undefined && answered === undefined) return undefined;
@@ -198,9 +197,9 @@ export function useInboxThreadRows({
     dismissed.hasNextPage,
     dismissedRead.replaced,
     dismissedFailed,
-    done,
     keptAt,
     paged,
+    readsDone,
   ]);
   const inboxRows = useMemo(
     () =>
@@ -213,12 +212,11 @@ export function useInboxThreadRows({
   );
   const read = done ? doneRead?.rows : inboxRows;
   const adoptedRows = useMotionHold(read, listRef, { of: motionScope });
-  const reads = human && !asksOnly;
   const readRefused = reads && (done ? dismissedRead.replaced : threadsRead.replaced);
   const fetched = done
     ? (dismissed.isFetched || dismissedFailed) && (answers.isFetched || answersFailed)
     : threads.isFetched;
-  const unread = done && doneRead?.behind !== undefined;
+  const unread = doneRead?.behind !== undefined;
   const outcome = useMemo<ThreadOutcome | undefined>(
     () =>
       read === undefined && !fetched && !readRefused
@@ -272,12 +270,12 @@ export function useInboxThreadRows({
     anyAnswered: [threadsRead, answersRead, dismissedRead].some(hasAnswer),
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError:
-      done && answersRead.replaced && answersRead.error instanceof Error
+      readsDone && answersRead.replaced && answersRead.error instanceof Error
         ? answersRead.error
         : undefined,
     answersRetry: { onRetry: () => void answers.refetch(), reads: [answersRead] },
     dismissedError:
-      done && dismissedRead.replaced && dismissedRead.error instanceof Error
+      readsDone && dismissedRead.replaced && dismissedRead.error instanceof Error
         ? dismissedRead.error
         : undefined,
     dismissedRetry: { onRetry: () => void dismissed.refetch(), reads: [dismissedRead] },
@@ -291,13 +289,13 @@ export function useInboxThreadRows({
     rows: listed,
     rowsRead,
     nextCursor:
-      done && read === shownOutcome?.rows && !more.isFetching
+      readsDone && read === shownOutcome?.rows && !more.isFetching
         ? behind === "answers"
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
     showMore:
-      done && behind !== undefined
+      behind !== undefined
         ? { read: nextPageRead(more), start: () => void more.fetchNextPage() }
         : undefined,
   };

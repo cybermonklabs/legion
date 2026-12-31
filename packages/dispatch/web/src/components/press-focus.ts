@@ -134,7 +134,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
         if (!focusNamed(press)) {
           if (!modalLeft(press)) {
             if (landings.length === 0 && focusEndsWithPress()) return;
-            back(byPointer ? isIdle : undefined);
+            back(null, byPointer ? isIdle : undefined);
           }
           if (focusLost()) focusPageMain(main.current, { preventScroll: true });
         }

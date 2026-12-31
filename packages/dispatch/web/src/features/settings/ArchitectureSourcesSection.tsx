@@ -54,6 +54,7 @@ function sourceName(source: SourceKey): string {
 }
 
 export const ARCHITECTURE_SOURCES_HEADING_ID = "architecture-sources-heading";
+const SOURCES_LOADING = "Loading architecture sources…";
 
 export function ArchitectureSourcesSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -159,7 +160,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       </p>
 
       {!projectsRead.replaced && (!opened || projects.data === undefined) ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
+        <p className={`mt-6 ${textMutedOnCanvas}`}>{SOURCES_LOADING}</p>
       ) : null}
       {projectsRead.replaced ? (
         <div className="mt-6">
@@ -191,7 +192,7 @@ export function ArchitectureSourcesSection(): ReactNode {
               <TableBody>
                 {rows.length === 0 ? (
                   <TableEmpty colSpan={5}>
-                    {loading ? "Loading architecture sources…" : "No architecture sources yet."}
+                    {loading ? SOURCES_LOADING : "No architecture sources yet."}
                   </TableEmpty>
                 ) : (
                   rows.map((source) => {
