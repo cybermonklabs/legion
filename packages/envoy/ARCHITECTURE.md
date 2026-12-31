@@ -804,19 +804,19 @@ The four share one module, which pins their dependency versions, and one image; 
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
-  The one exception there is a merger that the import converted from the older workflow, which moves to an approved new head on an imported worktree too, as below.
+  On an imported worktree the one exception is a merger that the import converted from the older workflow: it keeps its place there, but moves to an approved new head, as below.
   The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger or a generated retro.
   For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
   For a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
-  At each of its launches that producer's pass must stand: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
-  While its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends.
-  It reports the merge commit of its pull request as a generated merger does.
+  At each of its launches that producer's pass must stand, and no newer attempt of that producer's task may be under way: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
+  It reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import that holds its attempt, not by its id.
-  At an unchanged head the daemon opens the imported worktree again.
-  At a new head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.
+  At the imported launch's revision the daemon opens the imported worktree again.
+  At any other head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.
   The copy's name comes from the place key alone, so a later launch opens the same copy again.
   A merger in the issue's workspace stays in that workspace.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.

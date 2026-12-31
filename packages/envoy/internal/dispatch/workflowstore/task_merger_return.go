@@ -122,10 +122,10 @@ func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) w
 	return merger
 }
 
-// MergerReturnChecks returns the work a generated merger merges, that work's pull request and the
-// required CI checks that failed at the pull request's head. It names failed checks only while
-// the work is current, passing and undelivered and the open pull request still stands at the
-// work's reported head (R13, R23).
+// MergerReturnChecks returns the work a generated or converted merger merges (mergedWork), that
+// work's pull request and the required CI checks that failed at the pull request's head. It names
+// failed checks only while the work is current, passing and undelivered and the open pull request
+// still stands at the work's reported head (R13, R23).
 func (w *TaskWorkflow) MergerReturnChecks(merger *TaskAttempt) (source *TaskAttempt, pull *TaskPull, failed []string) {
 	source, pull, checks := w.mergerReturnChecks(merger)
 	for _, check := range checks {
@@ -169,7 +169,7 @@ func (w *TaskWorkflow) mergerConflictPullIdentity(source *TaskAttempt) ReportPul
 }
 
 func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *TaskPull, []TaskCheck) {
-	source := w.MergerSource(merger)
+	source := w.mergedWork(merger)
 	if source == nil || source.Report == nil {
 		return source, nil, nil
 	}

@@ -321,18 +321,36 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 // ConvertedMergerMayLaunch reports whether a converted merger whose latest launch is latest may
 // confirm a launch at place. The producer whose result binds the pull request (MergeProducer)
 // must have a pass that stands, as MergeEvidence asks: a stale pass offers the producer's task
-// again, and two writers must not work on one branch. A launch at a head other than latest's must
+// again, and two writers must not work on one branch. For the same reason no task whose earlier
+// result bound the pull request may have a newer attempt with no standing pass in its place: the
+// producer's task was taken again, or its fix started. A launch at a head other than latest's must
 // also find that producer's report at the pull request's present head: the head is the reported
 // commit, or a merge of main that carries the report.
 func (w *TaskWorkflow) ConvertedMergerMayLaunch(latest *AttemptLaunch, place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	if producer != nil && !producer.PassStands {
+	if producer != nil && !producer.PassStands || w.producerTakenAgain(place) {
 		return false
 	}
 	if latest == nil || latest.Placement != nil && latest.Placement.Revision == place.Revision {
 		return true
 	}
 	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
+func (w *TaskWorkflow) producerTakenAgain(place *report.Placement) bool {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		pull, slot, selected := ResultPullRequest(a), w.Slot(a.TaskKey), w.Plan.TaskByKey(a.TaskKey)
+		if pull == nil || pull.Number != place.PullRequest || !strings.EqualFold(pull.Repository, place.Repository) ||
+			slot == nil || slot.Serves != nil || selected == nil ||
+			!PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+			continue
+		}
+		if result := w.TaskResultAttempt(slot); result != nil && result.ID != a.ID && !result.PassStands {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
