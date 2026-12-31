@@ -3175,11 +3175,17 @@ async function unsavedOnItsLine(
     const sent = await send(scenarios, host, "person", words);
     await Bun.sleep(SETTLE_MS);
     await host.capture("in-the-queue");
-    if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
-      throw new Refusal("The message did not wait in the queue");
+    const waitsInTheQueue = async (): Promise<void> => {
+      if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
+        throw new Refusal("The message did not wait in the queue");
+    };
+    await waitsInTheQueue();
     const handOvers = async (): Promise<Json[]> => (await events("hand-over")).filter(({ identity }) => identity?.person?.id === sent.messageId);
     // A server hands a message over as a card only once it was taken CARD_AFTER_MS ago. Before that the message comes as the person's own turn.
-    if (comesAgain) await Bun.sleep(CARD_AFTER_MS);
+    if (comesAgain) {
+      await Bun.sleep(CARD_AFTER_MS);
+      await waitsInTheQueue();
+    }
     if (how === "a-new-server") {
       const old = serversOf(host).map(({ pid }) => pid);
       if (old.length === 0) throw new Refusal("The session has no server to kill");
@@ -4006,6 +4012,10 @@ async function awayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, a
     const goesOn = model.requests.slice(asked).find((each) => reads(each, `HOST-RECORDS-SHELL-RAN ${call}`));
     const inIt = goesOn === undefined ? null : howItStandsIn(goesOn, words.meanwhile);
     inTheTurn.withTheCommandsResult = inIt === null ? null : inIt.itself + inIt.quotes;
+    const accepted = hostRecords(await next.stored("records")).find(
+      ({ kind, payload }) => kind === "acceptance-attempt" && payload.identity.person?.id === ids.meanwhile
+    );
+    inTheTurn.acceptedAfterThePartsMetMs = accepted === undefined || partsMet.at === null ? null : accepted.recordedAt - partsMet.at;
   }
   const atTheEnd = serverStandings(host);
   const look = async (): Promise<Json> => {
