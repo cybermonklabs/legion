@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
         "//packages/envoy/infra/waitingmetrics",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
     ],
@@ -43,6 +44,7 @@ go_test(
     srcs = [
         "census_test.go",
         "generation_test.go",
+        "intake_backlog_test.go",
         "intake_test.go",
         "main_test.go",
         "reads_test.go",

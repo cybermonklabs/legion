@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/metrics",

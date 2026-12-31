@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -83,6 +84,7 @@ type Config struct {
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	Metrics      *metrics.Registry
+	Backlog      backlog.Report
 }
 
 type Receiver struct {
@@ -238,8 +240,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if sender == "" {
 		sender = bodyToken(body)
 	}
+	lane := delivery.LaneOf(route, kind)
 	out := r.config.Other
-	if delivery.LaneOf(route, kind) == delivery.LaneCI {
+	if lane == delivery.LaneCI {
 		out = r.config.CI
 	}
 	if ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
@@ -250,7 +253,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	owned = false
 	go func() {
 		defer release()
-		stored <- r.put(ctx, out, d.Message())
+		stored <- r.put(ctx, out, lane, d.Message())
 	}()
 	select {
 	case err = <-stored:
@@ -307,10 +310,22 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Message) error {
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	started := r.config.Clock.Now()
+	r.config.Backlog.Record(backlog.StoreStarted, lane, started)
+	mayBeStored := false
+	defer func() {
+		if err != nil && !mayBeStored {
+			r.config.Backlog.Record(backlog.NotStored, lane, started)
+		}
+	}()
 	backoff := 50 * time.Millisecond
 	for ctx.Err() == nil {
 		err := out.Put(ctx, msg)
+		mayBeStored = mayBeStored || (err != nil && !queue.DefinitelyNotStored(err))
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}

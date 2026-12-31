@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -60,7 +62,7 @@ func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
 			return ErrTooLarge
 		}
 		if key == "" || !utf8.ValidString(key) || !utf8.ValidString(value) {
-			return errors.New("invalid Pub/Sub message attribute")
+			return fmt.Errorf("%w: invalid Pub/Sub message attribute", errNotStored)
 		}
 	}
 	req := &pubsubpb.PublishRequest{
@@ -74,10 +76,14 @@ func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
 		return ErrTooLarge
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
 	resp, err := q.publisher.Publish(ctx, req, gax.WithRetry(nil))
 	if err != nil {
+		switch status.Code(err) {
+		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
+			return fmt.Errorf("%w: publish Pub/Sub message: %w", errNotStored, err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

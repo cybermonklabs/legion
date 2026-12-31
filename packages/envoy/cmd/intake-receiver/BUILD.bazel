@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/eventline",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/metrics",
@@ -47,6 +48,7 @@ go_test(
     name = "intake-receiver_test",
     size = "small",
     srcs = [
+        "backlog_test.go",
         "cli_test.go",
         "cloudrun_test.go",
         "contract_test.go",
@@ -96,5 +98,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "@com_github_stretchr_testify//require",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
     ],
 )

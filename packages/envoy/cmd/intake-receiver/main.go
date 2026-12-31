@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -128,7 +129,8 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	go func() { boot <- open(ctx, values, server, registry, logger) }()
+	counts := backlog.ForQueues(stdout, backlog.Receiver, values.QueueCI, values.QueueOther)
+	go func() { boot <- open(ctx, values, server, registry, logger, counts) }()
 	failed := false
 	listenerFailed := func(err error) {
 		logger.Error("receiver listener failed", "error", err)
@@ -168,7 +170,7 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	return 0
 }
 
-func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
+func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger, counts backlog.Report) error {
 	ci, err := queue.Open(ctx, values.QueueCI)
 	if err != nil {
 		return fmt.Errorf("open CI intake queue: %w", err)
@@ -191,6 +193,7 @@ func open(ctx context.Context, values receiver.Values, server *receiver.Server, 
 		GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret,
 		CI: ci, Other: other, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
 		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0),
+		Backlog:     counts,
 	})
 	if err != nil {
 		return err

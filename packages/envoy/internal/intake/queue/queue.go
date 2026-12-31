@@ -35,6 +35,14 @@ type Taken interface {
 // ErrTooLarge means the message exceeded a queue limit and was never sent.
 var ErrTooLarge = errors.New("intake queue message is too large")
 
+var errNotStored = errors.New("intake queue did not store the message")
+
+// DefinitelyNotStored reports whether a Put error proves the message was never stored.
+// A missing or inconclusive provider answer leaves the outcome unknown.
+func DefinitelyNotStored(err error) bool {
+	return errors.Is(err, errNotStored) || errors.Is(err, ErrTooLarge)
+}
+
 // LeaseDuration is the hold granted at Take and renewed by Keep.
 const LeaseDuration = 60 * time.Second
 

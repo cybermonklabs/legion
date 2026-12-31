@@ -275,6 +275,7 @@ go_library(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/reader",
@@ -1038,6 +1039,7 @@ go_test(
         "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
+        "intake_backlog_test.go",
         "intake_lifecycle_test.go",
         "intake_replay_test.go",
         "intake_settings_test.go",
@@ -1667,6 +1669,9 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [

@@ -7,6 +7,8 @@ body: |-
   permanent refusals, events that exhaust their retry time, events set aside by the operator, and
   CI events older than seven days to the failed queue. Operators can use `envoy-infra intake resend`
   to send those deliveries through the queues again.
+  For Pub/Sub work queues, the receiver, listener and resend command write count-only JSON
+  records to standard output. Definite publish failures correct the store's original minute.
   The listener tracks handled delivery IDs for 72 hours in `envoy_webhook_handled`, including
   deliveries from its direct HTTP routes. Reserve 25 GiB per JetStream replica for the bucket.
   Before enabling queue reading on an operator-managed hub, run `envoy-infra topology apply`

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 )
@@ -63,18 +64,15 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 		return usage("resend takes only --limit with a value from 1 to 10")
 	}
 
-	var failed, ci, other queue.Queue
-	settings := []struct {
-		name    string
-		address string
-		value   *queue.Queue
-	}{
-		{name: resendFailedSetting, value: &failed},
-		{name: resendCISetting, value: &ci},
-		{name: resendOtherSetting, value: &other},
+	type queueSetting struct {
+		name, address string
+		queue.Queue
 	}
-	for i := range settings {
-		setting := &settings[i]
+	failed := queueSetting{name: resendFailedSetting}
+	ci := queueSetting{name: resendCISetting}
+	other := queueSetting{name: resendOtherSetting}
+	settings := []*queueSetting{&failed, &ci, &other}
+	for _, setting := range settings {
 		setting.address = strings.TrimSpace(os.Getenv(setting.name))
 		if setting.address == "" {
 			return usage(setting.name + " is required")
@@ -89,7 +87,7 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 			stderrf(stderr, "envoy-infra intake resend: could not open the queue from %s\n", setting.name)
 			return 1
 		}
-		*setting.value = q
+		setting.Queue = q
 		if closer, ok := q.(io.Closer); ok {
 			defer func() {
 				if closer.Close() != nil {
@@ -99,10 +97,11 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 			}()
 		}
 	}
-	return resendBatch(ctx, failed, map[delivery.Lane]queue.Queue{delivery.LaneCI: ci, delivery.LaneOther: other}, *limit, stdout, stderr)
+	counts := backlog.ForQueues(stdout, backlog.Resend, ci.address, other.address)
+	return resendBatch(ctx, failed.Queue, map[delivery.Lane]queue.Queue{delivery.LaneCI: ci.Queue, delivery.LaneOther: other.Queue}, *limit, stdout, stderr, counts)
 }
 
-func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer) int {
+func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer, counts backlog.Report) int {
 	batchCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
 	batch, err := failed.Take(batchCtx, limit)
@@ -115,7 +114,7 @@ func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane
 	}
 	resent := 0
 	for _, item := range batch {
-		if err := resendDelivery(batchCtx, item, work, stdout, stderr); err != nil {
+		if err := resendDelivery(batchCtx, item, work, stdout, stderr, counts); err != nil {
 			stderrf(stderr, "envoy-infra intake resend: %s\n", err)
 			postponeResend(ctx, item, stderr)
 			continue
@@ -132,7 +131,7 @@ func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane
 	return 0
 }
 
-func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lane]queue.Queue, stdout, stderr io.Writer) error {
+func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lane]queue.Queue, stdout, stderr io.Writer, counts backlog.Report) error {
 	message := item.Message()
 	stored, err := delivery.Read(message)
 	if err != nil {
@@ -156,7 +155,12 @@ func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lan
 	lane := delivery.LaneOf(stored.Route, stored.Event())
 	call, cancel := context.WithTimeout(ctx, resendCallTimeout)
 	defer cancel()
-	if work[lane].Put(call, message) != nil {
+	started := time.Now()
+	counts.Record(backlog.StoreStarted, lane, started)
+	if err := work[lane].Put(call, message); err != nil {
+		if queue.DefinitelyNotStored(err) {
+			counts.Record(backlog.NotStored, lane, started)
+		}
 		return fmt.Errorf("delivery %q: could not verify a write to the %s queue", id, lane)
 	}
 	if item.Confirm(call) != nil {

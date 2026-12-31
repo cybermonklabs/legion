@@ -63,6 +63,11 @@ An HTTP/1.1 `headers_too_large` or `malformed` refusal written by the HTTP serve
 Native HTTP/2 refusals before the handler appear in the platform's request metrics when the platform records them.
 On Cloud Run, use `run.googleapis.com/requests` and `run.googleapis.com/request_count` to see which responses came from the frontend and which reached the container.
 
+For Pub/Sub work queues, the receiver writes an `intake backlog count` JSON line to standard output before the first publish attempt.
+It writes `store_started` once across retries and `not_stored` only if every attempt was definitely refused.
+Both records carry the same start time, so a late refusal corrects the minute when the store began.
+The line contains only `msg`, `operation`, `lane`, `producer`, and the UTC `time`.
+
 Each valid signature produces an `envoy.webhook` event line with the route, event, action, hook, body size and result (`stored`, `refused`, or `ignored` for Slack's challenge).
 Logs and event lines are JSON and omit raw request bodies.
 The event lines carry the program `intake-receiver`, replica hostname, run identity and sequence number. A mark reports that sequence each minute.

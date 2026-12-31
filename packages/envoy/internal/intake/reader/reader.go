@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 )
@@ -41,6 +42,7 @@ type Config struct {
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	OnHourFailed func(delivery.Lane)
+	Backlog      backlog.Report
 }
 
 // Reader takes stored deliveries for the lifetime of the listener.
@@ -296,6 +298,7 @@ func (r *Reader) confirm(ctx context.Context, lane delivery.Lane, item queue.Tak
 	call, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	if item.Confirm(call) == nil {
+		r.config.Backlog.Record(backlog.Acknowledged, lane, r.config.Clock.Now())
 		return true
 	}
 	if ctx.Err() != nil {
