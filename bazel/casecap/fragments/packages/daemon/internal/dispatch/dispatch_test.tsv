@@ -72,7 +72,6 @@
 ["TestTheDispatchClientsErrorHoldsNoTailOfThePassword"]	300
 ["TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes"]	300
 ["TestTransportFailureClassifiesEachRealServerShape"]	300
-["TestUnlandedIsACodedRefusalThatNoRetryChanges"]	300
 ["TestUnreachableClassifiesEachErrorShape"]	300
 ["TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug"]	300
 ["TestWebhookAppInstalledReadsDispatchsAnswer"]	300

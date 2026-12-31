@@ -8,9 +8,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,14 +73,14 @@ func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, bo
 	return response
 }
 
-func (r SettleRig) Invoke(t *testing.T, name string, as apitest.Sender, body map[string]any) api.LensInvokedForTest {
+func (r SettleRig) Invoke(t *testing.T, name string, as apitest.Sender, body map[string]any) issues.LensInvokedForTest {
 	t.Helper()
-	return apitest.DecodeBody[api.LensInvokedForTest](t, r.Posted(t, name, "/lenses", as, body))
+	return apitest.DecodeBody[issues.LensInvokedForTest](t, r.Posted(t, name, "/lenses", as, body))
 }
 
-func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens string) api.RiskWrittenForTest {
+func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens string) issues.RiskWrittenForTest {
 	t.Helper()
-	return apitest.DecodeBody[api.RiskWrittenForTest](t, r.Posted(t, name, "/risks", as, map[string]any{
+	return apitest.DecodeBody[issues.RiskWrittenForTest](t, r.Posted(t, name, "/risks", as, map[string]any{
 		"lens": lens, "heading": name, "early_warning": "It shows early.", "prevention": "It is kept from happening.",
 	}))
 }

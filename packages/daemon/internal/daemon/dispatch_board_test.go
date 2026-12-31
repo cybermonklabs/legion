@@ -49,6 +49,8 @@ type liveDispatch struct {
 	events            map[string]map[int64]json.RawMessage
 	idReads           []liveDispatchIDRead
 	numbered          int64
+	filled            map[string]map[int64]liveFilledEvent
+	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
 	rankInputs        dispatch.RankReadSet
@@ -62,6 +64,7 @@ type liveDispatch struct {
 	listingArrived    chan struct{}
 	parkedListing     bool
 	fed               map[string]int64
+	keptLogs          map[string]bool
 	numberedHistory   bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
@@ -274,7 +277,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
-		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
+		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
@@ -407,7 +410,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") {
+		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
 		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
@@ -422,6 +425,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.serveLog(key, req, w)
+		return
+	}
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("ids") {
+		b.readEvent(key, req, w)
 		return
 	}
 	if b.approvals.serve(w, req) {
@@ -832,7 +840,11 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	b.issues[key] = issue
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
-	if !retained && !fed {
+	stored := fed || b.keptLogs[key]
+	if !stored {
+		b.unloggedLocked(key, issue.listedSeq, "the board's "+kind+" write")
+	}
+	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
 	body := payload()
@@ -840,7 +852,7 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	if retained {
 		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
 	}
-	if fed {
+	if stored {
 		id := b.nextEventIDLocked()
 		raw, err := json.Marshal(map[string]any{
 			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
@@ -852,6 +864,16 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 		b.putEvent(key, id, raw)
 	}
 	return kept
+}
+
+func (b *liveDispatch) unloggedLocked(key string, seq int64, write string) {
+	if b.unlogged == nil {
+		b.unlogged = map[string]map[int64]string{}
+	}
+	if b.unlogged[key] == nil {
+		b.unlogged[key] = map[int64]string{}
+	}
+	b.unlogged[key][seq] = write
 }
 
 func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
@@ -1145,6 +1167,15 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 			}
 		}
 	}
+	if filled := b.filled[key]; len(filled) != 0 {
+		seq := liveEventSeq(b.t, key, event)
+		if kept, ok := filled[seq]; ok {
+			b.t.Errorf("the board would store event %d of %s at sequence %d, where the idle rig's fake already gave the filled event %d: Dispatch numbers each event of an issue once", id, key, seq, kept.id)
+		}
+	}
+	if b.filledIDLocked(id) {
+		b.t.Errorf("the board would give event %d of %s the id of a filled event: Dispatch numbers each event once", id, key)
+	}
 	b.events[key][id] = event
 }
 
@@ -1183,6 +1214,31 @@ func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, i
 	}
 	b.putEvent(key, id, stored)
 	return stored, id
+}
+
+func (b *liveDispatch) standingReport(issue, run string) (report.Receipt, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receipt := b.reportReceipts[b.latestReports["/api/v2/issues/"+issue+"/runs/"+run]]
+	return receipt, receipt.ID != "" && (receipt.Status == report.Accepted || receipt.Status == report.Applied)
+}
+
+func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	id := b.nextEventIDLocked()
+	numbered := maps.Clone(build(issue.listedSeq))
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
+	}
+	b.putEvent(key, id, stored)
+	return issue.listedSeq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 func (b *liveDispatch) skipEventID() int64 {
@@ -1304,6 +1360,51 @@ func (b *liveDispatch) holdsEventID(id int64) bool {
 			return true
 		}
 	}
+	return b.filledIDLocked(id)
+}
+
+type liveFilledEvent struct {
+	id  int64
+	raw json.RawMessage
+}
+
+func (b *liveDispatch) fillLocked(key string, seq int64, build func(id int64) (json.RawMessage, error)) (json.RawMessage, error) {
+	if kept, ok := b.filled[key][seq]; ok {
+		return kept.raw, nil
+	}
+	if write, took := b.unlogged[key][seq]; took {
+		b.t.Errorf("the idle rig's fake would fill sequence %d of %s, which %s took without logging an event there: Dispatch answers that write's event at its sequence", seq, key, write)
+	}
+	id := b.nextEventIDLocked()
+	raw, err := build(id)
+	if err != nil {
+		return nil, err
+	}
+	if b.filled == nil {
+		b.filled = map[string]map[int64]liveFilledEvent{}
+	}
+	if b.filled[key] == nil {
+		b.filled[key] = map[int64]liveFilledEvent{}
+	}
+	b.filled[key][seq] = liveFilledEvent{id: id, raw: raw}
+	return raw, nil
+}
+
+func (b *liveDispatch) filledEventLocked(key string, id int64) (json.RawMessage, bool) {
+	for _, kept := range b.filled[key] {
+		if kept.id == id {
+			return kept.raw, true
+		}
+	}
+	return nil, false
+}
+
+func (b *liveDispatch) filledIDLocked(id int64) bool {
+	for key := range b.filled {
+		if _, ok := b.filledEventLocked(key, id); ok {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1317,6 +1418,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
 	stored, ok := b.events[key][id]
+	if !ok {
+		stored, ok = b.filledEventLocked(key, id)
+	}
 	b.mu.Unlock()
 	if !ok {
 		_, _ = io.WriteString(w, `[]`)
@@ -1366,6 +1470,12 @@ func (b *liveDispatch) feeds(key string) bool {
 	defer b.mu.Unlock()
 	_, fed := b.fed[key]
 	return fed
+}
+
+func (b *liveDispatch) keepLogOf(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keptLogs[key] = true
 }
 
 func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {

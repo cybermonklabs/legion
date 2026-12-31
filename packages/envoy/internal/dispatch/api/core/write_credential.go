@@ -76,6 +76,18 @@ func credentialEnded(refusal error) bool {
 	return errors.Is(refusal, identity.ErrNoIdentity)
 }
 
+type KeyRecordKey struct{}
+
+func withKeyRecord(ctx context.Context) context.Context {
+	return context.WithValue(ctx, KeyRecordKey{}, true)
+}
+
+func RefuseWrite(ctx context.Context, held *WriteCredential, refusal error) error {
+	ForgetEndedCaller(ctx, held.Header, refusal)
+	DropKeyedAnswer(ctx)
+	return &WriteCredentialRefusal{Err: refusal}
+}
+
 const commitAnswerBound = time.Second
 
 // CredentialStandsOn judges the credential of r as its next request would find it, for a write that
