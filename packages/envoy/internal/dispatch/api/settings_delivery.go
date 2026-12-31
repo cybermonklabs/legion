@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,8 +92,11 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		token, err = client.Token(ctx, source.InstallationID)
 	}
 	if err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) {
-			core.WriteError(w, r, apicode.DeliverySettingsAccess, err.Error())
+		if words := architecture.AccessWords(err); words != "" {
+			s.Log().Warn("dispatch: GitHub refused the delivery settings' access check",
+				append([]any{"operation", core.RouteName(r.Context()), "code", apicode.DeliverySettingsAccess.Name(), "repository", repoOwner + "/" + repoName},
+					apirefusal.LogFields(err)...)...)
+			core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("Dispatch cannot read the deploy repository %s/%s: %s", repoOwner, repoName, words))
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -105,7 +110,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			limited, rateLimited := githubapp.AsRateLimit(err)
 			switch {
 			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
-				refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, githubapp.Reason(err))
+				s.Log().Warn("dispatch: GitHub did not answer the read of a delivery workflow",
+					append([]any{"operation", core.RouteName(r.Context()), "code", apicode.GitHubUnreadable.Name(), "repository", repoOwner + "/" + repoName, "field", workflow.field},
+						apirefusal.LogFields(err)...)...)
+				refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q. Nothing was saved", workflow.field, *workflow.path)
 				if rateLimited && limited.Wait > 0 {
 					refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 				}
@@ -115,7 +123,10 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 				core.WriteError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
 				return
 			case ok && status.Status == http.StatusForbidden:
-				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, githubapp.Reason(err)))
+				s.Log().Warn("dispatch: the GitHub App cannot read a delivery workflow",
+					append([]any{"operation", core.RouteName(r.Context()), "code", apicode.DeliverySettingsAccess.Name(), "repository", repoOwner + "/" + repoName, "field", workflow.field},
+						apirefusal.LogFields(err)...)...)
+				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s", repoOwner, repoName))
 				return
 			}
 			s.WriteHandlerError(w, r, err)
