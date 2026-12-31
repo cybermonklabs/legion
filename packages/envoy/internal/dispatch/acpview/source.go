@@ -292,6 +292,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 	}
 	answer := historyPage{V: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID, Frames: []json.RawMessage{}}
 	if !ours {
+		answer.Supported = new(bool)
 		return agentstream.Frame(encode(answer)), nil
 	}
 	if at.log != c.log.name {
@@ -328,6 +329,7 @@ type historyPage struct {
 	SessionID string            `json:"session_id"`
 	Frames    []json.RawMessage `json:"frames"`
 	Earlier   string            `json:"earlier,omitempty"`
+	Supported *bool             `json:"supported,omitempty"`
 	Picture   *pictureRead      `json:"image,omitempty"`
 }
 

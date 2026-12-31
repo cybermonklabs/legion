@@ -1626,6 +1626,21 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 	}
 }
 
+func TestAViewWhoseStartTheLauncherDroppedHasNoEarlierTurns(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "Ask 1"), said("m1", "Answer 1"), person("d2", "Ask 2"), said("m2", "Answer 2"))
+	l.drop(2)
+	source := newSource(t, l, agentstream.NewMemory())
+	if replay := watch(t, source).replay(); replay.Earlier != nil || replay.fromTheStart {
+		t.Fatalf("the view says where earlier turns are, or that this is all: %v", replay.fromTheStart)
+	}
+	answer, err := source.History(t.Context(), dispatchSession, contracts.AgentStreamHistoryProbe)
+	if err != nil || !strings.Contains(string(answer), `"supported":false`) {
+		t.Errorf("the page asks for earlier turns and gets %s, %v, want that none can come", answer, err)
+	}
+}
+
 func TestAPlaceThatNoPageGaveOut(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

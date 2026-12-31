@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
@@ -24,6 +25,7 @@ const (
 	keptProject
 	keptQuestion
 	keptNoProject
+	keptAgent
 	keptBroadcast
 	keptCheck
 	keptDryRun
@@ -32,7 +34,8 @@ const (
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
+// member reads. keptAgent is one of these that asks the agent of the path: who no longer sees that agent gets the answer
+// for one that nobody knows. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
 // the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
 // and keptDryRun is the dry run, which names none.
 var keptAnswers = map[string]keptAnswer{
@@ -45,10 +48,10 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/result-carries":         keptCheck,
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
-	"POST /agents/{session_id}/interrupts":     keptNoProject,
+	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
-	"POST /agents/{session_id}/rewinds":        keptNoProject,
-	"POST /agents/{session_id}/settings":       keptNoProject,
+	"POST /agents/{session_id}/rewinds":        keptAgent,
+	"POST /agents/{session_id}/settings":       keptAgent,
 	"POST /broadcasts":                         keptBroadcast,
 	"DELETE /credential-grants/{id}":           keptNoProject,
 	"POST /credential-grants/{id}/revoke":      keptNoProject,
@@ -132,6 +135,10 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		return false
 	}
 	names, refused := keptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
+	ofForm := held.Status != nil && *held.Status == http.StatusBadRequest
+	if names == keptAgent && !ofForm && (&conversations.Server{Server: s.Server}).RefusesRepeat(w, r) {
+		return false
+	}
 	ofResult := names == keptCheck || names == keptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -171,7 +178,7 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptBroadcast || refused {
+	if names == keptNoProject || names == keptAgent || names == keptBroadcast || refused {
 		return s.refuseOtherWriter(r, held)
 	}
 	ctx := r.Context()
