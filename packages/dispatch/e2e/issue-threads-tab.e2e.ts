@@ -30,6 +30,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { threadCard } from "./editor";
 import {
@@ -2233,7 +2234,7 @@ test("a thread the reader took no part in shows the issue's mark, opening it wri
     const writes: string[] = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (request.method() !== "GET" && /^\/api\/v[12]\/me\//.test(pathname)) {
+      if (request.method() !== "GET" && apiPath(pathname)?.startsWith("me/")) {
         writes.push(`${request.method()} ${pathname}`);
       }
     });
