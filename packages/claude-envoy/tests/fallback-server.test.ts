@@ -1855,7 +1855,7 @@ describe("executeFallbackTool state on failure", () => {
     await session.tool("envoy_subscribe", [ALPHA])
     expect([...session.registered]).toEqual([`${issue}.>`, ALPHA])
 
-    await session.tool("envoy_subscribe", [issue])
+    await session.tool("envoy_subscribe", [`${issue}.>`])
     await session.tool("envoy_unsubscribe", ["dispatch.issue.DSP.DSP-1.>"])
     expect([...session.registered]).toEqual([ALPHA])
     expect([...session.tracker.followed]).toEqual([ALPHA])

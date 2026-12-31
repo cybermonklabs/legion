@@ -371,6 +371,33 @@ describe("the names the agent asked for that the ledger persists", () => {
   });
 });
 
+describe("a name whose topic the ledger leaves out", () => {
+  const following = async () => {
+    ledger = createDeliveryLedger({
+      host: { ...host, followedSubjects: () => host.followed, askedSubjects: () => [ISSUE, TEAM] },
+      now: () => clock.now,
+    });
+    host.followed = [ISSUE, TEAM];
+    await ledger.followedChanged();
+  };
+
+  test("goes with a follow that is undone as the session is left", async () => {
+    await following();
+    await ledger.leave([TEAM]);
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE], asked: [ISSUE] });
+  });
+
+  test("goes with an unfollow that is saved ahead of its call", async () => {
+    await following();
+    await ledger.unfollow([TEAM]);
+    expect(host.writes.at(-1)?.state).toEqual({
+      topics: [ISSUE],
+      asked: [ISSUE],
+      unfollowed: [TEAM],
+    });
+  });
+});
+
 describe("the person's unfollows the ledger persists", () => {
   test("are written with the followed subjects, until released or followed again", async () => {
     host.followed = [AGENT, ISSUE, TEAM];

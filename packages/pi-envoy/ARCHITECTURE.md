@@ -40,8 +40,10 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted or the tool answers that its own one failed; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session's records name a new follow before its registration is sent, so neither a crash nor a failed registration loses it.
   A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
+  When another extension cancels that change, the list gets the topic back at the end of its tag, also where the registration failed, since the session goes on following it.
   An unfollow that the agent makes while the session opens is saved as a change of the saved list before its call, since the session does not follow those topics yet.
-  A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
+
+- A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
   A person's unsubscribe counts only once it is saved.
@@ -93,6 +95,8 @@ claude-envoy is the same design for Claude Code.
 - A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
   It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
   Private addresses and role lanes stay, since no saved follow names them.
+  The saved list leaves out a topic that Legion's plugin follows only for a role (`subscribeLegionNotice`), so a resume takes it out as well, and it returns with the claim of its role, when the plugin follows it again.
+  A notice that was stored on it before then is not shown.
   Where the list has no mark, as an older plugin saved it, or no follow was ever saved, the session also follows what its row holds, so that no follow is lost.
   A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
 

@@ -170,7 +170,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
   A change takes its number when it is asked for, not when its turn comes.
   A removal keeps that number through each retry.
-  A release that only tidies up, for a subagent that ended or at a resume, leaves a topic that a waiting follow asks for.
+  A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
+  Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
   A host names exact topics to the listener, in an unsubscribe and in a registration.
@@ -294,6 +295,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
+  A follow that still waits for its turn counts with the names it was asked for, so an unfollow of `<topic>.>` leaves its `<topic>` too.
   The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   `createRemovals` asks it before it saves the request, so a restart or a second process ends the saved topics and no others.
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.

@@ -5216,7 +5216,8 @@ function installDelivery(
     let error: unknown;
     const released = await removeTopics(topicTurns, {
       isFollowed: (topic) =>
-        id === vars.sessionID && (parentTopicHeld(topic) || childTopicHeld(topic)),
+        id === vars.sessionID &&
+        (parentTopicHeld(topic) || childTopicHeld(topic) || topicTurns.isAwaited(topic)),
       cleared: async (topics) => {
         if (sessionOpen(id)) await saves.settle(ledger?.released(topics, removal.shortKeys));
       },
@@ -7968,7 +7969,7 @@ function installRegistration(
           : closed.filter((subject) => !roleTopics.names(subject));
       for (const subject of closed) dropFollow(subject);
       if (subjects.length === 0 || id === "") return;
-      const turn = topicTurns.remove(subjects);
+      const turn = topicTurns.removeUnawaited(subjects);
       void inTopicTurns(
         subjects,
         () =>
@@ -8538,7 +8539,7 @@ function installReconcile(
         handle.check();
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
-      const turn = topicTurns.remove(topics);
+      const turn = topicTurns.removeUnawaited(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
         async () => {
@@ -8626,7 +8627,7 @@ function installReconcile(
     subjects: readonly string[]
   ): Promise<void> => {
     for (const subject of subjects) dropFollow(subject);
-    const turn = topicTurns.remove(subjects);
+    const turn = topicTurns.removeUnawaited(subjects);
     await inTopicTurns(
       subjects,
       async () => {
@@ -11051,6 +11052,7 @@ function installEnvoyToolExecute(
     dropFollow,
     isOpening,
     savedWhileOpening,
+    ledgerFollowedChanged,
     saveFollows,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
@@ -11182,8 +11184,9 @@ function installEnvoyToolExecute(
               error = messageFor(failure);
             }
             if (registrations.visit() !== visit) return leftSession(error);
-            pendingFollows.delete(pending);
+            const savedAgain = pendingFollows.delete(pending) ? ledgerFollowedChanged() : undefined;
             await saving;
+            await saves.settle(savedAgain);
             return subscribedTopics(
               subscribeAnswer({ requested: following, followedBefore, refused, warnings, error }),
               saves
