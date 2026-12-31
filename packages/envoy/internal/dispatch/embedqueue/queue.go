@@ -40,10 +40,8 @@ type Deps struct {
 	Clock          clock.Clock
 	proven         *proof
 	enqueued       chan struct{}
-	idle           func()
-	coverageParked func(awaitingAnswer bool)
-	scanWaiting    func(at time.Time, ok bool)
 	pace           *embed.RateLimitedEmbedder
+	depsHooks
 }
 
 func (d Deps) clock() clock.Clock {
@@ -146,30 +144,6 @@ func (d Deps) batchReady(ctx context.Context) (bool, error) {
 	}
 	active, _, err := d.embedderActive(ctx)
 	return active, err
-}
-
-// ProcessBatch works off one batch of the due items of embedding_queue.
-//
-// markKeptRowsDead marks dead, in embeddings, the row that holds the vector of each item that a
-// confirmed failure makes dead in embedding_queue. While the kept triggers stand, a changed text
-// and a dead item are written to that row too, for a rollback.
-func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
-	if ready, err := deps.batchReady(ctx); err != nil || !ready {
-		return 0, 0, false, false, err
-	}
-	rows, _, err := scanPending(ctx, deps, nil, scanStart)
-	if err == nil {
-		rows, err = withoutHeldOwners(ctx, deps, rows)
-	}
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	rows, settled, err := settleStored(ctx, deps, rows)
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
-	return settled + succeeded, failed, blocked, throttled, err
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
