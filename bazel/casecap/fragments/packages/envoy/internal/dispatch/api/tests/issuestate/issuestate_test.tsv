@@ -5,6 +5,7 @@
 ["TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle"]	300
 ["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
 ["TestAClosedIssueTakesItsRoleHolders"]	300
+["TestAClosesEventCarriesTheRowsFinalClosedAt"]	300
 ["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300
 ["TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne"]	300
 ["TestACreateRacingItsParentsCloseIsRefusedEitherWay"]	300

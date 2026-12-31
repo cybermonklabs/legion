@@ -32,6 +32,7 @@
 ["TestARecordWriteRolledBackAppendsNoEventAndNoRecord"]	300
 ["TestARefillOneServerMetIsARefillOnTheOther"]	300
 ["TestARefusedDueDateChangesNothingAndWritesNoEvent"]	300
+["TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose"]	300
 ["TestAResolvedPriorityEventWakesNoSession"]	300
 ["TestARoleSessionWritesNoRecordOfAnIssue"]	300
 ["TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases"]	300
@@ -120,6 +121,7 @@
 ["TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens"]	300
 ["TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority"]	300
 ["TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader"]	300
+["TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose"]	300
 ["TestEveryRouteAnsweringAnIssueCarriesItsDueDate"]	300
 ["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
 ["TestInheritedValuesStopAtTheProjectEdge"]	300
@@ -133,6 +135,8 @@
 ["TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration"]	300
 ["TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep"]	300
 ["TestIssueBlockerEvidenceReadsReopenBeyondEventPageLimit"]	300
+["TestIssueChildrenBlockersAtACutReadTheCut"]	300
+["TestIssueChildrenCarryEachBlockersTitleAndStatus"]	300
 ["TestIssueChildrenSubtreeRollup"]	300
 ["TestIssueCollaboratorsAskNoListener"]	300
 ["TestIssueCollaboratorsFoldsLoginsAndSortsSessions"]	300
@@ -202,22 +206,14 @@
 ["TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion"]	300
 ["TestIssueTitlesAreCappedOnCreateAndRetitle"]	300
 ["TestListIssueAsksOpenQueryUsesAsksOpenIndex"]	300
-["TestListIssuePagesCoverAFilteredListingOnce"]	300
-["TestListIssuesCarriesCreatorAndCreationTime"]	300
 ["TestListIssuesExcludesOpenAsksOnClosedIssues"]	300
 ["TestListIssuesFiltersByClosedWindow"]	300
 ["TestListIssuesFiltersByUpdatedSince"]	300
-["TestListIssuesFiltersStillApplyBesidePaging"]	300
 ["TestListIssuesIncludesEventUpdatedIssuesSinceWatermark"]	300
 ["TestListIssuesKeepsASubMicrosecondBoundsMeaning"]	300
-["TestListIssuesOrdersTiesByKeyAmongOtherIssues"]	300
 ["TestListIssuesPinnedFilterAndLabels"]	300
-["TestListIssuesRefusesAPageItCannotServe"]	300
 ["TestListIssuesReportsLastSequenceAfterEvent"]	300
-["TestListIssuesServesTheRequestedPage"]	300
-["TestListIssuesWithoutPagingAnswersEveryIssue"]	300
 ["TestMissingIssueReadKeepsTheConnectionsPreparedStatements"]	300
-["TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock"]	300
 ["TestParentCrossesAProjectAndStillRefusesACycle"]	300
 ["TestPersonalIssueCreateTokensKeepAuthorityBoundaries"]	300
 ["TestPersonalTokenAPIsBoundIssueCreateDelegation"]	300
