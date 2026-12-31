@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1065,7 +1066,7 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 			rig := newRuleRig(t, on)
 			parent := rig.File(t, "Parent patched with an option", "in_progress", "")
 			child := rig.File(t, "Child the option would move", "todo", parent)
-			write := patchOf(parent, map[string]any{"status": "done", "include_children": true})
+			write := apitest.PatchOf(parent, map[string]any{"status": "done", "include_children": true})
 			response := rig.Send(t, write)
 			if on {
 				requireRuleRefusal(t, write.String(), response, []ruleHolder{
@@ -1281,7 +1282,7 @@ func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 	rig := newRepeatRig(t)
 	label := func(t *testing.T, issue, label string) {
 		t.Helper()
-		if labelled := rig.Send(t, patchOf(issue, map[string]any{"labels": []string{label}})); labelled.Code != http.StatusOK {
+		if labelled := rig.Send(t, apitest.PatchOf(issue, map[string]any{"labels": []string{label}})); labelled.Code != http.StatusOK {
 			t.Fatalf("label %s: status=%d body=%s", issue, labelled.Code, labelled.Body.String())
 		}
 	}
@@ -1508,7 +1509,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 				t.Run(fmt.Sprintf("%s with the rule on %t", test.option, on), func(t *testing.T) {
 					named, body, _ := test.seed(t, rig.RuleRig, "Fenced "+test.option)
 					stale := apitest.IssueLastSeq(t, rig.Database, named)
-					if retitled := rig.Send(t, patchOf(named, map[string]any{"title": "Retitled by another writer"})); retitled.Code != http.StatusOK {
+					if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled by another writer"})); retitled.Code != http.StatusOK {
 						t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 					}
 					before := rig.Quiet(t)
@@ -1670,7 +1671,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 			if step != 1 {
 				return
 			}
-			if retitled := rig.Send(t, patchOf(named, map[string]any{"title": "Retitled between two steps"})); retitled.Code != http.StatusOK {
+			if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled between two steps"})); retitled.Code != http.StatusOK {
 				t.Fatalf("retitle %s between two steps: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 			}
 		})
@@ -1801,7 +1802,7 @@ type sweptAsks struct {
 	swept map[string][][]string
 }
 
-func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (s *sweptAsks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	if stripUnindexed {
 		ids := make([]string, 0, len(asks))
 		for _, ask := range asks {
@@ -2202,7 +2203,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 200", write, first.Code, first.Body.String())
 		}
 		apitest.LoseAnswer(t, rig.Database, key)
-		if retitled := rig.Send(t, patchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
+		if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled after the lost answer"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
 		again := rig.KeyedStatusChange(t, write, key)
@@ -2266,7 +2267,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		write := apitest.StatusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
 		resume := rig.stopAfterStep(t, write, key, 1)
 		rig.lapse(t, key)
-		if retitled := rig.Send(t, patchOf(named, map[string]any{"title": "Retitled after the holder died"})); retitled.Code != http.StatusOK {
+		if retitled := rig.Send(t, apitest.PatchOf(named, map[string]any{"title": "Retitled after the holder died"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
 		before := apitest.LastEventID(t, rig.Database)
@@ -2513,7 +2514,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 
 		stale := rig.File(t, "Issue whose settled close is stale", "in_progress", "")
 		staleSeq := apitest.IssueLastSeq(t, rig.Database, stale)
-		if retitled := rig.Send(t, patchOf(stale, map[string]any{"title": "Retitled before the repeat"})); retitled.Code != http.StatusOK {
+		if retitled := rig.Send(t, apitest.PatchOf(stale, map[string]any{"title": "Retitled before the repeat"})); retitled.Code != http.StatusOK {
 			t.Fatalf("retitle %s: status=%d body=%s", stale, retitled.Code, retitled.Body.String())
 		}
 		staleWrite := apitest.StatusChangeOf(stale, map[string]any{"status": "done", "expected_sequence": staleSeq})
@@ -2678,7 +2679,7 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 
 	stale := rig.File(t, "Issue changed since its read", "in_progress", "")
 	staleSeq := apitest.IssueLastSeq(t, rig.Database, stale)
-	if retitled := rig.Send(t, patchOf(stale, map[string]any{"title": "Issue retitled since its read"})); retitled.Code != http.StatusOK {
+	if retitled := rig.Send(t, apitest.PatchOf(stale, map[string]any{"title": "Issue retitled since its read"})); retitled.Code != http.StatusOK {
 		t.Fatalf("retitle %s: status=%d body=%s", stale, retitled.Code, retitled.Body.String())
 	}
 	answers = append(answers, answer{"stale.json", rig.Send(t, apitest.StatusChangeOf(stale, map[string]any{

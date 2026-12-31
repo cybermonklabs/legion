@@ -403,3 +403,43 @@ func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 		t.Fatalf("control: the ask carries the state %q to %s, want answered", state, apitest.BrokerTestPerson)
 	}
 }
+
+func TestAnExactKeySearchUsesItsTransactionsCurrentGrants(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig, _, taken := newSnapshotSearchRig(t, hook, false)
+	cut := apitest.DatabaseCut(t, rig.Database)
+	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	apitest.FillTextVersionsPast(t, rig.Database, cut)
+	hook.Armed.Store(true)
+	path := "/api/v1/search/results?" + url.Values{"q": {taken}, "kind": {"issue"}}.Encode()
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "search by key after losing the project", response, http.StatusOK)
+	if !hook.Ran.Load() {
+		t.Fatal("the project was not taken before the key transaction")
+	}
+	if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); holdsIssue(answer, taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner := rig.AsPerson(t, http.MethodGet, path, nil)
+	apitest.RequireTaken(t, "search the key as its owner", owner, http.StatusOK)
+	if !holdsIssue(apitest.DecodeBody[displaymodel.SearchResponse](t, owner), taken) {
+		t.Errorf("the owner's control lost the issue %s: %s", taken, owner.Body)
+	}
+	past := testserver.WithAsOf(t, path, cut)
+	response = rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, past, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "search the past key with current grants", response, http.StatusOK)
+	if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); holdsIssue(answer, taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the historical key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner = rig.AsPerson(t, http.MethodGet, past, nil)
+	apitest.RequireTaken(t, "search the past key as its owner", owner, http.StatusOK)
+	if !holdsIssue(apitest.DecodeBody[displaymodel.SearchResponse](t, owner), taken) {
+		t.Errorf("the owner's past control lost the issue %s: %s", taken, owner.Body)
+	}
+}
+
+func holdsIssue(answer displaymodel.SearchResponse, key string) bool {
+	return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "issue" && hit.ID == key })
+}
