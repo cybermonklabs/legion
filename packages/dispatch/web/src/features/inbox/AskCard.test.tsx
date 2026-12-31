@@ -56,6 +56,7 @@ import {
   type DrawnCard,
   firstAnswer,
   installAskCardApiMocks,
+  keyedCard,
   openAsk,
   renderCard,
   thread,
@@ -2911,3 +2912,99 @@ test("an outline card draws no thread of its own, open or answered, and keeps th
     outline.unmount();
   }
 });
+
+const SECOND_PRESSES = ["in the same tick", "while the first is out", "as a key repeat"] as const;
+
+async function pressSendTwice(
+  user: ReturnType<typeof userEvent.setup>,
+  target: HTMLElement,
+  second: (typeof SECOND_PRESSES)[number],
+  sent: () => number
+): Promise<void> {
+  const send = { bubbles: true, cancelable: true, code: "Enter", ctrlKey: true, key: "Enter" };
+  if (second === "in the same tick") {
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+    });
+  } else if (second === "while the first is out") {
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(sent()).toBe(1));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  } else {
+    await user.keyboard("{Control>}{Enter>}");
+    await waitFor(() => expect(sent()).toBe(1));
+    act(() => {
+      (document.activeElement ?? target).dispatchEvent(
+        new KeyboardEvent("keydown", { ...send, repeat: true })
+      );
+    });
+    await user.keyboard("{/Enter}{/Control}");
+  }
+  await act(async () => {
+    await new Promise((settle) => setTimeout(settle, 50));
+  });
+}
+
+for (const second of SECOND_PRESSES) {
+  test(`Ctrl+Enter pressed twice ${second} on a picked option sends one answer`, async () => {
+    const user = userEvent.setup();
+    const open = answeredAsk({ answer: null, state: "open" });
+    const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const { view } = renderCard(
+      <KeymapProvider>
+        <AskCard
+          ask={open}
+          frame="block"
+          getAskThread={async () => thread(open)}
+          initialThread={thread(open)}
+          onAnswered={() => {}}
+        />
+      </KeymapProvider>
+    );
+    try {
+      const choice = await view.findByRole("radio", { name: "Ship" });
+      await user.click(choice);
+      expect(choice).toHaveFocus();
+      await pressSendTwice(user, choice, second, () => send.mock.calls.length);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`Ctrl+Enter pressed twice ${second} in the answer box sends one answer`, async () => {
+    const user = userEvent.setup();
+    const open = answeredAsk({ answer: null, options: [], state: "open" });
+    const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const { view } = renderCard(keyedCard(open));
+    try {
+      const box = await view.findByRole("textbox", { name: "Your answer" });
+      await user.type(box, "Ship on Friday.");
+      await pressSendTwice(user, box, second, () => send.mock.calls.length);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`Ctrl+Enter pressed twice ${second} in an approval's note box sends one reply and no approval`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-note-twice-${SECOND_PRESSES.indexOf(second)}` };
+    const answer = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const posted = answerIssueComments().mockReturnValue(Promise.withResolvers<Comment>().promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const box = await scope.findByRole("textbox", NOTE);
+      await user.type(box, APPROVAL_NOTE);
+      await pressSendTwice(user, box, second, () => posted.mock.calls.length);
+      expect({ approvals: answer.mock.calls.length, replies: posted.mock.calls.length }).toEqual({
+        approvals: 0,
+        replies: 1,
+      });
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}

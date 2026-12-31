@@ -90,8 +90,9 @@ export function useAskCardKeys(
     const held = card();
     const focus = document.activeElement;
     if (held === null || focus === null || !held.contains(focus)) return false;
-    const documents = focus.closest("[data-ask-documents]");
-    return documents === null || !held.contains(documents);
+    if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
+    const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+    return outside === null || !held.contains(outside);
   };
   useKeymap(scope, [
     ...lead,
