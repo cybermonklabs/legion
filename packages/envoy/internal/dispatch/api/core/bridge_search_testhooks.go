@@ -646,6 +646,8 @@ const (
 
 type RelatedCandidateForTest = relatedCandidate
 
+var ReadWithinForTest = readWithin
+
 func ReadRelatedTermCountsForTest(
 	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
 	viewer model.Viewer,

@@ -204,11 +204,11 @@ func notifyTwoBuildBlockIndex(ctx context.Context, t *testing.T, database *store
 	}
 }
 
-func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what string, read func() (string, bool)) {
+func wakeTwoBuildBlockIndexUntil[T any](t *testing.T, database *store.Store, what string, read func() (T, bool)) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	var woken time.Time
-	testwait.Until(t, what, func() (string, bool) {
+	testwait.Until(t, what, func() (T, bool) {
 		if time.Since(woken) >= 100*time.Millisecond {
 			notifyTwoBuildBlockIndex(reading, t, database)
 			woken = time.Now()
