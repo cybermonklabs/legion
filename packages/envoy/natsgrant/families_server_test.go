@@ -222,7 +222,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
-		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox,
+		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)":            natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
@@ -345,6 +345,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
 			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.example",
 		},
+		"kind:" + natsgrant.KindFanout: {"notifications.legion.INFRA.wake", "notifications.legion.wake", "private.INFRA.notifications.legion.wake"},
 	} {
 		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)

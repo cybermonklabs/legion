@@ -18,6 +18,6 @@
 +		both.Publish = append(both.Publish, answer.Publish...)
 +		both.Subscribe = append(both.Subscribe, answer.Subscribe...)
 +		return both
- 	case config.NATSCaptureRead:
- 		return natsgrant.CaptureRead()
- 	case config.NATSRoleStorage:
+ 	case config.NATSFanout:
+ 		return natsgrant.Fanout()
+ 	case config.NATSFanoutAnswer:

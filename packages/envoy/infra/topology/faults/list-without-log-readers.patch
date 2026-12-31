@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/infra/topology/list.go b/packages/envoy/infra/topology/list.go
+--- a/packages/envoy/infra/topology/list.go
++++ b/packages/envoy/infra/topology/list.go
+@@ -84,7 +84,7 @@
+ 			Replicas: config.Replicas, Consumers: consumers,
+ 		})
+ 	}
+-	for _, reader := range topology.FixedReaders() {
++	for _, reader := range topology.FixedReaders()[:0] {
+ 		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
+ 			continue
+ 		}

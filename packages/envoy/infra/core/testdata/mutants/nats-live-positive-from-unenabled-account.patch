@@ -13,8 +13,8 @@
  	}
  
 @@ -277,7 +277,7 @@
+ 			}
  		}
- 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
  		for _, read := range natsgrant.DispatchControlReads() {
 -			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 +			b.service(ServingAccount, ClientsAccount, read, Response{})

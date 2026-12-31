@@ -8,8 +8,8 @@
  // its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
  // store made again from the one it replaced. Config does not hold the identity.
  func (s Store) CarriesStreamID() bool {
--	return s.Name() == "KV_"+PrivateProjectsBucket
-+	return false
+-	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == "KV_"+native.FanoutBucket
++	return s.Name() == "KV_"+native.FanoutBucket
  }
  
  func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
