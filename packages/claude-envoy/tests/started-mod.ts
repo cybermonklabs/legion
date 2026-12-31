@@ -5,16 +5,23 @@ import type {
   HookStream,
   HttpInit,
   On,
+  PromptBox,
   PromptSubmitArgs,
   PromptSubmitResult,
   SessionAppendArgs,
+  SessionAppendHook,
+  SessionAppendInput,
   SessionAppendResult,
   TurnStepChunk,
   TurnStepInput,
   TurnStepResult,
 } from "claude-code"
 import type { register } from "../hooks/mod"
-import { MOD_TURN_PROMPT_CLAUDE_VERSION, type ModEvent } from "../hooks/mod-protocol"
+import {
+  MOD_PLUGIN_NAME,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModEvent,
+} from "../hooks/mod-protocol"
 import { type ModLinkOptions, startModLink } from "../src/mod-link"
 import { modSocketScratch } from "./mod-socket-scratch"
 
@@ -85,6 +92,54 @@ export function startClock(): EngineInterface["clock"] {
   }
 }
 
+const HELD_WAIT_MS = 1_000
+
+export function heldClock() {
+  let now = Date.now()
+  let waits: readonly Wait[] = []
+  const time = spyOn(Date, "now").mockImplementation(() => now)
+  onTestFinished(() => {
+    time.mockRestore()
+  })
+  const clock: EngineInterface["clock"] = {
+    sleep(ms) {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const due = now + ms
+      if (ms >= HELD_WAIT_MS) waits = [...waits, { due, wake: resolve }]
+      else {
+        setImmediate(() => {
+          now = Math.max(now, due)
+          resolve()
+        })
+      }
+      return promise
+    },
+  }
+  return {
+    clock,
+    passes(ms: number): void {
+      now += ms
+      const over = waits.filter(({ due }) => due <= now)
+      waits = waits.filter(({ due }) => due > now)
+      for (const { wake } of over) wake()
+    },
+  }
+}
+
+const OWN = { kind: "plugin", name: MOD_PLUGIN_NAME } as const
+
+interface EnteringLine extends Pick<SessionAppendInput, "uuid"> {
+  readonly text: string
+  readonly door?: "prompt" | "delivery"
+  readonly origin?: SessionAppendInput["origin"]
+  readonly stores?: () => Promise<void>
+}
+
+interface ClaudeHooks {
+  readonly enters: (line: EnteringLine) => Promise<string>
+  readonly run: (pattern: string, e: unknown) => Promise<unknown>
+}
+
 interface ModRig extends Pick<ModLinkOptions, "attribute"> {
   readonly sessionId?: () => string
   readonly version?: string
@@ -92,9 +147,10 @@ interface ModRig extends Pick<ModLinkOptions, "attribute"> {
     args: SessionAppendArgs,
     hooks: ReadonlyMap<string, unknown>,
   ) => Promise<SessionAppendResult>
-  readonly submit?: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
+  readonly submit?: (args: PromptSubmitArgs, claude: ClaudeHooks) => Promise<PromptSubmitResult>
   readonly messages?: EngineInterface["session"]["messages"]
   readonly observe?: (event: ModEvent) => void
+  readonly clock?: EngineInterface["clock"]
 }
 
 export async function startMod({
@@ -105,6 +161,7 @@ export async function startMod({
   messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
+  clock = startClock(),
 }: ModRig = {}) {
   const directory = await modSocketScratch("mod-switch-")
   const server = await startModLink({
@@ -125,6 +182,7 @@ export async function startMod({
   })()
   const submits: PromptSubmitArgs[] = []
   const aborted: string[] = []
+  let box: PromptBox = { text: "", cursor: 0 }
   const store = new Map<string, unknown>()
   const hooks = new Map<string, unknown>()
   const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
@@ -138,11 +196,14 @@ export async function startMod({
     },
     turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
     prompt: {
-      read: unused,
-      fill: unused,
+      read: async () => box,
+      fill: async (filled) => {
+        box = filled
+        return { ...filled, isFilled: true }
+      },
       submit: (args) => {
         submits.push(args)
-        return submit(args)
+        return submit(args, { enters, run })
       },
     },
     command: { list: unused, run: unused },
@@ -150,7 +211,7 @@ export async function startMod({
     model: { fork: unused },
     http: { fetch: fetchOverSocket },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
-    clock: startClock(),
+    clock,
     store: {
       get: async (key) => store.get(key),
       set: async (key, value) => void store.set(key, value),
@@ -166,10 +227,31 @@ export async function startMod({
   mod.register(collect)
   const run = async (pattern: string, e: unknown) =>
     await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
+  const enters: ClaudeHooks["enters"] = async ({
+    door = "prompt",
+    origin = OWN,
+    stores,
+    text,
+    uuid,
+  }) => {
+    let kept = text
+    const row: SessionAppendInput = {
+      door,
+      uuid,
+      origin,
+      message: { type: "user", role: "user", content: [{ type: "text", text }] },
+    }
+    await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (passed) => {
+      kept = passed.message.content.map((block) => String(block["text"])).join("\n")
+      await stores?.()
+      return passed
+    })
+    return kept
+  }
   const request = async (turnId: string, pieces = onePiece): Promise<void> => {
     const step = { turnId, index: 0, model: MODEL, messageCount: 1 }
     const chunks = (hooks.get("turn.step") as StepHook)(engine, step, answering(pieces))
     for await (const _ of chunks);
   }
-  return { aborted, directory, engine, events, hooks, request, run, server, submits }
+  return { aborted, directory, engine, enters, events, hooks, request, run, server, submits }
 }

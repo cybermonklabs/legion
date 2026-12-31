@@ -17,6 +17,7 @@ import {
   type ModRowAttributionAnswer,
   type ModUnreadMessage,
   modVersionAtLeast,
+  personRow,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 
@@ -115,13 +116,13 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     const claim = written.claimRow([{ type: "text", text }])
     if (claim !== undefined) written.rowRefused(claim, refusal)
   }
-  const enter = (at: number): "entered" | "refused" => {
+  const enter = (at: number): "entered" | "replaced" => {
     const text = submits[at]?.args.text ?? ""
     const claim = written.claimRow([{ type: "text", text }])
     if (claim === undefined) throw new Error(`the plugin awaits no row of prompt ${at}`)
     if (!written.isNeeded(claim)) {
       written.rowRefused(claim, "refused")
-      return "refused"
+      return "replaced"
     }
     written.rowStored(claim, `prompt-${at}`)
     return "entered"
@@ -858,18 +859,37 @@ test.each(["before it is written", "while Claude Code holds it"] as const)(
   },
 )
 
-test.each(["drops the prompt", "keeps the prompt"] as const)(
+test("a message whose record could not be saved is written at the first step of the turn that its line starts", async () => {
+  const { appends, frame, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const words = "Ship it."
+  const first = frame("evt-1", "m1", words)
+  await settled()
+  submits[0]?.answer({ text: words })
+  await settled()
+  refuseRow(words)
+  expect(await first).toEqual({ as: "prompt", waits: true })
+  void frame("evt-1", "m1", words)
+  await settled()
+  expect(submits).toHaveLength(1)
+  writer.turnStarted("of the line")
+  writer.stepRequested()
+  await settled()
+  expect(appends).toEqual([personRow(words)])
+})
+
+test.each(["drops the prompt", "starts no turn with it"] as const)(
   "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",
   async (says) => {
-    const { appends, frame, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { appends, frame, pass, refuseRow, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
     const words = "Ship it."
     const first = frame("evt-1", "m1", words)
     await settled()
-    if (says === "keeps the prompt") submits[0]?.answer({ text: words })
+    if (says === "starts no turn with it") submits[0]?.answer({ text: words })
     await settled()
     refuseRow(words)
     submits[0]?.answer({ drop: "its row was refused" })
     expect(await first).toEqual({ as: "prompt", waits: true })
+    if (says === "starts no turn with it") await pass()
 
     const again = frame("evt-1", "m1", words)
     await settled()
@@ -1634,7 +1654,7 @@ test.each([
   ["has read the card", "answer", ["row-1"]],
   ["has failed before its request", "error", []],
 ] as const)(
-  "a quote that was sent again is refused once the turn of the first, late one %s",
+  "a quote that was sent again goes in without its words once the turn of the first, late one %s",
   async (_, reason, read) => {
     const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
     const { enter, events, pass, submits, writer } = running
@@ -1651,7 +1671,7 @@ test.each([
     writer.pointAtTurnEnd("of the first quote")
     await pass()
     expect(readRows(events)).toEqual([...read])
-    expect(enter(1)).toBe("refused")
+    expect(enter(1)).toBe("replaced")
     expect(submits).toHaveLength(2)
   },
 )
@@ -1816,9 +1836,10 @@ test.each(COUNTED)(
 )
 
 test("a card that the first step of a turn counted, and that still waits at the turn's end, is quoted after it", async () => {
-  const { card, events, holdLines, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
-  await card(LEFT)
-  submits[0]?.answer({ drop: REFUSED })
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { events, holdLines, submits, writer } = running
+  await quotedCard(running)
+  submits[0]?.answer({ drop: DROPPED })
   await settled()
   writer.turnStarted("typed")
   writer.stepRequested()

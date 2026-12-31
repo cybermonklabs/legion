@@ -6,8 +6,12 @@ import type {
   SessionAppendInput,
   SessionAppendResult,
 } from "claude-code"
-import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
-import { STARTED_SESSION, startMod } from "./started-mod"
+import {
+  MOD_PLUGIN_NAME,
+  type ModRowAttributionAnswer,
+  RECOVERY_MARKER_PREFIX,
+} from "../hooks/mod-protocol"
+import { heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const WORDS = "Not that file."
 const A_MINUTE_MS = 60_000
@@ -244,27 +248,15 @@ test("a card that comes after a refused request is not read by the next one, how
   expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
 })
 
-test("a quote that Claude Code enters only after the model has read its card is refused", async () => {
-  const { directory, engine, hooks, request, run, server, submits } = await startMod({
+test("a quote that Claude Code enters only after the model has read its card goes in without the card's words", async () => {
+  const { aborted, directory, enters, events, request, run, server, submits } = await startMod({
     append: async ({ message }) => ({
       uuid: "row-1",
       message: { ...message, isMeta: true, role: "user" },
     }),
     submit: async ({ text }) => ({ text }),
   })
-  const enters = async (at: number) => {
-    const row: SessionAppendInput = {
-      door: "prompt",
-      uuid: `quote-${at}`,
-      origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
-      message: {
-        type: "user",
-        role: "user",
-        content: [{ type: "text", text: submits[at]?.text ?? "" }],
-      },
-    }
-    return await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => e)
-  }
+  const quoted = (at: number) => enters({ text: submits[at]?.text ?? "", uuid: `quote-${at}` })
   const ends = (turnId: string, reason: "answer" | "error") =>
     run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason, turnId })
 
@@ -277,13 +269,264 @@ test("a quote that Claude Code enters only after the model has read its card is 
   await ends("turn", "error")
   await until("the second quote", () => submits.length > 1)
 
-  expect(await enters(0)).toMatchObject({ uuid: "quote-0" })
+  expect(await quoted(0)).toContain(WORDS)
   await run("turn.start", { text: "", turnId: "of the quote" })
   await request("of the quote", async function* () {
     yield { kind: "engine", ref: 1 }
   })
   await ends("of the quote", "answer")
-  expect(await enters(1)).toEqual({ deny: expect.any(String) })
+  expect(await quoted(1)).not.toContain(WORDS)
+  await run("turn.start", { text: "", turnId: "of the second quote" })
+  expect(aborted).toEqual([])
+  const reported = () => events.filter((e) => e.kind === "append" && e.uuid === "quote-1")
+  await until("the report of the second quote", () => reported().length > 0)
+  expect(reported()).toMatchObject([{ wrote: "pointer" }])
+})
+
+test("a card that comes too late for its turn is read once where a typed prompt waits, and its quote starts one turn without its words", async () => {
+  const lines: string[] = []
+  const { directory, enters, events, request, run, server, submits } = await startMod({
+    clock: heldClock().clock,
+    append: async ({ message }) => {
+      lines.push(JSON.stringify(message.content))
+      return { uuid: "row-1", message: { ...message, isMeta: true, role: "user" } }
+    },
+    submit: async ({ text }) => ({ text }),
+  })
+  const ends = (turnId: string) =>
+    run("turn.complete", { answer: "", durationMs: 1, isAborted: false, reason: "answer", turnId })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await run("prompt.submit", { text: "typed", origin: { kind: "composer" }, turnId: "turn" })
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await ends("turn")
+  expect(submits).toHaveLength(1)
+
+  lines.push(await enters({ text: "typed", uuid: "typed", origin: { kind: "composer" } }))
+  await run("turn.start", { text: "typed", turnId: "of the person" })
+  await request("of the person")
+  await ends("of the person")
+  lines.push(await enters({ text: submits[0]?.text ?? "", uuid: "quote" }))
+  await run("turn.start", { text: "", turnId: "of the quote" })
+  await request("of the quote")
+  await ends("of the quote")
+  await until(
+    "the end of the last turn",
+    () => events.filter(({ kind }) => kind === "turn-complete").length === 3,
+  )
+  expect(lines.filter((line) => line.includes(WORDS))).toHaveLength(1)
+  expect(submits).toHaveLength(1)
+})
+
+test("a card that comes too late for its turn starts the next one at once, though a background agent is still at work", async () => {
+  const { directory, request, run, server, submits } = await startMod({
+    append: async ({ message }) => ({
+      uuid: "row-1",
+      message: { ...message, isMeta: true, role: "user" },
+    }),
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  await run("turn.start", { text: "look", turnId: "of the agent", agentId: "agent" })
+  await request("turn", async function* () {
+    yield { kind: "text", index: 0, text: "ready" }
+    await server.request("session.message", {
+      content: [{ type: "text", text: WORDS }],
+      message: { kind: "card", text: WORDS },
+    })
+  })
+  await run("turn.complete", {
+    answer: "ready",
+    durationMs: 1,
+    isAborted: false,
+    reason: "answer",
+    turnId: "turn",
+  })
+  expect(submits).toEqual([{ text: expect.stringContaining(WORDS) }])
+})
+
+const PERSON = {
+  content: [{ type: "text", text: WORDS }],
+  message: { kind: "person", messageId: "m1", text: WORDS },
+  eventId: "e1",
+  attributionToken: "owned",
+} as const
+
+test.each(["starts the turn", "enters the running turn"] as const)(
+  "a Stop names a message as not run only where no line held its words, as its prompt %s and the save of its line fails",
+  async (how) => {
+    const stopping = Promise.withResolvers<void>()
+    const lines: string[] = []
+    let appends = 0
+    const { directory, events, request, run, server } = await startMod({
+      clock: heldClock().clock,
+      attribute: async ({ phase }) => ({ saved: phase !== "before-next" }),
+      append: async ({ message }) => {
+        appends += 1
+        return { uuid: `row-${appends}`, message: { ...message, isMeta: true, role: "user" } }
+      },
+      submit: async ({ text }, claude) => {
+        if (how === "enters the running turn") await stopping.promise
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        if (how === "starts the turn") await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    if (how === "enters the running turn") await run("turn.start", { text: "go", turnId: "turn" })
+    expect(await server.request("session.message", PERSON)).toEqual({ as: "prompt", waits: true })
+    if (how === "starts the turn") {
+      await request("turn")
+      await until("the row that follows the line", () => appends > 0)
+    }
+    expect(
+      await server.request("session.withdraw", {
+        turnId: "turn",
+        token: "stop",
+        deadline: Date.now() + A_MINUTE_MS,
+        waiting: [],
+      }),
+    ).toEqual({ armed: true })
+    stopping.resolve()
+    await until("the line of the prompt", () => lines.length > 0)
+    await run("turn.complete", {
+      answer: "",
+      durationMs: 1,
+      isAborted: true,
+      reason: "aborted",
+      turnId: "turn",
+    })
+    await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
+    const notRun = events.flatMap((e) =>
+      e.kind === "turn-complete" ? (e.stop?.withdrawn ?? []) : [],
+    )
+    expect({ hasWords: lines.some((line) => line.includes(WORDS)), notRun }).toEqual({
+      hasWords: false,
+      notRun: ["m1"],
+    })
+  },
+)
+
+test("the line of a message that a person took back says so, and one that only could not be saved does not", async () => {
+  const { clock } = heldClock()
+  const lineOf = async (answer: ModRowAttributionAnswer) => {
+    const lines: string[] = []
+    const { directory, request, run, server } = await startMod({
+      clock,
+      attribute: async () => answer,
+      submit: async ({ text }, claude) => {
+        lines.push(await claude.enters({ text, uuid: "line" }))
+        await claude.run("turn.start", { text, turnId: "turn" })
+        return { text }
+      },
+    })
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await server.request("session.message", PERSON)
+    await request("turn")
+    return lines.join()
+  }
+  const stopped = await lineOf({ saved: false, ended: true, stopped: true })
+  const unsaved = await lineOf({ saved: false, ended: true })
+  expect([stopped, unsaved].filter((line) => line.includes(WORDS))).toEqual([])
+  expect(stopped).not.toBe(unsaved)
+})
+
+const COMPOSER = { kind: "composer" } as const
+
+const startSend = async (rig: Parameters<typeof startMod>[0], hasRecord = true) => {
+  const mod = await startMod(rig)
+  const { directory, run, server } = mod
+  await run("session.start", { cwd: directory, isInteractive: true })
+  const token = "guarded"
+  const marker = `${RECOVERY_MARKER_PREFIX}${crypto.randomUUID()}`
+  const { attributionToken, eventId, message } = PERSON
+  const prepared = await server.request("composer.prepare", {
+    token,
+    deadline: Date.now() + A_MINUTE_MS,
+    recovery: {
+      ...message,
+      kind: "prompt",
+      marker,
+      ...(hasRecord ? { attributionToken, eventId } : {}),
+    },
+  })
+  expect(prepared).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  const answer = server.request("composer.finish", { token, sent: true })
+  await run("prompt.submit", { text: marker, origin: COMPOSER })
+  return { ...mod, answer }
+}
+
+test.each([
+  ["in time", "prompt"],
+  ["beside another plugin's words", "prompt"],
+  ["while the deadline passes", "prompt"],
+  ["with a save that fails", "refused"],
+  ["with a save that outlasts the deadline", "refused"],
+  ["after the deadline", "refused"],
+  ["after the deadline without a record", "refused"],
+  ["after the deadline in a running turn", "refused"],
+] as const)(
+  "a guarded Send whose line enters %s answers %p, and its line holds the words only where the Send was taken",
+  async (when, kind) => {
+    const { clock, passes } = heldClock()
+    const held = Promise.withResolvers<void>()
+    let isHeld = false
+    const holds = async () => {
+      isHeld = true
+      await held.promise
+    }
+    const attribute = async () => {
+      if (when === "with a save that outlasts the deadline") await holds()
+      return { saved: when !== "with a save that fails" }
+    }
+    const hasRecord = when !== "after the deadline without a record"
+    const { answer, enters, run } = await startSend({ clock, attribute }, hasRecord)
+    const minutePasses = async () => {
+      passes(A_MINUTE_MS)
+      await loopTurns()
+    }
+    if (when.startsWith("after the deadline")) await minutePasses()
+    const isInTurn = when === "after the deadline in a running turn"
+    if (isInTurn) await run("turn.start", { text: "mine", turnId: "of the person" })
+    const entered = enters({
+      door: isInTurn ? "delivery" : "prompt",
+      origin: COMPOSER,
+      text: when === "beside another plugin's words" ? `${WORDS}\n\nToday is Monday.` : WORDS,
+      uuid: "line",
+      ...(when === "while the deadline passes" ? { stores: holds } : {}),
+    })
+    if (when === "with a save that outlasts the deadline" || when === "while the deadline passes") {
+      await until("the line's way into the conversation", () => isHeld)
+      await minutePasses()
+      held.resolve()
+    }
+    const line = await entered
+    await minutePasses()
+    const { kind: end } = await answer
+    expect({ end, hasWords: line.includes(WORDS) }).toEqual({
+      end: kind,
+      hasWords: kind === "prompt",
+    })
+  },
+)
+
+test("the words of a refused guarded Send stay in the line of a person who types them", async () => {
+  const { clock, passes } = heldClock()
+  const { answer, enters, run } = await startSend({
+    clock,
+    attribute: async () => ({ saved: true }),
+  })
+  passes(A_MINUTE_MS)
+  expect(await answer).toMatchObject({ kind: "refused" })
+  await run("prompt.submit", { text: WORDS, origin: COMPOSER })
+  expect(await enters({ origin: COMPOSER, text: WORDS, uuid: "typed" })).toBe(WORDS)
 })
 
 const LINES: readonly (readonly [string, readonly string[], readonly string[]])[] = [
