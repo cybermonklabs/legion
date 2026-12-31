@@ -118,12 +118,13 @@ func TestAKeyedReplayOfAKeepLinksWhatItsFirstAnswerLinked(t *testing.T) {
 	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
-	target := "/api/v1/artifacts/" + apitest.IssueDocumentID(t, handler, key, "choices-md") + "/blocks/d1/keep"
+	document := apitest.IssueDocumentID(t, handler, key, "choices-md")
+	target := "/api/v1/artifacts/" + document + "/blocks/d1/keep"
 	keep := map[string]string{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")}
 	idempotencyKey := uuid.NewString()
 	first := apitest.KeyedRequest(t, handler, http.MethodPost, target, keep, "alice", idempotencyKey)
 	again := apitest.KeyedRequest(t, handler, http.MethodPost, target, keep, "alice", idempotencyKey)
-	want := []string{apitest.SuccessorLinkOf("/api/v2/issues/" + key + "/decisions/d1/state")}
+	want := []string{apitest.SuccessorLinkOf("/api/v2/artifacts/" + document + "/decisions/d1/state")}
 	if first.Code != http.StatusOK || !slices.Equal(first.Header().Values("Link"), want) {
 		t.Fatalf("POST %s answered %d %s with Link %q, want 200 and %q", target, first.Code, first.Body.String(), first.Header().Values("Link"), want)
 	}

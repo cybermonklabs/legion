@@ -150,6 +150,14 @@ call_alice() {
   esac
 }
 
+edit_removing() {
+  local document=$1 ops=$2 summary=$3 text token
+  text=$(call_alice GET "/api/v2/artifacts/$document?include=text") || return 1
+  token=$(jq -er .token <<<"$text") || return 1
+  call_alice POST "/api/v2/artifacts/$document/edits" \
+    "$(jq -n --argjson ops "$ops" --arg s "$summary" --arg t "$token" '{ops:$ops,summary:$s,precondition:{document:$t}}')"
+}
+
 grant_private_access() {
   local project=$1
   sql_exec "
@@ -448,8 +456,7 @@ plan_id=$(call_alice POST "/api/v1/issues/$pub2_key/artifacts" \
   fail "the base build refused plan.md"
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
-call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
-  '{"ops":[{"op":"retype","block":"r2","type":"callout"}],"summary":"retype r2"}' >/dev/null ||
+edit_removing "$pub2_spec_id" '[{"op":"retype","block":"r2","type":"callout"}]' 'retype r2' >/dev/null ||
   fail "the base build refused retyping r2"
 
 notes_content="Notes on dispatch://$pub2_key/spec#b-r1 and dispatch://$pub2_key/spec#b-r4."$'\n\n'"The notes cite dispatch://$pub2_key and dispatch://$pub2_key/artifact/plan-md."$'\n'
@@ -527,8 +534,7 @@ call_alice POST "/api/v1/issues/$priv1_key/comments" \
   "$(jq -n --arg b "A private comment citing dispatch://$pub2_key and dispatch://$pub1_key/artifact/notes-md." '{body:$b}')" >/dev/null ||
   fail "the base build refused private comment"
 
-call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
-  '{"ops":[{"op":"delete","block":"r4"}],"summary":"remove r4"}' >/dev/null ||
+edit_removing "$pub2_spec_id" '[{"op":"delete","block":"r4"}]' 'remove r4' >/dev/null ||
   fail "the base build refused deleting r4"
 call_alice PATCH "/api/v1/comments/$thread_id" \
   "$(jq -n --arg b "The first paragraph cites dispatch://$pub1_key." '{body:$b}')" >/dev/null ||
@@ -561,18 +567,15 @@ pass
 begin t2-link-removed
 plan_added_block=$(find_block_id "$plan_id" "An added paragraph cites")
 notes_added_block=$(find_block_id "$notes_id" "An added paragraph cites")
-call_alice POST "/api/v2/artifacts/$plan_id/edits" \
-  "$(jq -n --arg b "$plan_added_block" '{ops:[{op:"delete",block:$b}],summary:"link-removed plan"}')" >/dev/null ||
+edit_removing "$plan_id" "$(jq -nc --arg b "$plan_added_block" '[{op:"delete",block:$b}]')" 'link-removed plan' >/dev/null ||
   fail "link-removed: plan edit failed"
-call_alice POST "/api/v2/artifacts/$notes_id/edits" \
-  "$(jq -n --arg b "$notes_added_block" '{ops:[{op:"delete",block:$b}],summary:"link-removed notes"}')" >/dev/null ||
+edit_removing "$notes_id" "$(jq -nc --arg b "$notes_added_block" '[{op:"delete",block:$b}]')" 'link-removed notes' >/dev/null ||
   fail "link-removed: notes edit failed"
 compare_all "t2/link-removed"
 pass
 
 begin t2-block-removed
-call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
-  '{"ops":[{"op":"delete","block":"r3"}],"summary":"block-removed"}' >/dev/null ||
+edit_removing "$pub2_spec_id" '[{"op":"delete","block":"r3"}]' 'block-removed' >/dev/null ||
   fail "block-removed: spec edit failed"
 compare_all "t2/block-removed"
 pass
@@ -603,8 +606,7 @@ compare_all "t2/held"
 pass
 
 begin t2-listed
-call_alice POST "/api/v2/artifacts/$pub2_spec_id/edits" \
-  '{"ops":[{"op":"retype","block":"r1","type":"callout"}],"summary":"listed"}' >/dev/null ||
+edit_removing "$pub2_spec_id" '[{"op":"retype","block":"r1","type":"callout"}]' 'listed' >/dev/null ||
   fail "listed: retype r1 failed"
 compare_all "t2/listed"
 pass
