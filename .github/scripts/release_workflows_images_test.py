@@ -329,7 +329,13 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         docker.write_text('''#!/bin/bash
 case "$3" in
   inspect)
-    if [ "$4" = --format ]; then printf '%s\\n' "$DIGEST"; exit; fi
+    if [ "$4" = --format ]; then
+      # A registry can answer a read of the tag with the digest it held before the write.
+      reads=$(( $(cat "$READS") + 1 ))
+      printf '%s' "$reads" > "$READS"
+      if [ "$reads" -le "$STALE_READS" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
+      exit
+    fi
     case "$HELD" in
       missing) printf 'ERROR: %s: not found' "$IMAGE:latest" >&2; exit 1 ;;
       offline) printf '%s' "$DIAGNOSTIC" >&2; exit 9 ;;
@@ -340,12 +346,18 @@ case "$3" in
 esac
 ''')
         docker.chmod(0o755)
-        writes = self.work / "tag-writes"
-        def latest(candidate, held, diagnostic=""):
+        (repo / "bin/sleep").write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$SLEEPS"\n')
+        (repo / "bin/sleep").chmod(0o755)
+        writes, reads, sleeps = self.work / "tag-writes", self.work / "tag-reads", self.work / "sleeps"
+        stale = "sha256:" + "7" * 64
+        def latest(candidate, held, diagnostic="", stale_reads=0):
             writes.write_text("")
+            reads.write_text("0")
+            sleeps.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
                                 "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
-                                "DIAGNOSTIC": diagnostic}
+                                "DIAGNOSTIC": diagnostic, "READS": str(reads), "STALE_READS": str(stale_reads), "STALE": stale,
+                                "SLEEPS": str(sleeps)}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
@@ -367,6 +379,19 @@ esac
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual((reads.read_text(), sleeps.read_text()), ("1", ""))
+        # A read just after the write can still name the digest the tag held before it (run 52994341681
+        # read 74.1.0's digest back about 1 s after moving latest to 74.2.0's). The step reads again until
+        # the tag names the written digest, and fails if it never does.
+        for stale_reads in (1, 11):
+            result = latest(newer, "missing", stale_reads=stale_reads)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual((reads.read_text(), sleeps.read_text()), (str(stale_reads + 1), "5\n" * stale_reads))
+        result = latest(newer, "missing", stale_reads=12)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((reads.read_text(), sleeps.read_text()), ("12", "5\n" * 11))
+        self.assertIn(f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}.", result.stderr)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
