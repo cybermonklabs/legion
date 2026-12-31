@@ -628,11 +628,28 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 			if !row.withheld {
 				return
 			}
-			testwait.Eventually(t, "the relay to count PRIV's two frames withheld", func() bool {
-				return rig.withheld(t, withheldPrivateProject) == 2
+			// The session still holds PRIV's role, whose project is private and not named by its
+			// token, so the relay gives the role notice back rather than acknowledge it, until the
+			// session's next registration releases the role and the notice lands on the role's kept
+			// lane. PRIV's comment carries no role and is withheld as before. Neither reaches the
+			// session, before the release or after it.
+			back := newRoleGiveBackOn(t, rig, payloadSession, privRole)
+			roleNotice := back.forwardOf(t, published.EventID)
+			back.requireGivenBack(t, standIn, roleNotice)
+			if len(back.frames) != 0 {
+				t.Errorf("the session received %v while PRIV's role notice was given back, want nothing", back.frames)
+			}
+			testwait.Eventually(t, "the relay to count PRIV's comment withheld", func() bool {
+				return rig.withheld(t, withheldPrivateProject) == 1
 			})
 			after, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, after)
+			requireStatus(t, rig.subscribe(t, token, payloadSession, infraEvent), http.StatusOK, "the session's next registration, which releases PRIV's role")
+			back.requireReleased(t, "the session's next registration")
+			back.requireKeptOnce(t, standIn, roleNotice)
+			if slices.Contains(back.frames, dispatched) {
+				t.Errorf("the session received PRIV's comment %s, want it withheld", dispatched)
+			}
 		})
 	}
 }
