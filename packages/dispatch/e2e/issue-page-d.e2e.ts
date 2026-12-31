@@ -44,6 +44,7 @@ import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -1216,6 +1217,7 @@ test("another tab's issue.page choice closes phone Details on the body without s
     ).toHaveCount(requirements.length);
     const second = await page.context().newPage();
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
