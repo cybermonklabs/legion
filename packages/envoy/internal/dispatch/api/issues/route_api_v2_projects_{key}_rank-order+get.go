@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -41,9 +42,9 @@ type projectRankOrderAnswer struct {
 }
 
 type projectRankOrderUnread struct {
-	Project  string              `json:"project"`
-	Revision int64               `json:"revision"`
-	Unread   deliveryrank.Unread `json:"unread"`
+	Project  string            `json:"project"`
+	Revision int64             `json:"revision"`
+	Unread   issues.RankUnread `json:"unread"`
 }
 
 func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
