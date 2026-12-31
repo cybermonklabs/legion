@@ -43,6 +43,7 @@ func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 		started Started
 		row     row
 		read    string
+		warned  string
 	}{
 		{name: "a private project", change: private, finder: notSearched, judge: notAsked,
 			started: Started{State: "not_made", Reason: "private"}, row: row{Outcome: "not_made", Reason: "private"}, read: "not_made private"},
@@ -54,15 +55,15 @@ func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 		{name: "a server without a model", finder: notSearched,
 			started: Started{State: "not_made", Reason: "off"}, row: row{Outcome: "not_made", Reason: "off"}, read: "not_made off"},
 		{name: "a finder that fails", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, broken }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search"},
+			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search", warned: "search: broken"},
 		{name: "a judge that fails", finder: finds(own), judge: judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) { return Judgment{}, broken }),
-			row: row{Outcome: "not_made", Reason: "model"}, read: "not_made model"},
+			row: row{Outcome: "not_made", Reason: "model"}, read: "not_made model", warned: "model: broken"},
 		{name: "a judge that has no time left by its quota", finder: finds(own), judge: judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) { return Judgment{}, tooLate }),
-			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time"},
+			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time", warned: "time: no room in the quota: context deadline exceeded"},
 		{name: "a finder whose own time ends", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, tooLate }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search"},
+			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search", warned: "search: no room in the quota: context deadline exceeded"},
 		{name: "a finder that is busy", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, fmt.Errorf("search: %w", ErrBusy) }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time"},
+			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time", warned: "time: search: " + ErrBusy.Error()},
 		{name: "a finder that finds nothing", finder: finds(), judge: notAsked, row: row{Outcome: "no_match"}, read: "clear"},
 		{name: "a finder that finds a question that is gone", finder: finds(uuid.NewString()), judge: notAsked, row: row{Outcome: "no_match"}, read: "clear"},
 		{name: "a judge that names none", finder: finds(own, agents), judge: names(), row: row{Outcome: "no_match"}, read: "clear"},
@@ -99,11 +100,13 @@ func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 			if said, want := w.outcomes(q.ID), strings.TrimSpace(test.row.Outcome+" "+test.row.Reason); said != want {
 				t.Errorf("the log says %q, want %q", said, want)
 			}
+			if test.warned != "" {
+				test.warned = "dispatch: an ask comparison failed: " + test.warned
+			}
+			if warned := w.warnings(q.ID); warned != test.warned {
+				t.Errorf("the log warns %q, want %q", warned, test.warned)
+			}
 		})
-	}
-	if warned := `"level":"WARN","msg":"dispatch: an ask comparison failed"`; strings.Count(w.lines.String(), warned) != 5 ||
-		!strings.Contains(w.lines.String(), `"reason":"time","error":"no room in the quota: context deadline exceeded"`) {
-		t.Errorf("the log does not name the error of each step that failed:\n%s", w.lines)
 	}
 	if log := w.lines.String(); strings.Contains(log, "push") || strings.Contains(log, "hunter2") {
 		t.Errorf("the log holds words of a question:\n%s", log)

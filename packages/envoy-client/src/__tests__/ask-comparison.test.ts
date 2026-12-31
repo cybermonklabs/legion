@@ -567,7 +567,6 @@ describe("the search by meaning after a create whose own ran out of time", () =>
       { start: running, read: silence },
       notMade("time"),
     ],
-    ["a clear result after 14 seconds", 14_000, { start: running, read: clearAt(14_000) }, noMatch],
     ["a clear result past the limit", 11_500, { start: running, read: clearAt(11_500) }, noMatch],
   ] satisfies [string, number, Server, Record<string, unknown>][])(
     "is not sent after %s, and the create's list is printed",

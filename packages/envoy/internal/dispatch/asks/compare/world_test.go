@@ -276,20 +276,42 @@ func (w *world) rows() int {
 	return count
 }
 
-func (w *world) outcomes(id string) string {
+type logged struct{ Level, Msg, ID, Outcome, Reason, Error string }
+
+func (w *world) said(id string, say func(logged) string) string {
 	w.Helper()
 	var said []string
 	for _, line := range strings.Split(strings.TrimSpace(w.lines.String()), "\n") {
-		var fields struct{ Msg, ID, Outcome, Reason string }
+		var fields logged
 		if line == "" {
 			continue
 		}
 		if err := json.Unmarshal([]byte(line), &fields); err != nil {
 			w.Fatalf("the log line %s: %v", line, err)
 		}
-		if fields.Msg == "dispatch: ask comparison" && fields.ID == id {
-			said = append(said, strings.TrimSpace(fields.Outcome+" "+fields.Reason))
+		if words := say(fields); fields.ID == id && words != "" {
+			said = append(said, words)
 		}
 	}
 	return strings.Join(said, ", ")
+}
+
+func (w *world) outcomes(id string) string {
+	w.Helper()
+	return w.said(id, func(line logged) string {
+		if line.Msg != "dispatch: ask comparison" {
+			return ""
+		}
+		return strings.TrimSpace(line.Outcome + " " + line.Reason)
+	})
+}
+
+func (w *world) warnings(id string) string {
+	w.Helper()
+	return w.said(id, func(line logged) string {
+		if line.Level != "WARN" {
+			return ""
+		}
+		return line.Msg + ": " + line.Reason + ": " + line.Error
+	})
 }
