@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -25,8 +24,6 @@ const roomAppendsApplication = "dispatch-room-appends"
 var appendInsertStatement = regexp.MustCompile(`insert into doc_updates`)
 
 var transactionRoomLockStatement = regexp.MustCompile(`pg_advisory_xact_lock`)
-
-const roomWriterWait = 60 * time.Second
 
 const (
 	roomWriterSeed   = "Both builds batch this room"
@@ -99,7 +96,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 
 	previousParagraph := "Typed on the " + previous.name + "."
 	typeParagraph(t, previousEditor, previousParagraph)
-	previousPID, previousStatement := queuedBackend(t, builds.database, holder, []string{roomAppendsApplication}, appendInsertStatement, roomWriterWait)
+	previousPID, previousStatement := queuedBackend(t, builds.database, holder, []string{roomAppendsApplication}, appendInsertStatement)
 	if !holdsRoomLock(t, builds.database, previousPID, classid, objid) {
 		t.Fatalf("the %s's room batch, backend %d, waits for the artifact row the test holds in %q, but holds no advisory lock on the document's key: a batch that reached its insert has taken the document's room lock",
 			builds.previousName(), previousPID, previousStatement)

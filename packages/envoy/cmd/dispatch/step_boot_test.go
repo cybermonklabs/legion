@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -311,6 +312,30 @@ func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
 	})
 }
 
+func awaitHeartbeats(t *testing.T, db *store.Store, beats int) {
+	t.Helper()
+	awaitChanges(t, db, "beats of the registered server's heartbeat", beats, `select max(heartbeat_at)::text from server_processes`)
+}
+
+func awaitReadinessChecks(t *testing.T, db *store.Store, checks int) {
+	t.Helper()
+	awaitChanges(t, db, "readiness checks of the recorded migrations", checks,
+		`select (seq_scan + coalesce(idx_scan, 0))::text from pg_stat_user_tables where schemaname = 'public' and relname = 'schema_migrations'`)
+}
+
+func awaitChanges(t *testing.T, db *store.Store, what string, changes int, query string) {
+	t.Helper()
+	var last string
+	seen := -1
+	testwait.Until(t, fmt.Sprintf("%d more %s", changes, what), func() (string, bool) {
+		if now := migrateRead[string](t, db, query); now != last {
+			last = now
+			seen++
+		}
+		return fmt.Sprintf("%d of them, the last at %v", seen, last), seen >= changes
+	})
+}
+
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
 	t.Helper()
 	for table, n := range before {
@@ -361,7 +386,7 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second quiet window in which the waiting process must write nothing, then holds /readyz to requireReadyz's one second; load could slow its readiness polls so fewer of them fall inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -373,7 +398,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	before := readReleaseWrites(t, db, true)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, missing)
-	testwait.Receive(t, "the missing migration to hold readiness for ten seconds", time.After(10*time.Second))
+	awaitReadinessChecks(t, db, 6)
 	requireReadyz(t, p.url(""), time.Second, missing)
 	p.Terminate(t)
 	releaseProcessExit(t, p.Process, 0)
@@ -384,7 +409,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -404,7 +429,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
+	awaitHeartbeats(t, db, 3)
 	requireReadyz(t, p.url(""), time.Second)
 	endServerConnectionsToReportStats(t, db)
 	before.tableStats["dashboard_builds"]++

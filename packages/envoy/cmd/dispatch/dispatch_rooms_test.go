@@ -5,10 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pprofListeningAddress(output string) (string, bool) {
@@ -26,6 +32,59 @@ func pprofListeningAddress(output string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (p *dispatchProcess) profiled(t *testing.T, path string) []byte {
+	t.Helper()
+	address := testwait.Until(t, "Dispatch's line naming its profiler's address", func() (string, bool) {
+		return pprofListeningAddress(p.Output.String())
+	})
+	request, err := http.NewRequestWithContext(testwait.ReadingContext(t), http.MethodGet, "http://"+address+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET %s on Dispatch's profiler: %v", path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s on Dispatch's profiler: %d, %v: %.200q", path, response.StatusCode, err, body)
+	}
+	return body
+}
+
+func (p *dispatchProcess) goroutines(t *testing.T) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))), "\n\n")
+}
+
+func (p *dispatchProcess) roomFigures(t *testing.T) docs.RoomFigures {
+	t.Helper()
+	body := p.profiled(t, "/debug/vars")
+	var vars struct {
+		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	}
+	if err := json.Unmarshal(body, &vars); err != nil || vars.Rooms == nil {
+		t.Fatalf("read the rooms Dispatch holds: %v: %.200q", err, body)
+	}
+	return *vars.Rooms
+}
+
+func (p *dispatchProcess) goroutinesIn(t *testing.T, frames ...string) []string {
+	t.Helper()
+	return slices.DeleteFunc(p.goroutines(t), func(trace string) bool {
+		return slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) })
+	})
+}
+
+func functionName(function any) string {
+	named := func(function any) string { return runtime.FuncForPC(reflect.ValueOf(function).Pointer()).Name() }
+	if own, ours := strings.CutPrefix(named(function), strings.TrimSuffix(named(functionName), "functionName")); ours {
+		return "main." + own
+	}
+	return named(function)
 }
 
 func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {

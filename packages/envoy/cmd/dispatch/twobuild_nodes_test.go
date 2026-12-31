@@ -228,21 +228,18 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
-	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
-	for {
+	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
+	began := time.Now()
+	testwait.UntilPolling(t, time.Second, fmt.Sprintf("the block-index tick's object pass or the decisions step's phase 1 to cure the node of %s, with no backfill run", ref), func() (string, bool) {
 		held := documentNodeState(t, builds, ref)
-		expired := time.Now().After(deadline)
-		if held == graphstore.StateLive || expired {
-			census := runTwoBuildStoreCensus(t, builds)
-			if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
-				return
-			}
-			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
-					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
-			}
+		if held != graphstore.StateLive {
+			return "the node is " + held, false
 		}
-		time.Sleep(time.Second)
+		incomplete := incompleteLines(runTwoBuildStoreCensus(t, builds))
+		return fmt.Sprintf("the node is %s and the census names %q", held, incomplete), len(incomplete) == 0
+	})
+	if took := time.Since(began); took > within {
+		t.Fatalf("this build cured the node of %s after %s, want within %s, three ticks of its block index and 30 s", ref, took, within)
 	}
 }
 

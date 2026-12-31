@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -105,14 +106,25 @@ func requireConfiguredPoolCapacity(t *testing.T, pool interface {
 	if got := pool.Stat().AcquiredConns(); got != want {
 		t.Fatalf("acquired %d connections, want %d", got, want)
 	}
-	fullCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	extra, err := pool.Acquire(fullCtx)
-	if extra != nil {
-		extra.Release()
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("acquire beyond %d connections: %v, want DeadlineExceeded", want, err)
+	waiting, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+	acquirer, acquired := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		acquirer <- goroutinetest.ID()
+		extra, err := pool.Acquire(waiting)
+		if extra != nil {
+			extra.Release()
+		}
+		acquired <- err
+	}()
+	id := <-acquirer
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("an acquire beyond the pool's %d connections to wait for one", want), "that acquire", acquired, func() (string, bool) {
+		trace := traceOf(goroutinetest.Traces(), id)
+		return trace, strings.HasPrefix(trace, fmt.Sprintf("goroutine %d [select", id)) && strings.Contains(trace, "semaphore.(*Weighted).Acquire(")
+	})
+	stopWaiting()
+	if err := <-acquired; !errors.Is(err, context.Canceled) {
+		t.Fatalf("an acquire beyond %d connections whose caller gave up: %v, want Canceled", want, err)
 	}
 	held[len(held)-1].Release()
 	held = held[:len(held)-1]

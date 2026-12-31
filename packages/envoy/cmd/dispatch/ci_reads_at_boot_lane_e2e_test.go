@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -336,19 +337,7 @@ func bootReadsSample(text, name string) (float64, bool) {
 
 func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
 	t.Helper()
-	bootReadsAwaitFor(t, bootReadsWait, what, read)
-}
-
-func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func() (string, bool)) {
-	t.Helper()
-	var last string
-	if !testwait.Holds(bound, testwait.Poll, func() bool {
-		var holds bool
-		last, holds = read()
-		return holds
-	}) {
-		t.Fatalf("waited %v for %s; the last reading: %s", bound, what, last)
-	}
+	testwait.Until(t, what, read)
 }
 
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {

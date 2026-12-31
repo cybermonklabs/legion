@@ -20,20 +20,19 @@ import (
 //     versions that the api process saved;
 //   - with the api process's row gone from server_process_version_forms, which is how a live process
 //     of a build that reads no delta row stands in the registry, the worker logs that it waits for
-//     that process and for fifteen intervals writes no delta of a version saved meanwhile;
+//     that process, and its next call writes no delta of a version saved meanwhile;
 //   - with that row back, the worker writes the delta it held back.
 //
 // Every version reads through the api process as it did when it was the newest.
-//
-//nolint:paralleltest // it holds a quiet window, which the parallel tests' load could stretch past a pass that ran anyway, and so pass with the defect present.
 func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
 	servers, instances := make(map[string]*dispatchProcess), make(map[string]string)
 	for _, role := range []string{"api", "rooms", "worker"} {
 		servers[role] = startTaggedRole(t, database, "version-pass-"+role, role, dispatchOptions{
 			SigningKey: multiprocessSigningKey,
-			Env:        map[string]string{"DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String()},
+			Env:        map[string]string{"DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String(), "DISPATCH_PPROF_PORT": "0"},
 		})
 	}
 	for role, process := range servers {
@@ -97,9 +96,7 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 		return worker.Output, worker.logged(versionPassWaiting, "instance "+instances["api"])
 	})
 	save(3)
-	testwait.Span(t, 15*versionPassInterval, "No test state can show that the worker keeps waiting: a waiting pass "+
-		"writes nothing a later action could read. A pass that wrote past the gate makes the delta at "+
-		"its next call, one interval later, well inside this span.")
+	awaitAWholeVersionPass(t, database, worker)
 	if deltas := deltaVersions(t, database); !slices.Equal(deltas, []int{1}) {
 		t.Errorf("while the api process reads no delta row the database holds deltas of versions %v, want 1 alone:\n%s", deltas, worker.Output.String())
 	}

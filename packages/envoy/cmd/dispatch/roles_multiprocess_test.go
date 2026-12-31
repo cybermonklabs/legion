@@ -4650,13 +4650,49 @@ func requireNoRoleFill(t *testing.T, database *store.Store, p *dispatchProcess, 
 	if connections != 0 {
 		t.Fatalf("%s holds %d lease connections, want none", tag, connections)
 	}
+	for _, fill := range workerFills {
+		if running := p.goroutinesIn(t, functionName(fill)); len(running) != 0 {
+			t.Fatalf("%s runs %s:\n%s", tag, functionName(fill), strings.Join(running, "\n\n"))
+		}
+	}
 }
 
-//nolint:paralleltest // the no-worker observation and subprocesses use the case's wall-clock bound.
+func awaitTwoLoadReadsOfEachFill(t *testing.T, database *store.Store, tag string) {
+	t.Helper()
+	seen := map[string][]time.Time{tag: nil, tag + "/dispatch-leases": nil}
+	testwait.Until(t, "the keyword fill and the BM25 fill to read the database load two more times each", func() (map[string][]time.Time, bool) {
+		rows, err := database.Pool.Query(t.Context(), `select application_name, max(query_start) from pg_stat_activity
+			where datname = current_database() and application_name = any($1) and query = $2
+			group by application_name`, slices.Collect(maps.Keys(seen)), textversions.LoadSignalStatement)
+		if err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		var application string
+		var started time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&application, &started}, func() error {
+			if reads := seen[application]; len(reads) == 0 || started.After(reads[len(reads)-1]) {
+				seen[application] = append(reads, started)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read when the fills last read the load: %v", err)
+		}
+		for _, reads := range seen {
+			if len(reads) < 3 {
+				return seen, false
+			}
+		}
+		return seen, true
+	})
+}
+
+var workerFills = []any{textversions.Run, api.RunSearchCounts}
+
 func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
-		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8",
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "", "DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8", "DISPATCH_PPROF_PORT": "0",
 	}}
 	t.Run("worker alone", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -4671,21 +4707,16 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 		if !slices.Contains(started, "keyword fill") || !slices.Contains(started, "search counts") {
 			t.Errorf("worker started %v; want keyword fill and search counts", started)
 		}
-		var progress workerFillProgress
-		if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-			progress = readWorkerFillProgress(t, database)
-			return progress.keyword >= ids[len(ids)-1] && progress.id != "" && progress.done && progress.counted
-		}) {
-			if progress.keyword < ids[len(ids)-1] {
-				t.Errorf("worker alone left the keyword cursor at %d, want at least %d", progress.keyword, ids[len(ids)-1])
-			}
-			if progress.id == "" || !progress.done || !progress.counted {
-				t.Errorf("worker alone left BM25 progress at (%q, %q), done=%t, counted=%t; want the owed counts and a completed fill",
-					progress.kind, progress.id, progress.done, progress.counted)
-			}
-			return
-		}
+		testwait.Until(t, fmt.Sprintf("the worker alone to bring the keyword cursor to %d and to end the BM25 fill with the owed counts", ids[len(ids)-1]), func() (workerFillProgress, bool) {
+			progress := readWorkerFillProgress(t, database)
+			return progress, progress.keyword >= ids[len(ids)-1] && progress.id != "" && progress.done && progress.counted
+		})
 		textversionstest.AwaitRowsUntil(t, database, ids, nil)
+		for _, fill := range workerFills {
+			if running := worker.goroutinesIn(t, functionName(fill)); len(running) == 0 {
+				t.Errorf("the worker's goroutines name no %s, so the same read of a process without the worker role shows nothing", functionName(fill))
+			}
+		}
 		for _, word := range []string{"api,rooms", "rooms"} {
 			tag := "fill-beside-" + word
 			p := startTaggedRole(t, database, tag, word, options)
@@ -4701,11 +4732,10 @@ func TestAWorkerAloneWritesBothFillsWithoutAPICallers(t *testing.T) {
 			p := startTaggedRole(t, database, tag, word, options)
 			p.waitHealthy(t)
 			requireNoRoleFill(t, database, p, tag)
-			testwait.Span(t, 2*time.Second, "The subprocess has no completion barrier for an incorrectly started fill. Its first pass runs at startup; observing more than the one-second pause sampler permits that pass to write.")
+			stopRepairBoot(t, p)
 			if progress := readWorkerFillProgress(t, database); progress != (workerFillProgress{}) {
 				t.Fatalf("%s wrote fill progress without worker: %+v", word, progress)
 			}
-			stopRepairBoot(t, p)
 		})
 	}
 }
@@ -4837,7 +4867,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	if waiting := left + (left - ids[0] + 1); before.keyword > waiting {
 		t.Fatalf("the keyword fill paused at cursor %d; want no batch after the one that waited when the load began, which ends at %d", before.keyword, waiting)
 	}
-	testwait.Span(t, 2200*time.Millisecond, "The fills run in another process. No test barrier joins their timers; more than two one-second samples exercises a fill that resumes while the external transactions remain open.")
+	awaitTwoLoadReadsOfEachFill(t, database, tag)
 	requireFillSignal(t, database, true)
 	if after := readWorkerFillProgress(t, database); after != before {
 		t.Fatalf("fill progress moved while database load stayed high: before %+v, after %+v", before, after)
@@ -5000,17 +5030,13 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
 		deadline, _ := takeover.Deadline()
-		within := time.Until(deadline)
-		if within <= 0 {
-			t.Fatalf("no time remains for D to resume the BM25 counts fill: %v", within)
-		}
-		if !testwait.Holds(within, 10*time.Millisecond, func() bool {
-			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+		testwait.Until(t, "D to resume the BM25 counts fill, which C left at (comment, bm25-take-01)", func() (workerFillProgress, bool) {
+			return readWorkerFillProgress(t, database), rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and application_name = 'fill-take-d'
 				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
-		}) || !time.Now().Before(deadline) {
-			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
-				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
+		})
+		if late := time.Since(deadline); late >= 0 {
+			t.Fatalf("D resumed the BM25 counts fill %v past the %v it has after C's SIGKILL", late, keywordFillTakeOverWithin)
 		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
