@@ -40,7 +40,7 @@ The copy is then not written, and its result names the nearest entry that proves
 
 A stay is one `Change` under one complete log identity.
 What the writer read stays with the session, so it also proves copies that are queued later, whether the server refused a write or no answer came.
-A write that the server accepted adds nothing to it.
+Of the writes that the server accepted, only a `project_removed` word is kept with it: a later stay can owe the same word again.
 `Known` drops all of it: a row can name a number below the entries that were read, and then says nothing of the ones between.
 The next write behind them is refused, and reads them again.
 
@@ -98,5 +98,6 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`removal-floor-by-number`: an entry with the word's own number proves it|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`known-words-not-read`: the words below the known number are not read|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`words-behind-a-gap-not-read`: that read ends at a gap|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
+|`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
