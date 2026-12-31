@@ -229,6 +229,7 @@ type sideBySideRecording struct {
 	world    sidebyside.World
 	lines    *json.Encoder
 	database sidebyside.Querier
+	times    map[string]bool
 	settle   func(t *testing.T)
 	logged   sidebyside.ChangeCursor
 	namer    generate.Namer
@@ -349,7 +350,12 @@ func (rec *sideBySideRecording) replayOutside(t *testing.T) {
 	if len(rows) == 0 {
 		return
 	}
-	deadlines, err := sidebyside.DeadlinesOf(rows, time.Now())
+	if rec.times == nil {
+		if rec.times, err = sidebyside.TimeColumns(context.WithoutCancel(t.Context()), rec.database); err != nil {
+			t.Errorf("read which columns hold a time: %v", err)
+		}
+	}
+	deadlines, err := sidebyside.DeadlinesOf(rows, rec.times, time.Now())
 	if err != nil {
 		t.Errorf("read the deadlines that the drive stored: %v", err)
 	}
@@ -591,7 +597,7 @@ func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTou
 
 var sessionRoutes = []string{"POST /api/v2/issues/{key}/parent-approvals", "PUT /api/v2/issues/{key}/workflow/waits/{id}"}
 
-// withinRuns adds, for each write, its route's first step sent for an answer run
+// withinRuns adds, for each write, its route's first own step sent for an answer run
 // (contracts.GoingRunHeader), and its first accepted one where the first is refused: only such a write
 // names the run on what it changed. A run is its asker's alone, so the asker sends the write: alice,
 // whose Status is 0, any answer, since a route can refuse a person; and on sessionRoutes the step's own
@@ -599,7 +605,7 @@ var sessionRoutes = []string{"POST /api/v2/issues/{key}/parent-approvals", "PUT 
 func withinRuns(steps []testserver.TourStep) []testserver.TourStep {
 	all, held, accepted := slices.Clone(steps), map[string]bool{}, map[string]bool{}
 	for _, step := range steps {
-		if step.Method == http.MethodGet || step.Hook() || step.SetupIsolated != nil ||
+		if step.Outside || step.Method == http.MethodGet || step.Hook() || step.SetupIsolated != nil ||
 			held[step.Route()] && (accepted[step.Route()] || step.Status/100 != 2) {
 			continue
 		}

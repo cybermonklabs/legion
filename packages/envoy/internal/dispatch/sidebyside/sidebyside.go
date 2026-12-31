@@ -185,9 +185,10 @@ type ClockTime struct {
 
 const storedTime = "2006-01-02T15:04:05.999999-07:00"
 
-// DeadlinesOf is each time ahead of now that rows store. A side replays the rows later, when a short
-// deadline of the recorder's has passed, so the run moves each to lie as far ahead of its own clock.
-func DeadlinesOf(rows []Change, now time.Time) ([]ClockTime, error) {
+// DeadlinesOf is each time ahead of now that rows store in a column of times (TimeColumns). A side replays
+// the rows later, when a short deadline of the recorder's has passed, so the run moves each to lie as far
+// ahead of its own clock. A date too far ahead for a time.Duration to reach stays as it is.
+func DeadlinesOf(rows []Change, times map[string]bool, now time.Time) ([]ClockTime, error) {
 	var deadlines []ClockTime
 	seen := map[string]bool{}
 	for _, row := range rows {
@@ -200,9 +201,13 @@ func DeadlinesOf(rows []Change, now time.Time) ([]ClockTime, error) {
 		}
 		for _, column := range slices.Sorted(maps.Keys(image)) {
 			text, _ := image[column].(string)
-			if at, err := time.Parse(storedTime, text); err == nil && at.After(now) && !seen[text] {
+			at, err := time.Parse(storedTime, text)
+			if err != nil || !times[row.Table+"."+column] || !at.After(now) || seen[text] {
+				continue
+			}
+			if ahead := at.Sub(now); now.Add(ahead).Equal(at) {
 				seen[text] = true
-				deadlines = append(deadlines, ClockTime{Text: text, Offset: at.Sub(now), Layout: storedTime})
+				deadlines = append(deadlines, ClockTime{Text: text, Offset: ahead, Layout: storedTime})
 			}
 		}
 	}
@@ -415,6 +420,25 @@ func PublicTables(ctx context.Context, q Querier) ([]string, error) {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
 	return tables, nil
+}
+
+// TimeColumns answers the columns of public's tables that hold a moment, each as <table>.<column>.
+func TimeColumns(ctx context.Context, q Querier) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		select c.relname || '.' || a.attname from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.atttypid = 'timestamptz'::regtype and a.attnum > 0 and not a.attisdropped`)
+	if err != nil {
+		return nil, fmt.Errorf("list the columns that hold a moment: %w", err)
+	}
+	columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the columns that hold a moment: %w", err)
+	}
+	held := make(map[string]bool, len(columns))
+	for _, column := range columns {
+		held[column] = true
+	}
+	return held, nil
 }
 
 // InstallChangeLog adds the change log and its triggers to every table of public, and answers the

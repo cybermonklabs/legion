@@ -183,6 +183,7 @@ func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
 	var file subjectFile
 	if err := decoder.Decode(&file); err != nil {
 		return scope{}, fmt.Errorf("decode the subject %s: %w", path, err)
@@ -497,7 +498,7 @@ func (r report) markdown() string {
 		len(r.Sent), r.SetupRequests, len(r.Worlds))
 	line("")
 	if r.Subject != "" {
-		line("Subject `%s`: the routes sent nothing, the tables no request changed and the fields left out below are the subject's; the differences are every route's.", r.Subject)
+		line("Subject `%s`: the routes sent nothing, the tables no request changed and the fields left out below are the subject's; the differences, and the rules named with their requests, are every route's.", r.Subject)
 		line("")
 	}
 	for _, file := range r.Steps {
@@ -566,7 +567,11 @@ func (r report) markdown() string {
 		}
 	}
 	if len(r.Differences) == 0 {
-		line("**No difference.**")
+		headline := "No difference"
+		if exit, why := r.outcome(); exit != 0 {
+			headline = fmt.Sprintf("Exit %d: %s", exit, why)
+		}
+		line("**%s.**", headline)
 	} else {
 		line("**%d differences.**", len(r.Differences))
 		line("")

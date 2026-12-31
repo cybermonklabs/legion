@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const serverPackage = "./internal/dispatch/api"
+const serverPackage = "./internal/dispatch/app"
 
 const recorderFile = "side_by_side_record_test.go"
 
