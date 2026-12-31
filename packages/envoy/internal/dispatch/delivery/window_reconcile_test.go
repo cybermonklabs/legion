@@ -1692,6 +1692,32 @@ func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
 	return time.Time{}
 }
 
+// recordWindowDecisionRules records on acme/widgets's row the rules GitHub applies to main, as the
+// merge window's decision after a pass does (mergewindow.Evaluator.recordBranchRules): the pass
+// records none there, and the intake's check reads take the required checks from that row.
+func recordWindowDecisionRules(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := r.readRules(t.Context(), repo, "main")
+	if err != nil {
+		t.Fatalf("read the rules of acme/widgets's main: %v", err)
+	}
+	required, apps := rules.Required, rules.Checks.CheckApps
+	if required == nil {
+		required = []string{}
+	}
+	if apps == nil {
+		apps = map[string][]int64{}
+	}
+	if tag, err := r.pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $2, required_check_apps = $3::jsonb, reviews_read = true
+		where repo = $1 and default_branch = 'main'`, "acme/widgets", required, apps); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the rules of acme/widgets's main on its row: %v (%v)", err, tag)
+	}
+}
+
 func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
@@ -1741,6 +1767,7 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the reconcile: %v", err)
 	}
+	recordWindowDecisionRules(t, r)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
 	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), nil); err != nil {
