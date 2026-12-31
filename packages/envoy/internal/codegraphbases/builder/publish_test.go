@@ -563,7 +563,6 @@ func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
 func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 	engine := publicationEngine()
 	otherEngine := strings.Repeat("e", 64)
-	seeded := publicationGeneration(7)
 	for _, tc := range []struct {
 		name         string
 		engineHash   string
@@ -577,14 +576,39 @@ func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, store := newPublicationStore(t)
-			receipt := publicationEnginePrefix + tc.engineHash + "/seed-receipts/" + seeded + ".json"
+			// A fixture seeds the chain in west and the index is then lost, so the receipt has the
+			// store's own key; each case then puts its receipt body there.
+			entry := publicationEntry(7, 1, fake.now())
+			seeder := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{"us-west1": publicationWest}}
+			if _, err := seeder.PublishFixture(t.Context(), publicationRepo, writeSealedFixture(t, entry, "seed database"), entry.Generation, &engine); err != nil {
+				t.Fatal(err)
+			}
+			fake.remove(publicationWest, publicationIndex(engine))
+			seeded, err := store.ReadSeedReceipts(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine.Hash)
+			if err != nil || len(seeded) != 1 {
+				t.Fatalf("seed receipts after the fixture = %v, %v, want one", seeded, err)
+			}
+			var receipt string
+			for name := range seeded {
+				receipt = strings.TrimPrefix(name, "gs://"+publicationWest+"/")
+			}
+			if tc.engineHash != engine.Hash {
+				// The same receipt, moved into the chain of the other engine.
+				fake.remove(publicationWest, receipt)
+				receipt = strings.Replace(receipt, engine.Hash, tc.engineHash, 1)
+			}
 			body, err := json.Marshal(map[string]any{
-				"repo": publicationRepo, "repositoryId": tc.repositoryID, "engine": tc.engineHash, "generation": seeded,
+				"repo": publicationRepo, "repositoryId": tc.repositoryID, "engine": tc.engineHash, "generation": entry.Generation,
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			fake.put(publicationWest, receipt, body, fake.now())
+			if tc.engineHash != engine.Hash {
+				if moved, err := store.ReadSeedReceipts(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, tc.engineHash); err != nil || len(moved) != 1 {
+					t.Fatalf("seed receipts in the chain of engine %s = %v, %v, want the moved receipt", tc.engineHash, moved, err)
+				}
+			}
 			backend := jobStorage{store: store, request: Request{
 				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
 			}, stderr: io.Discard}
@@ -615,9 +639,13 @@ func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
 	consumer := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{
 		"us-west1": publicationWest, "us-central1": publicationCentral,
 	}}
-	receipt := publicationEnginePrefix + engine.Hash + "/seed-receipts/" + entry.Generation + ".json"
-	want := map[string]any{
-		"repo": publicationRepo, "repositoryId": float64(publicationRepositoryID), "engine": engine.Hash, "generation": entry.Generation,
+	receipts := func(bucket string) map[string]string {
+		t.Helper()
+		found, err := store.ReadSeedReceipts(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine.Hash)
+		if err != nil {
+			t.Fatalf("ReadSeedReceipts in %s: %v", bucket, err)
+		}
+		return found
 	}
 	publish := func(step string) {
 		t.Helper()
@@ -626,15 +654,25 @@ func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
 			t.Fatalf("%s: PublishFixture = %+v, %v", step, publication, err)
 		}
 		for _, bucket := range []string{publicationWest, publicationCentral} {
-			stored, ok := fake.object(bucket, receipt)
-			var got map[string]any
-			if !ok || json.Unmarshal(stored.body, &got) != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s: %s holds seed receipt %t with %s, want %v", step, bucket, ok, stored.body, want)
+			found := receipts(bucket)
+			named := 0
+			for _, generation := range found {
+				if generation == entry.Generation {
+					named++
+				}
+			}
+			if len(found) != 1 || named != 1 {
+				t.Fatalf("%s: %s holds seed receipts %v, want one for %s", step, bucket, found, entry.Generation)
 			}
 		}
 	}
 	publish("first publication")
-	fake.remove(publicationWest, receipt)
+	for receipt := range receipts(publicationWest) {
+		fake.remove(publicationWest, strings.TrimPrefix(receipt, "gs://"+publicationWest+"/"))
+	}
+	if found := receipts(publicationWest); len(found) != 0 {
+		t.Fatalf("seed receipts in %s after their removal: %v", publicationWest, found)
+	}
 	publish("publication into buckets that already list the generation")
 
 	fake.remove(publicationWest, publicationIndex(engine))
@@ -642,8 +680,13 @@ func TestFixturePublicationLeavesSeedReceiptForInitialization(t *testing.T) {
 		Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
 	}, stderr: io.Discard}
 	err := backend.operations(jobspec.InitializeIndex, "", "", "").maintain(t.Context(), publicationWest)
-	if _, indexed := fake.object(publicationWest, publicationIndex(engine)); err == nil || indexed || !strings.Contains(err.Error(), "gs://"+publicationWest+"/"+receipt) {
-		t.Fatalf("initialize-index after the seeded index was lost: indexed=%t error=%v, want a refusal naming the receipt", indexed, err)
+	if _, indexed := fake.object(publicationWest, publicationIndex(engine)); err == nil || indexed {
+		t.Fatalf("initialize-index after the seeded index was lost: indexed=%t error=%v, want a refusal", indexed, err)
+	}
+	for receipt := range receipts(publicationWest) {
+		if !strings.Contains(err.Error(), receipt) {
+			t.Fatalf("initialize-index refusal %v does not name the seed receipt %s", err, receipt)
+		}
 	}
 	// Control: the bucket that kept its index initializes without writing it.
 	kept, _ := fake.object(publicationCentral, publicationIndex(engine))
