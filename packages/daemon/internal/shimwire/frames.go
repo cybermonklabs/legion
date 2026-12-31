@@ -47,8 +47,6 @@ const (
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
-	TypeWorkspaceWork                = "workspace-work"
-	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
 	TypeLauncherVolumeReport         = "launcher_volume_report"
 	TypeLauncherLeakCheck            = "launcher_leak_check"
@@ -132,7 +130,6 @@ type LauncherHello struct {
 	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
 	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
@@ -523,30 +520,6 @@ type ToolExecutionEnd struct {
 
 type Shutdown struct{}
 
-type WorkspaceWork struct {
-	ID          string   `json:"id"`
-	Issue       string   `json:"issue"`
-	TimeoutMs   int      `json:"timeoutMs"`
-	AllHeads    bool     `json:"allHeads,omitempty"`
-	MergedHeads []string `json:"mergedHeads,omitempty"`
-}
-
-const MaxWorkspaceWorkMergedHeads = 100
-
-const MaxWorkspaceWorkCommits = 20
-
-type WorkspaceWorkResult struct {
-	ID        string   `json:"id"`
-	OK        bool     `json:"ok"`
-	Error     string   `json:"error,omitempty"`
-	Head      string   `json:"head,omitempty"`
-	Changed   bool     `json:"changed"`
-	Commits   []string `json:"commits,omitempty"`
-	Count     int      `json:"count"`
-	AllHeads  bool     `json:"allHeads,omitempty"`
-	SideHeads bool     `json:"sideHeads,omitempty"`
-}
-
 type LauncherRestored struct {
 	ID      string `json:"id"`
 	Release int64  `json:"release,omitempty"`
@@ -611,8 +584,6 @@ func (LauncherStart) FrameType() string                { return TypeLauncherStar
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
-func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
-func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
@@ -762,16 +733,6 @@ func (f LauncherStopResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherStopResult, plain(f))
 }
 
-func (f WorkspaceWork) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWork
-	return marshalFrame(TypeWorkspaceWork, plain(f))
-}
-
-func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
-	type plain WorkspaceWorkResult
-	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
-}
-
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
@@ -837,61 +798,6 @@ func (f Handoff) Validate() error {
 	}
 	return nil
 }
-
-func (f WorkspaceWork) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
-		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
-}
-
-func validateWorkspaceMergedHeads(kind string, heads []string) error {
-	if len(heads) > MaxWorkspaceWorkMergedHeads {
-		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
-	}
-	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
-			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
-		}
-	}
-	return nil
-}
-
-func (f WorkspaceWorkResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
-	case f.OK && f.Head == "":
-		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
-		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
-	case len(f.Commits) > MaxWorkspaceWorkCommits:
-		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
-	case f.Count < len(f.Commits):
-		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
-	}
-	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
-			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
-		}
-	}
-	return nil
-}
-
-// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
-// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
-// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
-// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
-// merged head as malformed; the read again then fails and the first read's work stands, as when the
-// daemon refused to send it.
-var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
@@ -1292,10 +1198,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
-	case TypeWorkspaceWork:
-		return decodeInto[WorkspaceWork](trimmed)
-	case TypeWorkspaceWorkResult:
-		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:

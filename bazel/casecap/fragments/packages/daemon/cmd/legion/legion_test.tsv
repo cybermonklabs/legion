@@ -510,7 +510,6 @@
 ["TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads"]	300
 ["TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads"]	300
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
-["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
 ["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
 ["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLeakCheckHandsTheScriptItsLinesAndRef"]	300

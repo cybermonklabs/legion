@@ -666,8 +666,6 @@ type rig struct {
 	causelessLeakCheck    bool
 	deafLauncher          bool
 	resumesBySession      bool
-	readsWorkspace        bool
-	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
@@ -723,24 +721,6 @@ func withCauselessLeakCheck() rigOption {
 }
 
 func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resumesBySession = true } }
-
-func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
-	return withWorkspaceReadOf(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
-}
-
-func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-		result := answer(request)
-		if result.OK {
-			result.SideHeads = true
-		}
-		return result
-	})
-}
-
-func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, read }
-}
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
@@ -1778,7 +1758,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1847,13 +1826,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					installed = installed || len(checks[command.ID]) == command.Count
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
-			case shimwire.WorkspaceWork:
-				var answer shimwire.WorkspaceWorkResult
-				if g.workspaceAnswer != nil {
-					answer = g.workspaceAnswer(command)
-				}
-				answer.ID = command.ID
-				_ = writer.WriteFrame(answer)
 			}
 		}
 	}()
@@ -1898,20 +1870,6 @@ func (g *rig) sent(token claim.Token) []shimwire.Frame {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
 	return slices.Clone(g.commands[token])
-}
-
-func (g *rig) workspaceReadsSent() []shimwire.WorkspaceWork {
-	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
-	var reads []shimwire.WorkspaceWork
-	for _, token := range slices.Sorted(maps.Keys(g.commands)) {
-		for _, frame := range g.commands[token] {
-			if read, ok := frame.(shimwire.WorkspaceWork); ok {
-				reads = append(reads, read)
-			}
-		}
-	}
-	return reads
 }
 
 func sandboxObject(t *testing.T, name, uid, mode string, labels map[string]string, conditions ...metav1.Condition) *unstructured.Unstructured {

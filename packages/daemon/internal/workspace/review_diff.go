@@ -326,3 +326,15 @@ func (store *reviewObjectStore) render(ctx context.Context, before, after string
 	}
 	return result.stdoutBytes, nil
 }
+
+func objectID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, c := range value {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
