@@ -30,6 +30,9 @@ The three share one module, which pins their dependency versions, and one image;
   It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
+- `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
+  The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `envoy-admin` reports session mail and asks the read service to give handled mail again.
@@ -45,6 +48,10 @@ The three share one module, which pins their dependency versions, and one image;
   The delivery probe (`cmd/envoy-probe`) is the one program that contains it, for a session with no role; its Bazel target names each package that may.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
+
+- The Actions refusal collector runs as one process outside the Dispatch server and uses the event store's public jobs and pull request check views.
+  One SQLite ledger records the job reservation before the request and the log read outcome afterward.
+  `event-jobs scan-actions-log` classifies the downloaded bytes on standard input and returns records to the hourly refusal census without a credential or network request.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers.
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
@@ -341,6 +348,12 @@ The three share one module, which pins their dependency versions, and one image;
   The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+  The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
+  The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
+  A block can still have both rows of its own: one that an earlier build wrote, and one that is written together with its document.
+  This rests on two of these rules: a document never changes its project, and it cannot be reserved for its author.
+  A change that breaks one of the two first writes the rows of that document's blocks.
+  `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
@@ -557,19 +570,27 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
-  A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
+  A plan edit that changes the wait graph takes the deployment's dependency lock and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
+- A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
+  A tree is a root issue and every issue below it, and its lock is keyed by the root.
+  The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
+  So of two writes that would close a ring together, one waits for the other and then sees what it wrote.
+  The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
+  It gives the same answer when a check under the locks meets an issue created after them, and when PostgreSQL ends it as a deadlock.
+  Every such write also takes the deployment's dependency lock exclusive, as a build without tree locks and the database functions that confirm or fence a rollout do, so these writes still run one after another.
+
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
   When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
   The snapshot, take and confirmation read only the stored issue facts.
 
 - Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process.
-  The database records the confirmation under the dependency lock, which the plan and relationship writers share.
+  The database records the confirmation while it holds the deployment's dependency lock exclusive, so no plan or relationship write is open at that moment.
   The registration floor survives deletion of the last cross-issue need.
   The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
 
@@ -933,6 +954,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
+  For a private project's Legion board it asks the store for nothing: the store is not promised a private project's events, and a stage whose end is missing there counts as open.
+  A public project's board can hold a card of a private project: it asks for nothing about that card, shows no time for it, and says so in its telemetry note.
+  A time that the store's answer leaves out is null on the board, never 0.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
@@ -1171,11 +1195,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
   A number from GitHub that `internal/contracts` reads (`nestedNumberString`) is `not-a-number` where GitHub sent something else, because one that is absent or null reads empty, and a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
   The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, cut by `githubLogBodyField`.
-  `TestNoLineOfTheListenersLogHoldsTheTextOfAMessage` (`cmd/listener/log_text_test.go`) sends marked messages through the listener and reads every log.
-  `TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery` does the same with deliveries from GitHub and Slack, and `TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer` with the answers of a CI repair.
-  `TestAReportStoredWhileItsAnswerWasLostIsStoredOnce` and `TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack` send marked messages too, for the lines of a report that was stored although its answer was lost, and of a CI repair answer that was written, handed back or refused.
-  `TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject` does so for the line of a send that stays on the session's agent subject, and `TestTheFanoutSkipsAMessageStoredBeforeASessionsConsumerStarts` for that of a message stored before a session's consumer starts.
-  A new way to handle a message that writes a line of its own needs a marked message in one of these tests.
+  The tests hold this in the delivery harness (`newListenerDeliveryHarnessOver` in `cmd/listener/main_test.go`): the messages of `listenerTestEnvelope` carry a marked summary and payload, and the harness refuses a line of its log, read from debug up, that holds a mark.
+  So a new line of a delivery is held once a test reaches it with such a message.
+  A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
 
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
@@ -1196,11 +1218,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where that read or its write fails, the record stays without those attempts, an ERROR names the entry's key, and the delivery is not retried for it.
   A later read of the re-run's jobs from GitHub can place them, but not for a job that the verdict rule leaves out.
 
-- A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
+- A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry.
   An overflow-marked record's bound (`contracts.ErrCIRecordBound`) permits the delivery to continue, but never masks an unread record or pending entry.
-  A bare size refusal remains 422; a storage-size refusal remains retryable 503.
+  A storage-size refusal remains retryable 503.
   A webhook that names no pull request finds its records in the listener's copy while that copy follows its bucket, and else asks the stream's leader for them, since the copy can then lack one.
-  Beside an unread record, a copy that starts never completes its read, so on that path too the healthy records take the event before the unread error is returned.
+  A webhook naming its pull requests needs neither, since it knows the key of each record.
+  Beside an unread record, a copy that starts may not complete its read, so on that path too the healthy records take the event before the unread error is returned.
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
   The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
@@ -1563,6 +1586,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Production code imports no test support: revive's `imports-blocklist`, in the same `checks/subject-order/depguard.yml`, refuses the import in each file that its runs read, but in the folders that `exclude` names.
+  It counts as test support each package whose import path holds an element that begins or ends with `test`, a new one too, and each package that `arguments` names.
+  Another package that only tests, CI or seeding use is refused once `arguments` names it, so name it there.
+  `exclude` names where the import may stand: test support itself, and the test, CI, seed and development programs that need it.
+  Each folder that `exclude` names stands in `arguments` too, because no run reports one that is missing there: a library below such a program could else bring test support into production.
+  revive matches `exclude` against a file's absolute path, so each line starts at `/packages/envoy/`: a shorter one can match a folder above the checkout and switch the rule off with no message.
+  Five runs have the rule on, and read the module's non-test files that a build without a tag takes: `subject_order_test` and `subject_order_arm64_test` on Linux, `subject_order_darwin_test` and `subject_order_darwin_arm64_test` on macOS, and `subject_order_windows_test` on Windows.
+  None of them reads a file that needs a build tag, such as `testhooks`: such a file may import test support.
+  revive also reads no file that carries Go's generated-code line, so a generator writes no import of test support: golangci-lint 2.15.0 sets this in its own code, and the configuration cannot change it.
+
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
@@ -1749,6 +1782,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
   `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
   `projectaccess.Restricted` and the token exchange ask another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
+
+- The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer the hold gate accepts by its deadline.
+  The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline, or one without a deadline where `BROKER_HOLD_REQUIRES_DEADLINE` is on.
+  So a sign-in of a person whose rights stand waits for no write, also when many programs sign in at the same time.
+  Every other answer is stored first, because another copy of the broker, or this one after a restart, serves a person by the stored answer while Dispatch cannot be asked, and must not give back what Dispatch has refused.
+  A late write has the same time limit as each other write, and its failure leaves the same marks.
+  Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
+  The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
