@@ -303,7 +303,7 @@ describe("a handled message stays handled while its conversation lasts", () => {
   describe("a Retry of a message that an earlier build typed", () => {
     const WORDS = "Where is the dashboard?";
     const TOLD = {
-      path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      path: `/api/v2/messages/${RECORDED_MESSAGE}/replies`,
       body: expect.objectContaining({ attempt: 2, error: SHOWN_BEFORE_UPDATE_REFUSAL }),
     };
     const retryAs = (mode: "aside" | "steer") =>

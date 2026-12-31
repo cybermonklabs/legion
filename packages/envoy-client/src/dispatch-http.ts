@@ -2541,7 +2541,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<DirectReplyRead>> {
     return this.#write(
       "POST",
-      ["api", "v1", "comments", id, "direct-replies"],
+      ["api", "v2", "comments", id, "direct-replies"],
       WRITE_ROWS.directReply,
       input,
       { query: options.followUp === true ? { follow_up: "true" } : undefined }
@@ -2568,16 +2568,46 @@ export class DispatchClient {
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
+    const query = options.followUp === true ? { follow_up: "true" } : undefined;
+    const route = options.direct === true ? "direct-replies" : "replies";
+    const path = ["api", "v2", `${resource}s`, id, route];
+    const key = options.key === undefined ? undefined : `${options.key}:v2`;
+    if (resource === "comment" && query !== undefined && options.direct !== true) {
+      await this.#followUpOnABuildThatMayNotKnowIt(path, input, key);
+      return;
+    }
+    await this.#write("POST", path, WRITE_ROWS.deliveryReply, input, { key, query });
+  }
+
+  async #followUpOnABuildThatMayNotKnowIt(
+    path: readonly string[],
+    input: Readonly<Record<string, unknown>>,
+    key: string | undefined
+  ): Promise<void> {
+    const askFollowUp = () =>
+      this.#write("POST", path, WRITE_ROWS.deliveryReply, input, {
+        key,
+        query: { follow_up: "true" },
+      });
+    try {
+      await askFollowUp();
+    } catch (error) {
+      const buildKnowsNoFollowUp =
+        error instanceof DispatchServiceError &&
+        error.status === 400 &&
+        error.code === "QUERY_KEY_UNKNOWN" &&
+        error.queryKey === "follow_up";
+      if (!buildKnowsNoFollowUp) throw error;
+      const plain = await this.#write<{ readonly duplicate?: boolean }>(
+        "POST",
+        path,
+        WRITE_ROWS.deliveryReply,
+        input,
+        { key: key === undefined ? undefined : `${key}:plain` }
+      );
+      // Only a build that knows follow_up marks the first answer as a duplicate of this one.
+      if (plain.duplicate === true) await askFollowUp();
+    }
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {

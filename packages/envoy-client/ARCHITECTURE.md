@@ -150,8 +150,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The next start sends an answer that is still owed, whether or not its message comes again, and the completion follows once Dispatch has the answer or has refused it for good.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
-  Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  Dispatch's `replies` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
+  A build of Dispatch without follow-ups to comments refuses the key `follow_up`; `#followUpOnABuildThatMayNotKnowIt` holds what the client then does.
+  Every answer goes to `/api/v2` under its key with `:v2` added, since Dispatch refuses for good a key that an earlier build used at `/api/v1`.
   Claude Code and Codex save the answer to a side question and the outcome of a command before they send it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.

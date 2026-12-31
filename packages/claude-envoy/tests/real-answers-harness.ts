@@ -411,7 +411,7 @@ export function referenceRoutes(
           attempt: Number(accept[2]),
         })
       }
-      if (url.pathname.endsWith("/reply")) {
+      if (url.pathname.endsWith("/replies")) {
         console.log(`real Dispatch reply ${url.pathname}${url.search}: ${JSON.stringify(body)}`)
         return Response.json({}, { status: 201 })
       }
