@@ -199,3 +199,40 @@ func TestDispatchsHandOverLeavesRoomForItsOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestACopyPlantedUnderDispatchsIDIsNoDelivery(t *testing.T) {
+	t.Parallel()
+	agent, lane := contracts.LegacyAgentSubject(passHolder), bus.KeptRoleSubject(passRole)
+	for name, made := range map[string]func(string) contracts.Envelope{"a post": passPost, "an event": passEvent} {
+		for _, on := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s to a live holder, source check %t", name, on), func(t *testing.T) {
+				t.Parallel()
+				rig := newSourceRulePassRig(t, on)
+				rig.claimed(t, passHolder, passRole, "INFRA")
+				item := made(passRole)
+				forward := roleForward{item: item, sessionID: passHolder}
+				rig.plants(t, agent, marshalListenerEnvelope(t, forward.forwarded()), forward.msgID(agent))
+				answer := rig.send(t, passOf(t, passDispatch(), item))
+				if !on {
+					answer.require(t, "the hand-over", http.StatusOK)
+					return
+				}
+				answer.requireCode(t, "the hand-over", listenerwire.CodeMaybeStored)
+			})
+			t.Run(fmt.Sprintf("%s kept for the next holder, source check %t", name, on), func(t *testing.T) {
+				t.Parallel()
+				rig := newSourceRulePassRig(t, on)
+				item := made(passRole)
+				rig.plants(t, lane, marshalListenerEnvelope(t, item), bus.KeptAttemptMsgID(item.DedupeKey, passRole, 1))
+				rig.send(t, passOf(t, passDispatch(), item)).require(t, "the hand-over", http.StatusAccepted)
+				rig.claimed(t, passHolder, passRole, "INFRA")
+				rig.requireDrained(t, *rig.deps.delivery)
+				if on {
+					rig.requireOneFromDispatch(t, agent)
+				} else if stored := rig.stored(t, agent); len(stored) != 1 {
+					t.Fatalf("the holder has %d copies, want one", len(stored))
+				}
+			})
+		}
+	}
+}

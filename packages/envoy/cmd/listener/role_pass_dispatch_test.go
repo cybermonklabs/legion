@@ -472,8 +472,13 @@ func testALaterAttemptIsKeptUnderItsOwnID(t *testing.T, options ...bus.ConnectOp
 	hours.claim(l, holder, role, liveRoleActEntry)
 	rig.send(t, attempt(4)).require(t, "the fourth attempt, to a live holder", http.StatusOK)
 	rig.send(t, attempt(5)).requireOwnRepeat(t, "the fifth attempt, to the same holder", item.EventID)
-	if forwards := hours.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwards) != 1 || forwards[0].DedupeKey != roleForwardDedupePrefix+item.DedupeKey {
-		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key", forwards)
+	taken := passEvent(role)
+	taken.DedupeKey = bus.TakenFrameDedupeKey(taken.DedupeKey, taken.Source, 7)
+	again := passOf(t, passDispatch(), taken)
+	again.PublicationID = bus.KeptAttemptMsgID(taken.DedupeKey, role, 2)
+	rig.send(t, again).require(t, "the second attempt of an event that a takeover gave its key", http.StatusOK)
+	if forwards := hours.envelopesOn(contracts.LegacyAgentSubject(holder)); len(forwards) != 2 || forwards[0].DedupeKey != roleForwardDedupePrefix+item.DedupeKey || forwards[1].EventID != taken.EventID {
+		t.Fatalf("the holder was sent %+v, want the event once, under the forward's usual key, and the one taken over", forwards)
 	}
 
 	for name, publicationID := range map[string]string{

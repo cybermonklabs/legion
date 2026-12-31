@@ -182,6 +182,9 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
 	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
+		err = refuseForgedCopy(*s.d.delivery, stored)
+	}
+	if err == nil {
 		return held, stored, true
 	}
 	if s.unanswered {
