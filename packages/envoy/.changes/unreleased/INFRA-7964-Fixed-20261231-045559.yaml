@@ -1,10 +1,8 @@
 kind: Fixed
 body: >-
-  A GitHub staging run that ends `cancelled` now also counts the jobs that GitHub cancelled in it
-  as lost work, so a job that two earlier runs ran again beside an unrelated failure ends the group
-  at its third count instead of taking a fourth push; a cancelled `private-names` job can go
-  uncounted. A run that runs again because only its failed
-  targets name a cancelled job is counted as the work `cancelled job (failed targets)`. A push's
+  A GitHub staging run that ends `cancelled` now also records the jobs that GitHub cancelled in it
+  as lost work. A run that runs again because only its failed targets name a cancelled job is
+  recorded as the work `cancelled job (failed targets)`. A push's
   recovery keeps its reason and named pull requests on the push, once, and the bot goes on with
   stored lost work before either tester reads its results again.
 time: 2026-12-31T04:55:59Z

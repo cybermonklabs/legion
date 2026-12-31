@@ -34,8 +34,6 @@ type deliveryBootConfig struct {
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
-	ReconcileAtStart               bool
-	MergeBotFast                   bool
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
 }

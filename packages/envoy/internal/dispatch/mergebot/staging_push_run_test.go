@@ -272,6 +272,31 @@ func TestStagingPushRunACancelledWorkflowNamesNoPullRequest(t *testing.T) {
 	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
 
+// A run whose only cancelled job is the run's private-names is a run with no result like any other:
+// the third such run ends the staging cancelled_three_times, so no such staging holds the repository.
+func TestStagingPushRunThreeCancelledPrivateNamesRunsEndTheStaging(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.everyRun([]mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
+	})
+	for range 3 {
+		r.step(t)
+	}
+	s := r.first(t)
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels[mergebot.PrivateNamesCheck] != 3 || len(left) != 4 {
+		t.Fatalf("the third cancelled private-names run did not end the staging: staging=%+v left=%+v calls=%+v; %s", s, left, d.calls, r.logs.String())
+	}
+	for _, row := range left {
+		if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 {
+			t.Fatalf("departure has the wrong cause: %+v", row)
+		}
+	}
+}
+
 func TestStagingPushRunMissingRunUsesStartTimeoutRecovery(t *testing.T) {
 	t.Parallel()
 	r, _ := pushStagingRig(t)
