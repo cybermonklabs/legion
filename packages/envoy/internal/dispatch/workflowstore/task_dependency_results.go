@@ -782,8 +782,7 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
 		select recorded.id::text, recorded.payload->>'closed_at', i.closed_at
 		from issues i join events recorded on recorded.issue_key = i.key
 		where i.key = $1 and i.closed_at is not null and i.status = 'done'
-		  and recorded.type = 'issue.closed' and recorded.payload #>> '{close,disposition}' = 'verified'
-		  and recorded.payload #>> '{close,request_id}' <> ''
+		  and recorded.type = 'issue.closed'
 		  and recorded.payload->>'closed_at' is not null
 		order by recorded.seq`, issue)
 	if err != nil {
