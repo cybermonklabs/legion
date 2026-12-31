@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # At the build service, Build and test gives the tested checkout's Bazel server an 8 GiB heap (ci-build-and-test.sh).
-# The selector's queries in this checkout (ci-required.py's own, or Bazel-diff's here) and the lookup of the test
-# reports give the same startup option, so Bazel keeps the server they start, and the packages it loaded, for the tests.
+# The selector's queries in this checkout (ci-required.py's own, or Bazel-diff's here) give the same startup option, so
+# Bazel keeps the server they start for the tests instead of restarting it.
 head_startup=''
-if [[ ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
-  head_startup=--host_jvm_args=-Xmx8g
-  printf 'LEGION_HEAD_STARTUP=%s\n' "$head_startup" >> "$GITHUB_ENV"
-fi
+if [[ ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then head_startup=--host_jvm_args=-Xmx8g; fi
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
   if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then

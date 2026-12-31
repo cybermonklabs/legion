@@ -713,8 +713,14 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        # With the selector's startup option (LEGION_HEAD_STARTUP), so that Bazel keeps the server for Build and test.
-        run: '"${BAZEL:-bazel}" ${LEGION_HEAD_STARTUP:+"$LEGION_HEAD_STARTUP"} info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+        env:
+          # Build and test's own switch (its BUILD_SERVICE). At the build service, Build and test starts Bazel with an
+          # 8 GiB heap (ci-build-and-test.sh), so this lookup gives the same startup option and Bazel keeps the server.
+          LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
+        run: |
+          startup=()
+          if [[ $LEGION_TESTED_BUILD_SERVICE == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then startup=(--host_jvm_args=-Xmx8g); fi
+          "${BAZEL:-bazel}" "${startup[@]}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
 
       - name: Start isolated test Docker
         id: test-docker

@@ -180,8 +180,7 @@ def head_startup():
     """Build and test's Bazel startup options, for a query in the tested checkout.
 
     At the build service, ci-build-and-test.sh gives Build and test's Bazel server an 8 GiB heap. A query here starts
-    that checkout's server first, so with the same option Bazel keeps it and the packages it loaded for the tests,
-    instead of restarting it.
+    that checkout's server first, so with the same option Bazel keeps that server for the tests instead of restarting it.
     """
     return ['--host_jvm_args=-Xmx8g'] if build_service() else []
 
