@@ -1924,8 +1924,8 @@ within a few seconds. When the active pod is killed or its node is lost, a stand
 pod left are back, for at most 7 seconds. Each session still gets its events in order, with one
 exception: after a lost node, an idle session can get its next message about a minute late and behind
 later ones, because the NATS server keeps the lost pod's pull request for up to 30 seconds.
-A pod that stops while it restarts a session's consumer can also leave that session without messages
-until its next registration. The messages stored meanwhile then arrive late.
+When a pod stops while it restarts a session's consumer, the pod that takes over makes that consumer
+again at once, from the point the restart recorded, so that session's messages still arrive in order.
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant to run beside a standby;
 without it the listener logs an error naming the bucket and runs as the machine's only deliverer, so

@@ -427,6 +427,79 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
+func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlone(t *testing.T) {
+	t.Parallel()
+	for i, row := range []struct {
+		name  string
+		leave func(t *testing.T, owner *Client, consumers *SessionConsumers, session string, filters []string)
+		made  bool
+	}{
+		{name: "a restart cut before its create wrote the record", made: true, leave: func(t *testing.T, _ *Client, consumers *SessionConsumers, session string, filters []string) {
+			restartWhoseCreateFails(t, consumers, session, filters)
+		}},
+		{name: "a deregistration wrote the record", leave: func(t *testing.T, _ *Client, consumers *SessionConsumers, session string, _ []string) {
+			if _, err := consumers.Delete(testwait.Context(t), session, nil); err != nil {
+				t.Fatalf("delete: %v", err)
+			}
+		}},
+		{name: "nothing wrote a record", leave: func(t *testing.T, _ *Client, consumers *SessionConsumers, session string, _ []string) {
+			if _, err := consumers.delete(testwait.Context(t), fixedName(t, session)); err != nil {
+				t.Fatalf("delete with no record: %v", err)
+			}
+		}},
+		{name: "a cut restart wrote the record for another stream", leave: func(t *testing.T, owner *Client, consumers *SessionConsumers, session string, _ []string) {
+			ctx := testwait.Context(t)
+			if _, err := consumers.delete(ctx, fixedName(t, session)); err != nil {
+				t.Fatalf("delete with no record: %v", err)
+			}
+			record, err := json.Marshal(SessionResumeRecord{Floor: 1, StreamID: "a-stream-that-is-gone", Restart: "a cut restart"})
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if _, err := owner.publishStoredRaw(ctx, SessionResumeSubject(session), record, nil); err != nil {
+				t.Fatalf("store the other stream's record: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			session := fmt.Sprintf("ses_gone_at_another_listener_%d", i)
+			owner, consumers, filters, held := heldRestartSession(t, session)
+			row.leave(t, owner, consumers, session, filters)
+			ctx := testwait.Context(t)
+			if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+				t.Fatalf("control: the consumer of %s reads %v, want none", session, err)
+			}
+			next := anotherListener(t)
+			state, err := next.streamState(ctx)
+			if err != nil {
+				t.Fatalf("stream state: %v", err)
+			}
+			floor, recorded, err := next.resumeFloor(ctx, session, state.id)
+			if err != nil {
+				t.Fatalf("read the session's resume record: %v", err)
+			}
+			start, restarted := next.RestartAtFloor(ctx, session, filters)
+			if !row.made {
+				if !errors.Is(restarted, ErrSessionConsumerNotFound) {
+					t.Fatalf("the restart = %+v, %v; want %v, which leaves the consumer to the session's next registration", start, restarted, ErrSessionConsumerNotFound)
+				}
+				if _, err := next.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+					t.Fatalf("the consumer of %s reads %v after the restart, want none", session, err)
+				}
+				return
+			}
+			if !recorded {
+				t.Fatal("control: the cut restart left no resume record of this stream")
+			}
+			if restarted != nil || !start.Created || start.StartSeq != floor+1 {
+				t.Fatalf("the restart = %+v, %v; want the consumer made at the record's floor %d plus 1", start, restarted, floor)
+			}
+			requireNext(t, pullSession(t, next, session), held, "the message the cut restart left unconfirmed")
+		})
+	}
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)

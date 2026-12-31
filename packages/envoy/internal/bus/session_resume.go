@@ -223,19 +223,36 @@ func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
 func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (uint64, bool, error) {
+	record, found, err := readResumeRecord(ctx, sessionID, last)
+	if err != nil || !found || record.StreamID != streamID || !record.Since.IsZero() && s.client.ownClock().Now().Sub(record.Since) >= streamDuplicateWindow {
+		return 0, false, err
+	}
+	return record.Floor, true, nil
+}
+
+func (s *SessionConsumers) cutRestartFloor(ctx context.Context, sessionID string, stream *streamRead) (uint64, bool, error) {
+	record, found, err := readResumeRecord(ctx, sessionID, s.client.LastStoredMessage)
+	if err != nil || !found || record.Restart == "" {
+		return 0, false, err
+	}
+	state, err := stream.wait(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return record.Floor, record.StreamID == state.id, nil
+}
+
+func readResumeRecord(ctx context.Context, sessionID string, last lastStoredRead) (SessionResumeRecord, bool, error) {
 	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
+		return SessionResumeRecord{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	var record SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &record); err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
-	if record.StreamID != streamID || !record.Since.IsZero() && s.client.ownClock().Now().Sub(record.Since) >= streamDuplicateWindow {
-		return 0, false, nil
-	}
-	return record.Floor, true, nil
+	return record, true, nil
 }

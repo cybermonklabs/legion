@@ -1279,10 +1279,6 @@ func (m *sessionRelays) pruneStopped() {
 	}
 }
 
-// mayMeetOwnRequest says whether a pull request that a run of this listener could not take back can
-// still wait on the session's consumer. The run that sent it notes until when (handOver), each later
-// run of the session takes that over (start), and it goes with a restart that worked. It says nothing
-// of another listener's request.
 func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }
@@ -1647,10 +1643,14 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. A consumer missing with no start pending was never created,
-// was removed after its inactive threshold, or was deleted by another listener's restart, which
-// creates it again: the relay looks again (lookAgain) and pauses until the next registration only
-// once the consumer has been missing for relayMissingBound.
+// restart loses the session's position. A restart that a stop or the end of its term cut off
+// between its resume record and its create leaves that record, and the restart of the pod that
+// holds the lease next, which has no start pending, creates the missing consumer from it at once
+// rather than waiting for the session's next registration. A consumer missing with neither was
+// never created, was removed after its inactive threshold, was deleted with its session, or was
+// deleted by an older build's restart, which creates it again: the relay looks again (lookAgain)
+// and pauses until the next registration only once the consumer has been missing for
+// relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -2954,8 +2954,6 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-// frameSource says where a frame's message came from: the role it was sent to, the stream that holds it, and the projects
-// that its reader was judged by.
 type frameSource struct {
 	role     string
 	streamID string

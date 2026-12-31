@@ -470,6 +470,154 @@ func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
 	requireFrames(t, standIn.receive(t, 1), later)
 }
 
+const relayRestartCutOff = "session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's"
+
+func finishAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	info, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name, nil)
+	if err != nil {
+		t.Fatalf("pull as the listener that ends: %v", err)
+	}
+	defer ended.Stop()
+	msg, err := ended.Next(ctx)
+	if err != nil || msg.StreamSeq != seq {
+		t.Fatalf("the ending listener pulled %d, %v; want %d", msg.StreamSeq, err, seq)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatalf("ack %d as the session's answer through the listener that ends: %v", seq, err)
+	}
+}
+
+// A relay restart cut between its resume record and its create, at the old pod's loss deadline or
+// by the end of its term, leaves the session with no consumer and that record. The pod that holds
+// the lease next never served the session and holds no start of its own. Its relay makes the
+// consumer from the record at once (bus.SessionConsumers.RestartAtFloor), so, with no
+// registration, the session gets each message once and in stream order, within the core's 15 s of
+// the take-over or of the message's sending, whichever is later, and no message it had finished.
+// A relay that waits for the session's next registration instead looks for the consumer for 30 s
+// (relayMissingBound) and then pauses until the heartbeat, up to 90 s later. The control's restart
+// is not cut.
+func TestARelayRestartCutBeforeItsCreateIsFinishedByTheNextHolderWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const bound = 15 * time.Second
+	for _, row := range []struct {
+		name string
+		cut  string
+	}{
+		{name: "control: the restart is not cut"},
+		{name: "cut at the old pod's loss deadline", cut: "deadline"},
+		{name: "cut by the end of the old pod's term", cut: "term"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			sessionID := "ses_cut_restart_" + id.New()
+			agent := contracts.LegacyAgentSubject(sessionID)
+			standIn := startSessionStandIn(t, old.url, sessionID, answerDone)
+			old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
+			_, finishedSeq := old.storeEvent(t, agent)
+			finishAsAnEndedListener(t, old, sessionID, finishedSeq)
+			awaitAcked(t, old.consumers, sessionID, finishedSeq)
+			held, heldSeq := old.storeEvent(t, agent)
+			pullAsAnEndedListener(t, old, sessionID, heldSeq)
+			awaitAckState(t, old.consumers, sessionID, 1, finishedSeq)
+			leavePullRequest(t, old, sessionID)
+
+			clock := newFakeLeaseClock()
+			lease := testLease(leaseBucket(t), "pod-a", productionLeaseConfig(), clock.now)
+			lease.step()
+			status := lease.Status()
+			if !status.Holding {
+				t.Fatalf("RIG: pod-a did not take the lease: %+v", status)
+			}
+			const left = 2 * time.Second
+			clock.advance(leaseTTL - leaseMargin - left)
+			termCtx, endTerm := context.WithCancel(context.Background())
+			defer endTerm()
+			var checked atomic.Int64
+			old.deps.consumers.afterStoredRowRead = func() { checked.Store(time.Now().UnixNano()) }
+			reached := make(chan struct{})
+			var once sync.Once
+			old.deps.consumers.consumers.SetCreateFault(func(string) error {
+				once.Do(func() {
+					defer close(reached)
+					switch row.cut {
+					case "deadline":
+						clock.advance(left)
+						time.Sleep(time.Until(time.Unix(0, checked.Load()).Add(left + 200*time.Millisecond)))
+					case "term":
+						endTerm()
+						time.Sleep(200 * time.Millisecond)
+					}
+				})
+				return nil
+			})
+			old.relays.setOwned(&relayTerm{ctx: termCtx, untilLoss: func() time.Duration { return lease.UntilLoss(status.Term) }})
+			testwait.Receive(t, "RIG: the old pod's restart to write its record, delete the consumer and reach its create", reached)
+			want := []contracts.Envelope{held}
+			if row.cut == "" {
+				requireFrames(t, standIn.receive(t, 1), held)
+				awaitAcked(t, old.consumers, sessionID, heldSeq)
+				want = nil
+			} else {
+				awaitLines(t, old, relayRestartCutOff, sessionID, 1)
+				requireNoConsumer(t, old.consumers, sessionID)
+			}
+			old.relays.clearOwned(nil)
+			endTerm()
+			if !old.relays.runs.wait(testwait.Context(t)) {
+				t.Fatal("RIG: the old pod's relay did not end with its term")
+			}
+
+			next := newRelayRigUnownedOn(t, relayRigClient(t, old.url), old.url, relayPauseFirst, relayPauseMax)
+			waitFor(t, "RIG: the next holder to read the session's entry", func() bool {
+				_, err := next.harness.sessions.Get(sessionID)
+				return err == nil
+			})
+			tookOver := time.Now()
+			next.relays.setOwned(endlessTerm())
+			sent := map[string]time.Time{held.EventID: tookOver}
+			for range 3 {
+				item, _ := next.storeEvent(t, agent)
+				want = append(want, item)
+				sent[item.EventID] = time.Now()
+			}
+			var frames []relayedFrame
+			for end := time.After(bound); len(frames) < len(want); {
+				select {
+				case frame := <-standIn.frames:
+					frames = append(frames, frame)
+					continue
+				case <-end:
+				}
+				break
+			}
+			if len(frames) < len(want) {
+				_, err := next.consumers.Info(testwait.Context(t), sessionID)
+				t.Fatalf("PRODUCT: the session received %v, %d of the %d messages it is owed, within %s of the take-over and with no registration; its consumer reads %v", frameEvents(frames), len(frames), len(want), bound, err)
+			}
+			requireFrames(t, frames, want...)
+			relayer := strings.TrimSuffix(next.relays.replyPrefix, ".")
+			for _, frame := range frames {
+				if late := frame.arrived.Sub(sent[frame.item.EventID]); late > bound {
+					t.Errorf("PRODUCT: seq %d reached the session %s after the take-over or its sending, want within %s", frame.seq, late, bound)
+				}
+				if got := frame.listener(); got != relayer {
+					t.Errorf("seq %d was relayed by %s, want the next holder %s", frame.seq, got, relayer)
+				}
+			}
+			t.Logf("FACT: the next holder relayed the first message %s after the take-over", frames[0].arrived.Sub(tookOver))
+			standIn.none(t, time.Second)
+		})
+	}
+}
+
 func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")

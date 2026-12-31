@@ -467,6 +467,16 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
+//
+// In the fixed naming mode, a consumer it finds gone it creates at the start that a failed restart
+// of this listener left pending, or, with none pending, at the floor plus 1 of a resume record that
+// a restart wrote for this stream (SessionResumeRecord.Restart): the record of a restart cut
+// between that record and its create, on this listener or on another that held the session
+// before, as a pod that stopped or lost its lease leaves it. That is where the session's next
+// registration would create the consumer, so the pod that holds the lease next delivers from there
+// at once. A record that a delete wrote, or none, leaves the consumer to that registration, and the
+// restart answers ErrSessionConsumerNotFound. A read of the record that fails fails the restart,
+// which creates nothing.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -698,7 +708,14 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	case errors.Is(err, ErrSessionConsumerNotFound):
 		pending, ok := s.pendingStart(name)
 		if !ok {
-			return SessionConsumerStart{}, err
+			floor, cut, readErr := s.cutRestartFloor(ctx, sessionID, stream)
+			if readErr != nil {
+				return SessionConsumerStart{}, readErr
+			}
+			if !cut {
+				return SessionConsumerStart{}, err
+			}
+			pending = floor + 1
 		}
 		startSeq = pending
 	default:
@@ -1395,8 +1412,6 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	return slices.Compact(dropped)
 }
 
-// A terminal > covers one or more tokens. Separate filters can cover the shortest
-// length and the longer lengths, even when none contains the original pattern.
 func subjectCoveredByFilters(subject []string, filters [][]string) bool {
 	contains := func() bool {
 		return slices.ContainsFunc(filters, func(filter []string) bool { return TokensContain(filter, subject) })

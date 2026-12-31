@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session relay restart that a stop, a crash, the end of the receive term or the lease's loss deadline cut between its resume record and its create no longer leaves the session without messages until its next registration. The next relay restart, on any listener and so on the pod that takes over, makes the missing consumer at once at the floor plus 1 of that restart's record, where the registration would make it. A record that a delete wrote, or none, still leaves the consumer to the registration.
+time: 2026-12-31T00:36:12Z
+custom:
+  Issue: INFRA-6344

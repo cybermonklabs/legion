@@ -404,11 +404,11 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
 // the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
 // session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
-// consumer it finds missing with no pending start. The fresh mode's pending start is an open
-// operation in the record, such as a replace whose candidate's create failed or was lost, its
-// start saved: Step 0 settles it with this restart's create (consumernames Names.SelectExisting),
-// adopting the candidate where the server holds it and else creating a fresh one at that start,
-// whether or not the server still holds the current.
+// consumer it finds missing with no pending start and no cut restart's resume record. The fresh
+// mode's pending start is an open operation in the record, such as a replace whose candidate's
+// create failed or was lost, its start saved: Step 0 settles it with this restart's create
+// (consumernames Names.SelectExisting), adopting the candidate where the server holds it and else
+// creating a fresh one at that start, whether or not the server still holds the current.
 //
 // A replacement reports the filter patterns it no longer covers once the selection write is
 // acknowledged. If the write lands but its reply is lost, the replacement can become current
