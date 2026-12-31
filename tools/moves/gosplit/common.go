@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/token"
 	"io"
 	"os"
@@ -144,18 +145,21 @@ type spec struct {
 }
 
 func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
+	between := func(from, to token.Pos) string {
+		return string(src[fset.PositionFor(from, false).Offset:fset.PositionFor(to, false).Offset])
+	}
 	var out []spec
 	for _, s := range file.Imports {
 		p, _ := strconv.Unquote(s.Path.Value)
-		end := s.End()
+		text := between(s.Pos(), s.End())
 		if s.Comment != nil {
-			end = s.Comment.End()
+			text += " " + between(s.Comment.Pos(), s.Comment.End())
 		}
 		name := ""
 		if s.Name != nil {
 			name = s.Name.Name
 		}
-		out = append(out, spec{path: p, name: name, text: string(src[fset.Position(s.Pos()).Offset:fset.Position(end).Offset])})
+		out = append(out, spec{path: p, name: name, text: text})
 	}
 	return out
 }
@@ -203,7 +207,11 @@ func importBlock(specs []spec, local string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return "import (\n" + b.String() + ")\n"
+	block, err := format.Source([]byte("import (\n" + b.String() + ")\n"))
+	if err != nil {
+		fail("format the import declaration: " + err.Error())
+	}
+	return string(block)
 }
 
 func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {

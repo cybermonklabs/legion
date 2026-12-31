@@ -527,6 +527,27 @@ func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 10}})
 }
 
+func TestACommentThatStartsBesideTheParenthesisStaysThere(t *testing.T) {
+	const src = "package model\n\nvar ( /* The codes\n\tof two parts. */ // They stand alone.\n\tA = 1\n\tB = 2\n)\n"
+	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n"},
+		{shared, "package model\n\nvar ( /* The codes\nof two parts. */ // They stand alone.\n//carry:part a.go\n//carry:part b.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 6}})
+}
+
+func TestAnImportOfTwoFilesKeepsItsCommentOnce(t *testing.T) {
+	const (
+		imports = "package model\n\nimport (\n\t\"fmt\"     // Prints.\n\t\"strings\" // Cuts.\n)\n\n" +
+			"// Keep stays in the skeleton.\nfunc Keep() string { return strings.TrimSpace(fmt.Sprint(1)) }\n\n"
+		run = "// A is a.\nfunc A() { fmt.Println() }\n"
+	)
+	splitsAndJoins(t, "a.go A\n", imports+run, []record{
+		{"pkg/model/a.go", "package model\n\nimport (\n\t\"fmt\" // Prints.\n)\n\n" + run},
+		{shared, imports + "//carry:part a.go\n"},
+	}, []start{{"pkg/model/a.go", 11}})
+}
+
 func TestARunEndsAtItsBlock(t *testing.T) {
 	const src = "package model\n\n// The first codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
 		"// The second codes.\nvar (\n\tC = 3\n\tD = 4\n)\n\n// E is e.\nfunc E() {}\n"
@@ -721,6 +742,18 @@ func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 			starts: []start{{"pkg/model/v.go", 13}},
 		},
 		{
+			name: "the skeleton keeps an embedded var below a blank line",
+			tab:  "v.go Version\n- Last\n",
+			src: head + "//go:embed version.txt\nvar Version string\n\n// Last stays in the skeleton.\nfunc Last() {}\n\n" +
+				"//go:embed notes.txt\n\n// Notes are the embedded notes.\nvar Notes string\n",
+			want: []record{
+				{"pkg/model/v.go", "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\nvar Version string\n"},
+				{shared, head + "//carry:part v.go\n\n// Last stays in the skeleton.\nfunc Last() {}\n\n" +
+					"//go:embed notes.txt\n\n// Notes are the embedded notes.\nvar Notes string\n"},
+			},
+			starts: []start{{"pkg/model/v.go", 11}},
+		},
+		{
 			name: "a part selects from embed imported by name",
 			tab:  "v.go Notes\n",
 			src:  "package model\n\nimport (\n\t\"embed\"\n)\n\n// Keep stays in the skeleton.\nfunc Keep() {}\n\n// Notes are the embedded notes.\n//\n//go:embed notes.txt\nvar Notes embed.FS\n",
@@ -777,7 +810,7 @@ func TestSplitRefuses(t *testing.T) {
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
 		{name: "a //go:embed line apart from its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
-			says: []string{"pkg/model/model.go:7: a //go:embed directive with no variable right below it"}},
+			says: []string{"pkg/model/model.go:7: a //go:embed directive that the split would write to another file than its variable"}},
 		{name: "a blank line that go/format adds to the skeleton", src: "package model\n\n// The codes.\nvar (\n\tA = 1\n//line codes.y:1\n\n\tB = 2\n)\n", table: "- A\nb.go B",
 			says: []string{"pkg/model/model.go: go/format adds or drops a blank line at line 6 of the file it would write at pkg/model/model.go"}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",

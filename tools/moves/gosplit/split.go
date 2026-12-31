@@ -198,6 +198,15 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		}
 		return own
 	}
+	belowParen := func(paren int) int {
+		start := paren + 1
+		for _, c := range f.file.Comments {
+			if at := f.line(c.Pos()); at >= paren && at < start {
+				start = f.line(c.End()) + 1
+			}
+		}
+		return start
+	}
 	var pieces []piece
 	var opened []*ast.GenDecl
 	for _, d := range decls {
@@ -214,7 +223,7 @@ func (f *sharedFile) cutPieces(decls []ast.Decl, partOf map[ast.Node]string) ([]
 		opened = append(opened, g)
 		pieces = append(pieces, piece{start: f.line(firstPos(g)), part: "-", kind: header})
 		for k, s := range g.Specs {
-			start := f.line(g.Lparen) + 1
+			start := belowParen(f.line(g.Lparen))
 			if k > 0 {
 				start = below(f.line(g.Specs[k-1].End()), f.line(firstPos(s)))
 			}
@@ -265,8 +274,9 @@ type importUse struct {
 }
 
 type directive struct {
-	line int
-	part string
+	comment *ast.Comment
+	part    string
+	apart   bool
 }
 
 func (f *sharedFile) findImportUse(l *layout) importUse {
@@ -294,31 +304,20 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		}
 	}
 	u := importUse{uses: map[string]map[int]bool{}, used: map[int]bool{}}
+	use := func(part string, imports []int) {
+		for _, i := range imports {
+			if u.uses[part] == nil {
+				u.uses[part] = map[int]bool{}
+			}
+			u.uses[part][i], u.used[i] = true, true
+		}
+	}
 	inspect := func(n ast.Node) {
 		part := owner[f.line(n.Pos())]
-		use := func(imports []int) {
-			for _, i := range imports {
-				if u.uses[part] == nil {
-					u.uses[part] = map[int]bool{}
-				}
-				u.uses[part][i], u.used[i] = true, true
-			}
-		}
-		embeds := func(doc *ast.CommentGroup) {
-			if c := embedDirective(doc); c != nil {
-				use(embed)
-				u.directives = append(u.directives, directive{line: f.line(c.Pos()), part: part})
-			}
-		}
 		ast.Inspect(n, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.GenDecl:
-				embeds(n.Doc)
-			case *ast.ValueSpec:
-				embeds(n.Doc)
-			case *ast.SelectorExpr:
-				if id, ok := n.X.(*ast.Ident); ok && id.Obj == nil {
-					use(byName[id.Name])
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
+					use(part, byName[id.Name])
 				}
 			}
 			return true
@@ -333,17 +332,37 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 		}
 		inspect(d)
 	}
+	for _, doc := range f.file.Comments {
+		c := embedDirective(doc)
+		if c == nil {
+			continue
+		}
+		if v := f.varBelow(c); v != nil {
+			part := owner[f.line(v.Pos())]
+			use(part, embed)
+			u.directives = append(u.directives, directive{comment: c, part: part, apart: owner[f.line(c.Pos())] != part})
+		}
+	}
 	return u
+}
+
+func (f *sharedFile) varBelow(c *ast.Comment) ast.Spec {
+	for _, d := range f.file.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.VAR {
+			if i := slices.IndexFunc(g.Specs, func(s ast.Spec) bool { return s.Pos() > c.Pos() }); i >= 0 {
+				return g.Specs[i]
+			}
+		}
+	}
+	return nil
 }
 
 func (f *sharedFile) detachedEmbeds(u importUse) []string {
 	var problems []string
-	for _, doc := range f.file.Comments {
-		c := embedDirective(doc)
-		if c == nil || slices.ContainsFunc(u.directives, func(d directive) bool { return d.line == f.line(c.Pos()) }) {
-			continue
+	for _, d := range u.directives {
+		if d.apart {
+			problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that the split would write to another file than its variable: put it on the line above the variable", f.path, f.line(d.comment.Pos())+1))
 		}
-		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive with no variable right below it, which a part that takes the variable would lose: put it on the line above its variable", f.path, f.line(c.Pos())+1))
 	}
 	return problems
 }
@@ -370,7 +389,7 @@ func (f *sharedFile) namedEmbeds(u importUse) []string {
 		if d.part == "-" {
 			holder = "the skeleton keeps"
 		}
-		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that %s, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, d.line+1, holder))
+		problems = append(problems, fmt.Sprintf("%s:%d: a //go:embed directive that %s, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ \"embed\", which would not join back into the file's own import line", f.path, f.line(d.comment.Pos())+1, holder))
 	}
 	return problems
 }
@@ -426,8 +445,8 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 			problems = append(problems, fmt.Sprintf("%s: go/format does not format the file it would write at %s: %v", f.path, p, err))
 			return
 		}
-		if n := movedLine(splitLines(content), splitLines(string(formatted))); n > 0 {
-			problems = append(problems, fmt.Sprintf("%s: go/format adds or drops a blank line at line %d of the file it would write at %s, so the parts would not join back into the file's bytes", f.path, n, p))
+		if before, after := withoutSpaces([]byte(content)), withoutSpaces(formatted); !bytes.Equal(before, after) {
+			problems = append(problems, fmt.Sprintf("%s: go/format adds or drops a blank line at line %d of the file it would write at %s, so the parts would not join back into the file's bytes", f.path, firstDifference(before, after), p))
 			return
 		}
 		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
@@ -446,19 +465,13 @@ func (f *sharedFile) write(l *layout, u importUse) ([]byte, []string) {
 	return out.Bytes(), nil
 }
 
-func movedLine(before, after []string) int {
-	words := func(lines []string, i int) string {
-		if i >= len(lines) {
-			return ""
+func withoutSpaces(text []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' {
+			return -1
 		}
-		return strings.Join(strings.Fields(lines[i]), "")
-	}
-	for i := range max(len(before), len(after)) {
-		if words(before, i) != words(after, i) {
-			return i + 1
-		}
-	}
-	return 0
+		return r
+	}, text)
 }
 
 func placeBound(s ast.Spec) bool {
