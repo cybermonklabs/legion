@@ -33,7 +33,7 @@ func CatchupStore() Permissions {
 		native.DeadLetterPrefix + "*.*",
 		"notifications.envoy.notice.>",
 	}
-	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.MarksBucket, kvStream + native.TransfersBucket} {
+	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket} {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
 	}
 	return built(Permissions{
