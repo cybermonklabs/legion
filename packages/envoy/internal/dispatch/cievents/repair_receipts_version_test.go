@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -60,7 +61,7 @@ func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) 
 	if dispatchGrant {
 		var public string
 		seed, public = testnats.User(t)
-		grant := natsgrant.FamilyDeny(natsgrant.Dispatch("version-rig-dispatch"), natsgrant.FamilyGrantListener)
+		grant := natsgrant.FamilyDeny(natsgrant.Dispatch("version-rig-dispatch", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
