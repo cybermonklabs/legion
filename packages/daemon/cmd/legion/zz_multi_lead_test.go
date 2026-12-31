@@ -626,9 +626,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 					item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "tv-child", "task_name": "fixture_child", "fork_turns": "none"})
 				}
 
-			case strings.Contains(latest, "tv-warmup"):
-				item = fixtureAssistant("ready")
-
 			case strings.Contains(latest, "tv-tools"):
 				out := body.output("root_probe")
 				if out != "" {
@@ -724,9 +721,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}
 
 		writeDiagScript(t, dataProbe, sessionID, myPayload)
-
-		rig.start("warmup", "tv-warmup")
-		rig.end("warmup", "completed")
 
 		rig.start("tools", "tv-tools generation 1")
 		rig.end("tools", "completed")
