@@ -24,6 +24,15 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_client_runs_separately_when_api_and_pi_legion_change(self):
+        client = '//packages/envoy-client:bun_test_nats_wss'
+        plugin = '//packages/pi-legion:bun_test_controller_p0_t36'
+        self.assert_parts(client=[client], other=[API, plugin])
+        packages = {label[2:].partition(':')[0] for label in (client, API, plugin)}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
+        self.assertEqual(['tools', 'other'], ROUTER['plan'](packages | {'', 'scripts'}))
+
     def test_programs_shares_api_when_load_and_store_run_together(self):
         load = '//packages/envoy/loadtest:cluster_test'
         store = '//packages/envoy/internal/dispatch/store:store_test'
