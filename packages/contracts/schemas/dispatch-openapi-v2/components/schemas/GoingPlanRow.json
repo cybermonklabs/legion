@@ -2,6 +2,9 @@
   "additionalProperties": false,
   "properties": {
     "after": {},
+    "also": {
+      "type": "string"
+    },
     "arguments": {},
     "before": {},
     "claim": {
