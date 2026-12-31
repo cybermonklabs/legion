@@ -19,8 +19,8 @@ import (
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "meaning-vector-attach", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
-	"stored-attribution",
+	"issue-ask-repair", "meaning-vector-attach", "merge-bot-tell", "pull-request-close",
+	"pull-request-heads", "role-copies", "settlement", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -34,6 +34,12 @@ var BackgroundStepNames = []string{
 // Postgres out of TurnLimits.Places: it is for a loop that runs one step at a time, and for a pass
 // that runs once.
 //
+// Admit lets the step go on, where it is set. InBackground asks it before each try, and with keep
+// before the step takes its place in the order. It may wait, since the step holds nothing then, and
+// its error ends the step. Until it has answered with keep, the step lets each write go before it.
+// GiveBack takes back what Admit gave, after a try that did not get its locks and while the step has
+// no place in the order.
+//
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
 // leave owners to its next run does so, and one that cannot ignores it. Work does the rest. It may
@@ -45,6 +51,8 @@ type BackgroundStep struct {
 	GiveWay       time.Duration
 	Hold          time.Duration
 	OutsidePlaces bool
+	Admit         func(ctx context.Context, keep bool) error
+	GiveBack      func()
 	Options       pgx.TxOptions
 	Opening       func(ctx context.Context, tx pgx.Tx, most int) error
 	Work          func(ctx context.Context, tx pgx.Tx) error
@@ -213,10 +221,17 @@ func (w *turnWriter) joinStep() *turn {
 	w.step.tries = w.step.began
 	t := w.queue.join(nil, nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
-	if w.giveWay() > 0 {
+	if w.giveWay() > 0 || w.step.step.Admit != nil {
 		w.queue.withoutNumber(t)
 	}
 	return t
+}
+
+func (w *turnWriter) admit(ctx context.Context, keep bool) error {
+	if w.step == nil || w.step.step.Admit == nil {
+		return nil
+	}
+	return w.step.step.Admit(ctx, keep)
 }
 
 func (w *turnWriter) roundLeft() (time.Duration, bool) {
@@ -231,6 +246,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		w.step.busy, w.step.elsewhere = elsewhere, true
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
+	}
+	if giveBack := w.step.step.GiveBack; giveBack != nil && w.queue.hasNoNumber(w.turn) {
+		giveBack()
 	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
 		if w.step.most == 1 {
@@ -247,6 +265,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		left := w.giveWay() - time.Since(w.step.began)
 		if left > 0 {
 			return false, w.pauseStep(ctx, elsewhere, left)
+		}
+		if err := w.admit(ctx, true); err != nil {
+			return false, err
 		}
 		w.queue.takeNumber(w.turn)
 	}
