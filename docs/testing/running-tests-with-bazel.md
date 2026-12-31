@@ -157,7 +157,8 @@ Shard 1 uses the suite's base label, such as `dispatch_test`.
 Shard N uses `<target>_shard_N`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
-Where a `go_test_part` takes those cases, run them under that part instead. For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+Where a `go_test_part` takes those cases, run them under that part instead.
+For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
