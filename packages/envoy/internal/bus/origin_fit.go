@@ -26,16 +26,50 @@ func (e *OriginTooLargeError) Error() string {
 
 func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
+// KeptMetadataTooLargeError refuses a copy that cannot retain its required logical identity.
+type KeptMetadataTooLargeError struct {
+	MessageTooLargeError
+}
+
+func (e *KeptMetadataTooLargeError) Error() string {
+	return e.MessageTooLargeError.Error() + "; the kept copy's identity metadata is required"
+}
+
+func (e *KeptMetadataTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
+
+func copyPayloadTooLarge(data int64, header nats.Header, maxPayload int64) error {
+	return copyTooLargeLeaving(0, data, header, maxPayload)
+}
+
+func copyTooLargeLeaving(room, data int64, header nats.Header, maxPayload int64) error {
+	headerBytes := int64(MessageBytes(&nats.Msg{Header: header}))
+	size := data + headerBytes
+	err := tooLargeLeaving(room, size, maxPayload)
+	if err == nil && headerBytes > maxHeaderBytes {
+		err = &MessageTooLargeError{Size: size, MaxPayload: maxPayload, HeaderBytes: headerBytes}
+	}
+	if err == nil || header.Get(keptIdentityHeader) == "" {
+		return err
+	}
+	without := maps.Clone(header)
+	without.Del(keptIdentityHeader)
+	withoutBytes := int64(MessageBytes(&nats.Msg{Header: without}))
+	if tooLargeLeaving(room, data+withoutBytes, maxPayload) == nil && withoutBytes <= maxHeaderBytes {
+		return &KeptMetadataTooLargeError{MessageTooLargeError{Size: size, MaxPayload: maxPayload, Room: room, HeaderBytes: headerBytes}}
+	}
+	return err
+}
+
 func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64, sourceCheck bool) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
-	tooLarge := payloadTooLarge(size(header), maxPayload)
+	tooLarge := copyPayloadTooLarge(data, header, maxPayload)
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge
 	}
 	without := maps.Clone(header)
 	without.Del(native.HeaderOriginSubject)
-	if tooLarge := payloadTooLarge(size(without), maxPayload); tooLarge != nil {
+	if tooLarge := copyPayloadTooLarge(data, without, maxPayload); tooLarge != nil {
 		return header, false, tooLarge
 	}
 	if OriginNamesMore(origin, item) || sourceCheck && item.Source != "" && item.Source != "agent" {

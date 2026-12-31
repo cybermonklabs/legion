@@ -63,7 +63,7 @@ func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
 
-func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return acknowledged()
 }
 

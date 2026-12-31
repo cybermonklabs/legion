@@ -83,6 +83,51 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	}
 }
 
+func TestKeptIdentityOverflowDoesNotHideAnOversizedBody(t *testing.T) {
+	t.Parallel()
+	const limit = int64(4096)
+	header := nats.Header{nats.MsgIdHdr: {"stored-copy"}, keptIdentityHeader: {"1 1 0 0"}}
+	without := nats.Header{nats.MsgIdHdr: {"stored-copy"}}
+	for _, row := range []struct {
+		name     string
+		data     int64
+		metadata bool
+	}{
+		{"identity alone exceeds the limit", limit - int64(MessageBytes(&nats.Msg{Header: header})) + 1, true},
+		{"body exceeds the limit without identity", limit - int64(MessageBytes(&nats.Msg{Header: without})) + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fitted, dropped, err := fitHeader(row.data, header, contracts.Envelope{}, limit, false)
+			var metadata *KeptMetadataTooLargeError
+			if !errors.Is(err, ErrTooLarge) || errors.As(err, &metadata) != row.metadata || dropped {
+				t.Fatalf("copy refusal = %v, dropped %t; want metadata-only %t", err, dropped, row.metadata)
+			}
+			if fitted.Get(keptIdentityHeader) != header.Get(keptIdentityHeader) {
+				t.Fatal("required kept identity was removed")
+			}
+		})
+	}
+}
+
+func TestRequiredKeptIdentityCountsThePhysicalHeaderBlockLimit(t *testing.T) {
+	t.Parallel()
+	const payloadLimit = int64(1 << 20)
+	for _, over := range []int{0, 1} {
+		header := nats.Header{nats.MsgIdHdr: {"opaque"}, keptIdentityHeader: {"1 1 1 0 a"}}
+		base := MessageBytes(&nats.Msg{Header: header})
+		header.Set(keptIdentityHeader, "1 1 1 0 "+strings.Repeat("a", 65_535-base+1+over))
+		err := copyPayloadTooLarge(10, header, payloadLimit)
+		var metadata *KeptMetadataTooLargeError
+		if (err != nil) != (over == 1) || errors.As(err, &metadata) != (over == 1) {
+			t.Fatalf("%d bytes beyond the header boundary: %v", over, err)
+		}
+		if over == 1 && (!errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "65536")) {
+			t.Fatalf("header overflow lost typed refusal or actual byte count: %v", err)
+		}
+	}
+}
+
 func TestPublisherOriginSurvivesTheEnabledSourceRule(t *testing.T) {
 	t.Parallel()
 	const limit = 4096
