@@ -648,12 +648,17 @@ func (r *commandArchitect) personStartsAgain() {
 
 func TestAStartOfNewsLiftsNoStop(t *testing.T) {
 	t.Parallel()
-	for name, stops := range map[string]func(*testing.T, *commandArchitect){
-		"the stop was written before the start": func(_ *testing.T, r *commandArchitect) { r.personStops() },
-		"the stop comes before the start is recorded": func(_ *testing.T, r *commandArchitect) {
-			r.runner.beforeStartRecord = func(context.Context, record.OutboxRow) { r.personStops() }
+	for name, stops := range map[string]func(*testing.T, *commandArchitect) (queued func()){
+		"the stop was written before the start": func(_ *testing.T, r *commandArchitect) func() {
+			r.personStops()
+			return nil
 		},
-		"the stop cuts the recorded start short": func(t *testing.T, r *commandArchitect) {
+		"the stop comes while the start is queued": func(_ *testing.T, r *commandArchitect) func() { return r.personStops },
+		"the stop comes before the start is recorded": func(_ *testing.T, r *commandArchitect) func() {
+			r.runner.beforeStartRecord = func(context.Context, record.OutboxRow) { r.personStops() }
+			return nil
+		},
+		"the stop cuts the recorded start short": func(t *testing.T, r *commandArchitect) func() {
 			if err := r.architect().Handle(r.ctx, supervise.RequestEnd{Claim: r.token, Reason: "its turn is over"}); err != nil {
 				t.Fatalf("end the session of the architect: %v", err)
 			}
@@ -662,6 +667,7 @@ func TestAStartOfNewsLiftsNoStop(t *testing.T) {
 				r.personStops()
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
 			}}
+			return nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -671,10 +677,14 @@ func TestAStartOfNewsLiftsNoStop(t *testing.T) {
 			r.takeTheImplementersTask()
 			r.startTheImplementersProcess()
 			r.changeTheDesign()
-			stops(t, r)
+			queued := stops(t, r)
 			id := r.architectStart(record.SuperviseRequest{News: true})
+			if queued != nil {
+				queued()
+			}
 			r.run(id)
 			r.runner.beforeStartRecord = nil
+			r.runAll(record.OutboxKindDesignChanges)
 			if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
 				t.Fatalf("after a start of news the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
 			}

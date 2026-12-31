@@ -70,6 +70,7 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
 		rig.sup.deps.RetroWakeHolds, rig.sup.deps.RetroAfterCloseHolds = checks.retroWakeHolds, checks.retroAfterCloseHolds
 		rig.sup.deps.DesignNews = checks.designNews
+		rig.sup.deps.StopRow = outboxStopRow(rig.trees)
 		rig.sup.deps.WaitTaskCurrent = func(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 			return (&workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatch: rig.runner.dispatch}).waitTaskCurrent(ctx, c, id)
 		}
