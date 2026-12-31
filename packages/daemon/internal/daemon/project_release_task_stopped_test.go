@@ -260,8 +260,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, key, claim.RoleArchitect), key, key
 		if 7 <= i && i <= 9 {
-			// A person stopped the architect after its last start: the roster relaunches its task no more until an
-			// asked retry, a reopen or a new task lifts the stop.
 			owner.LastStartRow, owner.StoppedStartRow = 3, 7
 		}
 		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
@@ -289,14 +287,11 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 				attempts := []dispatch.WorkflowAttempt{native}
 				switch i {
 				case 3:
-					// The plan now assigns the ready slot to an implementer.
 					task.Agent = "implementer"
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
 					attempts = []dispatch.WorkflowAttempt{native}
 				case 4:
-					// The slot reopened after a later attempt ran on a fresh worker. Dispatch links the attempt it
-					// opens to the slot's newest attempt, so the task runs on that worker.
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
 					later := dispatch.WorkflowAttempt{ID: "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b", TaskKey: slot.Key, TeamIssue: key,
@@ -304,8 +299,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 						Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "task-0f1e2d3c4b5a69788796a5b4", Retired: true}}}
 					attempts = []dispatch.WorkflowAttempt{native, later}
 				case 5:
-					// The slot reopened after an earlier attempt ran on a fresh worker and the newest, linked to it, ran
-					// on the architect again: the attempt Dispatch opens links to the newest, so the architect runs it.
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					earlier := dispatch.WorkflowAttempt{ID: "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901", TaskKey: slot.Key, TeamIssue: key,
 						TeamRun: team, PlanID: "plan", Definition: task,
@@ -313,14 +306,8 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 					native.Current, native.Previous, native.Launches[0].Retired = false, earlier.ID, true
 					attempts = []dispatch.WorkflowAttempt{earlier, native}
 				case 6:
-					// Dispatch moved the slot to another team run while its attempt still names the issue's: the roster
-					// launches a slot only on the team run its task custody holds.
 					slot.TeamRun = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
 				case 8, 9:
-					// The slot reopened, and its newest attempt ran on the architect. The take of keys[8] was reserved
-					// before the person's stop, at outbox row 5, and Dispatch has not answered it: the attempt it opens
-					// keeps that position, so the stop holds its launch. A take the roster reserves now comes after the
-					// stop, a new task, which lifts it.
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
 					if i == 8 {
@@ -331,8 +318,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 					}
 					attempts = []dispatch.WorkflowAttempt{native}
 				case 10:
-					// The slot reopened with two newest attempts, neither linked to the other, one on the architect and
-					// one on a fresh worker: only Dispatch can tell which of them the attempt it opens links to.
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
 					other := dispatch.WorkflowAttempt{ID: "a1b2c3d4-e5f6-4071-8293-a4b5c6d7e8f9", TaskKey: slot.Key, TeamIssue: key,
@@ -350,7 +335,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	}
 	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false, keys[5]: true,
 		keys[6]: false, keys[7]: false, keys[8]: false, keys[9]: true, keys[10]: false}
-	// Only Dispatch can tell the worker of keys[10]'s ready task, so its line says the next boot's start is not known.
 	unknown := keys[10]
 
 	checkForecast := func(t *testing.T, lines []api.ReleasedClaim) {
@@ -381,7 +365,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		checkForecast(t, view.Result.Claims)
 	})
 	t.Run("completed release", func(t *testing.T) {
-		// Dispatch's OpenTask clears the slot's current attempt and retires its old launch.
 		work := board.work[keys[2]]
 		slot, native := &work.Tasks[0], &work.Attempts[0]
 		slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
@@ -408,8 +391,6 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		t.Errorf("boot queued %+v for %s, want one retained architect restart %+v", starts, keys[1], want)
 	}
 
-	// A role message or notice to each architect waits for its start only where the release forecast says one comes. A
-	// wait for a start that does not come never ends, and holds every later message to the role behind it.
 	for _, key := range keys {
 		token := mustClaimToken(t, key, claim.RoleArchitect)
 		machine, found := rig.sup.Machine(token)
@@ -526,8 +507,6 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 			t.Errorf("the claim lines are %+v, want the architect's alone, ended project_release, with BootStarts=%t", lines, want)
 		}
 	}
-	// The release reads its stop set from the stored claims (store.projectReleaseStopSet), so each claim it stops is
-	// stored when it forecasts the next boot.
 	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
 		t.Fatalf("store the architect's claim as the release left it: %v", err)
 	}
@@ -845,7 +824,6 @@ func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *te
 			owner.Session, owner.SessionFile = "", ""
 		}
 		if row.stopHolds {
-			// A person's stop wrote no start row after it.
 			owner.LastStartRow, owner.StoppedStartRow = 3, 7
 		}
 		if _, err := rig.st.PutClaim(ctx, owner); err != nil {

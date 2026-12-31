@@ -99,24 +99,14 @@ func taskSlotLaunchReady(slot dispatch.WorkflowTaskSlot) bool {
 	return slot.LaunchReady && slot.Attempt != "" && slot.ClosedAt == nil && !slot.Cancelled
 }
 
-// taskSlotTakes says the roster takes slot from Dispatch, which opens the slot's next attempt
-// (taskAttemptDispatchOpens), rather than launching its selected attempt: the slot is ready, or a take of it is
-// pending. The release's forecast of the next boot decides by the same rule.
 func taskSlotTakes(slot dispatch.WorkflowTaskSlot, pending bool) bool {
 	return pending || slot.Ready
 }
 
-// taskSlotRunsOn says the roster launches slot's selected attempt for team, the team run the issue's task custody
-// holds. The release's forecast of the next boot decides by the same rule.
 func taskSlotRunsOn(slot dispatch.WorkflowTaskSlot, team string) bool {
 	return taskSlotLaunchReady(slot) && team != "" && team == slot.TeamRun
 }
 
-// taskAttemptDispatchOpens is the attempt Dispatch opens when the roster takes slot: one of the plan's task, linked to
-// the slot's attempt, else to the slot's newest attempt (workflowstore.TaskWorkflow.insertTaskAttempt), which
-// taskAgentKey follows to the task's worker. It reports no task where the plan holds none for the slot. The snapshot
-// does not order attempts, so the newest is the one no other attempt of the slot links to, and where several are, it
-// reports the link unknown.
 func taskAttemptDispatchOpens(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (opened dispatch.WorkflowAttempt, task, linked bool) {
 	if snapshot.Plan == nil {
 		return opened, false, false
@@ -349,7 +339,6 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
-// selectedTaskWorker is the claim that runs a slot's selected attempt, as the task roster resolves it.
 type selectedTaskWorker struct {
 	claim  claim.Token
 	launch store.SavedTaskLaunch
@@ -357,9 +346,6 @@ type selectedTaskWorker struct {
 	queued store.LegacyTaskDelivery
 }
 
-// selectedTaskWorkerOf resolves the claim that runs a slot's selected attempt: the claim of its latest launch, else
-// the claim of the delivery a task import queued for it when the attempt runs on its own issue, else named, the claim
-// its agent names. The task roster starts that claim, and the release's forecast of the next boot reads the same.
 func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
 	attempt dispatch.WorkflowAttempt, named claim.Token, ownIssue bool) (selectedTaskWorker, error) {
 	chosen := selectedTaskWorker{claim: named}
@@ -380,10 +366,6 @@ func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, sl
 	return chosen, nil
 }
 
-// stopHeld says a stop a person or the controller made holds the roster's start of the chosen worker, whose claim is
-// c: the stop holds a launch or an imported start of the attempt, and the attempt's first launch only where its take
-// was reserved before the stop (supervise.Claim.StopHoldsTake, which LiftStopBefore applies). The release's forecast
-// of the next boot decides by it too.
 func (chosen selectedTaskWorker) stopHeld(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
 	attempt dispatch.WorkflowAttempt, c supervise.Claim) (bool, error) {
 	if !c.StopHolds() {
@@ -573,8 +555,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			c = m.View().Claim
 		}
-		// A person or the controller stopped this worker on this attempt, or before an imported start of it: the
-		// roster pass relaunches it no more until an asked retry, a reopen or a new task lifts the stop (spec R36).
 		if held, err := (selectedTaskWorker{found: found, queued: queued}).stopHeld(ctx, w.bootStore, snapshot.Issue, slot, attempt, c); err != nil || held {
 			return err
 		}
