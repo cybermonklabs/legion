@@ -81,7 +81,15 @@ func (s *Server) serveAgentView(ctx context.Context, stream core.LiveStreamer, s
 		if seen {
 			ended <- s.relayAgentConversation(viewCtx, stream, sub, sessionID)
 		} else {
-			holdUnseenAgentView(viewCtx, stream, sub)
+			stopFrames, err := s.Deps.AgentStream.Subscribe(sessionID, func(frame agentstream.Frame) {
+			if s.Clock().Sleep(viewCtx, agentStreamRetry) == nil {
+				_ = stream.SendWait(viewCtx, liveAgentFrame(sub, agentEventFrame, frame))
+			}
+		})
+		if err == nil {
+			defer stopFrames()
+		}
+		holdUnseenAgentView(viewCtx, stream, sub)
 		}
 	}()
 	defer func() {
