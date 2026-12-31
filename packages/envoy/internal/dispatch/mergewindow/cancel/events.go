@@ -91,9 +91,10 @@ const (
 )
 
 // RecordEvent inserts and notifies on Channel for a new delivery key and workflow. An issuance
-// at least as recent as the stored one can reopen a failed event. Only a later issuance can
-// reopen a handed-off event. A reopened event is due at receivedAt with its snapshots cleared
-// and is notified on Channel.
+// at least as recent as the stored one can reopen a failed event, so a replay of the same
+// envelope tries again a pass that a transient error ended. Only a later issuance can reopen a
+// handed-off event, which a pass decided (OutcomeHandedOff). A reopened event is due at
+// receivedAt with its snapshots cleared and is notified on Channel.
 func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (Recorded, error) {
 	var recorded Recorded
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {

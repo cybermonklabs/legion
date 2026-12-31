@@ -666,7 +666,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		}
 		return counts
 	}
-	originalByApp, wantListed := byApp(original), map[string]int{}
+	originalByApp := byApp(original)
 	wantClassification := map[replayRequest]int{}
 	for _, number := range []int{replayMergedPR, replayOwedPR} {
 		mergedPath := fmt.Sprintf("/repos/acme/widgets/pulls/%d", number)
@@ -684,6 +684,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	classified := map[replayRequest]int{}
 	runReads := 0
 	var unexpected []string
+	runsPath := "/repos/acme/widgets/actions/runs/"
 	for _, r := range replayed {
 		switch {
 		case strings.HasPrefix(r.credential, "app "):
@@ -692,20 +693,34 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			}
 		case wantClassification[r] > 0:
 			classified[r]++
-		case r.method == http.MethodGet && strings.HasPrefix(r.path, "/repos/acme/widgets/actions/runs/") && !strings.HasSuffix(r.path, "/jobs"):
+		case r.method == http.MethodGet && strings.HasPrefix(r.path, runsPath) && strings.HasSuffix(r.path, "/jobs"):
+			listed[r.path]++
+		case r.method == http.MethodGet && strings.HasPrefix(r.path, runsPath):
 			runReads++
 		default:
 			unexpected = append(unexpected, r.String())
 		}
 	}
-	if len(unexpected) != 0 || !maps.Equal(listed, wantListed) || runReads != 0 || !maps.Equal(classified, wantClassification) {
+	var faults []string
+	if len(listed) != 0 {
+		faults = append(faults, fmt.Sprintf("job listings %v, want none", listed))
+	}
+	if runReads != 0 {
+		faults = append(faults, fmt.Sprintf("%d workflow run reads, want none", runReads))
+	}
+	if !maps.Equal(classified, wantClassification) {
+		faults = append(faults, fmt.Sprintf("PR #42 and #44 reads %v, want %v", classified, wantClassification))
+	}
+	if len(unexpected) != 0 {
+		faults = append(faults, fmt.Sprintf("unexpected requests %v", unexpected))
+	}
+	if len(faults) != 0 {
 		var lines []string
 		for _, r := range replayed {
 			lines = append(lines, r.String())
 		}
-		t.Errorf("takeover replay made %d GitHub requests, including %d workflow run reads, PR #42 and #44 reads %v and job listings %v. Want zero run reads, PR reads %v, and job listings %v. Unexpected requests: %v. Replay by caller and credential %v, original %v:\n%s",
-			len(replayed), runReads, classified, listed, wantClassification, wantListed, unexpected,
-			byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
+		t.Errorf("takeover replay made %d GitHub requests: %s. Replay by caller and credential %v, original %v:\n%s",
+			len(replayed), strings.Join(faults, "; "), byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
 	}
 
 	freshStart := requests.mark()

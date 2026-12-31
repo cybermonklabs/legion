@@ -644,3 +644,60 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 		t.Fatalf("the repeat after completion of run %d made requests %v after %v, want no more reads", ids[lost], after, before)
 	}
 }
+
+// A repeat of a delivery whose jobs receipt stands writes no job, as main's repeat writes none,
+// and records the final jobs proof only where the stored jobs are the repeat's listing, job for
+// job (proveListedJobs). A later writer changed a stored job, so a repeat that lists the
+// delivery's own jobs proves nothing, and one that lists the stored jobs proves them.
+func TestARepeatProvesTheStoredJobsOnlyWhereTheyAreItsListing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+		t.Fatalf("store attempt 1: %v", err)
+	}
+	const guid = "repeat-proof"
+	delivered := withDeliveryID(ctx, guid)
+	requireStored := func(when string, final bool, release DeliveryJobConclusion) {
+		t.Helper()
+		proof, err := storedRunJobs(ctx, pool, "acme/widgets", attemptRunID)
+		if err != nil || proof.attempt != 1 || proof.final != final {
+			t.Fatalf("%s: the stored proof is %+v (%v), want attempt 1 with final jobs %t", when, proof, err, final)
+		}
+		stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
+		if err != nil {
+			t.Fatalf("%s: list the stored jobs: %v", when, err)
+		}
+		got := ""
+		for _, job := range stored {
+			if job.Name == "widgets-release / widgets-release" && job.Conclusion != nil {
+				got = string(*job.Conclusion)
+			}
+		}
+		if len(stored) != 2 || got != string(release) {
+			t.Fatalf("%s: %d stored jobs, the release job concluded %q, want 2 and %q", when, len(stored), got, release)
+		}
+	}
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("store the delivery's final listing: %v", err)
+	}
+	if effects := appliedEffects(t, ctx, pool, guid); effects[effectRunJobs] != 1 {
+		t.Fatalf("control: after its final listing the delivery holds %v, want its jobs receipt", effects)
+	}
+	requireStored("control: after the delivery's final listing", true, DeliveryJobConclusionFailure)
+
+	changed := attemptJobs(1)
+	changed[1].Conclusion = new(DeliveryJobConclusionSuccess)
+	writeRunJobsAsTheOlderRelease(t, ctx, pool, changed, true)
+	requireStored("control: after a later writer changed the release job", false, DeliveryJobConclusionSuccess)
+
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("repeat with the delivery's own listing: %v", err)
+	}
+	requireStored("after a repeat whose listing is not the stored jobs", false, DeliveryJobConclusionSuccess)
+
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), changed, listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("repeat with the stored jobs' listing: %v", err)
+	}
+	requireStored("control: after a repeat whose listing is the stored jobs", true, DeliveryJobConclusionSuccess)
+}

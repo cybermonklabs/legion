@@ -65,12 +65,12 @@ var lifeRows = []traceCase{
 		failed := r.record(startedOf("guid-d", asking))
 		r.drain(w)
 		r.requirePosts(2100)
-		r.requireOutcome(failed, "guid-d", cancel.OutcomeHandedOff)
+		r.requireOutcome(failed, "guid-d", cancel.OutcomeFailed)
 		if verdicts := r.verdicts("guid-d"); len(verdicts) != 0 {
 			t.Fatalf("decision lines %v of a listing that failed", verdicts)
 		}
 		if lines := r.logs.Lines("could not be decided on complete reads"); !strings.Contains(lines, "guid-d") {
-			t.Fatalf("no hand-off line of guid-d:\n%s", r.logs.String())
+			t.Fatalf("no line of guid-d's failed listing:\n%s", r.logs.String())
 		}
 	}},
 	{"thousand-results-split", func(t *testing.T, r *rig) {
@@ -121,7 +121,7 @@ var lifeRows = []traceCase{
 		id := r.record(startedOf("guid-b", b))
 		r.drain(r.worker("a", r.db.Pool))
 		r.requirePosts()
-		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
 		oversizedReads := 0
 		for _, req := range r.gh.of("list") {
 			if req.Query.Get("status") == "in_progress" && req.Query.Get("event") == "merge_group" {
@@ -717,10 +717,66 @@ var lifeRows = []traceCase{
 		if len(r.gh.sent()) != sent {
 			t.Fatalf("an hour's hold sent %v", r.gh.sent()[sent:])
 		}
-		r.requireOutcome(held, "guid-c", cancel.OutcomeHandedOff)
+		r.requireOutcome(held, "guid-c", cancel.OutcomeFailed)
 		if lines := r.logs.Lines("past the event's deadline"); !strings.Contains(lines, "guid-c") {
-			t.Fatalf("no hand-off line of the hold:\n%s", r.logs.String())
+			t.Fatalf("no line of the hold past the deadline:\n%s", r.logs.String())
 		}
+	}},
+	{"replay-retries-a-pass-transient-reads-ended", func(t *testing.T, r *rig) {
+		// GitHub answers 502 to every try of the listing of unfinished merge-group runs, so the pass
+		// ends before any force-cancel. Once GitHub answers again, a replay of the same envelope, at
+		// the same issuance, lists the runs again and force-cancels the older group, as main's
+		// replay does: a transient read failure leaves the event open to a repeat.
+		r.loseWebhooks()
+		a, b := r.olderAndAsking(8101, 8102)
+		var mu sync.Mutex
+		restored, refused := false, 0
+		r.gh.change(func(f *fakeGitHub) {
+			f.fault = func(req request, _ int) int {
+				mu.Lock()
+				defer mu.Unlock()
+				if !restored && req.Kind == "list" && req.Query.Get("status") == "in_progress" && req.Query.Get("event") == "merge_group" {
+					refused++
+					return http.StatusBadGateway
+				}
+				return 0
+			}
+		})
+		d := startedOf("guid-b", b)
+		id := r.record(d)
+		w := r.worker("a", r.db.Pool)
+		r.drain(w)
+		r.requirePosts()
+		mu.Lock()
+		failedTries := refused
+		restored = true
+		mu.Unlock()
+		if failedTries == 0 {
+			t.Fatalf("control: no listing of the unfinished merge-group runs was refused:\n%s", r.sentText())
+		}
+		ended := decision(t, r.db.Pool, id)
+		if ended == "" {
+			t.Fatal("control: the event whose listing GitHub refused is still open, want it decided")
+		}
+		replayedAt := t0.Add(6 * time.Minute)
+		r.clock.Set(replayedAt)
+		mark := len(r.gh.sent())
+		if recorded := record(t, r.db.Pool, d, replayedAt); recorded != cancel.EventReopened {
+			t.Fatalf("a replay of the same envelope after %d refused listings left the event decided %q was %s, want reopened", failedTries, ended, recorded)
+		}
+		r.drain(w)
+		r.requirePosts(a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		replayed := r.gh.sent()[mark:]
+		charged, kinds := 0, map[string]int{}
+		for _, req := range replayed {
+			kinds[req.Kind]++
+			if req.Auth != "jwt" {
+				charged++
+			}
+		}
+		t.Logf("measure: transient replay: the pass that %d refused listings ended decided the event %q; its replay made %d GitHub requests, %d not on the App JWT, by kind %v",
+			failedTries, ended, len(replayed), charged, kinds)
 	}},
 }
 
