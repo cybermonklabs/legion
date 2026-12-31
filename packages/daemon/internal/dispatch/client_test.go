@@ -2107,7 +2107,9 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 }
 
 func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
-	undecoded := json.Unmarshal([]byte(`{"seq":"210"}`), new(Event))
+	undecoded := json.Unmarshal([]byte(`{"seq":"210"}`), new(struct {
+		Seq int64 `json:"seq"`
+	}))
 	for _, tc := range []struct {
 		name string
 		bad  map[string]any
@@ -2138,6 +2140,48 @@ func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 			var unread *EventLogError
 			if !errors.As(err, &unread) || unread.Event != 203 || unread.Seq != tc.seq || err.Error() != tc.text || events != nil {
 				t.Fatalf("EventsAfter = %d events, %#v; want an *EventLogError naming event 203, seq %d, with the text %q", len(events), err, tc.seq, tc.text)
+			}
+		})
+	}
+}
+
+func TestEventsPageKeepsTheTypedErrorForAnArrayEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, dispatchtest.Page(nil, []json.RawMessage{json.RawMessage(`{"seq":10}`), json.RawMessage(`[9]`)}))
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	page, err := client.EventsPage(t.Context(), "LEGION-1", 9)
+	var entry *EventLogError
+	var cause *json.UnmarshalTypeError
+	if len(page.Events) != 0 || !errors.As(err, &entry) || entry.Event != 2 || entry.Seq != 0 ||
+		!errors.As(err, &cause) || cause.Value != "array" {
+		t.Fatalf("EventsPage = %+v, %v; want the typed array error at event 2 with no sequence", page, err)
+	}
+}
+
+func TestEventsPageUsesTheCanonicalEventSequence(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		accept    bool
+	}{
+		{name: "case alias cannot move the cursor", raw: `{"seq":10,"SEQ":9}`, accept: true},
+		{name: "case alias cannot stand in for the sequence", raw: `{"SEQ":10}`},
+		{name: "repeated sequence has no canonical value", raw: `{"seq":9,"seq":10}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, dispatchtest.Page(nil, []json.RawMessage{json.RawMessage(tc.raw)}))
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			page, err := client.EventsPage(t.Context(), "LEGION-1", 9)
+			if tc.accept {
+				if err != nil || page.Last != 10 || len(page.Events) != 1 {
+					t.Errorf("EventsPage = %+v, %v, want one event at 10", page, err)
+				}
+			} else if err == nil || len(page.Events) != 0 {
+				t.Errorf("EventsPage = %+v, %v, want a refused page", page, err)
 			}
 		})
 	}

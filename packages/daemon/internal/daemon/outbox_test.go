@@ -406,7 +406,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				Scan(&requester, &named, &operation); err != nil {
 				t.Fatalf("premise: the approved handover's first attempt recorded no own write at 3: %v", err)
 			}
-			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d", row.ID) {
+			if requester != string(record.RequesterPerson) || named != person || operation != fmt.Sprintf("legion:outbox:%d:3", row.ID) {
 				t.Fatalf("premise: the approved handover's own write names requester %q, person %q and operation %q, want the person %s and the row's key",
 					requester, named, operation, person)
 			}
@@ -443,6 +443,56 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 			}
 			if gateSees != (tc.landed > 0) {
 				t.Fatalf("the approval gate sees a landed handover of %s read at 3: %t, want %t", key, gateSees, tc.landed > 0)
+			}
+		})
+	}
+}
+
+func TestOutboxRecoversOnlyItsOwnPendingHandoverWrite(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	for _, tc := range []struct {
+		name, keyFormat string
+		rowOffset       int64
+		landed          int64
+	}{
+		{name: "stored legacy key", keyFormat: "legion:outbox:%d", landed: 4},
+		{name: "stored reading key", keyFormat: "legion:outbox:%d:3", landed: 4},
+		{name: "another reading of the row", keyFormat: "legion:outbox:%d:2"},
+		{name: "another row at the same reading", keyFormat: "legion:outbox:%d:3", rowOffset: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = 3
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			operation := fmt.Sprintf(tc.keyFormat, row.ID+tc.rowOffset)
+			asker := record.OwnWriteAsker{
+				Issue: key, ReadingSeq: 3, Status: "todo", Requester: record.RequesterPerson, Person: person, Operation: operation,
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, _, err := records.RecordOwnWriteAsker(ctx, tx, asker)
+				return err
+			}); err != nil {
+				t.Fatalf("record the earlier status write: %v", err)
+			}
+			board := approvalBoard(key, spec, spec, person, false)
+			board.issue.Status, board.issue.LastSeq = "todo", 5
+			answer := board.issue
+			answer.LastSeq = 4
+			client := &keyedReplayDispatch{approvalStatusDispatch: board, answers: map[string]dispatch.Issue{operation: answer}}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if landed := ownWriteLandings(t, pool, key); !maps.Equal(landed, map[int64]int64{3: tc.landed}) {
+				t.Fatalf("after retry, stored operation %s landed at %v, want reading 3 at %d", operation, landed, tc.landed)
+			}
+			if len(client.statuses) != 0 {
+				t.Fatalf("retry sent new status writes %v", client.statuses)
 			}
 		})
 	}

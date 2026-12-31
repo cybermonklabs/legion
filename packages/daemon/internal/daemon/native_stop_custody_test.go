@@ -3,11 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -71,33 +72,19 @@ func nativeLifecycleHint(key string, seq int64) intake.IssueHint {
 	return intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 1000 + seq, Revision: seq, Lifecycle: true}
 }
 
-// TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval drives a person's stop of a root,
-// the person's handover the outbox writes for their approval and that write's echo through the native
-// route. The person's backlog stops the root as the native route takes it: the issue worker reads the
-// person's event and, the root being handed over and at work, its history through that move and
-// Dispatch's row at that revision, then marks the stop, and the workflow leaves the root. Each write
-// starts as the handover the workflow queued for the approval, so the gate's approvalSeq and the
-// outbox's reading of it are checked together; each row then names its own approval sequence. With
-// taskSynchronize on, the workflow does not clear a stop (engine_dispatch.go), so the issue worker's
-// custody write must: the daemon's own todo, written under the row's request key for the person's
-// current approval of the root's primary spec, clears the root's stop. Its event names the daemon's
-// session, not the person; the person comes from the write's own asker row. The daemon's todo that no
-// approval asked for, an approval of another document, a stale approval sequence and an approval a
-// later status change overtook each leave the stop.
-func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testing.T) {
+func TestTheNativeRouteKeepsTheRootStoppedAfterSpecApproval(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
 	for _, tc := range []struct {
 		name, reviewed string
 		approval       int64
 		moved          bool
-		writes, clears bool
 	}{
-		{name: "the root's primary spec", reviewed: spec, approval: 3, writes: true, clears: true},
+		{name: "the root's primary spec", reviewed: spec, approval: 3},
 		{name: "another document", reviewed: "some-notes", approval: 3},
 		{name: "a status change after approval", reviewed: spec, approval: 3, moved: true},
 		{name: "a stale approval sequence", reviewed: spec, approval: 2},
-		{name: "a daemon todo no approval asked for", reviewed: spec, writes: true},
+		{name: "a historical row without an approval sequence", reviewed: spec},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -120,10 +107,13 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			write := queuedHandover(t, pool, records, engine, key, spec, person)
-			if write.ApprovalSeq != 3 {
-				t.Fatalf("premise: the handover that the approval at sequence 3 queued carries approvalSeq %d, want 3", write.ApprovalSeq)
+			applyHandoverApproval(t, pool, records, engine, key, spec, person)
+			var pending bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3)`,
+				key, record.OutboxKindDispatchStatus, record.PersonHandoverStatusRow).Scan(&pending); err != nil || pending {
+				t.Fatalf("approval queued a handover for a stopped root: pending=%t, err=%v", pending, err)
 			}
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
 			write.ApprovalSeq = tc.approval
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: approvals, log: quietLogger(),
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -131,34 +121,82 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatal(err)
 			}
-			var wantWrites []string
-			if tc.writes {
-				wantWrites = []string{"todo"}
+			if len(approvals.statuses) != 0 || approvals.writeKey != "" {
+				t.Fatalf("the historical row asked Dispatch to move a stopped root: statuses=%v, request key=%q", approvals.statuses, approvals.writeKey)
 			}
-			if !slices.Equal(approvals.statuses, wantWrites) {
-				t.Fatalf("writes after %s = %v, want %v", tc.name, approvals.statuses, wantWrites)
-			}
-			if tc.clears {
-				if wantKey := fmt.Sprintf("legion:outbox:%d", row.ID); approvals.writeKey != wantKey {
-					t.Fatalf("the approval's write used key %q, want %q", approvals.writeKey, wantKey)
-				}
-			}
-			// The daemon's todo as Dispatch stores it: its own session's move. Where the outbox wrote
-			// nothing, it is a daemon todo at the next sequence that no asker row names.
-			seq := approvals.issue.LastSeq
-			if !tc.writes {
-				seq++
-			}
+			seq := approvals.issue.LastSeq + 1
 			board.events[1000+seq] = nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil)
 			*shown = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
 			queue := nativeStopQueue(t, pool, records, board)
 			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
-			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
-				t.Fatalf("stop after %s on the native route is %q, want it cleared: %t", tc.name, got.StoppedBy, tc.clears)
+			if got := readIssue(t, pool, key); got.StoppedBy != key {
+				t.Fatalf("the daemon's Todo cleared the stop for %s: %+v", tc.name, got)
 			}
 		})
+	}
+}
+
+func TestTheNativeRouteDropsLegacyPersonAttributionAfterAnInheritedStop(t *testing.T) {
+	t.Parallel()
+	const key, parent = "LEGION-208", "OTHER-1"
+	const reading, stop, landed = 2, 3, 4
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: key, Tree: key, Project: "LEGION", Parent: record.ParentOf(parent), Title: key,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "A",
+		Phase: phase.Done, Status: "backlog", DispatchStatus: "in_progress", HandedOver: true,
+		Generation: 1, LastDispatchSeq: reading,
+	})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := records.MarkStopped(ctx, tx, []string{key}, parent); err != nil {
+			return err
+		}
+		_, err := records.HoldStopSeq(ctx, tx, key, parent, stop)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held := readIssue(t, pool, key); held == nil || held.StoppedBy != parent || held.StopSeq != stop {
+		t.Fatalf("premise: the database did not retain the stop from %s at %d: %+v", parent, stop, held)
+	}
+	if applied := appliedSeqIn(t, pool, key); applied >= stop {
+		t.Fatalf("premise: applied cursor %d reached the inherited stop at %d", applied, stop)
+	}
+	asker := record.OwnWriteAsker{Issue: key, ReadingSeq: reading, Status: "todo",
+		Requester: record.RequesterPerson, Person: "smoke", Operation: "legacy-todo"}
+	recordOwnWriteIn(t, pool, asker)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.LandOwnWriteAsker(ctx, tx, asker, landed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	board := &nativeStopBoard{events: map[int64]json.RawMessage{
+		1000 + landed: nativeStatusMove(key, landed, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo",
+			map[string]any{"parent": parent}),
+	}}
+	seen := &factCollector{}
+	queue := nativeStopQueue(t, pool, records, board, seen)
+	shown := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: landed}
+	if _, err := queue.applyLifecycle(ctx, shown, nativeLifecycleHint(key, landed), board.IssueEvent); err != nil {
+		t.Fatal(err)
+	}
+	echoes := 0
+	for _, fact := range seen.facts {
+		if issue, ok := fact.(intake.DispatchIssue); ok && issue.Seq == landed && issue.DaemonActor && !issue.Observed {
+			echoes++
+			if issue.Requester != "" || issue.PersonActor != "" || issue.PersonAskedOwnStatus() {
+				t.Errorf("legacy daemon Todo at %d inherited person authority: requester=%q person=%q", landed, issue.Requester, issue.PersonActor)
+			}
+		}
+	}
+	if echoes != 1 {
+		t.Fatalf("the lifecycle handlers saw %d settled legacy echoes, want one", echoes)
+	}
+	if held := readIssue(t, pool, key); held == nil || held.StoppedBy != parent || held.StopSeq != stop || held.Generation != 1 {
+		t.Fatalf("the legacy Todo changed the inherited hold or generation: %+v", held)
 	}
 }
 
