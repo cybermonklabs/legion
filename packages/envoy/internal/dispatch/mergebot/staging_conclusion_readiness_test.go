@@ -69,14 +69,25 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 			st := r.first(t)
+			if kind == "unreadable_checks" {
+				// Checks the window has not read at the member's head are a fact it still owes, as
+				// after a loss of CI messages: the staging waits for that read, and keeps its run
+				// and its members, and then judges them at the read.
+				if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(departures(t, r, st.ID)) != 0 {
+					t.Fatalf("checks unread at the conclusion ended the staging or sent a member back: %+v; %s", st, r.logs.String())
+				}
+				pr.Unread = nil
+				r.step(t)
+				st = r.first(t)
+			}
 			want := mergebot.StagingNotReady
-			if kind == "ready_control" || kind == "recovers" {
+			if kind == "ready_control" || kind == "recovers" || kind == "unreadable_checks" {
 				want = mergebot.StagingPassed
 			}
 			if st.Verdict != want {
 				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
 			}
-			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
+			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results" || kind == "unreadable_checks") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
 			}
 		})

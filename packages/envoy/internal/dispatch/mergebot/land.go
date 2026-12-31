@@ -17,12 +17,12 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, []int{}, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
 	pr := seen.snapshot.PullRequests[idx]
-	if pr.Head != member.Head || pr.ChecksHead != member.Head {
-		return nil, []int{}, fmt.Errorf("member #%d head or checks changed", member.Number)
+	if pr.Head != member.Head {
+		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
 	}
 	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, nil)
 	switch {
-	case err == errPeerReadPending:
+	case errors.Is(err, errPeerReadPending):
 		return nil, nil, err
 	case err == errNoWindowAdmission:
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)

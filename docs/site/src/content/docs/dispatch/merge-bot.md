@@ -558,10 +558,13 @@ its staged head, or absent from the window's read because it merged, keeps the r
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and ordinary `Ready`, using the
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
-results are reread using the member's own base. If only conflict-worker answers are missing, or
-only another pull request's facts are missing within the window's read bound, the bot keeps
-the same staging and completed run for the next judgment. It starts no replacement and merges
-no member on the pending judgment. The peer-read bound does not apply to conflict-worker answers.
+results are reread using the member's own base. If only conflict-worker answers are missing,
+only another pull request's facts are missing within the window's read bound, or a member's
+checks are unread at its staged head, as after a loss of CI messages, the bot keeps the same
+staging and completed run for the next judgment. It starts no replacement, splits nothing, sends
+no member back and merges no member on the pending judgment. The peer-read bound does not apply
+to conflict-worker answers or to unread checks; the window reads a head's checks again within its
+own bound. A required check that the window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -699,9 +702,10 @@ each unit not merged yet it:
    For a Build Service staging, it compares the unit's staging checks with the checks recorded before the group's first merge.
    Step 1 stops a unit if it reads a different head, state or base.
    The squash request pins the tested head so GitHub refuses a head that moves after that read.
-   If only conflict-worker answers are missing, or only another pull request's facts are missing
-   within the read bound, the passed staging stays intact for the next judgment. The bot posts
-   no success and starts no merge for that unit while it waits.
+   If only conflict-worker answers are missing, only another pull request's facts are missing
+   within the read bound, or a member's checks are unread at its tested head, the passed staging
+   stays intact for the next judgment. The bot posts no success, starts no merge for that unit and
+   records no failure while it waits. Checks read at an older head are unread, not a moved head.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.

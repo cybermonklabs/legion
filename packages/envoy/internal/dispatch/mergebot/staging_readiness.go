@@ -59,7 +59,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases)
 		switch {
-		case err == errPeerReadPending:
+		case errors.Is(err, errPeerReadPending):
 			wait = true
 		case err == errNoWindowAdmission:
 			leaves(pr.Rank.IssueKey, err.Error(), []int{})
@@ -108,7 +108,23 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
+// errChecksUnread is a staged member whose checks the window has not read at its head, as after a
+// loss of CI messages, when the window reads the checks of every open head as unread until
+// Dispatch has proved each head's commit again. The bot waits for that read, as for any pending
+// fact of the window: it keeps the member, the staging and its run, and counts no part of the wait.
+var errChecksUnread = fmt.Errorf("the merge window has not read the checks at this head: %w", errPeerReadPending)
+
+// checksUnread reports whether the first fact that keeps pr from being ready at s, the window's
+// admission aside, is its checks, unread at its head.
+func checksUnread(pr mergewindow.PullRequest, s mergewindow.Snapshot) bool {
+	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
+	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks
+}
+
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string) (Readiness, []GroupTargetCheck, error) {
+	if checksUnread(pr, seen.snapshot) {
+		return Readiness{}, nil, errChecksUnread
+	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	gate := &admission
 	if (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now) {
