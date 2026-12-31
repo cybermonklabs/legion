@@ -2284,7 +2284,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			}
 			switch placement {
 			case ownerStepNoHolder:
-				return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.Published{}, notify.ErrNoHolder)
+				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
 			case ownerStepWaitsForCheckout:
 				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
@@ -2316,14 +2316,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
-		return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.Published{}, err)
+		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
 	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
 	if err != nil {
 		return err
 	}
-	dedupeKey = first.DedupeKey
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
@@ -2332,10 +2331,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	if _, saved := sent.(json.RawMessage); saved {
-		row.FirstPublish = &first
-	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, taken, published)
+	return r.noticeAnswered(ctx, row, payload, tree, architect, taken, published)
 }
 
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {

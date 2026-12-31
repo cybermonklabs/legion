@@ -350,7 +350,7 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
-	n = n.WithPacingOf(Notice{})
+	n = n.unpaced()
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
@@ -363,9 +363,9 @@ func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
-func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
-	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
+func (n Notice) unpaced() Notice {
+	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = time.Time{}, 0, 0, 0
 	return n
 }
 

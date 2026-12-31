@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Removed the unused export `SESSION_CLAIM_STALE_MS`. The daemon was its only reader, through the generated `SessionClaimStale`, and it no longer times copies of a notice.
+time: 2026-12-31T00:50:00Z
+custom:
+  Issue: INFRA-9626

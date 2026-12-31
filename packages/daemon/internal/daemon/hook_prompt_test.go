@@ -97,7 +97,7 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 		name string
 		err  error
 	}{
-		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
+		{name: "a forward that did not reach its holder", err: notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, Holder: "ses_t"}},
 		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
 		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
 	} {
