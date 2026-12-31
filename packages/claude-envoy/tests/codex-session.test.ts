@@ -487,7 +487,7 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  test("a replay before any watch hands out nothing", async () => {
+  test("a replay before any watch arms the view and hands out the conversation it drew", async () => {
     const { connection, control, published } = fakeConnection()
     const stream = startCodexAgentStream({
       transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
@@ -497,9 +497,11 @@ describe("the Codex live view", () => {
     stream.event({ at: 1, id: "u1", kind: "user", text: "hello" })
     control("replay", "_INBOX.2")
     await Bun.sleep(10)
-    expect(published.find((entry) => entry.subject === "_INBOX.2")?.payload).toMatchObject({
-      frames: [],
-    })
+    const answer = published.find((entry) => entry.subject === "_INBOX.2")?.payload as
+      | { frames: { kind: string }[] }
+      | undefined
+    expect(answer?.frames.filter((frame) => frame.kind === "message")).toHaveLength(1)
+    expect(JSON.stringify(answer)).toContain("hello")
     stream.stop()
   })
 

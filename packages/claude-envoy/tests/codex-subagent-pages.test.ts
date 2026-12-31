@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs"
 import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLY_MAX_BYTES,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
@@ -11,6 +13,7 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
   type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
@@ -124,7 +127,11 @@ function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
   return pages.toReversed().flatMap((page) => rows(page.frames))
 }
 
-function host(where: Where) {
+function host(
+  where: Where,
+  sources: (rollout?: string) => TranscriptSources = (rollout) =>
+    rollout === where.path ? SOURCES : CHILD_SOURCES,
+) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => void warnings.push(text)
@@ -142,7 +149,7 @@ function host(where: Where) {
       }),
     now: () => NOW,
     sessionId: SESSION,
-    transcriptSources: (_session, rollout) => (rollout === where.path ? SOURCES : CHILD_SOURCES),
+    transcriptSources: (_session, rollout) => sources(rollout),
     warn,
   })
   let follower: TranscriptFollower | undefined
@@ -336,10 +343,10 @@ describe("a Codex subagent's own pages", () => {
     test(`a subagent's page asked for before the host ${move} gives no answer after it`, async () => {
       const where = await recorded(nested())
       const session = host(where)
-      const history = AgentStreamChildren.prototype.history
+      const history = AgentStreamChildren.prototype.historyReply
       const held = Promise.withResolvers<void>()
       let read = 0
-      const delayed = spyOn(AgentStreamChildren.prototype, "history").mockImplementation(
+      const delayed = spyOn(AgentStreamChildren.prototype, "historyReply").mockImplementation(
         async function (this: AgentStreamChildren, sessionID: string, before: string) {
           const page = await history.call(this, sessionID, before)
           read += 1
@@ -879,5 +886,51 @@ describe("what a Codex subagent's page draws from its rollout", () => {
     expect(page.map(shown)).toEqual(own.map(shown))
     const call = toolCalls(page).get("exec-1f27db29-ddfa-405a-a0c5-d425c9d29c96")
     expect(call).toMatchObject({ kind: "execute", startedAt: 1_798_586_932_751 })
+  })
+})
+
+describe("a Codex session's replies", () => {
+  test("a first replay that comes before anyone watched holds the rows the session drew from its rollout", async () => {
+    const where = await recorded(nested())
+    const session = host(where)
+    try {
+      await session.follow()
+      const first = await session.replay()
+      expect(rows(first.frames).length).toBeGreaterThan(0)
+    } finally {
+      await session.stop()
+    }
+  })
+
+  test("a replay, a history probe and a subagent's page whose transcript sources run past the reply limit are each sealed within it", async () => {
+    const where = await recorded(nested())
+    let huge = false
+    const long: TranscriptSources = { kind: "sessions", sessions: ["x".repeat(1_100_000)] }
+    const session = host(where, (rollout) =>
+      huge ? long : rollout === where.path ? SOURCES : CHILD_SOURCES,
+    )
+    try {
+      await session.watch()
+      const cursor = await session.cursor(CHILD)
+      huge = true
+      const sizes = []
+      for (const before of [AGENT_STREAM_HISTORY_PROBE, cursor]) {
+        const reply = session.send(before)
+        sizes.push(await until(`the answer on ${reply}`, () => session.nats.repliesOn(reply)[0]))
+      }
+      sizes.push(JSON.stringify(await session.replay()))
+      expect(sizes.map((wire) => Buffer.byteLength(wire) <= AGENT_STREAM_REPLY_MAX_BYTES)).toEqual([
+        true,
+        true,
+        true,
+      ])
+      expect(sizes.map((wire) => JSON.parse(wire).transcriptSources)).toEqual([
+        UNKNOWN_TRANSCRIPT_SOURCES,
+        UNKNOWN_TRANSCRIPT_SOURCES,
+        UNKNOWN_TRANSCRIPT_SOURCES,
+      ])
+    } finally {
+      await session.stop()
+    }
   })
 })

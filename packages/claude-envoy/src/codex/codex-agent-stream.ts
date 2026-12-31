@@ -53,13 +53,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
-      if (!childPages.owns(request.before)) {
-        const page = await publisher.history(forSession, request.before)
-        return page === undefined ? undefined : JSON.stringify(page)
-      }
+      if (!childPages.owns(request.before))
+        return publisher.historyReply(forSession, request.before)
       const asked = followed
-      const page = await childPages.history(forSession, request.before)
-      return page === undefined || asked !== followed ? undefined : JSON.stringify(page)
+      const page = await childPages.historyReply(forSession, request.before)
+      return asked !== followed ? undefined : page
     },
   })
   const toolFacts = new CodexToolFacts()
@@ -138,15 +136,18 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     request: AgentStreamControlMessage,
     replying: boolean,
     forSession: string,
-  ): string | undefined {
-    const answer =
-      request.type === "replay" && replying
-        ? JSON.stringify(publisher.replay(forSession))
-        : undefined
+  ): string | undefined | Promise<string | undefined> {
     const arming = !publisher.watched
-    publisher.noteViewer()
+    const asked = followed
+    const generation = publisher.generation
+    const replay =
+      request.type === "replay" && replying ? publisher.requestReplay(forSession) : undefined
+    if (replay === undefined) publisher.noteViewer()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
-    return answer
+    if (!(replay instanceof Promise)) return replay
+    return replay.then((answer) =>
+      asked === followed && publisher.generation === generation ? answer : undefined,
+    )
   }
   control.start()
   publishSettings()
