@@ -75,8 +75,9 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 }
 
 // SendSaved gives the daemon the reports that an agent left on the disk when it ended, again until each has
-// its final answer. It needs only Journal, Saved and Log of the settings, and daemon gets the run that the
-// agent was in. The journal has one owner, so no Run of the same agent may go on beside it.
+// its final answer, and the ends of its turns, again until the daemon has taken each. It needs only Journal,
+// Saved and Log of the settings, and daemon gets the run that the agent was in. The journal has one owner, so
+// no Run of the same agent may go on beside it.
 func SendSaved(ctx context.Context, settings Settings, daemon func(run string) (Daemon, error)) error {
 	kept, closeJournal, err := openJournal(settings, time.Now)
 	if err != nil {
@@ -84,13 +85,14 @@ func SendSaved(ctx context.Context, settings Settings, daemon func(run string) (
 	}
 	defer closeJournal()
 	r := newRunner(settings, kept)
-	if !r.owesReport() {
+	owes := func() bool { return r.owesReport() || len(kept.Unconfirmed()) > 0 }
+	if !owes() {
 		return nil
 	}
 	if r.daemon, err = daemon(kept.Run()); err != nil {
 		return err
 	}
-	r.tellReports(ctx)
+	r.tellReports(ctx, owes)
 	return ctx.Err()
 }
 
@@ -227,7 +229,7 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	r.caughtUp(life)
 	r.tellOnce(life)
 	if ran {
-		r.tellReports(ctx)
+		r.tellReports(ctx, r.owesReport)
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -235,8 +237,8 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	return err
 }
 
-func (r *runner) tellReports(ctx context.Context) {
-	for failures := 1; r.owesReport(); failures++ {
+func (r *runner) tellReports(ctx context.Context, owes func() bool) {
+	for failures := 1; owes(); failures++ {
 		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
 			return
 		}

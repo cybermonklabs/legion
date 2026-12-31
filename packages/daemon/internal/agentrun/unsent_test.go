@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestTheReportsWithoutAnAnswerAreCounted(t *testing.T) {
@@ -117,6 +119,71 @@ func TestTheReportsOfAnEndedAgentAreSentWithoutIt(t *testing.T) {
 		synctest.Wait()
 		if err := <-sent; err != nil {
 			t.Errorf("no report waits, and the sender returned %v, want nil at once", err)
+		}
+	})
+}
+
+func (r *rig) sendsWithoutAnAgent() (sent chan error) {
+	sent = make(chan error, 1)
+	go func() {
+		sent <- agentrun.SendSaved(context.Background(), r.settings, func(string) (agentrun.Daemon, error) { return r.daemon, nil })
+	}()
+	return sent
+}
+
+func TestTheEndOfAnEndedAgentsTurnIsToldWithoutIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.daemon.set(func(d *daemon) { d.down = true })
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		sent := r.sendsWithoutAnAgent()
+		pass(time.Hour)
+		r.daemon.set(func(d *daemon) { d.down = false })
+		pass(time.Hour)
+		if err := <-sent; err != nil {
+			t.Error(err)
+		}
+		if len(r.daemon.got) != 1 {
+			t.Fatalf("the daemon took %d ends of a turn after the agent had ended, want the one that it missed", len(r.daemon.got))
+		}
+	})
+}
+
+func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		kept, err := journal.Open(r.settings.Journal, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: r.settings.Directory}))
+		_, begun := kept.BeginTurn(journal.KindWork, "m1")
+		if err := errors.Join(err, begun, kept.Close(), os.MkdirAll(r.settings.Saved, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		r.refusesInTheCommand(r.save(report()))
+		r.daemon.receipt = accepted
+		r.save(report())
+		sent := r.sendsWithoutAnAgent()
+		pass(time.Hour)
+		select {
+		case err := <-sent:
+			if err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Error("the corrected report counts and nothing is left to send, and the sender goes on")
 		}
 	})
 }
