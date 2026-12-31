@@ -80,18 +80,15 @@ type AgentStreamReplay struct {
 }
 
 func (s *Server) ReplayAgentStream(
-	ctx context.Context, source agentstream.Source, sessionID string, limit time.Duration,
+	ctx context.Context, source agentstream.Source, sessionID string,
 ) AgentStreamReplay {
-	replayCtx, cancel := s.Clock().WithTimeout(ctx, limit)
+	replayCtx, cancel := s.Clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return AgentStreamReplay{state: replayNoResponder}
 	case err != nil:
-		if errors.Is(replayCtx.Err(), context.DeadlineExceeded) {
-			s.AgentReplaysUnanswered.Inc()
-		}
 		return AgentStreamReplay{state: replayUnanswered}
 	}
 	return AgentStreamReplay{frame: replay, state: replayAnswered}
