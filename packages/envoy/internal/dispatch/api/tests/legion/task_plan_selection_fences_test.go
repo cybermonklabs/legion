@@ -95,6 +95,80 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	}
 }
 
+// A child with its own architect holds its own plan: the daemon cannot relay the child's architect's
+// version of the parent's plan, nor the parent's architect's version of the child's.
+func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
+	parent := testserver.NewTaskWorkflowRig(t)
+	person := testserver.TourPerson("alice")
+	child := parent
+	child.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
+		apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(parent.Issue.Key), "title": "The nested work", "force": true,
+		}, "alice"), http.StatusCreated))
+	apitest.WantStatus(t, "nest the child under the parent", child.Call(t, http.MethodPatch, "", person,
+		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+	const parentArchitect, childArchitect = "session-parent-architect", "session-child-architect"
+	activate := func(rig testserver.TaskWorkflowRig, session string) string {
+		t.Helper()
+		apitest.WantStatus(t, "start "+rig.Issue.Key, rig.Call(t, http.MethodPatch, "", person,
+			map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
+		apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+			map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
+		state := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan task of "+rig.Issue.Key,
+			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+		if state.PlanCustody == nil || !state.PlanCustody.Ready {
+			t.Fatalf("the plan task of %s is missing or unready: %+v", rig.Issue.Key, state.PlanCustody)
+		}
+		take := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the plan task of "+rig.Issue.Key,
+			rig.Call(t, http.MethodPost, "/tasks/@plan/take", rig.Daemon,
+				apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), state.PlanCustody.ReadinessRevision)), http.StatusOK))
+		return take.Attempt
+	}
+	parentAttempt, childAttempt := activate(parent, parentArchitect), activate(child, childArchitect)
+	relay := func(rig testserver.TaskWorkflowRig, attempt, session string, generation int, tasks ...map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+			"source": "default", "generation": generation, "plan_attempt": attempt, "architect_session": session, "tasks": tasks,
+		})
+	}
+	f, g, h := apitest.GraphTask("f"), apitest.GraphTask("g"), apitest.GraphTask("h", "f")
+	f["child_issue"] = child.Issue.Key
+	f1, f2 := apitest.GraphTask("f1"), apitest.GraphTask("f2")
+	apitest.WantStatus(t, "the parent's architect selects its plan", relay(parent, parentAttempt, parentArchitect, 1, f, g, h), http.StatusOK)
+	apitest.WantStatus(t, "the child's architect selects its plan", relay(child, childAttempt, childArchitect, 1, f1, f2), http.StatusOK)
+	selected := func(rig testserver.TaskWorkflowRig) string {
+		t.Helper()
+		state := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
+			rig.Call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+		if state.Plan == nil {
+			t.Fatalf("%s has no selected plan", rig.Issue.Key)
+		}
+		return state.Plan.ID
+	}
+	parentPlan, childPlan := selected(parent), selected(child)
+	changedH := apitest.WithFields(h, map[string]any{"role": "reviewer"})
+	for _, tc := range []struct {
+		name     string
+		response *httptest.ResponseRecorder
+	}{
+		{"the child's architect changes task h of the parent's plan", relay(parent, parentAttempt, childArchitect, 2, f, g, changedH)},
+		{"the parent's architect removes task f1 of the child's plan", relay(child, childAttempt, parentArchitect, 2, f2)},
+	} {
+		apitest.RequireRefused(t, tc.response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+		if _, text := testserver.RefusalOf(t, tc.response); text != "only the plan holder's current architect can write the plan" {
+			t.Fatalf("%s: the refusal says %q", tc.name, text)
+		}
+	}
+	if selected(parent) != parentPlan || selected(child) != childPlan {
+		t.Fatal("a refused version replaced a selected plan")
+	}
+	apitest.WantStatus(t, "the parent's own architect changes task h", relay(parent, parentAttempt, parentArchitect, 2, f, g, changedH), http.StatusOK)
+	apitest.WantStatus(t, "the child's own architect removes task f1", relay(child, childAttempt, childArchitect, 2, f2), http.StatusOK)
+	if selected(parent) == parentPlan || selected(child) == childPlan {
+		t.Fatal("the own architects' versions were not selected")
+	}
+}
+
 func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
