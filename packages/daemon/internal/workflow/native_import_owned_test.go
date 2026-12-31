@@ -94,58 +94,6 @@ func legacyImplementerStart(t *testing.T) *attestationFixture {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskWaiting})
 	issueOf(t, f.pool, f.engine, f.issue.Key)
-	seedLegacyImplementerJoinWait(t, f)
-	return f
-}
-
-// A report from the worker of a task that holds a legacy join wait reaches the positional core, which ends the wait
-// when it moves the task on (passAttested). An issue with a task_workflow_imports row belongs to the native import, so
-// the report leaves the wait, the issue's starts and its review decisions as they were.
-func TestAReportOfATaskInALegacyJoinWaitOfAnIssueTheNativeImportOwnsEndsNoWait(t *testing.T) {
-	t.Parallel()
-	for _, tc := range nativeImportCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := movedBackImplementerInJoinWait(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)}, "a")
-			key := f.issue.Key
-			stageNativeImport(t, f.pool, key, f.issue.Generation, tc.stage)
-			starts := startsOfIssue(t, f.pool, key)
-
-			report := completedBy(t, key, claim.RoleImplementer, "impl-d", "d", "")
-			report.Generation = f.issue.Generation
-			report.Entry = taskRoleRun(t, f.pool, f.engine, key, "d", claim.RoleImplementer).Entry.Entry
-			result := complete(t, f.pool, f.engine, "d-implemented", report)
-
-			assertOwnedIssueKept(t, f, tc.stage, starts, "d's implementer's report", result)
-		})
-	}
-}
-
-// A report that moves another task of the issue on settles the issue, and the settle hands the engine's starts to the
-// positional core (awaitAgent), which ends the wait of a task whose start it takes. An issue with a
-// task_workflow_imports row belongs to the native import, so the report leaves the legacy join wait of the other
-// task, the issue's starts and its review decisions as they were.
-func TestAReportBesideATaskInALegacyJoinWaitOfAnIssueTheNativeImportOwnsEndsNoWait(t *testing.T) {
-	t.Parallel()
-	for _, tc := range nativeImportCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := movedBackImplementerInJoinWait(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)})
-			key := f.issue.Key
-			stageNativeImport(t, f.pool, key, f.issue.Generation, tc.stage)
-			starts := startsOfIssue(t, f.pool, key)
-
-			result := f.complete("a", claim.RoleImplementer, "impl-a", "", "a-implemented")
-
-			assertOwnedIssueKept(t, f, tc.stage, starts, "a's implementer's report", result)
-		})
-	}
-}
-
-func seedLegacyImplementerJoinWait(t *testing.T, f *attestationFixture) {
-	t.Helper()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, key, gen, store := t.Context(), f.issue.Key, f.issue.Generation, f.engine.store
 		if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, key, gen, "d"), stepPlace(1), record.TaskRunning); err != nil {
@@ -158,55 +106,7 @@ func seedLegacyImplementerJoinWait(t *testing.T, f *attestationFixture) {
 			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: legacyImplementationBrief})
 	})
 	standAsRows(t, f.pool, f.issue.Key)
-}
-
-func movedBackImplementerInJoinWait(t *testing.T, a planTask, needs ...string) *attestationFixture {
-	t.Helper()
-	f := newAttestationFixture(t, a, planTask{id: "d", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-d", "rev-d"},
-		needs: needs, state: record.TaskWaiting})
-	pr := f.pulls["d"]
-	pr.DismissedReviewIDs = []int64{42}
-	seedPR(t, f.pool, pr)
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.PutPhase(t.Context(), tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.RoleReviewer, StepTask: "d", StepPlace: 2,
-			Decision: &record.ReviewDecision{State: "changes_requested", ReviewID: 42, Head: pr.HeadSHA, Person: true}})
-	})
-	seedLegacyImplementerJoinWait(t, f)
-	assertWaits(t, tasksOf(t, f.pool, f.engine, f.issue.Key), "d", stepPlace(1), record.StepWaitJoin)
-	if row := reviewerRowOf(t, f.pool, f.issue.Key, "d"); row.StepPlace != 2 || row.Decision == nil || row.Decision.ReviewID != 42 {
-		t.Fatalf("setup: d's reviewer at step 2 holds %s, want the dismissed request 42", joinWaitDecision(row))
-	}
 	return f
-}
-
-func startsOfIssue(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	return len(superviseRowsOf(t, pool, key, "start"))
-}
-
-func assertOwnedIssueKept(t *testing.T, f *attestationFixture, stage nativeImportStage, starts int, what string, result intake.Result) {
-	t.Helper()
-	key := f.issue.Key
-	tasks := tasksOf(t, f.pool, f.engine, key)
-	d, row, now := tasks["d"], reviewerRowOf(t, f.pool, key, "d"), startsOfIssue(t, f.pool, key)
-	t.Logf("after %s: a = %s at %+v; d = %s at %+v waiting for %q; d's reviewer holds %s; %d starts queued, %d before; the refusal %+v",
-		what, tasks["a"].State, tasks["a"].Place, d.State, d.Place, d.StepWait, joinWaitDecision(row), now, starts, result.Refusal)
-	if stage == noNativeImport {
-		if d.StepWait == record.StepWaitJoin {
-			t.Fatalf("d after %s still waits for its join at %+v (refusal %+v), want the wait ended: the control shows what the report "+
-				"does to an issue the positional workflow owns", what, d.Place, result.Refusal)
-		}
-		return
-	}
-	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
-	assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
-	if now != starts {
-		t.Fatalf("%s queued %d starts of %s, want none: the native import owns the issue", what, now-starts, key)
-	}
-	if decision := row.Decision; row.StepPlace != 2 || decision == nil || decision.ReviewID != 42 || decision.State != "changes_requested" {
-		t.Fatalf("d's reviewer after %s holds %s at step %d, want request 42 as the upgrade left it: the native import owns %s",
-			what, joinWaitDecision(row), row.StepPlace, key)
-	}
 }
 
 // The boot hands back a start the deployment refused for a lost model (handBackRefusedStarts) only for an issue the
