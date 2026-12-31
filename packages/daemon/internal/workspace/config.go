@@ -662,13 +662,16 @@ func rewritesTo(out string, hosts []string) []string {
 type unreachedEndpoint struct{ host, port string }
 
 var (
-	accessReport    = regexp.MustCompile(`^fatal: unable to access '[^']*': (.*)`)
+	accessReport    = regexp.MustCompile(`^fatal: unable to access '.*?': (.*)`)
 	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
 )
 
 func gitsAccessReport(stderr string) (curl string, ok bool) {
 	for line := range strings.SplitSeq(stderr, "\n") {
 		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				break
+			}
 			if strings.HasPrefix(part, "fatal: ") {
 				report := accessReport.FindStringSubmatch(part)
 				if report == nil {
@@ -697,8 +700,8 @@ var transferValueOptions = map[string][]string{
 	"git clone": {"-o", "--origin", "-b", "--branch", "--revision", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir",
 		"--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--filter", "--template", "--server-option", "-j", "--jobs",
 		"--bundle-uri", "--ref-format"},
-	"jj git clone": {"--remote", "--depth", "--fetch-tags", "-b", "--branch", "-R", "--repository", "--at-operation", "--at-op", "--color",
-		"--config", "--config-toml", "--config-file"},
+	"jj git clone": {"--remote", "--depth", "-b", "--branch", "-t", "--tag", "--object-hash", "--fetch-tags", "-R", "--repository", "--at-operation",
+		"--at-op", "--color", "--config", "--config-toml", "--config-file"},
 }
 
 func sourceOperand(transfer string, args []string) string {

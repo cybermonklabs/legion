@@ -232,6 +232,10 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 		{"a server's remote error", fetch, failed("fatal: remote error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"a server's message with a carriage return", fetch, failed("remote: Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: x\n" +
 			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
+		{"a server's message with git's whole report after a carriage return", fetch, failed("remote: Permission denied.\r" + refused.Stderr +
+			"fatal: unable to access 'https://" + frontHost + "/acme/widgets/': The requested URL returned error: 403\n"), "", "", ""},
+		{"git's report of a URL with an apostrophe", fetch, failed("fatal: unable to access 'https://" + frontHost + "/o'reilly/widgets/': Failed to connect to " +
+			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "git fetch", "/r", frontHost},
 		{"a server's error over more lines", fetch, failed("fatal: remote error: Permission denied.\nfatal: unable to access 'https://" + frontHost + "/acme/widgets/': Failed to connect to " +
 			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"curl's words outside git's report", fetch, failed("error: Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
@@ -241,6 +245,10 @@ func TestOnlyAGitTransferThatCouldNotReachARoutedHostRunsAgain(t *testing.T) {
 			frontHost + " port 443 after 1 ms: Couldn't connect to server\n"), "", "", ""},
 		{"a fetch from a URL that names the routed host itself", []string{"git", "fetch", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
 		{"a jj clone from a URL that names the routed host itself", []string{"jj", "git", "clone", "https://" + frontHost + "/acme/widgets", "/d"}, refused, "", "", ""},
+		{"a jj clone from the routed host's URL after a tag", []string{"jj", "git", "clone", "--tag", "release", "https://" + frontHost + "/acme/widgets", "/d"}, refused, "", "", ""},
+		{"a jj clone from the routed host's URL after a short tag", []string{"jj", "git", "clone", "-t", "release", "https://" + frontHost + "/acme/widgets", "/d"}, refused, "", "", ""},
+		{"a jj clone from the routed host's URL after an object hash", []string{"jj", "git", "clone", "--object-hash", "sha1", "https://" + frontHost + "/acme/widgets", "/d"},
+			refused, "", "", ""},
 		{"a fetch from a URL that names the routed host at another port", []string{"git", "fetch", "https://" + frontHost + ":8443/acme/widgets"}, refused, "git fetch", "/r", frontHost},
 		{"a fetch from a remote, whatever its URL", []string{"git", "fetch", "cache"}, refused, "git fetch", "/r", frontHost},
 		{"a fetch from the routed host's URL after an option and its value", []string{"git", "fetch", "--depth", "1", "https://" + frontHost + "/acme/widgets"}, refused, "", "", ""},
@@ -640,15 +648,19 @@ func lsRemoteThroughAPlainRoute(t *testing.T, handler http.HandlerFunc) (Result,
 
 func TestAPodRunnerRunsOnceWhenTheRoutedHostAnswersWithCurlsWords(t *testing.T) {
 	t.Parallel()
-	said := "Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server"
-	result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, said, http.StatusForbidden)
-	})
-	if result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
-		t.Fatalf("Run = exit %d, stderr %q; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr)
-	}
-	if len(past) != 0 {
-		t.Fatalf("the pod runner logged %q, want no second run past a host that answered", past)
+	for _, said := range []string{
+		"Permission denied.\rFailed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server",
+		"Permission denied.\rfatal: unable to access 'https://github.com/acme/widgets/': Failed to connect to " + frontHost + " port 443 after 1 ms: Couldn't connect to server",
+	} {
+		result, past := lsRemoteThroughAPlainRoute(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, said, http.StatusForbidden)
+		})
+		if result.ExitCode == 0 || !strings.Contains(result.Stderr, "remote: "+said+"\n") || !strings.Contains(result.Stderr, "error: 403") {
+			t.Fatalf("Run = exit %d, stderr %q; want the routed host's 403, with its message as git prints it", result.ExitCode, result.Stderr)
+		}
+		if len(past) != 0 {
+			t.Fatalf("the pod runner logged %q after the message %q, want no second run past a host that answered", past, said)
+		}
 	}
 }
 
