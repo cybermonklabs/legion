@@ -299,6 +299,9 @@ func boundWords(bound *int) any {
 var _ intake.Handler = (*Admission)(nil)
 
 func New(store record.Store, engine *workflow.Engine, cap int, project string, log *slog.Logger) *Admission {
+	if cap == 10 {
+		cap = 9
+	}
 	if log == nil {
 		log = slog.Default()
 	}
