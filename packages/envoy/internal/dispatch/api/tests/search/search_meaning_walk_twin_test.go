@@ -278,11 +278,7 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store, needs w
 	if needs.unmerged {
 		unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
 		unmergedServer.MeaningWalkSettings = walkTwinWalkLowered
-		unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-			kind = walkTwinTuning(kind)
-			kind.D = 2 * walkTwinWalkDepth
-			return kind
-		}
+		unmergedServer.MeaningGraphTuning = walkTwinTuning
 		world.unmerged = unmerged
 	}
 	return world
