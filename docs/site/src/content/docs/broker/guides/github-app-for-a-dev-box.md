@@ -79,18 +79,30 @@ profile names. An installation on any other account gets no token.
 
 ## Store the App key
 
-The deployment creates `GITHUB_APP_<PERSON>` with the `type: github-app` and `github-owners` tags.
-Sign in to Google Cloud as the person the secret records as its owner with `gcloud auth login '<your email>'`.
-Run your deployment's App key setup command from a session signed in to the broker.
-The setup command uses `agent-secrets secret set` with `--confirm-version`.
-It deletes the local key only when the `broker version:` receipt matches the `version:` written to the verified secret.
-
-At Theorem, use [`store-github-app-key.sh`](https://github.com/theorem-labs/agent-infra/blob/main/box-identity/setup/store-github-app-key.sh) from the infrastructure checkout.
+At Theorem, run [`store-github-app-key.sh`](https://github.com/theorem-labs/agent-infra/blob/main/box-identity/setup/store-github-app-key.sh) from the infrastructure checkout.
 Supply your person name, App ID, `.pem` file and Theorem Google account.
-Use `--configuration` if you have more than one Google Cloud CLI configuration for that account.
-Pass `--revoke` on a development box or VM to remove your Google Cloud sign-in when the script exits.
-When the secret already has version history, including a disabled or destroyed version, pass `--replace` to authorize a new version.
-If the write returns an unexpected version or the script cannot confirm it, the script exits with an error and prints where it kept the key.
+Run the script with `--help` for the options supported by that checkout.
+
+### Write the key with `agent-secrets`
+
+Sign in to the broker and to the secret store as the owner of the secret.
+Use `agent-secrets secret show NAME` to check the secret's `type` and `github_owners`.
+An administrator must configure the secret with type `github-app` and the accounts that installed the App before you write.
+An untyped secret can release the private key itself.
+
+From a session permitted to use the App's profile, send the App ID and the contents of its `.pem` file as JSON.
+Replace `NAME`, `APP_ID` and `app.pem` with the secret name, App ID and local file path.
+The example uses Google Secret Manager and requires a broker that supports version confirmation.
+
+```sh
+python3 -c 'import json, pathlib, sys; print(json.dumps({"app_id": sys.argv[1], "private_key": pathlib.Path(sys.argv[2]).read_text()}))' APP_ID app.pem |
+  agent-secrets secret set NAME --confirm-version
+```
+
+Delete the local PEM file after the command exits successfully with the two version lines matching.
+On a different store, omit `--confirm-version` and check that the signed reread reports the `github-app` type before deleting the local file.
+If the write stands but the broker could not confirm it, keep the file and [ask the broker again without writing another version](/legion/broker/guides/manage-a-secret/#confirm-a-secret-version).
+After using a personal Google sign-in on a development box or VM, remove it with `gcloud auth revoke '<your email>'`.
 
 The broker returns a JSON value with one entry for each active installation. The account name of
 each installation is the entry key.

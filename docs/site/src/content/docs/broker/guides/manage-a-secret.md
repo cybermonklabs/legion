@@ -951,13 +951,38 @@ the exit 0 then says:
 with the signed `curl` that checks it. The command exits 0: the write stands and nothing
 contradicts it.
 
+### Confirm a secret version
+
 On Google Secret Manager, `secret set` prints `version: <resource>` for the version the store added.
-Use `--confirm-version` on a typed secret to require a signed reread of that version.
-The command refuses before writing if it cannot sign or the broker does not advertise `secret_version_readback`.
-After the write it prints `broker version: <resource>` when the broker reports a version for the expected name and type.
-It exits 0 only when the two versions match and the store still reports the expected type.
+Use `--confirm-version` on a typed secret to require the broker to confirm that version.
+The command checks its broker sign-in before writing.
+The command prints `broker version: <resource>` and exits 0 when the broker confirms the written version for the expected name and type and the store still reports that type.
 A missing or different broker version causes exit 1 and leaves the write in the store.
-Keep the local key and check the version history before considering another write.
+
+Keep the local key if confirmation fails.
+To reread without adding another version, set `AGENT_SECRETS_URL` to your broker's address and run this from a session permitted to use the secret or one of its profiles.
+Compare the `version` field in the reply with the store's receipt.
+
+```sh
+route="${AGENT_SECRETS_URL%/}/v1/secrets/NAME/reread"
+proof=$(agent-secrets sign --method POST --url "$route") &&
+  curl -fsS -X POST -H "Proof: $proof" "$route?confirm_version=true"
+```
+
+The GitHub App setup script uses `agent-secrets secret set --capabilities` to discover that the client accepts `app-key-target-v1`.
+For `secret set --confirm-version --expect-app-key-target FILE --json`, `FILE` holds one UTF-8 JSON object with these members:
+
+| Member | Value |
+| --- | --- |
+| `format` | The string `app-key-target-v1`. |
+| `name`, `secret_name`, `owner`, `type`, `github_owners`, `created` | The corresponding strings from `secret show --json`. The type must be `github-app`. |
+| `versions` | The version history from `secret show --json`. An empty object means the secret has no versions. |
+| `has_value`, `current_version` | Whether the current version is enabled, and its number as a string. The number is the empty string when there is no enabled current version. |
+| `app_id`, `replace` | The App ID as a string and whether its owner permits a new version on a secret with existing history as a boolean. |
+
+Use each member once and keep its spelling and case.
+The client checks the target against the store again just before writing.
+The JSON receipt has `version` and `broker_version` only after the broker confirms the written version.
 
 A write that leaves a type (`create --type`, `set` on a type secret, a `retag` that leaves one)
 also reads the secret's type tag back from the store, under the sign-in it wrote with, whatever

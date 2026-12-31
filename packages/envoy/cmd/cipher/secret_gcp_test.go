@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -164,9 +165,17 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		supportsVersion                         bool
 		wantWrites, wantExit                    int
 		targetChange, storeChange, brokerChange string
+		dropType, unsigned, jsonReceipt         bool
 	}{
 		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
+		{name: "JSON receipt", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match", jsonReceipt: true},
 		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "lost type after another version", confirmedVersion: id + "/versions/3", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, dropType: true},
+		{name: "lost type after broker failure", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "internal", dropType: true},
+		{name: "reason preserved", diagnostic: "reason=value-malformed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "reason"},
+		{name: "expired proof after write", diagnostic: "signed reread failed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "unauthorized", unsigned: true},
+		{name: "helper cannot sign", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "dead-helper"},
+		{name: "no broker identity", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "no-signer"},
 		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
 		{name: "broker returns another name", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "name"},
 		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
@@ -186,6 +195,8 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 		{name: "no replacement decision", diagnostic: "owner must authorize replacement", supportsVersion: true, wantExit: 1, targetChange: "no-replace"},
 		{name: "empty target path", diagnostic: "requires --confirm-version and a target file", supportsVersion: true, wantExit: 2, targetChange: "empty-path"},
 		{name: "missing target value state", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-value-state"},
+		{name: "different latest version", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "latest"},
+		{name: "duplicate target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "duplicate"},
 		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "owner"},
 		{name: "store GitHub accounts changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "accounts"},
 		{name: "store GitHub accounts missing", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "no-accounts", storeChange: "no-accounts"},
@@ -229,7 +240,21 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					"gcp_project": testGCPProject, "kms_key_name": testKMSKeyName, "secret_version_readback": row.supportsVersion,
 				})
 			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, r *http.Request) {
+				if proofEID(r) != testEnrollmentID {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				writeJSON(w, map[string]any{"enrollment_id": testEnrollmentID})
+			})
+			unsigned := make(chan struct{}, 1)
 			mux.HandleFunc("POST /v1/secrets/APP_KEY/reread", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" && row.unsigned {
+					unsigned <- struct{}{}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"accepted":true}`))
+					return
+				}
 				if proofEID(r) != testEnrollmentID {
 					t.Error("version confirmation request carried no enrollment proof")
 					w.WriteHeader(http.StatusUnauthorized)
@@ -238,8 +263,22 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 				if r.URL.Query().Get("confirm_version") != "true" {
 					t.Error("the signed reread did not request version confirmation")
 				}
+				if row.dropType {
+					fake.Mu.Lock()
+					delete(fake.Secrets[id].Secret.Annotations, policy.TagType)
+					fake.Mu.Unlock()
+				}
 				name, kind := "APP_KEY", policy.TypeGitHubApp
 				switch row.brokerChange {
+				case "internal":
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				case "unauthorized":
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case "reason":
+					writeJSON(w, map[string]any{"name": name, "served": false, "reason": policy.ReasonValueMalformed})
+					return
 				case "name":
 					name = "APP_OTHER"
 				case "type":
@@ -248,6 +287,9 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					fake.Mu.Lock()
 					fake.Secrets[id].Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
 					fake.Mu.Unlock()
+				case "", "dead-helper", "no-signer":
+				default:
+					t.Errorf("unrecognized broker fixture: %q", row.brokerChange)
 				}
 				writeJSON(w, map[string]any{"name": name, "served": true, "type": kind, "version": row.confirmedVersion})
 			})
@@ -255,17 +297,32 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 			t.Cleanup(broker.Close)
 			t.Setenv("AGENT_SECRETS_URL", broker.URL)
 			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+			switch row.brokerChange {
+			case "dead-helper":
+				sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotEnrolled, Error: "the session is still enrolling"})
+				t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+				t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+			case "no-signer":
+				withNoBrokerIdentity(t)
+			}
 			args := []string{"set", "APP_KEY", "--confirm-version"}
+			if row.jsonReceipt {
+				args = append(args, "--json")
+			}
 			if row.targetChange == "empty-path" {
 				args = append(args, "--expect-app-key-target=")
 			} else if row.targetChange != "" {
-				show, stderr, code := runSecretOn(t, stores, "show", "APP_KEY", "--json")
+				show, stderr, code := runSecretOn(t, stores, "show", "APP_KEY", "--json", "--expect-writer", login)
 				if code != 0 {
 					t.Fatalf("show exited %d: %s", code, stderr)
 				}
-				var target map[string]any
-				if err := json.Unmarshal([]byte(show), &target); err != nil {
+				var view map[string]any
+				if err := json.Unmarshal([]byte(show), &view); err != nil {
 					t.Fatal(err)
+				}
+				target := map[string]any{"format": "app-key-target-v1"}
+				for _, field := range []string{"name", "secret_name", "owner", "type", "github_owners", "created", "versions", "has_value", "current_version"} {
+					target[field] = view[field]
 				}
 				target["app_id"] = "123456"
 				target["replace"] = row.targetChange != "empty"
@@ -284,6 +341,8 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					target["secret_name"] = testGCPPrefix + "app-other"
 				case "versions":
 					target["versions"] = map[string][]string{"1": {"DISABLED"}}
+				case "latest":
+					target["current_version"] = "2"
 				case "unknown":
 					delete(target, "versions")
 				case "no-creation":
@@ -296,11 +355,17 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 					target["secret_name"] = testGCPPrefix + "app-other"
 				case "no-replace":
 					target["replace"] = false
+				case "match", "sign-in", "duplicate":
+				default:
+					t.Fatalf("unrecognized target fixture: %q", row.targetChange)
 				}
 				path := filepath.Join(t.TempDir(), "target.json")
 				body, err := json.Marshal(target)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if row.targetChange == "duplicate" {
+					body = append([]byte(`{"owner":"grace@example.com",`), body[1:]...)
 				}
 				if err := os.WriteFile(path, body, 0600); err != nil {
 					t.Fatal(err)
@@ -351,6 +416,9 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 								fake.Mu.Unlock()
 							}
 						}
+					case "":
+					default:
+						t.Errorf("unrecognized store fixture: %q", row.storeChange)
 					}
 				})
 			}
@@ -365,8 +433,22 @@ func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
 			if writes != row.wantWrites {
 				t.Errorf("AddSecretVersion called %d times; want %d", writes, row.wantWrites)
 			}
-			if row.wantExit == 0 && !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+row.confirmedVersion) {
-				t.Errorf("set stdout = %q; want the version the broker answered", stdout)
+			if row.unsigned != (len(unsigned) == 1) {
+				t.Errorf("received %d unsigned rereads; want unsigned reread = %t", len(unsigned), row.unsigned)
+			}
+			if row.wantWrites > 0 && row.wantExit != 0 && !strings.Contains(stderr, "stands") {
+				t.Errorf("stderr = %q; want to say that the write stands", stderr)
+			}
+			if row.wantExit == 0 {
+				if row.jsonReceipt {
+					var receipt map[string]string
+					if err := json.Unmarshal([]byte(stdout), &receipt); err != nil || len(receipt) != 2 ||
+						receipt["version"] != row.confirmedVersion || receipt["broker_version"] != row.confirmedVersion {
+						t.Errorf("set stdout = %q (%v); want both versions in one JSON object", stdout, err)
+					}
+				} else if !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+row.confirmedVersion) {
+					t.Errorf("set stdout = %q; want the version the broker answered", stdout)
+				}
 			}
 		})
 	}

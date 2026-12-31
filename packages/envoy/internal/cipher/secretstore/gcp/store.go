@@ -259,7 +259,8 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 // ReadVersion checks the version returned with the value against the listed version.
 func (g Store) ReadVersion(ctx context.Context, source, listedVersion string, opts secretstore.ReadOptions) (string, string, error) {
 	value, version, err := g.read(ctx, source, opts)
-	if err == nil && (listedVersion == "" || version != source+"/versions/"+listedVersion) {
+	if (err == nil || errors.Is(err, secretstore.ErrValueNotText)) &&
+		(listedVersion == "" || version != source+"/versions/"+listedVersion) {
 		return "", "", errors.New("the payload version differs from the listed version")
 	}
 	return value, version, err
@@ -308,7 +309,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
+		return "", out.GetName(), words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
 	return string(data), out.GetName(), nil
 }

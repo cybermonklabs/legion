@@ -10,11 +10,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -28,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type wireSettings struct {
@@ -154,29 +159,32 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 	}
 	fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
 	store := &staleVersionListing{Store: gcp.New(gcptest.Start(t, fake), gcpKeyName)}
-	var validationErr error
-	loader := policy.Loader{
-		Store: store, Configuration: policy.Configuration{Prefix: prefix},
-		Profiles:   policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
-		CheckValue: func(context.Context, string, string, string) error { return validationErr },
-	}
-	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifier, sign := oneSession(t)
-	mux := http.NewServeMux()
-	detached := &api.Detached{}
-	api.Register(mux, api.Deps{
-		PublicURL: oneSessionBroker, Proof: verifier, Policy: current, SecretsStore: gcp.Name, SecretsPrefix: prefix,
-		SettingsFields:     map[string]string{"kms_key_name": gcpKeyName, "gcp_project": "000000000000"},
-		RereadOverallLimit: &rereadsFreely,
-		Detached:           detached,
-	})
-	settings := httptest.NewRecorder()
-	mux.ServeHTTP(settings, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
-	if settings.Code != http.StatusOK || decode[map[string]any](t, settings.Body.Bytes())["secret_version_readback"] != true {
-		t.Errorf("settings do not advertise version readback: %s", settings.Body)
+	var validationUnavailable atomic.Bool
+	var validations atomic.Int32
+	profile := `{"name":"APP_KEY_READ","source":"APP_KEY","requesters":["` + testApprover +
+		`"],"github":{"accounts":["acme","ada"],"permissions":{"metadata":"read"}}}`
+	ts := newBrokerTestServer(t, policytest.ProfilesFile(profile), clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+		func(loader *policy.Loader) {
+			loader.Store = store
+			loader.Configuration.Prefix = prefix
+			loader.CheckValue = func(context.Context, string, string, string) error {
+				validations.Add(1)
+				if validationUnavailable.Load() {
+					return errors.New("upstream value check unavailable")
+				}
+				return nil
+			}
+		}, func(deps *api.Deps) {
+			deps.SecretsStore, deps.SecretsPrefix = gcp.Name, prefix
+			deps.SettingsFields = map[string]string{"kms_key_name": gcpKeyName, "gcp_project": "000000000000"}
+			deps.RereadOverallLimit = &rereadsFreely
+			deps.Detached = &api.Detached{}
+		})
+	owner, ownerKey := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+	stranger, strangerKey := ts.newSessionEnrollment(t, uuid.NewString(), "stranger@example.com")
+	status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
+	if status != http.StatusOK || decode[map[string]any](t, body)["secret_version_readback"] != true {
+		t.Errorf("settings do not advertise version readback: %s", body)
 	}
 	const path = "/v1/secrets/APP_KEY/reread"
 	reread := func(t *testing.T, signed, confirm bool, status int, want string) {
@@ -185,19 +193,20 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 		if confirm {
 			requestPath += "?confirm_version=true"
 		}
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, requestPath, nil)
+		var code int
+		var replyBody []byte
 		if signed {
-			req.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+			code, replyBody = ts.session(t, ownerKey, owner, http.MethodPost, requestPath, nil)
+		} else {
+			code, replyBody = ts.req(t, http.MethodPost, requestPath, nil, nil)
 		}
-		got := httptest.NewRecorder()
-		mux.ServeHTTP(got, req)
 		reply := decode[struct {
 			Served  bool   `json:"served"`
 			Version string `json:"version"`
-		}](t, got.Body.Bytes())
-		if got.Code != status || reply.Version != want || (want != "" && !reply.Served) ||
-			(want == "" && strings.Contains(got.Body.String(), `"version"`)) {
-			t.Errorf("reread signed=%t confirm=%t: got %d %s; want %d with version %q", signed, confirm, got.Code, got.Body, status, want)
+		}](t, replyBody)
+		if code != status || reply.Version != want || (want != "" && !reply.Served) ||
+			(want == "" && strings.Contains(string(replyBody), `"version"`)) {
+			t.Errorf("reread signed=%t confirm=%t: got %d %s; want %d with version %q", signed, confirm, code, replyBody, status, want)
 		}
 	}
 	fake.Mu.Lock()
@@ -211,34 +220,62 @@ func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) 
 		t.Errorf("ordinary reread of the already validated version made %d payload reads; want 0", ordinaryReads)
 	}
 	reread(t, true, true, http.StatusOK, id+"/versions/1")
+	const profilePath = "/v1/secrets/APP_KEY_READ/reread"
+	for _, askPath := range []string{path, profilePath} {
+		ordinaryStatus, ordinaryBody := ts.session(t, strangerKey, stranger, http.MethodPost, askPath, nil)
+		deniedStatus, deniedBody := ts.session(t, strangerKey, stranger, http.MethodPost, askPath+"?confirm_version=true", nil)
+		if ordinaryStatus != http.StatusOK || !decode[wireReread](t, ordinaryBody).Served ||
+			deniedStatus != ordinaryStatus || string(deniedBody) != string(ordinaryBody) ||
+			strings.Contains(string(deniedBody), id) || strings.Contains(string(deniedBody), `"version"`) {
+			t.Errorf("unlisted session at %s: ordinary reread = %d %s and confirmation = %d %s; want identical served answers without a store resource or version",
+				askPath, ordinaryStatus, ordinaryBody, deniedStatus, deniedBody)
+		}
+	}
+	aliasStatus, aliasBody := ts.session(t, ownerKey, owner, http.MethodPost, profilePath+"?confirm_version=true", nil)
+	if aliasStatus != http.StatusOK || decode[map[string]any](t, aliasBody)["version"] != id+"/versions/1" {
+		t.Errorf("listed session's profile confirmation = %d %s; want version 1", aliasStatus, aliasBody)
+	}
 	fixture.Number = "2"
 	fake.Mu.Lock()
 	fake.Secrets[id] = fixture.Secret(id)
 	fake.Mu.Unlock()
-	store.version = "1"
+	store.version.Store("1")
 	reread(t, true, true, http.StatusOK, "")
-	store.version = "3"
+	previousValidations := validations.Load()
+	store.version.Store("3")
 	reread(t, true, true, http.StatusOK, "")
-	store.version = ""
-	validationErr = errors.New("upstream value check unavailable")
+	if validations.Load() != previousValidations {
+		t.Errorf("the provider returned version 2 while the listing named version 3, but the broker validated the mismatched payload")
+	}
+	store.version.Store("")
+	validationUnavailable.Store(true)
 	reread(t, true, true, http.StatusOK, "")
-	validationErr = nil
+	validationUnavailable.Store(false)
+	fake.Mu.Lock()
+	accesses = fake.Accesses
+	fake.Mu.Unlock()
 	reread(t, true, true, http.StatusOK, id+"/versions/2")
+	fake.Mu.Lock()
+	reads := fake.Accesses - accesses
+	fake.Mu.Unlock()
+	if reads != 1 {
+		t.Errorf("confirmation of a newly validated version made %d payload reads; want 1", reads)
+	}
 	reread(t, false, true, http.StatusAccepted, "")
-	if err := detached.Wait(t.Context()); err != nil {
+	if err := ts.deps.Detached.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
 
 type staleVersionListing struct {
 	gcp.Store
-	version string
+	version atomic.Value
 }
 
 func (s *staleVersionListing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	listing, err := s.Store.Describe(ctx, id, opts)
-	if s.version != "" {
-		listing.Version = s.version
+	if version, _ := s.version.Load().(string); version != "" {
+		listing.Version = version
 	}
 	return listing, err
 }

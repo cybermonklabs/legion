@@ -3123,9 +3123,10 @@ gets one until the broker is rolled forward again.
     reads from the secrets' own names and tags (or annotations). A proof the broker does not
     accept is `401` `PROOF_INVALID`, whatever the name.
   - A signed reread with `?confirm_version=true` asks for the full `version` resource of a served typed secret.
-    The answering pod makes an extra value read and checks that the version is the one its live policy validated.
-    It omits `version` if the check fails, the store lacks version confirmation, or the caller left out the query parameter.
-    An enrolled session whose membership is active can ask for this version metadata.
+    The answering pod checks that a fresh value read agrees with the version its live policy validated.
+    It returns the resource only to a session the policy permits to use that name.
+    For a source served only through profiles of other names, the session must be permitted to use at least one of those profiles at the validated version.
+    The field is omitted when the policy, the store or the read does not permit confirmation.
     The reread answer carries no secret value.
   A name no secret can carry is `400` `SECRET_NAME_INVALID` to every caller, a check of its shape
   alone. Neither route releases a value.
@@ -4718,8 +4719,8 @@ the value at once: no value is written, logged, counted or kept. It reads no val
 that has no type this way. Each read counts as `read="value"` in
 `broker_policy_store_reads_total` ([Metrics](#metrics)). So a pod reads each such secret once
 after it starts, and once more for each new version or type, and never at each reload.
-A signed reread that requests version confirmation makes an extra value read for a served typed secret on a supported store.
-That read also counts as `read="value"`.
+A signed reread can make a fresh value read to confirm the version for a caller the policy permits.
+That read counts as `read="value"`.
 A `github-app-kms` value that decodes is checked against its upstream too, when its binding (an
 App and a key version) becomes the App's current one in that pod, and not again while it stays
 current: Cloud KMS signs one App JSON Web Token with the key version it names, and GitHub's

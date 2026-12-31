@@ -179,7 +179,7 @@ type rereadResponse struct {
 	// can still serve the secret as stored.
 	Type string `json:"type,omitempty"`
 	// The full store version resource read fresh and validated by the answering broker.
-	// Omitted unless an authenticated caller asks for confirmation and the broker can confirm it.
+	// Omitted unless the caller requests confirmation and policy permits it to use the secret.
 	Version string `json:"version,omitempty"`
 }
 
@@ -281,8 +281,10 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	resp := rereadResponse{Name: name, Served: lk.Served, Reason: lk.Reason}
 	if lk.Served {
 		resp.Type = lk.Secret.Type()
-		if r.URL.Query().Get("confirm_version") == "true" {
-			resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk)
+		if r.URL.Query().Get("confirm_version") == "true" && s.deps.Machine != nil {
+			resp.Version = s.deps.Policy.ConfirmedVersion(r.Context(), name, lk, func(set *policy.Set, names []string) bool {
+				return s.deps.Machine.MayConfirmSecretVersion(r.Context(), who.enrollment, set, names)
+			})
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
