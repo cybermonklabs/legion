@@ -412,7 +412,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     compare()
     if (closed) return
     if (Date.now() - movedAt >= MOD_AWAY_MS) leaveOthers()
-    if (session !== undefined || present === undefined) await take(session ?? options.sessionId)
+    if (present === undefined) await take(session ?? options.sessionId)
     wake()
   }
 
