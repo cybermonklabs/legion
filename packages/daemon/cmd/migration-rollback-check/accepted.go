@@ -37,6 +37,8 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "the two foreign keys to claims (token) cascade on delete and are NO ACTION on update. " +
 		"The four triggers run legion_tree_fence, which writes no row, and legion_fence_cascades lets the fence pass a cascade from a delete of claims. " +
 		"Neither 41.29.0 (0a39c0d3) nor 41.30.0 (30d662ce) deletes from claims, truncates it or updates its token. " +
+		"INFRA-8609 no longer changes this migration's file. " +
+		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }}
 
