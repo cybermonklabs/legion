@@ -912,24 +912,49 @@ func (r *commandArchitect) taskLeavesAcceptance() {
 	})
 }
 
+func (r *commandArchitect) approvalCountsFor(version int) {
+	r.t.Helper()
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: version,
+			ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 30}, EverOpened: true, Verdict: &record.GateVerdict{Version: version, Current: true}})
+	})
+}
+
+func (r *commandArchitect) readsChanges(changes record.DesignChanges) {
+	r.t.Helper()
+	changes.VersionPair = record.VersionPair{ArtifactID: "artifact-spec", From: 2, To: 5}
+	changes.State, changes.ReadAt = record.DesignChangesRead, time.Now().UTC()
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error { return r.records.PutDesignChanges(ctx, tx, changes) })
+}
+
 func TestOneOtherWordInNewsIsAnotherMessage(t *testing.T) {
 	t.Parallel()
+	childIsBehind := func(r *commandArchitect) { r.toldBefore(r.child.Key, 2) }
 	for _, tc := range []struct {
-		name          string
-		before        func(*commandArchitect)
-		between       func(*commandArchitect)
-		first, second string
+		name                string
+		before              func(*commandArchitect)
+		between             func(*commandArchitect)
+		first, second, gone string
 	}{
 		{"a task of its issue left acceptance", (*commandArchitect).signsOffTwoTasks, (*commandArchitect).taskLeavesAcceptance,
-			"to move it back to implementing or reviewing, with a reason", "to move it back to implementing, with a reason"},
-		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) {
-			r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: 6,
-					ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 30}, EverOpened: true, Verdict: &record.GateVerdict{Version: 6, Current: true}})
-			})
-		}, "a person approved version 5 of its spec document (artifact-spec), and", "which Dispatch reports current for version 6"},
+			"to move it back to implementing or reviewing, with a reason", "to move it back to implementing, with a reason", ""},
+		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) { r.approvalCountsFor(6) },
+			"a person approved version 5 of its spec document (artifact-spec), and", "which Dispatch reports current for version 6", ""},
 		{"another issue of the tree took its news", func(r *commandArchitect) { r.toldBefore(r.child.Key, 3) },
-			func(r *commandArchitect) { r.toldBefore(r.child.Key, 5) }, "First limits", ""},
+			func(r *commandArchitect) { r.toldBefore(r.child.Key, 5) }, "First limits", "", ""},
+		{"the daemon read what changed for another issue", childIsBehind, func(r *commandArchitect) {
+			r.readsChanges(record.DesignChanges{Sections: []record.SectionChange{{Heading: "Second limits", Change: "changed"}}})
+		}, "owed news of the approved design", "", ""},
+		{"the daemon read that nothing changed for another issue", childIsBehind, func(r *commandArchitect) {
+			r.readsChanges(record.DesignChanges{Unchanged: true})
+		}, "owed news of the approved design", "", ""},
+		{"another issue took its news and the approval counts for a newer version", func(r *commandArchitect) {
+			r.gateMoves(true)
+			r.toldBefore(r.child.Key, 3)
+		}, func(r *commandArchitect) {
+			r.toldBefore(r.child.Key, 5)
+			r.approvalCountsFor(6)
+		}, "First limits", "which Dispatch reports current for version 6", "First limits"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -953,6 +978,9 @@ func TestOneOtherWordInNewsIsAnotherMessage(t *testing.T) {
 			again, another := r.sent[2].Text == r.sent[0].Text, r.sent[2].IdempotencyKey != r.sent[0].IdempotencyKey
 			if tc.second == "" && (!again || another) || tc.second != "" && (again || !another || !strings.Contains(r.sent[2].Text, tc.second)) {
 				t.Fatalf("the last text has a key of its own=%t, want %q in one that has, and the first text again if that is empty: %+v", another, tc.second, r.sent)
+			}
+			if tc.gone != "" && strings.Contains(r.sent[2].Text, tc.gone) {
+				t.Errorf("the new text still shows %q of the tree as it was at the first send: %q", tc.gone, r.sent[2].Text)
 			}
 		})
 	}
