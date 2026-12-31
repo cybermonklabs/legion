@@ -1,0 +1,35 @@
+# nats-session-path-member-asked-after-the-use: the broker records a session's use before it asks for the word, so a trade that the word refuses leaves a use of the session.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/dispatch-down
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/no-kind
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/broker-refused
+# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/new-kind
+# must fail: TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -397,12 +397,6 @@
+ 		return
+ 	}
+ 	decided.HeldFor = heldFor
+-	if !placeholderTrade {
+-		if decided.Member, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
+-			p.writeError(ctx, w, request, err)
+-			return
+-		}
+-	}
+ 	samePerson, err := p.samePersonHolder(ctx, subjectTokenType, session.Principal, decided)
+ 	if err != nil {
+ 		p.writeError(ctx, w, request, err)
+@@ -447,6 +441,12 @@
+ 		}
+ 		useNumber, err = p.tellSessionUse(ctx, session.Principal, issuedClaims, request.GetRequestedAt())
+ 		if err != nil {
++			p.writeError(ctx, w, request, err)
++			return
++		}
++	}
++	if !placeholderTrade {
++		if decided.Member, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
+ 			p.writeError(ctx, w, request, err)
+ 			return
+ 		}

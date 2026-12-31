@@ -288,6 +288,7 @@ func TestARefusedTradeLeavesNoUseOnTheSessionItAskedFor(t *testing.T) {
 		}},
 		{"a pod that asks for its launcher credential in another word", "invalid_request", malformed(oauthwire.FormLauncherCredential, "perhaps")},
 		{"a pod that asks for the proxy placeholder", "invalid_request", malformed("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)},
+		{"a pod that asks for the word member of its rights in another word", "invalid_request", malformed(oauthwire.FormMember, "perhaps")},
 	} {
 		if status, body := c.asks(); status != http.StatusBadRequest || body["error"] != c.refusal {
 			t.Fatalf("%s = %d %v, want 400 %s", c.name, status, body, c.refusal)

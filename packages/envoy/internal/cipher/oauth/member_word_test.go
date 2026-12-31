@@ -227,8 +227,10 @@ func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 			f, key := newSignInFixtureWith(t, asks(access)), newKey(t)
 			status, body := f.exchange(t, asking(t, f), key)
 			refusedSaying(t, status, body, row.status, row.code, row.says)
-			if stored := f.count(t, "oauth_access_tokens"); stored != 0 {
-				t.Errorf("the refused trade stored %d tokens, want none", stored)
+			for _, table := range []string{"oauth_access_tokens", "oauth_token_facts"} {
+				if stored := f.count(t, table); stored != 0 {
+					t.Errorf("the refused trade left %d rows in %s, want none", stored, table)
+				}
 			}
 			silent := narrowingTrade{form: f.personTrade(t, session), key: key}
 			f.requireOneAuthority(t, key, session, f.tradeAnswer(t, silent, ""), today)

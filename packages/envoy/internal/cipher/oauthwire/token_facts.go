@@ -14,7 +14,8 @@ type SessionUse struct {
 	Person *string `json:"person"`
 	// Service is the service that a token without a person speaks for.
 	Service *string `json:"service"`
-	// HeldFor is the person who held the session's name when a machine's token was issued under it.
+	// HeldFor is the person who held the session's name when a machine's token was issued under it, or
+	// for whom the machine that held it acted.
 	HeldFor *string `json:"held_for"`
 	// ProjectScope is the word that says what Projects means.
 	ProjectScope *string `json:"project_scope"`
@@ -31,7 +32,8 @@ type TokenUse struct {
 	Person *string `json:"person"`
 	// Service is the service that tokens without a person spoke for.
 	Service *string `json:"service"`
-	// HeldFor is the person who held the session's name when a machine's tokens were issued under it.
+	// HeldFor is the person who held the session's name when a machine's tokens were issued under it, or
+	// for whom the machine that held it acted.
 	HeldFor *string `json:"held_for"`
 	// ProjectScope is the word that says what Projects means.
 	ProjectScope *string `json:"project_scope"`

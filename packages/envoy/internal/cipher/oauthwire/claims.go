@@ -162,8 +162,9 @@ type Claims struct {
 	// one of the pane registration under which it took the name. The token names no person, and
 	// introspection holds every use of it to this person's Dispatch hold, as it holds that person's
 	// own tokens, so a token minted before a hold is refused from the hold on. A token that has it
-	// gets no word Member. Nothing else reads it: it gives the token none of the person's authority.
-	// "" for every other token, one under the name of a machine that acts for nobody among them.
+	// gets no word Member. The record of session uses and SessionUse tell it on. It gives the token
+	// none of the person's authority. "" for every other token, one under the name of a machine that
+	// acts for nobody among them.
 	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
