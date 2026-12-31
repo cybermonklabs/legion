@@ -2775,8 +2775,9 @@ impl World {
 
     /// Whether another process may be asked for: the work's own, and the client, which lives as long as the work does.
     fn process(&self, tid: i32, who: i32) {
-        // 0 is the caller's own group, and a number below it a group by its first process.
-        if who == 0 {
+        // 0 is the caller's own group, and a number below it a group by its first process. The C library asks for each new thread by its
+        // own number, and where its process is ending just then, nobody has that any more.
+        if who == 0 || who == tid {
             return;
         }
         let first = who.saturating_abs();
