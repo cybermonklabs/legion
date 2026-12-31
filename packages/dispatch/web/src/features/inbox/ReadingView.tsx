@@ -26,7 +26,11 @@ export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) 
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 
-function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget): Landing | null {
+export function landingIn(
+  view: HTMLElement,
+  askId: string,
+  target: ReadingViewTarget
+): Landing | null {
   const scroller = (): Landing | null => {
     const element = view.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
     return element === null ? null : { focus: element };

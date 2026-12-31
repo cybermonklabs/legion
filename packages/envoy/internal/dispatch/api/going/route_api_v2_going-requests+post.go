@@ -35,6 +35,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
 			core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
 			apicode.Refusal{Condition: apicode.GoingProjectOutOfReach, Code: apicode.ProjectNotFound}},
-		RefusalForm: core.RefusalProblem,
 	}
 })
