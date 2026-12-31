@@ -501,6 +501,7 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 			total int
 		}{
 			{asked, []string{first, answered, answeredAgent, last}, noTotal},
+			{asked + "&limit=1", []string{first}, 4},
 			{asked + "&limit=2", []string{first, answered}, 4},
 			{asked + "&limit=3", []string{first, answered, answeredAgent}, 4},
 			{asked + "&limit=4", []string{first, answered, answeredAgent, last}, 4},

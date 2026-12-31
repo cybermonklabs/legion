@@ -719,9 +719,9 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	t.Run("record_read_unanswered_no_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, false, public)
-		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
+		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, rowReadForTheRefusedTopics)
 		retryable(t, refuse(t, rig, token), logs, "write the known-session record's topics")
-		if reads.Load() < 2 {
+		if reads.Load() <= rowReadForTheRefusedTopics {
 			t.Fatalf("UNKNOWN: the record write made no leader read of the row after the refusal's own, so the case tests nothing")
 		}
 	})
