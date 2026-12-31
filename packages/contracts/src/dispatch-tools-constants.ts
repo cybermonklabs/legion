@@ -11,8 +11,8 @@ export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readon
 >[];
 export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
-// The most options one ask may offer. The server's refusal and the CLI's check before it uploads
-// an ask's pictures both read it, so neither can change alone.
+// The most options one ask may offer. The server's refusal and the ask tools' schemas, which the
+// CLI checks before any request, both read it, so neither can change alone.
 export const DISPATCH_ASK_OPTIONS_MAX = 8;
 
 export const DISPATCH_BLOCK_UNITS = 32000;

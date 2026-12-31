@@ -14,8 +14,9 @@ body: |-
   `POST /api/v2/artifacts/{id}/asks/preflight` check a new ask, and
   `POST /api/v2/asks/{id}/preflight` checks an edit. Each takes the file name of each planned
   upload and checks the address that the upload will get, before anything is stored. The CLI
-  sends an edit that changes the reference or the pictures together with other fields, and no
-  question, as one `PATCH /api/v1/asks/{id}`, and only to a server that lists the edit preflight.
+  sends a new ask with pictures, an edit that changes the pictures, and an edit that changes the
+  reference with no new question only to a server that lists the matching preflight. For an
+  older server it refuses them before any upload or write.
   If a later refusal leaves pictures behind, the CLI lists the stored picture versions.
 time: 2026-12-30T08:23:37Z
 custom:

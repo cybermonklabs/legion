@@ -908,7 +908,8 @@ const PriorityIDMax = ${PRIORITY_ID_MAX}
 
 // DispatchAskOptionsMax is the most options one ask may offer. Generated from
 // DISPATCH_ASK_OPTIONS_MAX in packages/contracts; the server enforces it, names it in its refusal,
-// and publishes it through GET /api/v1/limits, and the CLI checks it before it uploads pictures.
+// and publishes it through GET /api/v1/limits, and the ask tools' schemas, which the CLI checks
+// before any request, state it.
 const DispatchAskOptionsMax = ${DISPATCH_ASK_OPTIONS_MAX}
 
 // DispatchBlockUnits is the longest one block of a comment, comment edit, message, broadcast or
