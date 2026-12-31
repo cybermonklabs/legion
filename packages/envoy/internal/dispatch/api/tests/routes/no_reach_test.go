@@ -864,9 +864,9 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	owned.priority = apitest.CreateTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	owned.deployRepo = "acme/widgets"
 	apitest.PostDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": apitest.HeadCommit}, http.StatusCreated)
-	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
+	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, owned.deployRepo+"/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
-	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
 	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
 	owned.goingRun = apitest.StartCommandBarRun(t, handler, "alice")
 	if stopped := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommandBarRuns+"/"+owned.goingRun+"/state",

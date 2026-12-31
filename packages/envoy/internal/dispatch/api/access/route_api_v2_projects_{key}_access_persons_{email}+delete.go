@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI},
+		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, AdminsReach: true,
 		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +
