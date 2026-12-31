@@ -8,6 +8,6 @@ who() { psql "$U" -XAt -F ' | ' -c "select 'ACT', a.pid, a.datname, a.state, coa
 for r in $(seq ${RUNS:-4}); do L=$OUT/run-$r.log; t0=$SECONDS; (cd $P && exec $OUT/search.test -test.v -test.count=1 -test.timeout ${LIMIT:-25m} ${RX:+-test.run "$RX"}) > $L 2>&1 & p=$!; size=-1 quiet=0 seen=
   while kill -0 $p 2>/dev/null; do sleep 5; s=$(stat -c %s $L); if [ $s = $size ]; then quiet=$((quiet + 5)); else quiet=0 size=$s; fi
     [ $quiet -ge ${STILL:-150} ] && [ -z "$seen" ] && { seen=1; echo "HANG $r: no new line for $quiet s, after $((SECONDS - t0)) s $(date -u +%T)"; who | cut -c1-460; sleep 20; echo "AGAIN $r, 20 s later"; who | grep -E '^(ACT|SESSIONS)' | cut -c1-200; kill -QUIT $p; }; done; wait $p; c=$?
-  echo "RUN $r exit=$c passed=$(grep -c -- '^--- PASS' $L) failed=$(grep -c -- '^--- FAIL' $L) skipped=$(grep -c -- '^--- SKIP' $L) in $((SECONDS - t0)) s $(date -u +%T)"; grep -aE '^--- FAIL' $L | cut -c1-160
+  echo "RUN $r exit=$c passed=$(grep -c -- '^--- PASS' $L) failed=$(grep -c -- '^--- FAIL' $L) skipped=$(grep -c -- '^--- SKIP' $L) in $((SECONDS - t0)) s $(date -u +%T)"; grep -aE '^--- FAIL' $L | cut -c1-160; python3 -I $KIT/reasons.py $L run-$r
   [ -z "$seen" ] || { hangs=$((hangs + 1)); python3 -I $KIT/stacks.py $L; break; }; done
 echo "HANG_DONE hangs=$hangs of $r runs"
