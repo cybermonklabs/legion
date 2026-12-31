@@ -327,6 +327,16 @@ func (s *stream) ask(ctx context.Context, try time.Duration, msg *nats.Msg) (ans
 	}
 }
 
+func (s *stream) askLeader(ctx context.Context, ask func(ctx context.Context) (answer, error)) (answer, error) {
+	a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
+		return bus.AskTwice(func() (answer, error) { return ask(ctx) })
+	})
+	if ctx.Err() != nil && err != nil && !errors.Is(err, rolemailbox.ErrTryAgain) {
+		err = fmt.Errorf("%w: ask the leader of %s: %w", rolemailbox.ErrTryAgain, s.name, err)
+	}
+	return a, err
+}
+
 const wholeStream = ">"
 
 type infoRequest struct {
@@ -341,30 +351,28 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	return bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
-		return bus.AskTwice(func() (answer, error) {
-			a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
-			if err != nil {
-				return answer{}, err
-			}
-			err = bus.AnsweredByLeader(a.Cluster, a.Config.Copies)
-			if err == nil {
-				err = bus.RefuseCrossed(s.name, a.Config.Name)
-			}
-			if err == nil {
-				err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
-			}
-			if err == nil && request.Subjects == wholeStream {
-				err = bus.RefusePartOf(uint64(a.Total), a.State.Held)
-			}
-			if err == nil {
-				err = s.judge(a.Config)
-			}
-			if err != nil {
-				return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
-			}
-			return a, nil
-		})
+	return s.askLeader(ctx, func(ctx context.Context) (answer, error) {
+		a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
+		if err != nil {
+			return answer{}, err
+		}
+		err = bus.AnsweredByLeader(a.Cluster, a.Config.Copies)
+		if err == nil {
+			err = bus.RefuseCrossed(s.name, a.Config.Name)
+		}
+		if err == nil {
+			err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
+		}
+		if err == nil && request.Subjects == wholeStream {
+			err = bus.RefusePartOf(uint64(a.Total), a.State.Held)
+		}
+		if err == nil {
+			err = s.judge(a.Config)
+		}
+		if err != nil {
+			return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+		}
+		return a, nil
 	})
 }
 
@@ -401,17 +409,15 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
-			return bus.AskTwice(func() (answer, error) {
-				a, err := s.ask(ctx, readTry, get)
-				if err != nil {
-					return answer{}, err
-				}
-				if err := bus.RefuseCrossed(subject, a.Message.Subject); err != nil {
-					return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
-				}
-				return a, nil
-			})
+		a, err := s.askLeader(ctx, func(ctx context.Context) (answer, error) {
+			a, err := s.ask(ctx, readTry, get)
+			if err != nil {
+				return answer{}, err
+			}
+			if err := bus.RefuseCrossed(subject, a.Message.Subject); err != nil {
+				return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+			}
+			return a, nil
 		})
 		if err == nil {
 			return copyOf(a)
