@@ -352,12 +352,11 @@ login_session = test-login
 	}
 
 	for _, tc := range []struct {
-		name           string
-		env            map[string]string
-		token          string
-		identity       string
-		accessKey      string
-		profileRefusal string
+		name      string
+		env       map[string]string
+		token     string
+		identity  string
+		accessKey string
 	}{
 		{name: "disabled alerts leave AWS files unused"},
 		{name: "default profile files", env: map[string]string{alertline.SNSTopicVariable: topic}},
@@ -373,12 +372,13 @@ login_session = test-login
 			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
 			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
 		}, token: webToken, identity: webIdentity},
-		{name: "a missing explicit profile leaves the web identity token unused", env: map[string]string{
+		{name: "an environment web identity wins over the selected profile token", env: map[string]string{
 			alertline.SNSTopicVariable:    topic,
-			"AWS_PROFILE":                 "missing-profile",
+			"AWS_CONFIG_FILE":             profileConfig,
+			"AWS_PROFILE":                 "identity",
 			"AWS_ROLE_ARN":                role,
-			"AWS_WEB_IDENTITY_TOKEN_FILE": webToken,
-		}, profileRefusal: "missing-profile"},
+			"AWS_WEB_IDENTITY_TOKEN_FILE": staleWebToken,
+		}, token: staleWebToken, identity: staleIdentity},
 		{name: "static keys leave the readable stale token files unused", env: map[string]string{
 			alertline.SNSTopicVariable:               topic,
 			"AWS_ACCESS_KEY_ID":                      "fixture-access-key",
@@ -463,17 +463,6 @@ login_session = test-login
 				awsconfig.WithEndpointCredentialOptions(func(o *endpointcreds.Options) { o.HTTPClient = client }),
 			}
 			sdk, err := awsconfig.LoadDefaultConfig(ctx, options...)
-			if tc.profileRefusal != "" {
-				var missing awsconfig.SharedConfigProfileNotExistError
-				if !errors.As(err, &missing) || missing.Profile != tc.profileRefusal {
-					t.Fatalf("SDK load = %v, want refusal of explicit profile %q", err, tc.profileRefusal)
-				}
-				unusedToken := tc.env["AWS_WEB_IDENTITY_TOKEN_FILE"]
-				if slices.Contains(paths, unusedToken) {
-					t.Fatalf("files presented to the pane-user probe = %q, SDK refused configuration before reading %q", paths, unusedToken)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("load the SDK configuration: %v", err)
 			}

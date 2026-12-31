@@ -457,6 +457,8 @@ func TestRepositoryCacheBucketSettings(t *testing.T) {
 			want: key + `.service_account is an unfilled placeholder: put the ServiceAccount the cache pods run as in its place`},
 		{name: "a bucket's address rather than its name", body: cache("bucket: gs://example-legion-packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
+		{name: "an S3 bucket holding an underscore", body: cache("bucket: s3://example_legion_packs, service_account: legion-cache"),
+			want: key + `.bucket must be an Amazon S3 bucket in the form s3://<bucket>`},
 		{name: "a bucket in capitals", body: cache("bucket: Example-Legion-Packs, service_account: legion-cache"),
 			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
 		{name: "a bucket part past 63 between two dots", body: cache("bucket: example." + strings.Repeat("p", 64) + ", service_account: legion-cache"),
@@ -672,40 +674,6 @@ func TestLoadForValidationSettlesTheSessionStore(t *testing.T) {
 			}
 			if got := cfg.Runtime.Kubernetes.SessionStore; got != tc.want {
 				t.Errorf("SessionStore = %#v, want %#v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestLoadForValidationChecksTheSessionStoreWithEmptyAnswers(t *testing.T) {
-	for _, tc := range []struct {
-		name, body, refusal string
-		want                ompsessions.StoreKind
-	}{
-		{name: "postgres", body: kubernetesFile, want: ompsessions.StorePostgres},
-		{name: "cloudsql-iam without a DSN secret", body: withSessionStore(cloudSQLStore), want: ompsessions.StoreCloudSQLIAM},
-		{
-			name:    "rds-iam reaches the runtime refusal",
-			body:    withSessionStore(rdsIAMSessionStore + rdsIAMSessionDatabase),
-			refusal: "runtime.kubernetes.session_store: Agent Sandbox refuses rds-iam, which requires the Agent Substrate runtime with a peer-admitted session proxy",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, tc.body+"answers: {}\n"), noEnv)
-			if tc.refusal != "" {
-				if err == nil || err.Error() != tc.refusal {
-					t.Fatalf("LoadForValidation error = %v, want %q", err, tc.refusal)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v", err)
-			}
-			if got := cfg.Runtime.Kubernetes.SessionStore.Kind; got != tc.want {
-				t.Errorf("SessionStore.Kind = %q, want %q", got, tc.want)
-			}
-			if cfg.Answers != nil {
-				t.Errorf("Answers = %+v, want nil", cfg.Answers)
 			}
 		})
 	}
@@ -1247,7 +1215,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "unknown session_store",
 			body: kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want: `runtime.kubernetes.session_store "s3" must name a recognized database store: 'postgres', 'cloudsql-iam' or 'rds-iam'`,
+			want: `runtime.kubernetes.session_store "s3" must name a supported database store: 'postgres' or 'cloudsql-iam'`,
 		},
 		{
 			name: "session_store postgres without its key",

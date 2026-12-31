@@ -13,8 +13,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
 
@@ -91,7 +91,7 @@ func NewSNSRoute(ctx context.Context, logger *slog.Logger, project, topic string
 	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(matches[1]))
 	if err != nil {
-		return nil, fmt.Errorf("load AWS workload configuration for the SNS alert topic %s", topic)
+		return nil, fmt.Errorf("load AWS workload configuration for the SNS alert topic %s: %w", topic, err)
 	}
 	client := sns.NewFromConfig(cfg, func(options *sns.Options) {
 		options.HTTPClient = awsbody.Client(options.HTTPClient)
@@ -100,17 +100,11 @@ func NewSNSRoute(ctx context.Context, logger *slog.Logger, project, topic string
 		logger: logger, project: project, topic: topic,
 		publish: func(ctx context.Context, data []byte) error {
 			_, err := client.Publish(ctx, &sns.PublishInput{TopicArn: aws.String(topic), Message: aws.String(string(data))})
-			var response *smithyhttp.ResponseError
-			switch {
-			case err == nil:
-				return nil
-			case ctx.Err() != nil:
-				return ctx.Err()
-			case errors.As(err, &response) && response.Response != nil && response.Response.Response != nil && response.HTTPStatusCode() != 0:
-				return fmt.Errorf("SNS Publish failed with HTTP status %d", response.HTTPStatusCode())
-			default:
-				return errors.New("SNS Publish failed")
+			var helper *processcreds.ProviderError
+			if errors.As(err, &helper) {
+				return errors.New("the AWS credential process gave no usable credentials")
 			}
+			return err
 		},
 	}, nil
 }

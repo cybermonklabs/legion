@@ -206,37 +206,39 @@ func (b *s3Bucket) uploadMultipart(ctx context.Context, name string, file *os.Fi
 	return err
 }
 
-var errUnversionedS3Object = errors.New("S3 object has no immutable version ID")
-
-func (b *s3Bucket) deleteObject(ctx context.Context, object storedObject) error {
+func (b *s3Bucket) deleteObject(ctx context.Context, object storedObject) (bool, error) {
 	if _, err := b.clonePath(object.Name); err != nil {
-		return err
+		return false, err
 	}
 	if object.etag == "" || object.modified.IsZero() {
-		return fmt.Errorf("retire %s: S3 listed no ETag or modification time", object.Name)
+		return false, fmt.Errorf("retire %s: S3 listed no ETag or modification time", object.Name)
 	}
 	bucket, key := aws.String(b.name), aws.String(object.Name)
 	current, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: bucket, Key: key})
 	if s3Status(err) == http.StatusNotFound {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read %s in bucket %s before retirement: %w", object.Name, b.name, err)
+		return false, fmt.Errorf("read %s in bucket %s before retirement: %w", object.Name, b.name, err)
 	}
 	if aws.ToString(current.ETag) != object.etag || !aws.ToTime(current.LastModified).Equal(object.modified) {
-		return fmt.Errorf("retire %s: the S3 object changed since it was listed", object.Name)
+		return false, fmt.Errorf("retire %s: the S3 object changed since it was listed", object.Name)
 	}
 	version := aws.ToString(current.VersionId)
 	if version == "" || version == "null" {
-		return errUnversionedS3Object
+		return false, nil
 	}
 	_, err = b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: bucket, Key: key, VersionId: aws.String(version),
 	})
-	if err != nil && s3Status(err) != http.StatusNotFound {
-		return fmt.Errorf("delete %s from bucket %s: %w", object.Name, b.name, err)
+	switch {
+	case err == nil:
+		return true, nil
+	case s3Status(err) == http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("delete %s from bucket %s: %w", object.Name, b.name, err)
 	}
-	return nil
 }
 
 func (b *s3Bucket) sign(ctx context.Context, name string) (string, error) {

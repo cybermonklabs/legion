@@ -134,6 +134,12 @@ func snsTokenFile(home, credentials, settings string, value func(string) string)
 	if accessKey != "" && secretKey != "" {
 		return KeyFile{}
 	}
+	if token := value("AWS_WEB_IDENTITY_TOKEN_FILE"); token != "" {
+		if value("AWS_ROLE_ARN") == "" {
+			return KeyFile{}
+		}
+		return KeyFile{"AWS_WEB_IDENTITY_TOKEN_FILE", token}
+	}
 
 	regularFile := func(path string) []string {
 		if readAsRegularFile(path) {
@@ -151,12 +157,6 @@ func snsTokenFile(home, credentials, settings string, value func(string) string)
 		if _, missing := err.(awsconfig.SharedConfigProfileNotExistError); explicitProfile != "" || !missing {
 			return KeyFile{}
 		}
-	}
-	if token := value("AWS_WEB_IDENTITY_TOKEN_FILE"); token != "" {
-		if value("AWS_ROLE_ARN") == "" {
-			return KeyFile{}
-		}
-		return KeyFile{"AWS_WEB_IDENTITY_TOKEN_FILE", token}
 	}
 	for profile.Source != nil {
 		profile = *profile.Source

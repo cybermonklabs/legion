@@ -1946,7 +1946,7 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 			" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
 			" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)")
 	default:
-		return ompsessions.Store{}, fmt.Errorf("%s must name a recognized database store: 'postgres', 'cloudsql-iam' or 'rds-iam'", wordNamed(sessionStoreKey, string(kind)))
+		return ompsessions.Store{}, fmt.Errorf("%s must name a supported database store: 'postgres' or 'cloudsql-iam'", wordNamed(sessionStoreKey, string(kind)))
 	}
 	if dsnSecret != nil && kind != ompsessions.StorePostgres {
 		return ompsessions.Store{}, inertSessionKey(sessionDSNKey, kind)

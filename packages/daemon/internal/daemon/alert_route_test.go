@@ -202,9 +202,9 @@ func TestTheAmazonAlertRouteReportsARefusalAndPublishesTheAlert(t *testing.T) {
 	alert := alertline.Alert{Project: "LEGION", Kind: "claim-write-refused", Issue: "LEGION-208",
 		Role: "implementer", Key: "outbox/7/1", Text: "the store refused the claim"}
 	err = route.Deliver(t.Context(), alert)
-	if err == nil || !strings.Contains(err.Error(), "SNS Publish") || !strings.Contains(err.Error(), "HTTP status 403") ||
-		!strings.Contains(err.Error(), topic) || strings.Contains(err.Error(), "topic refused the publish") {
-		t.Fatalf("delivery = %v, want the SNS Publish refusal with its HTTP status and topic", err)
+	if err == nil || !strings.Contains(err.Error(), "StatusCode: 403") ||
+		!strings.Contains(err.Error(), topic) || !strings.Contains(err.Error(), "AuthorizationError: topic refused the publish") {
+		t.Fatalf("delivery = %v, want the SNS refusal with its service detail, HTTP status and topic", err)
 	}
 	if err := route.Deliver(t.Context(), alert); err != nil {
 		t.Fatalf("retry an alert: %v", err)

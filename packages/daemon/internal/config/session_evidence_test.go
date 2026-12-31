@@ -36,15 +36,11 @@ const rdsIAMSessionDatabase = "    session_database: {host: sessions.abc123.us-w
 const rdsIAMSessionStore = "    session_store: rds-iam\n"
 
 func TestLoadForValidationRefusesRDSIAMOnAgentSandbox(t *testing.T) {
-	path := writeConfigFile(t, withSessionStore(rdsIAMSessionStore+rdsIAMSessionDatabase))
+	path := writeConfigFile(t, withSessionStore(rdsIAMSessionStore+rdsIAMSessionDatabase)+"answers: {}\n")
 	_, err := LoadForValidation(path, noEnv)
-	if err == nil {
-		t.Fatal("LoadForValidation accepted rds-iam for Agent Sandbox")
-	}
-	for _, want := range []string{"runtime.kubernetes.session_store", "rds-iam", "Agent Sandbox", "Agent Substrate runtime with a peer-admitted session proxy"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("LoadForValidation error = %v, want it to mention %q", err, want)
-		}
+	const want = "runtime.kubernetes.session_store: Agent Sandbox refuses rds-iam, which requires the Agent Substrate runtime with a peer-admitted session proxy"
+	if err == nil || err.Error() != want {
+		t.Fatalf("LoadForValidation error = %v, want %q", err, want)
 	}
 }
 

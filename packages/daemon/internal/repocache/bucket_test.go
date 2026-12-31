@@ -344,16 +344,17 @@ func testRequestsNameThePrefix(t *testing.T, mode bucketMode) {
 	if _, ok := listed[name]; len(listed) != 1 || !ok {
 		t.Fatalf("list answered %v, not %s alone", listed, name)
 	}
-	if err := rig.bucket.delete(ctx, name, listed[name].Generation); err != nil {
-		t.Fatalf("delete of %s failed: %v", name, err)
+	if deleted, err := rig.bucket.deleteObject(ctx, listed[name]); err != nil || !deleted {
+		t.Fatalf("delete of %s returned deleted=%t, err=%v", name, deleted, err)
 	}
 	before := len(rig.double.Requests())
 	for other, generation := range others {
 		if _, err := rig.bucket.put(ctx, other, local); err == nil {
 			t.Errorf("put of %s, outside the cache's objects, succeeded", other)
 		}
-		if err := rig.bucket.delete(ctx, other, generation); err == nil {
-			t.Errorf("delete of %s, outside the cache's objects, succeeded", other)
+		object := storedObject{Name: other, objectVersion: objectVersion{Generation: generation}}
+		if deleted, err := rig.bucket.deleteObject(ctx, object); err == nil || deleted {
+			t.Errorf("delete of %s, outside the cache's objects, returned deleted=%t, err=%v", other, deleted, err)
 		}
 		if address, err := rig.bucket.sign(ctx, other); err == nil || address != "" {
 			t.Errorf("sign of %s, outside the cache's objects, answered %q, %v", other, address, err)
@@ -395,25 +396,28 @@ func testDeleteMatchesGeneration(t *testing.T, mode bucketMode) {
 	if _, err := rig.bucket.put(ctx, name, writeLocal(t, content)); err != nil {
 		t.Fatalf("put of %s failed: %v", name, err)
 	}
-	generation := rig.list(t)[name].Generation
-	if err := rig.bucket.delete(ctx, name, generation+1); statusOf(err) != http.StatusPreconditionFailed {
-		t.Fatalf("a delete of another generation answered %v, not a 412 refusal", err)
+	object := rig.list(t)[name]
+	other := object
+	other.Generation++
+	if deleted, err := rig.bucket.deleteObject(ctx, other); statusOf(err) != http.StatusPreconditionFailed || deleted {
+		t.Fatalf("a delete of another generation returned deleted=%t, err=%v, want a 412 refusal", deleted, err)
 	}
-	if status, res := rig.resource(t, name); status != http.StatusOK || res.Generation != strconv.FormatInt(generation, 10) {
-		t.Fatalf("a refused delete left %s reading %d at generation %s", name, status, res.Generation)
+	if status, res := rig.resource(t, name); status != http.StatusOK || res.Generation != strconv.FormatInt(object.Generation, 10) {
+		t.Fatalf("a refused delete left %s reading %d at generation %s, want 200 at %d", name, status, res.Generation, object.Generation)
 	}
-	if err := rig.bucket.delete(ctx, name, generation); err != nil {
-		t.Fatalf("a delete of the object's generation failed: %v", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err != nil || !deleted {
+		t.Fatalf("a delete of the object's generation returned deleted=%t, err=%v", deleted, err)
 	}
 	if status, _ := rig.resource(t, name); status != http.StatusNotFound {
 		t.Fatalf("a deleted object reads %d, not 404", status)
 	}
-	if err := rig.bucket.delete(ctx, name, generation); err != nil {
-		t.Fatalf("a delete of an object already gone answered %v, not done", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err != nil || deleted {
+		t.Fatalf("a delete of an object already gone returned deleted=%t, err=%v", deleted, err)
 	}
 	deletes := rig.double.Count(fakegcs.RouteDelete).Requests
-	if err := rig.bucket.delete(ctx, name, 0); err == nil || rig.double.Count(fakegcs.RouteDelete).Requests != deletes {
-		t.Fatalf("a delete with no generation answered %v and sent %d requests, not a refusal with none", err, rig.double.Count(fakegcs.RouteDelete).Requests-deletes)
+	object.Generation = 0
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err == nil || deleted || rig.double.Count(fakegcs.RouteDelete).Requests != deletes {
+		t.Fatalf("a delete with no generation returned deleted=%t, err=%v, and sent %d requests, want a refusal with none", deleted, err, rig.double.Count(fakegcs.RouteDelete).Requests-deletes)
 	}
 }
 
@@ -558,8 +562,8 @@ func testEmulatorSendsNoCredential(t *testing.T, mode bucketMode) {
 	if status, _ := rig.download(t, address); status != http.StatusOK {
 		t.Fatalf("the signed download answered %d", status)
 	}
-	if err := rig.bucket.delete(ctx, name, rig.list(t)[name].Generation); err != nil {
-		t.Fatalf("delete in emulator mode failed: %v", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, rig.list(t)[name]); err != nil || !deleted {
+		t.Fatalf("delete in emulator mode returned deleted=%t, err=%v", deleted, err)
 	}
 	for _, request := range rig.double.Requests() {
 		if request.Route == fakegcs.RouteMetadataEmail || request.Route == fakegcs.RouteMetadataToken {

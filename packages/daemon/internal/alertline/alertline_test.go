@@ -11,8 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/api/option"
@@ -178,6 +181,59 @@ func TestAPublishTheTopicRefusesIsTheRoutesError(t *testing.T) {
 	topics.mu.Unlock()
 	if err := route.Deliver(context.Background(), alert); err != nil {
 		t.Fatalf("Deliver once the topic takes it = %v, want nil", err)
+	}
+}
+
+func TestSNSPublishDistinguishesARefusalToObtainCredentials(t *testing.T) {
+	const topic = "arn:aws:sns:us-west-2:111122223333:legion-alerts"
+	const detail = "synthetic web identity detail"
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("synthetic-web-identity-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	credentials := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if err := r.ParseForm(); err != nil || r.Form.Get("Action") != "AssumeRoleWithWebIdentity" {
+			t.Errorf("credential request action = %q, form error = %v", r.Form.Get("Action"), err)
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>AccessDenied</Code><Message>`+detail+`</Message></Error></ErrorResponse>`)
+	}))
+	t.Cleanup(credentials.Close)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("SNS received a publish request after STS refused credentials")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(sink.Close)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "missing-config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "missing-credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ENDPOINT_URL_STS", credentials.URL)
+	t.Setenv("AWS_ENDPOINT_URL_SNS", sink.URL)
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::111122223333:role/legion-alerts")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
+
+	route, err := NewSNSRoute(t.Context(), slog.New(slog.NewJSONHandler(io.Discard, nil)), "LEGION", topic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = route.Deliver(t.Context(), Alert{Project: "LEGION", Issue: "LEGION-9", Key: "outbox/9"})
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("STS received %d calls, want one credential request", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "STS: AssumeRoleWithWebIdentity") ||
+		!strings.Contains(err.Error(), "StatusCode: 403") || !strings.Contains(err.Error(), "AccessDenied: "+detail) {
+		t.Fatalf("Deliver = %v, want the STS credential refusal, status and service detail", err)
 	}
 }
 

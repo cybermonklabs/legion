@@ -55,7 +55,7 @@ type bucketStore interface {
 	objectName(string) (string, error)
 	list(context.Context) (map[string]storedObject, []string, error)
 	put(context.Context, string, localObject) (bool, error)
-	deleteObject(context.Context, storedObject) error
+	deleteObject(context.Context, storedObject) (deleted bool, err error)
 	sign(context.Context, string) (string, error)
 	close() error
 }
@@ -343,22 +343,23 @@ func (b *bucket) reuse(o storedObject, local localObject) error {
 	return nil
 }
 
-func (b *bucket) deleteObject(ctx context.Context, object storedObject) error {
-	return b.delete(ctx, object.Name, object.Generation)
-}
-
-func (b *bucket) delete(ctx context.Context, name string, generation int64) error {
+func (b *bucket) deleteObject(ctx context.Context, object storedObject) (bool, error) {
+	name, generation := object.Name, object.Generation
 	if _, err := b.clonePath(name); err != nil {
-		return err
+		return false, err
 	}
 	if generation <= 0 {
-		return fmt.Errorf("delete %s: %d is no generation of an object", name, generation)
+		return false, fmt.Errorf("delete %s: %d is no generation of an object", name, generation)
 	}
 	err := b.handle.Object(name).If(storage.Conditions{GenerationMatch: generation}).Delete(ctx)
-	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
-		return fmt.Errorf("delete %s (generation %d) from bucket %s: %w", name, generation, b.name, err)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, storage.ErrObjectNotExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("delete %s (generation %d) from bucket %s: %w", name, generation, b.name, err)
 	}
-	return nil
 }
 
 func (b *bucket) sign(ctx context.Context, name string) (string, error) {

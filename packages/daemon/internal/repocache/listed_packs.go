@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -281,13 +280,13 @@ func (c *cache) retire(ctx context.Context, set *listedSet, inventory map[string
 		if switched.Sub(record.since) < retireAfter {
 			continue
 		}
-		err := set.store.deleteObject(ctx, object)
-		if err != nil && !errors.Is(err, errUnversionedS3Object) {
+		deleted, err := set.store.deleteObject(ctx, object)
+		if err != nil {
 			c.opts.Log(fmt.Sprintf("retire %s from bucket %s failed; tried again at the next sync: %s", name, c.opts.Bucket, oneLine(err)))
 			continue
 		}
 		delete(c.absent, name)
-		if err == nil {
+		if deleted {
 			c.opts.Log(fmt.Sprintf("deleted %s from bucket %s: neither the clone nor the listed set has held it since %s", name, c.opts.Bucket, record.since.UTC().Format(time.RFC3339)))
 		}
 	}
