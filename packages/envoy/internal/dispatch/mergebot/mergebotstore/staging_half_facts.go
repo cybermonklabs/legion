@@ -54,6 +54,9 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 			return false, nil
 		}
 	}
+	if err := lockItemsOfStaging(ctx, tx, repo, id); err != nil {
+		return false, err
+	}
 	var halves [][]int
 	var consumed []int
 	var stored []memberRow

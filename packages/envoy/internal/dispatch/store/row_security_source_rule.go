@@ -114,11 +114,9 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 	return settled("source_rule_required", protected), settled("words_unread", unread)
 }
 
-// sourceRulePredicate renders who reads a row of a table whose rows store the source rule. A null key reads as a pull
-// request with unread words, which leaves the row to full members, and to all of them while no project is private.
 func sourceRulePredicate(table RowSecurityTable, name string, column func(string) string, viewer RowSecurityViewer) string {
 	among := func(repositories string) string {
-		return "lower(" + ofRow(table.repository(), column) + ") = any((" + repositories + ")::text[])"
+		return ItemRepositorySQL(ofRow(table.repository(), column)) + " = any((" + repositories + ")::text[])"
 	}
 	source := "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
 		" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
@@ -139,8 +137,6 @@ func sourceRuleKeyCheck(table RowSecurityTable) string {
 		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
 }
 
-// sourceRuleFill names the step of the key fill that gives name its source rule. An earlier release fills the other keys of
-// a table that takes the rule for some of its rows alone, so those rows get it in a step of its own.
 func (l RowSecurityList) sourceRuleFill(name string) string {
 	if l[name].SourceRuleFor == "" {
 		return name
@@ -163,7 +159,7 @@ func (l RowSecurityList) leftToFill(name string) string {
 		return ""
 	}
 	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
-		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.done_at is not null)"
+		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.started_at is not null)"
 }
 
 func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {

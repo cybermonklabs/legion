@@ -26,11 +26,11 @@ func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	landed, err := LandedCommitsMigration()
+	landed, err := LandedCommitsMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireRenderedMigrations(t, append(migrations, ItemValueLockMigration(), landed), *updateJoinedRowSecurity, "-update-joined-row-security")
+	requireRenderedMigrations(t, append(append(migrations, ItemValueLockMigration()), landed...), *updateJoinedRowSecurity, "-update-joined-row-security")
 }
 
 func TestRepositoryRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
@@ -138,7 +138,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}{
 		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
 		{"20261230220010_graph_source_locks", func() (string, error) { return RowSecurityGraphLocksSQL(RowSecurityClasses) }, func() (string, error) {
-			return "drop function " + graphSourceLockIdentity + ";\n", nil
+			return "drop function " + graphSourceLockIdentity + ";\n" + forgetsVersion("20261230220010_graph_source_locks"), nil
 		}},
 		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) }, RowSecurityIssueSessionsDownSQL},
 		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) }, func() (string, error) {

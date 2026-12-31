@@ -38,6 +38,7 @@ func openUnknownCommits(t *testing.T) *Store {
 	changeRow(t, database, `create sequence ci_rows; insert into branch_commits (repo, branch, sha, on_branch)
 		values ('acme/default', 'main', '`+commitNumber(0)+`', true), ('acme/default', 'main', '`+commitNumber(1)+`', true);
 		update merge_window_repositories set base_sha = '`+commitNumber(1)+`' where repo = 'acme/default'`)
+	storePullRequest(t, database, "acme/default", 99, "VISA-1", false)
 	settleLandedCommits(t, database)
 	return database
 }
@@ -67,6 +68,9 @@ func commitRowsOf(t *testing.T, database *Store, commit string) {
 		), run as (
 			insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 				select 'acme/default', id, 'deploy', sha, now(), now(), 'https://github.com/acme/default/actions/runs/' || id from given
+		), stacked as (
+			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+				select 'acme/default', 'stacked ' || sha, 'refs/heads/gh-readonly-queue/main/pr-99-x', sha from given
 		) insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) select 'acme/default', 'web', sha, now(), 'route', '{}' from given`,
 		commit, commitNumber(1))
 }
@@ -86,8 +90,9 @@ func storeRunOfMain(t *testing.T, database *Store, commit, event string) {
 
 func rowsOfCommitSQL(commit, condition string) string {
 	var reads []string
-	for _, name := range slices.Sorted(maps.Keys(commitColumns)) {
-		for _, column := range commitColumns[name] {
+	awaiting := repositoryEventRegistry.columnsAwaitingLanding()
+	for _, name := range slices.Sorted(maps.Keys(awaiting)) {
+		for _, column := range awaiting[name] {
 			reads = append(reads, fmt.Sprintf("select '%[1]s.%[2]s ' || count(*) from public.%[1]s where %[2]s = '%[3]s' and %[4]s having count(*) <> 0", name, column, commit, condition))
 		}
 	}
@@ -103,9 +108,10 @@ func requireRowsOpenOnceTheirCommitIsKnown(t *testing.T, database *Store, open f
 		learn  func(commit string, number int)
 		opens  bool
 		others []string
+		stays  string
 	}{
 		{name: "nothing", learn: func(string, int) {}},
-		{name: "the head of a visible pull request", learn: func(_ string, number int) { storePullRequest(t, database, "acme/default", number, "VISA-1", false) }, opens: true},
+		{name: "the head of a visible pull request", learn: func(_ string, number int) { storePullRequest(t, database, "acme/default", number, "VISA-1", false) }, opens: true, stays: "merge_window_merge_groups"},
 		{name: "the head of a hidden pull request", learn: func(_ string, number int) { storePullRequest(t, database, "acme/default", number, "HIDE-1", false) }},
 		{name: "its record on the default branch", learn: func(commit string, _ int) { storeKnownCommit(t, database, commit) }, opens: true},
 		{
@@ -118,7 +124,9 @@ func requireRowsOpenOnceTheirCommitIsKnown(t *testing.T, database *Store, open f
 		{name: "its record on a branch that GitHub names as the default one", learn: func(commit string, _ int) {
 			changeRow(t, database, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/default', 'trunk', $1, true)`, commit)
 			settleLandedCommits(t, database)
-			changeRow(t, database, `update branch_commits set on_default_branch = true where branch = 'trunk' and sha = $1`, commit)
+			changeRow(t, database, `insert into repository_default_branches (repo, default_branch, read_at) values ('acme/default', 'trunk', now())`)
+			settleLandedCommits(t, database)
+			changeRow(t, database, `delete from repository_default_branches`)
 		}, opens: true},
 		{name: "a run of the default branch", learn: func(commit string, _ int) { storeRunOfMain(t, database, commit, "push") }, opens: true},
 		{name: "control: a run of a fork's branch of the same name", learn: func(commit string, _ int) { storeRunOfMain(t, database, commit, "pull_request") }},
@@ -146,12 +154,12 @@ func requireRowsOpenOnceTheirCommitIsKnown(t *testing.T, database *Store, open f
 		way.learn(commit, number)
 		settleLandedCommits(t, database)
 		every := rowsAsStored(t, database, rowsOfCommitSQL(commit, "true"))
-		if len(every) != len(commitColumns)+1 {
+		if len(every) != len(repositoryEventRegistry.columnsAwaitingLanding())+1 {
 			t.Errorf("after %s there are the rows %q, want some in each relation", way.name, every)
 		}
 		want := way.others
 		if way.opens {
-			want = every
+			want = slices.DeleteFunc(slices.Clone(every), func(relation string) bool { return way.stays != "" && strings.HasPrefix(relation, way.stays) })
 		}
 		if read := open(commit); !slices.Equal(read, want) {
 			t.Errorf("after %s the rows %q are open, want %q", way.name, read, want)
@@ -250,6 +258,153 @@ func TestALandingAtTheMomentOfARowLeavesTheRowOpen(t *testing.T) {
 	}
 }
 
+// TestARecordAtTheMomentOfANewDefaultBranchLands runs the statement and the commit of a commit's record on a branch and of the
+// write that makes that branch the default one in every order, and the worker between them.
+func TestARecordAtTheMomentOfANewDefaultBranchLands(t *testing.T) {
+	t.Parallel()
+	const look = "if not pg_try_advisory_xact_lock_shared("
+	orders := []string{"cCnNw", "cnCNw", "cnNCw", "cnNwC", "cnCwN", "ncCNw", "ncNCw", "ncNwC", "ncCwN", "nNcCw", "nNcwC", "cCnwN", "cCwnN"}
+	for _, form := range []struct {
+		name, instead string
+		closed        []string
+	}{
+		{"with the look at the open name", look, nil},
+		{"control: without it", "if false and not pg_try_advisory_xact_lock_shared(", []string{"cnCwN", "ncCwN"}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			database := openUnknownCommits(t)
+			var settle string
+			if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.settle_landed_commit'::regproc)`).Scan(&settle); err != nil || strings.Count(settle, look) != 1 {
+				t.Fatalf("read the settlement (%v), which has to look once at the open name:\n%s", err, settle)
+			}
+			changeRow(t, database, strings.Replace(settle, look, form.instead, 1))
+			var closed []string
+			for index, order := range orders {
+				commit, branch := commitNumber(500+index), fmt.Sprintf("next-%d", index)
+				changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('acme/default', 'web', $1, now(), 'route', '{}')`, commit)
+				run := func(tx pgx.Tx, statement string, values ...any) {
+					t.Helper()
+					if _, err := tx.Exec(t.Context(), statement, values...); err != nil {
+						t.Fatalf("%s: %s: %v", order, statement, err)
+					}
+				}
+				end := func(tx pgx.Tx) {
+					t.Helper()
+					if err := tx.Commit(t.Context()); err != nil {
+						t.Fatalf("%s: %v", order, err)
+					}
+				}
+				record, name := beginAt(t, database), beginAt(t, database)
+				for _, step := range order {
+					switch step {
+					case 'c':
+						run(record, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/default', $1, $2, true)`, branch, commit)
+					case 'C':
+						end(record)
+					case 'n':
+						run(name, `select pg_advisory_xact_lock(`+RepositoryBranchLockKey+`) from (values ('acme/default')) named(repo)`)
+						run(name, `update merge_window_repositories set default_branch = $1 where repo = 'acme/default'`, branch)
+					case 'N':
+						end(name)
+					case 'w':
+						if _, err := database.SettleLandedCommits(t.Context()); err != nil {
+							t.Fatalf("%s: %v", order, err)
+						}
+					}
+				}
+				settleLandedCommits(t, database)
+				if read := rowsAsStored(t, database, `select 'deploy' from deploys where words_unread is false and commit_sha = '`+commit+`'`); len(read) == 0 {
+					closed = append(closed, order)
+				}
+			}
+			if !slices.Equal(closed, form.closed) {
+				t.Errorf("the deploy stays closed after the orders %q, want %q", closed, form.closed)
+			}
+		})
+	}
+}
+
+func beginAt(t *testing.T, database *Store) pgx.Tx {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// TestTheNameOfADefaultBranchIsProofForAnHour: the repository has no merge window, and Dispatch knows the name of its default
+// branch from its own read of the repository. A deploy of a commit of that branch and a run that names the branch stay unread
+// while the name is missing or older than an hour. The next read of the same name opens both.
+func TestTheNameOfADefaultBranchIsProofForAnHour(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into branch_commits (repo, branch, sha, on_branch) values ('acme/bare', 'trunk', $1, true)`, commitNumber(1))
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('acme/bare', 'web', $1, now(), 'route', '{}')`, commitNumber(1))
+	changeRow(t, database, `insert into delivery_runs (repo, run_id, kind, event, head_branch, head_sha, head_commit_at, started_at, url)
+		values ('acme/bare', 1, 'deploy', 'push', 'trunk', $1, now(), now(), 'x')`, commitNumber(2))
+	for _, step := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"without a name", `select 1`, nil},
+		{"with a name of two hours ago", `insert into repository_default_branches (repo, default_branch, read_at) values ('acme/bare', 'trunk', now() - interval '2 hours')`, nil},
+		{"with the same name read again", `update repository_default_branches set read_at = now() where repo = 'acme/bare'`, []string{"branch_commits", "delivery_runs", "deploys"}},
+		{"once that name is old", `update repository_default_branches set read_at = now() - interval '2 hours' where repo = 'acme/bare'`, []string{"branch_commits", "delivery_runs", "deploys"}},
+	} {
+		changeRow(t, database, step.change)
+		settleLandedCommits(t, database)
+		read := rowsAsStored(t, database, `select relation from (
+			select 'branch_commits' as relation from branch_commits where repo = 'acme/bare' and words_unread is false union all
+			select 'delivery_runs' from delivery_runs where repo = 'acme/bare' and words_unread is false union all
+			select 'deploys' from deploys where repo = 'acme/bare' and words_unread is false) open order by relation`)
+		if !slices.Equal(read, step.want) {
+			t.Errorf("%s the rows %q are read, want %q", step.name, read, step.want)
+		}
+	}
+	changeRow(t, database, `insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values ('acme/bare', 1, $1, 'late', 1, 'success', now(), now(), now(), 1, 1, 'delivery')`, commitNumber(1))
+	if read := rowsAsStored(t, database, `select context from ci_commit_statuses where repo = 'acme/bare' and words_unread is false`); len(read) != 1 {
+		t.Error("a status at a commit that has landed is unread while the name is old")
+	}
+}
+
+// TestALandedBaseOpensTheGroupOnItAndTheRowsOfThatGroup covers the ways by which Dispatch learns that the base of a merge group
+// is on the default branch.
+func TestALandedBaseOpensTheGroupOnItAndTheRowsOfThatGroup(t *testing.T) {
+	t.Parallel()
+	database := openUnknownCommits(t)
+	for index, way := range []struct {
+		name  string
+		learn func(base string)
+	}{
+		{"a push", func(base string) { storeKnownCommit(t, database, base) }},
+		{"a run of the default branch", func(base string) { storeRunOfMain(t, database, base, "push") }},
+		{"the base of the merge window", func(base string) {
+			changeRow(t, database, `update merge_window_repositories set base_sha = $1 where repo = 'acme/default'`, base)
+		}},
+	} {
+		base, head := commitNumber(600+index), commitNumber(700+index)
+		changeRow(t, database, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/default', $1, 'refs/heads/gh-readonly-queue/main/pr-99-x', $2)`, head, base)
+		ciRowsOf(t, database, "acme/default", head, "merge_group", false)
+		unread := func() []string {
+			return rowsAsStored(t, database, `select relation from (
+				select 'ci_check_runs' as relation from ci_check_runs where head_sha = '`+head+`' and words_unread union all
+				select 'ci_workflow_runs' from ci_workflow_runs where head_sha = '`+head+`' and words_unread union all
+				select 'merge_window_merge_groups' from merge_window_merge_groups where head_sha = '`+head+`' and words_unread) waiting order by relation`)
+		}
+		if read, want := unread(), []string{"ci_check_runs", "ci_workflow_runs", "merge_window_merge_groups"}; !slices.Equal(read, want) {
+			t.Errorf("before %s the rows %q are unread, want %q", way.name, read, want)
+		}
+		way.learn(base)
+		settleLandedCommits(t, database)
+		if read := unread(); len(read) != 0 {
+			t.Errorf("after %s the rows %q are unread, want none", way.name, read)
+		}
+	}
+}
+
 // TestALandingHoldsItsCommitWhileItsRowsAreItsOwn: a write that names the commit takes the commit's lock before its first
 // row, so it cannot come between the rows of a landing.
 func TestALandingHoldsItsCommitWhileItsRowsAreItsOwn(t *testing.T) {
@@ -332,19 +487,48 @@ var (
 	landingTrigger = regexp.MustCompile(`(?m)^create trigger (\w+)_landed after [^;]* on public\.(\w+)\s`)
 )
 
+// TestALandingThatFailsHoldsUpNoOther: the stamps of the first landed commit fail each time. The commit behind it opens its
+// rows in the same pass, and the pass names the one that failed.
+func TestALandingThatFailsHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	database := openUnknownCommits(t)
+	failing, behind := commitNumber(300), commitNumber(301)
+	for _, commit := range []string{failing, behind} {
+		commitRowsOf(t, database, commit)
+	}
+	changeRow(t, database, `create function refuse_landing() returns trigger language plpgsql as $$ begin raise exception 'refused landing'; end $$;
+		create trigger zzz_refuse_landing before update on ci_workflow_runs for each row when (old.head_sha = '`+failing+`') execute function refuse_landing()`)
+	storeKnownCommit(t, database, failing)
+	storeKnownCommit(t, database, behind)
+	left, err := database.SettleLandedCommits(t.Context())
+	if left != 0 || err == nil || !strings.Contains(err.Error(), "1 landed commits stay open") || !strings.Contains(err.Error(), failing) || !strings.Contains(err.Error(), "refused landing") {
+		t.Errorf("the pass left %d commits and answered %v, want none left and the commit that failed", left, err)
+	}
+	for commit, open := range map[string]bool{failing: false, behind: true} {
+		if waiting := rowsAsStored(t, database, rowsOfCommitSQL(commit, "words_unread")); (len(waiting) == 0) != open {
+			t.Errorf("the rows of %s that wait are %q, want none: %t", commit, waiting, open)
+		}
+	}
+}
+
 // TestEveryRecordOfTheDefaultBranchLeavesAMark: whatever says that a commit is on the default branch has to leave the mark
 // that opens the rows of the commit.
 func TestEveryRecordOfTheDefaultBranchLeavesAMark(t *testing.T) {
 	t.Parallel()
-	migration, err := LandedCommitsMigration()
+	migrations, err := LandedCommitsMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var records, marked []string
-	for _, named := range relationNamed.FindAllStringSubmatch(onDefaultBranch("t.commit_sha"), -1) {
+	for _, named := range relationNamed.FindAllStringSubmatch(onDefaultBranch("t.commit_sha")+defaultBranchOf("t.repo"), -1) {
 		records = append(records, named[1])
 	}
-	for _, trigger := range landingTrigger.FindAllStringSubmatch(migration.Up, -1) {
+	for name := range repositoryEventRegistry.columnsAwaitingLanding() {
+		if strings.Contains(ownRowOfDefaultBranch(name), defaultBranchOf("t.repo")) {
+			records = append(records, name)
+		}
+	}
+	for _, trigger := range landingTrigger.FindAllStringSubmatch(migrations[len(migrations)-1].Up, -1) {
 		if trigger[1] != trigger[2] {
 			t.Errorf("the trigger %s_landed stands on %s", trigger[1], trigger[2])
 		}
@@ -358,21 +542,23 @@ func TestEveryRecordOfTheDefaultBranchLeavesAMark(t *testing.T) {
 }
 
 // TestALandingStampsEveryRowThatAwaitsIt: each row that is unread until its commit has a head or is on the default branch
-// is stamped again when the commit lands.
+// is stamped again when the commit lands, and so is a merge group that waits for its base.
 func TestALandingStampsEveryRowThatAwaitsIt(t *testing.T) {
 	t.Parallel()
 	awaiting := map[string][]string{}
 	for name, table := range repositoryEventRegistry {
 		for _, edge := range table.Targets {
-			if edge.Table != "pull_request_item_heads" || !strings.Contains(edge.Awaited, "public.branch_commits") {
-				continue
+			if strings.Contains(edge.Awaited, "public.branch_commits") && !slices.Contains(awaiting[name], edge.Awaited) {
+				awaiting[name] = append(awaiting[name], edge.Awaited)
 			}
-			on := strings.Fields(edge.On[strings.Index(edge.On, "p.head_sha = t."):])
-			awaiting[name] = append(awaiting[name], strings.TrimPrefix(on[2], "t."))
 		}
 	}
-	if !maps.EqualFunc(awaiting, commitColumns, slices.Equal) {
-		t.Errorf("rows await a commit by %v, and a landing stamps them by %v", awaiting, commitColumns)
+	stamped := repositoryEventRegistry.columnsAwaitingLanding()
+	if !maps.EqualFunc(awaiting, stamped, func(edges, columns []string) bool { return len(edges) == len(columns) }) {
+		t.Errorf("rows await a commit by %v, and a landing stamps them by %v", awaiting, stamped)
+	}
+	if columns := stamped["merge_window_merge_groups"]; !slices.Equal(columns, []string{"base_sha"}) {
+		t.Errorf("a landing stamps a merge group by %v, want its base", columns)
 	}
 }
 
@@ -457,82 +643,48 @@ func TestAnUnknownPullRequestOutweighsAClaimedOne(t *testing.T) {
 		`{"target_project_keys":["VISA"],"source_rule_required":false,"words_unread":false}`)
 }
 
-// A merge group and a staging can be stored while a CI run of their commit is. The stamp of the run has looked for them by then,
-// and gives the run nothing of them. If its last statement asked the tables again, it would find the commit known and leave the
-// run open without their pull requests, which nobody would stamp again.
-func TestAGroupThatIsStoredWhileItsRunIsStampedLeavesTheRunClosed(t *testing.T) {
+// TestAGroupAndTheRunOfItsCommitMeetWhicheverIsStoredFirst: a merge group or a staging, and a CI run of its commit, are
+// stored in two transactions that are open together. Neither can see the other's row, so the second waits for the first on
+// the commit's lock, and the run has the keys of the group's pull request in both orders.
+func TestAGroupAndTheRunOfItsCommitMeetWhicheverIsStoredFirst(t *testing.T) {
 	t.Parallel()
-	const pause = 7_310_452
-	joins := map[string]string{
+	groups := map[string]string{
 		"merge_window_merge_groups": `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
 			values ('acme/default', '` + commitNumber(300) + `', 'refs/heads/gh-readonly-queue/main/pr-51-x', '` + commitNumber(1) + `')`,
 		"merge_bot_stagings": `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
-			values ('acme/default', gen_random_uuid(), gen_random_uuid(), '` + commitNumber(1) + `', '[{"number":51,"lower":[]}]', '` + commitNumber(300) + `', '[]')`,
+			values ('acme/default', gen_random_uuid(), gen_random_uuid(), '` + commitNumber(1) + `', '[{"number":51}]', '` + commitNumber(300) + `', '[]')`,
 	}
-	for _, table := range slices.Sorted(maps.Keys(joins)) {
-		for _, control := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, control %t", table, control), func(t *testing.T) {
+	run := `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at,
+			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (1, 1, 1, 'acme/default', '` + commitNumber(300) + `', 'ci.yml', 'merge_group', 'queued', now(), now(), now(), 1, 1, 'x')`
+	for _, table := range slices.Sorted(maps.Keys(groups)) {
+		for name, order := range map[string][2]string{"the run first": {run, groups[table]}, "the run second": {groups[table], run}} {
+			t.Run(table+", "+name, func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := openUnknownCommits(t)
 				storePullRequest(t, database, "acme/default", 51, "HIDE-1", false)
-				var stamp string
-				if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.ci_workflow_runs_row_security_stamp()'::regprocedure)`).Scan(&stamp); err != nil {
+				first, firstPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := first.Exec(ctx, order[0]); err != nil {
 					t.Fatal(err)
 				}
-				last := strings.LastIndex(stamp, "select * into k from")
-				if last < 0 {
-					t.Fatal("the stamp has no last statement that gives the keys")
+				second, secondPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				stored := startRowSecurityStatement(t, ctx, second, order[1])
+				if err, early := awaitBlockedBy(t, database, firstPID, secondPID, stored); early {
+					t.Fatalf("the second row did not wait for the first: %v", err)
 				}
-				looked, answers := stamp[:last], stamp[last:]
-				if control {
-					answers = askingAgain(t, answers)
-				}
-				changeRow(t, database, looked+fmt.Sprintf("perform pg_advisory_xact_lock(%d);\n", pause)+answers)
-
-				holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, pause); err != nil {
+				if err := first.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				run, runPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				stored := startRowSecurityStatement(t, ctx, run, `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at,
-						first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
-					values (1, 1, 1, 'acme/default', $1, 'ci.yml', 'merge_group', 'queued', now(), now(), now(), 1, 1, 'x')`, commitNumber(300))
-				if err, early := awaitBlockedBy(t, database, holderPID, runPID, stored); early {
-					t.Fatalf("the stamp did not pause: %v", err)
-				}
-				changeRow(t, database, joins[table])
-				if err := holder.Commit(ctx); err != nil {
+				if err := testwait.Receive(t, "the second row once the first is stored", stored); err != nil {
 					t.Fatal(err)
 				}
-				if err := testwait.Receive(t, "the run once the pause ends", stored); err != nil {
-					t.Fatal(err)
-				}
-				if err := run.Commit(ctx); err != nil {
+				if err := second.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
 				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from ci_workflow_runs t where run_id = 1`),
-					fmt.Sprintf(`{"target_project_keys":[],"source_rule_required":true,"words_unread":%t}`, !control))
+					`{"target_project_keys":["HIDE"],"words_unread":false}`)
 			})
 		}
 	}
-}
-
-func askingAgain(t *testing.T, answers string) string {
-	t.Helper()
-	const read = `source_fact_\d+_exists`
-	asked := RowSecurityClasses["ci_workflow_runs"].Targets[slices.IndexFunc(RowSecurityClasses["ci_workflow_runs"].Targets, func(edge RowSecurityParent) bool { return edge.Awaited != "" })].Awaited
-	remembered := regexp.QuoteMeta(asked)
-	for _, join := range joinsOfCommit("ci_workflow_runs") {
-		again := regexp.QuoteMeta("exists (select from public." + join.Table + " p where " + join.On + ")")
-		if !strings.Contains(remembered, again) {
-			t.Fatalf("the awaited head does not ask for %s", join.Table)
-		}
-		remembered = strings.Replace(remembered, again, read, 1)
-	}
-	pattern := regexp.MustCompile(remembered)
-	if !pattern.MatchString(answers) {
-		t.Fatalf("the last statement does not judge the commit by what the stamp has read:\n%s", answers)
-	}
-	return pattern.ReplaceAllLiteralString(answers, asked)
 }

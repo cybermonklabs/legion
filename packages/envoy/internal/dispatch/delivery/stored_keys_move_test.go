@@ -77,6 +77,7 @@ insert into pull_request_reads_owed (repo, number, reason) values ('acme/gadgets
 insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 	values ('acme/gadgets', <number>, 'x', 1, 'APPROVED', '<commit>', now());
 insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ('acme/gadgets', <number>, '<commit>', '{}', '{}');
+insert into pull_request_window_check_first_reads (repo, number, head_sha, records) values ('acme/gadgets', <number>, '<commit>', '{}');
 insert into pull_request_window_facts (repo, number, head_sha) values ('acme/gadgets', <number>, '<commit>') on conflict do nothing;
 insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
 	values ('acme/gadgets', <number>, '<commit>', 'main', '{}', '', now()) on conflict do nothing;
@@ -404,7 +405,7 @@ func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 		{"a move to another project", func(tx pgx.Tx) error {
 			_, err := tx.Exec(m.ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = $3`, movedToProject, gadgetsRepo, keyedPullRequest)
 			return err
-		}, map[string]int{"deploys": 2, "merge_bot_merges": 2, "merge_bot_run_causes": 2, "merge_bot_staging_cancels": 3}, true},
+		}, map[string]int{"deploys": 2, "merge_bot_merges": 2, "merge_bot_run_causes": 3, "merge_bot_staging_cancels": 3}, true},
 		{"a push that moves nothing", func(tx pgx.Tx) error {
 			_, err := tx.Exec(m.ctx, `with replaced as (
 					insert into pull_request_former_heads (repo, number, head_sha, event_at)

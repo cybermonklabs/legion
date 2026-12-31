@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,17 +14,18 @@ func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
 	for _, function := range []string{"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])"} {
-		var stable, definer, pinned, request, other bool
+		var stable, definer, pinned bool
+		var grantees []string
 		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
-			has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
-			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-				where a.grantee not in (p.proowner, 'dispatch_app'::regrole::oid))
-			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &request, &other); err != nil {
+			array(select distinct a.grantee::regrole::text from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+				where a.grantee <> p.proowner order by 1)
+			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &grantees); err != nil {
 			t.Fatal(err)
 		}
-		if !stable || !definer || !pinned || !request || other {
-			t.Errorf("%s stable=%t definer=%t pinned=%t request=%t other=%t", function, stable, definer, pinned, request, other)
+		if !stable || !definer || !pinned || !slices.Equal(grantees, []string{store.RequestRole, store.OpenRole}) {
+			t.Errorf("%s stable=%t definer=%t pinned=%t granted to %v, want true, true, true and the two request roles alone",
+				function, stable, definer, pinned, grantees)
 		}
 	}
 	for _, raw := range []string{

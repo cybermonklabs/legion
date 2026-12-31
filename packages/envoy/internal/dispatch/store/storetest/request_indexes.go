@@ -219,8 +219,6 @@ var indexExceptions = append(slices.Concat(repositoryListReads(), eventKeyExcept
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
 }...)
 
-// repositoryListReads are the whole reads of the two repository lists and of the admissions, which ask by the same links,
-// each of a table or of a partial index with few rows. A statement asks once, only while a project is private.
 func repositoryListReads() []indexException {
 	var reads []indexException
 	for table, bound := range map[string]string{

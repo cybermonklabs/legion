@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -95,14 +97,10 @@ func probing(source, table, on string) string {
 }
 
 func mergeGroupsOf(moved string) string {
-	landed := `(select t.* from ` + probing(retainedHeadsOf(moved), "branch_commits", headTargetOf("t.sha", "").On) + `) t`
 	return `(with recursive reached (repo, head_sha) as (
 		(select t.repo, t.head_sha from ` + probing("("+moved+") p", "merge_window_merge_groups", queueBranchPullRequest("t.head_ref")+" = p.number::text and p.repo = lower(t.repo)") + `
 		union
-		select t.repo, t.head_sha from ` + probing(retainedHeadsOf(moved), "merge_window_merge_groups", itemHeadsOf.On) + `
-		union
-		select p.repo, p.head_sha from ` + landed + ` cross join lateral (select p.* from public.merge_window_merge_groups p
-			where ` + RowSecurityClasses["branch_commits"].Changes[0].On + ` offset 0) p)
+		select t.repo, t.head_sha from ` + probing(retainedHeadsOf(moved), "merge_window_merge_groups", itemHeadsOf.On) + `)
 		union
 		select t.repo, t.head_sha from ` + probing("reached p", "merge_window_merge_groups", groupInFront().On) + `
 	) select repo, head_sha from reached)`
@@ -113,9 +111,9 @@ func retainedHeadsOf(moved string) string {
 }
 
 func stagingsOf(moved string) string {
-	return `(select t.repo, t.id, t.sha from ` + probing("("+moved+") p", "merge_bot_stagings", arrayLists(stagingPullRequests)+" and p.repo = lower(t.repo)") + `
+	return `(select t.repo, t.id, t.sha, t.commits from ` + probing("("+moved+") p", "merge_bot_stagings", arrayLists(stagingPullRequests)+" and p.repo = lower(t.repo)") + `
 		union
-		select t.repo, t.id, t.sha from ` + probing(retainedHeadsOf(moved), "merge_bot_stagings", headTargetOf("t.sha", "").On) + `)`
+		select t.repo, t.id, t.sha, t.commits from ` + probing(retainedHeadsOf(moved), "merge_bot_stagings", headTargetOf("t.sha", "").On) + `)`
 }
 
 // MergeGroupLocksSQL, StagingLocksSQL and RunLocksSQL render the statements that lock the merge groups, then the stagings and
@@ -136,7 +134,7 @@ func StagingLocksSQL(moved string) string {
 }
 
 func RunLocksSQL(moved string) string {
-	joins := joinsOfCommit("delivery_runs")
+	joins := joinsOfCommit("delivery_runs", "t.head_sha")
 	return `with reached as materialized (
 			select t.repo, t.run_id from ` + probing("("+moved+") p", "delivery_runs", "p.number = t.pr_number and p.repo = lower(t.repo)") + `
 			union
@@ -144,10 +142,70 @@ func RunLocksSQL(moved string) string {
 			union
 			select t.repo, t.run_id from ` + probing(mergeGroupsOf(moved)+" p", "delivery_runs", joins[0].On) + `
 			union
-			select t.repo, t.run_id from ` + probing(stagingsOf(moved)+" p", "delivery_runs", joins[1].On) + `
+			select t.repo, t.run_id from ` + probing(stagingsOf(moved)+" p", "delivery_runs", joins[1].Lookup+" and "+joins[1].On) + `
 		)
 		select 1 from public.delivery_runs p
 		where p.repo = any(array(select repo from reached)) and p.run_id = any(array(select run_id from reached))
 			and exists (select from reached r where r.repo = p.repo and r.run_id = p.run_id)
 		order by p.repo, p.run_id for update of p`
 }
+
+// NamedPullRequest is a pull request that a stored row names.
+type NamedPullRequest struct {
+	Repo   string
+	Number int
+}
+
+// PullRequestsOf are the pull requests numbers of repo.
+func PullRequestsOf(repo string, numbers ...int) []NamedPullRequest {
+	named := make([]NamedPullRequest, len(numbers))
+	for i, number := range numbers {
+		named[i] = NamedPullRequest{Repo: repo, Number: number}
+	}
+	return named
+}
+
+// LockItemsOfRows takes the locks that the stamps of rows take on the items of the pull requests and on the commits that
+// the rows name, in the order of the items' own writers. Such a writer locks the item and then every stored row about it.
+// So a transaction that locks a row about a pull request, or changes one, and then stores another one calls this before
+// both: with the item's lock last, each of the two would wait for the other.
+func LockItemsOfRows(ctx context.Context, tx pgx.Tx, named []NamedPullRequest, commits ...string) error {
+	if len(named) == 0 {
+		return nil
+	}
+	repos, numbers := make([]string, len(named)), make([]int, len(named))
+	for i, pr := range named {
+		repos[i], numbers[i] = pr.Repo, pr.Number
+	}
+	commits = slices.DeleteFunc(slices.Clone(commits), func(commit string) bool { return commit == "" })
+	batch := &pgx.Batch{}
+	QueueLockWait(batch, "lock the names of the pull requests and commits", namesOfRows, repos, numbers, commits)
+	QueueLockWait(batch, "lock the items of the pull requests", itemsOfRows, repos, numbers)
+	if len(commits) > 0 {
+		QueueLockWait(batch, "lock the retained commits", commitsOfRows, repos, commits)
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+const namedByRows = `select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number
+	from unnest($1::text[], $2::int[]) given(repo, number)`
+
+var namesOfRows = fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, ordered.key) from (
+	select distinct place, key from (
+		select 0 as place, %s as key from (%s) named
+		where not exists (select from public.pull_request_items held where held.repo = named.repo and held.number = named.number)
+		union all
+		select 1, %s from unnest($3::text[]) commit_sha
+	) looked where key is not null order by place, key
+) ordered`, ValueLockNamespace, ValueLockKey("pull_request_items", "named.repo || '#' || named.number"), namedByRows,
+	ValueLockKey("pull_request_item_heads", "commit_sha"))
+
+const (
+	itemsOfRows = `select 1 from public.pull_request_items p join (` + namedByRows + `) named using (repo, number)
+		order by p.repo, p.number for key share of p`
+	commitsOfRows = `select 1 from public.pull_request_item_heads p
+		where p.head_sha = any($2::text[]) and exists (select from unnest($1::text[]) given(repo)
+			where p.repo = regexp_replace(lower(given.repo), '\.git$', '')
+				or p.read_via <> '' and p.read_via = regexp_replace(lower(given.repo), '\.git$', ''))
+		order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share`
+)

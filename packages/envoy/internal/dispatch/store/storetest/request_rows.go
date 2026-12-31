@@ -207,7 +207,6 @@ func seedProtectedTables(ctx context.Context, tx pgx.Tx, oneRow map[string]strin
 			switch parent := (*missingParent)(nil); {
 			case err == nil:
 				seeded = seeded || added > 0
-				// A parent that gets its rows after this table gives it more of them in the next pass.
 				if held < int64(rows) {
 					waiting = append(waiting, name)
 				}
@@ -252,7 +251,6 @@ func (m *missingParent) Error() string {
 	return fmt.Sprintf("no row of %s meets %s", strings.Join(m.parents, " and "), strings.Join(m.keys, " and "))
 }
 
-// seedRows adds rows to table where it holds fewer than rows, and returns how many it added and how many the table holds.
 func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int64) (added, held int64, err error) {
 	if err := tx.QueryRow(ctx, "select count(*) from "+publicTable(table.name)).Scan(&held); err != nil || held >= rows {
 		return 0, held, err

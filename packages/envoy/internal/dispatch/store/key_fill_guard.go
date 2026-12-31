@@ -87,8 +87,6 @@ func lockFedTables(fed map[string][]string) string {
 
 var settledClaimTables = slices.Concat(pullRequestClaimRoots, itemClaimTables, []string{"pull_request_item_claim_marks"})
 
-// allowItemClaims lets a step settle which items claim a pull request. That makes the pull request's item and its heads,
-// which pass their first keys on, and it writes the claims beside them.
 func (guard *keyFillGuard) allowItemClaims(l RowSecurityList) {
 	guard.settles = true
 	for _, name := range itemClaimTables {

@@ -359,6 +359,7 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
+		`alter table graph_tuples disable trigger zz_row_security_stamp`,
 		`analyze graph_tuples, graph_nodes`,
 		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
 			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,

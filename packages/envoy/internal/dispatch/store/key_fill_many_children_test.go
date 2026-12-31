@@ -327,7 +327,6 @@ var fewRows = map[string]string{
 	"delivery_runs to merge_bot_staging_cancels":    "a run belongs to one push of a staging branch",
 	"delivery_runs to merge_bot_staging_pushes":     "a run belongs to one push of a staging branch",
 
-	"branch_commits to merge_window_merge_groups":            "a merge queue builds its first group on a commit, and each later one on the group in front",
 	"merge_window_merge_groups to merge_window_merge_groups": "a merge queue builds one group on another, and again after a group leaves",
 	"merge_window_merge_groups to merge_bot_run_causes":      "a group has the causes of its own runs",
 }

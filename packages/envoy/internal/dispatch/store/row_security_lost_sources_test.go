@@ -98,7 +98,7 @@ func TestARowWhoseSourceNobodyFindsKeepsItsWordsClosed(t *testing.T) {
 					var got state
 					if err := database.Pool.QueryRow(t.Context(), `select coalesce((select marker from unnest($4::text[]) marker where marker = any(t.target_project_keys)), ''),
 							(`+metadata.Complete+`) and not (`+rowSecurityExpectedKeyDifferenceSQL(metadata)+`), `+
-						admitsLink(t, classes, table, "{HIDE,OPEN}")+`, `+admitsLink(t, classes, table, "{HIDE,OPEN,"+EveryProjectTarget+"}")+`
+						admitsLink(t, classes, table, "{HIDE,OPEN}")+`, `+admitsLink(t, classes, table, "{FAR,HIDE,OPEN}")+`
 						from `+table+` t where from_kind = $1 and from_id = $2 and to_kind = $3`, row.fromKind, row.fromID, row.toKind, reservedTargets).
 						Scan(&got.marker, &got.agrees, &got.member, &got.everyProject); err != nil {
 						t.Fatalf("read the row of %s from the %s %s to a %s: %v", table, row.fromKind, row.fromID, row.toKind, err)

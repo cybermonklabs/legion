@@ -323,6 +323,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct fr
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
   end if;
 end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
+end if;
 t := new;
 t := new;
 if true then
@@ -845,6 +848,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct fro
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
   end if;
 end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
+end if;
 t := new;
 t := new;
 if true then
@@ -1025,18 +1031,36 @@ declare
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
-source_fact_1_exists boolean := false;
-source_fact_2_required boolean := false; source_fact_2_parties text[] := '{}'::text[];
 source_fact_3_exists boolean := false;
+source_fact_6_required boolean := false; source_fact_6_parties text[] := '{}'::text[];
+source_fact_9_exists boolean := false;
+source_fact_12_exists boolean := false;
+source_fact_15_exists boolean := false;
+source_fact_18_exists boolean := false;
+source_fact_21_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
 source_fact_4_exists boolean := false;
+source_fact_7_required boolean := false; source_fact_7_parties text[] := '{}'::text[];
+source_fact_10_exists boolean := false;
+source_fact_13_exists boolean := false;
+source_fact_16_exists boolean := false;
+source_fact_19_exists boolean := false;
+source_fact_22_exists boolean := false;
+source_2_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
 source_fact_5_exists boolean := false;
-source_fact_6_exists boolean := false;
-source_fact_7_exists boolean := false;
+source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
+source_fact_11_exists boolean := false;
+source_fact_14_exists boolean := false;
+source_fact_17_exists boolean := false;
+source_fact_20_exists boolean := false;
+source_fact_23_exists boolean := false;
 source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'branch_commits' and not exists (select from public.key_fills fill where fill.table_name = 'branch_commits' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'branch_commits' and not exists (select from public.key_fills fill where fill.table_name = 'branch_commits' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1045,7 +1069,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.sha is distinct from old.sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.sha is distinct from old.sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1066,7 +1090,25 @@ if (t.sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_exists, source_fact_4_exists, source_fact_5_exists, source_fact_6_exists, source_fact_7_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_exists, source_fact_12_exists, source_fact_15_exists, source_fact_18_exists, source_fact_21_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
+if (not t.on_default_branch) and (t.sha) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
+    perform 1 from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.sha) order by p.received_at, p.repo, p.head_sha for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_1_values, source_fact_4_exists, source_fact_7_required, source_fact_7_parties, source_fact_10_exists, source_fact_13_exists, source_fact_16_exists, source_fact_19_exists, source_fact_22_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
+if (not t.on_default_branch) then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.sha or p.commits @> jsonb_build_array(t.sha))) order by p.repo, p.id for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.sha or p.commits @> jsonb_build_array(t.sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -1084,16 +1126,14 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-select * into k from (select case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_6_exists) then null::boolean else not (source_fact_4_exists) or (source_fact_5_exists) or (source_fact_3_exists) or source_scalar_0::boolean or not source_fact_4_exists and (not ((t.on_default_branch or t.on_branch and exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.branch)) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
+select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (t.on_default_branch or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))))) end as key_source_rule_required, case when (source_fact_7_exists) then null::boolean else (source_fact_3_exists) or source_scalar_0::boolean or not source_fact_4_exists and (not ((t.on_default_branch or t.on_branch and exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.branch)) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
+	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (t.on_default_branch or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))))) end as key_words_unread from (values (0)) one) expected;
+	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
@@ -1124,7 +1164,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_map_heads' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_map_heads' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_map_heads' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_map_heads' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1133,7 +1173,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.commit_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1204,7 +1244,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_maps' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_maps' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_maps' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_maps' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1213,7 +1253,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.commit_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1302,7 +1342,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_runs' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_runs' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1311,7 +1351,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1345,11 +1385,11 @@ if (t.head_sha) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.check_suite_id is distinct from old.check_suite_id or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo)) then
-if (t.head_sha) is not null then
+if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.check_suite_id is distinct from old.check_suite_id or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
@@ -1371,12 +1411,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -1426,7 +1464,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_suites' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_suites' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_check_suites' and not exists (select from public.key_fills fill where fill.table_name = 'ci_check_suites' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1435,7 +1473,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1469,11 +1507,11 @@ if (t.head_sha) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.check_suite_id is distinct from old.check_suite_id or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo)) then
-if (t.head_sha) is not null then
+if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.check_suite_id is distinct from old.check_suite_id or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
@@ -1495,12 +1533,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -1550,7 +1586,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_commit_statuses' and not exists (select from public.key_fills fill where fill.table_name = 'ci_commit_statuses' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_commit_statuses' and not exists (select from public.key_fills fill where fill.table_name = 'ci_commit_statuses' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1559,7 +1595,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1593,11 +1629,11 @@ if (t.head_sha) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo)) then
-if (t.head_sha) is not null then
+if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
@@ -1619,12 +1655,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -1655,7 +1689,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_merged_head_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_merged_head_runs' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_merged_head_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_merged_head_runs' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1664,7 +1698,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.pull_request is distinct from old.pull_request or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.pull_request is distinct from old.pull_request or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.pull_request)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1743,7 +1777,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_workflow_jobs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_workflow_jobs' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_workflow_jobs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_workflow_jobs' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1752,7 +1786,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1786,11 +1820,11 @@ if (t.head_sha) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id)) then
-if (t.head_sha) is not null then
+if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then
-    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
@@ -1812,12 +1846,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -1875,7 +1907,7 @@ if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committ
   end if;
 end if;
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_workflow_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_workflow_runs' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'ci_workflow_runs' and not exists (select from public.key_fills fill where fill.table_name = 'ci_workflow_runs' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -1884,7 +1916,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -1918,11 +1950,11 @@ if (not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is t
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_sha is distinct from old.head_sha or new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo)) then
-if (not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true)) and (t.head_sha) is not null then
+if (not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true)) then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_sha is distinct from old.head_sha or new.on_default_branch is distinct from old.on_default_branch or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
@@ -1944,12 +1976,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -2284,6 +2314,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct fr
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
   end if;
 end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
+end if;
 t := new;
 t := new;
 if true then
@@ -2462,28 +2495,64 @@ declare
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
-source_fact_2_exists boolean := false;
-source_fact_4_required boolean := false; source_fact_4_parties text[] := '{}'::text[];
 source_fact_6_exists boolean := false;
-source_fact_8_exists boolean := false;
-source_fact_10_exists boolean := false;
-source_fact_12_exists boolean := false;
-source_fact_14_exists boolean := false;
+source_fact_12_required boolean := false; source_fact_12_parties text[] := '{}'::text[];
+source_fact_18_exists boolean := false;
+source_fact_24_exists boolean := false;
+source_fact_30_exists boolean := false;
+source_fact_36_exists boolean := false;
+source_fact_42_exists boolean := false;
 source_1_present boolean := false;
-source_fact_1_values text[] := '{}'::text[];
-source_fact_3_exists boolean := false;
-source_fact_5_required boolean := false; source_fact_5_parties text[] := '{}'::text[];
-source_fact_7_exists boolean := false;
+source_fact_3_values text[] := '{}'::text[];
 source_fact_9_exists boolean := false;
+source_fact_15_required boolean := false; source_fact_15_parties text[] := '{}'::text[];
+source_fact_21_exists boolean := false;
+source_fact_27_exists boolean := false;
+source_fact_33_exists boolean := false;
+source_fact_39_exists boolean := false;
+source_fact_45_exists boolean := false;
+source_2_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_7_exists boolean := false;
+source_fact_13_required boolean := false; source_fact_13_parties text[] := '{}'::text[];
+source_fact_19_exists boolean := false;
+source_fact_25_exists boolean := false;
+source_fact_31_exists boolean := false;
+source_fact_37_exists boolean := false;
+source_fact_43_exists boolean := false;
+source_3_present boolean := false;
+source_fact_4_values text[] := '{}'::text[];
+source_fact_10_exists boolean := false;
+source_fact_16_required boolean := false; source_fact_16_parties text[] := '{}'::text[];
+source_fact_22_exists boolean := false;
+source_fact_28_exists boolean := false;
+source_fact_34_exists boolean := false;
+source_fact_40_exists boolean := false;
+source_fact_46_exists boolean := false;
+source_4_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
+source_fact_8_exists boolean := false;
+source_fact_14_required boolean := false; source_fact_14_parties text[] := '{}'::text[];
+source_fact_20_exists boolean := false;
+source_fact_26_exists boolean := false;
+source_fact_32_exists boolean := false;
+source_fact_38_exists boolean := false;
+source_fact_44_exists boolean := false;
+source_5_present boolean := false;
+source_fact_5_values text[] := '{}'::text[];
 source_fact_11_exists boolean := false;
-source_fact_13_exists boolean := false;
-source_fact_15_exists boolean := false;
+source_fact_17_required boolean := false; source_fact_17_parties text[] := '{}'::text[];
+source_fact_23_exists boolean := false;
+source_fact_29_exists boolean := false;
+source_fact_35_exists boolean := false;
+source_fact_41_exists boolean := false;
+source_fact_47_exists boolean := false;
 source_scalar_0 text;
 source_scalar_1 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'commit_holds' and not exists (select from public.key_fills fill where fill.table_name = 'commit_holds' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'commit_holds' and not exists (select from public.key_fills fill where fill.table_name = 'commit_holds' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -2492,7 +2561,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha or new.merge_sha is distinct from old.merge_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha or new.merge_sha is distinct from old.merge_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.commit_sha, '')), hashtext('pull_request_item_heads ' || nullif(t.merge_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -2523,7 +2592,7 @@ if (t.commit_sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.commit_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.commit_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_2_exists, source_fact_4_required, source_fact_4_parties, source_fact_6_exists, source_fact_8_exists, source_fact_10_exists, source_fact_12_exists, source_fact_14_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_6_exists, source_fact_12_required, source_fact_12_parties, source_fact_18_exists, source_fact_24_exists, source_fact_30_exists, source_fact_36_exists, source_fact_42_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.merge_sha is distinct from old.merge_sha or new.repo is distinct from old.repo)) then
@@ -2532,7 +2601,43 @@ if (t.merge_sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.merge_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.merge_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_1_values, source_fact_3_exists, source_fact_5_required, source_fact_5_parties, source_fact_7_exists, source_fact_9_exists, source_fact_11_exists, source_fact_13_exists, source_fact_15_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_3_values, source_fact_9_exists, source_fact_15_required, source_fact_15_parties, source_fact_21_exists, source_fact_27_exists, source_fact_33_exists, source_fact_39_exists, source_fact_45_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.commit_sha is distinct from old.commit_sha or new.repo is distinct from old.repo)) then
+if (t.commit_sha) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.commit_sha is distinct from old.commit_sha or new.repo is distinct from old.repo) then
+    perform 1 from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.commit_sha) order by p.received_at, p.repo, p.head_sha for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.commit_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_1_values, source_fact_7_exists, source_fact_13_required, source_fact_13_parties, source_fact_19_exists, source_fact_25_exists, source_fact_31_exists, source_fact_37_exists, source_fact_43_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.merge_sha is distinct from old.merge_sha or new.repo is distinct from old.repo)) then
+if (t.merge_sha) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.merge_sha is distinct from old.merge_sha or new.repo is distinct from old.repo) then
+    perform 1 from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.merge_sha) order by p.received_at, p.repo, p.head_sha for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.merge_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_4_values, source_fact_10_exists, source_fact_16_required, source_fact_16_parties, source_fact_22_exists, source_fact_28_exists, source_fact_34_exists, source_fact_40_exists, source_fact_46_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.commit_sha is distinct from old.commit_sha or new.repo is distinct from old.repo)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.commit_sha is distinct from old.commit_sha or new.repo is distinct from old.repo) then
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.commit_sha or p.commits @> jsonb_build_array(t.commit_sha))) order by p.repo, p.id for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.commit_sha or p.commits @> jsonb_build_array(t.commit_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_4_present, source_fact_2_values, source_fact_8_exists, source_fact_14_required, source_fact_14_parties, source_fact_20_exists, source_fact_26_exists, source_fact_32_exists, source_fact_38_exists, source_fact_44_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.merge_sha is distinct from old.merge_sha or new.repo is distinct from old.repo)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.merge_sha is distinct from old.merge_sha or new.repo is distinct from old.repo) then
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.merge_sha or p.commits @> jsonb_build_array(t.merge_sha))) order by p.repo, p.id for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.merge_sha or p.commits @> jsonb_build_array(t.merge_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_5_present, source_fact_5_values, source_fact_11_exists, source_fact_17_required, source_fact_17_parties, source_fact_23_exists, source_fact_29_exists, source_fact_35_exists, source_fact_41_exists, source_fact_47_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -2550,24 +2655,20 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-select * into k from (select case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_12_exists or source_fact_13_exists) then null::boolean else not (source_fact_8_exists or source_fact_9_exists) or (source_fact_10_exists or source_fact_11_exists) or (source_fact_6_exists or source_fact_7_exists) or source_scalar_0::boolean or not source_fact_8_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
+select * into k from (select case when (not (not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_36_exists or source_fact_37_exists or source_fact_38_exists or source_fact_39_exists or source_fact_40_exists or source_fact_41_exists) then null::boolean else not (source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists or source_fact_28_exists or source_fact_29_exists) or (source_fact_30_exists or source_fact_31_exists or source_fact_32_exists or source_fact_33_exists or source_fact_34_exists or source_fact_35_exists) or (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or source_scalar_0::boolean or not source_fact_24_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))))) or source_scalar_1::boolean or not source_fact_9_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.merge_sha
+	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))) or source_fact_25_exists or source_fact_26_exists)) or source_scalar_1::boolean or not source_fact_27_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.merge_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.merge_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.merge_sha, ''))))) end as key_source_rule_required, case when (source_fact_14_exists or source_fact_15_exists) then null::boolean else (source_fact_6_exists or source_fact_7_exists) or source_scalar_0::boolean or not source_fact_8_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
+	or exists (select from public.branch_commits held where held.sha = t.merge_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.merge_sha, ''))) or source_fact_28_exists or source_fact_29_exists)) end as key_source_rule_required, case when (source_fact_42_exists or source_fact_43_exists or source_fact_44_exists or source_fact_45_exists or source_fact_46_exists or source_fact_47_exists) then null::boolean else (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or source_scalar_0::boolean or not source_fact_24_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))))) or source_scalar_1::boolean or not source_fact_9_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.merge_sha
+	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))) or source_fact_25_exists or source_fact_26_exists)) or source_scalar_1::boolean or not source_fact_27_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.merge_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.merge_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.merge_sha, ''))))) end as key_words_unread from (values (0)) one) expected;
+	or exists (select from public.branch_commits held where held.sha = t.merge_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.merge_sha, ''))) or source_fact_28_exists or source_fact_29_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
@@ -2587,18 +2688,36 @@ declare
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
-source_fact_1_exists boolean := false;
-source_fact_2_required boolean := false; source_fact_2_parties text[] := '{}'::text[];
 source_fact_3_exists boolean := false;
+source_fact_6_required boolean := false; source_fact_6_parties text[] := '{}'::text[];
+source_fact_9_exists boolean := false;
+source_fact_12_exists boolean := false;
+source_fact_15_exists boolean := false;
+source_fact_18_exists boolean := false;
+source_fact_21_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
 source_fact_4_exists boolean := false;
+source_fact_7_required boolean := false; source_fact_7_parties text[] := '{}'::text[];
+source_fact_10_exists boolean := false;
+source_fact_13_exists boolean := false;
+source_fact_16_exists boolean := false;
+source_fact_19_exists boolean := false;
+source_fact_22_exists boolean := false;
+source_2_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
 source_fact_5_exists boolean := false;
-source_fact_6_exists boolean := false;
-source_fact_7_exists boolean := false;
+source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
+source_fact_11_exists boolean := false;
+source_fact_14_exists boolean := false;
+source_fact_17_exists boolean := false;
+source_fact_20_exists boolean := false;
+source_fact_23_exists boolean := false;
 source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'commit_pull_reads' and not exists (select from public.key_fills fill where fill.table_name = 'commit_pull_reads' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'commit_pull_reads' and not exists (select from public.key_fills fill where fill.table_name = 'commit_pull_reads' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -2607,7 +2726,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.sha is distinct from old.sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.sha is distinct from old.sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -2628,7 +2747,25 @@ if (t.sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_3_exists, source_fact_4_exists, source_fact_5_exists, source_fact_6_exists, source_fact_7_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_exists, source_fact_12_exists, source_fact_15_exists, source_fact_18_exists, source_fact_21_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
+if (t.sha) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
+    perform 1 from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.sha) order by p.received_at, p.repo, p.head_sha for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_1_values, source_fact_4_exists, source_fact_7_required, source_fact_7_parties, source_fact_10_exists, source_fact_13_exists, source_fact_16_exists, source_fact_19_exists, source_fact_22_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.sha or p.commits @> jsonb_build_array(t.sha))) order by p.repo, p.id for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.sha or p.commits @> jsonb_build_array(t.sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -2646,16 +2783,14 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-select * into k from (select case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_6_exists) then null::boolean else not (source_fact_4_exists) or (source_fact_5_exists) or (source_fact_3_exists) or source_scalar_0::boolean or not source_fact_4_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
+select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))))) end as key_source_rule_required, case when (source_fact_7_exists) then null::boolean else (source_fact_3_exists) or source_scalar_0::boolean or not source_fact_4_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
+	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or source_scalar_0::boolean or not source_fact_12_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))))) end as key_words_unread from (values (0)) one) expected;
+	or exists (select from public.branch_commits held where held.sha = t.sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.sha, ''))) or source_fact_13_exists or source_fact_14_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
@@ -2700,7 +2835,7 @@ source_fact_19_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'delivery_changes' and not exists (select from public.key_fills fill where fill.table_name = 'delivery_changes' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'delivery_changes' and not exists (select from public.key_fills fill where fill.table_name = 'delivery_changes' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -2709,7 +2844,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(case when t.ref ~ '^[1-9][0-9]{0,9}$' then case when t.ref::bigint <= 2147483647 then case when t.kind = 'pull_request' then jsonb_build_array(t.ref::integer) else '[]'::jsonb end else '[]'::jsonb end else '[]'::jsonb end) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -2988,7 +3123,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'delivery_runs' and not exists (select from public.key_fills fill where fill.table_name = 'delivery_runs' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'delivery_runs' and not exists (select from public.key_fills fill where fill.table_name = 'delivery_runs' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -2997,7 +3132,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha or new.pr_number is distinct from old.pr_number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha or new.pr_number is distinct from old.pr_number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.pr_number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif((case when t.pr_number is null then t.head_sha end), ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -3033,18 +3168,26 @@ end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_branch is distinct from old.head_branch or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo)) then
 if (t.head_sha) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_branch is distinct from old.head_branch or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_window_merge_groups p where (not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.repo = lower(t.repo)) and (p.head_sha = t.head_sha) order by p.received_at, p.repo, p.head_sha for key share;
+    perform 1 from public.merge_window_merge_groups p where (not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.repo = lower(t.repo)) and (p.head_sha = t.head_sha) order by p.received_at, p.repo, p.head_sha for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.repo = lower(t.repo)) and (p.head_sha = t.head_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.repo = lower(t.repo)) and (p.head_sha = t.head_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_6_exists, source_fact_10_required, source_fact_10_parties, source_fact_14_exists, source_fact_18_exists, source_fact_22_exists, source_fact_26_exists, source_fact_30_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_branch is distinct from old.head_branch or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo)) then
-if (t.head_sha) is not null then
+if true then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.event is distinct from old.event or new.head_branch is distinct from old.head_branch or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id for key share;
+    perform 1 from public.merge_bot_stagings p where (not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (p.sha = t.head_sha) and (lower(p.repo) = lower(t.repo)) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))) and (lower(p.repo) = lower(t.repo)) and ((p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_3_values, source_fact_7_exists, source_fact_11_required, source_fact_11_parties, source_fact_15_exists, source_fact_19_exists, source_fact_23_exists, source_fact_27_exists, source_fact_31_exists;
 end if;
 end if;
@@ -3064,14 +3207,16 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 select * into k from (select case when (not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists) then null::boolean else not (source_fact_16_exists or source_fact_17_exists or source_fact_18_exists or source_fact_19_exists) or (source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.pr_number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_17_exists and (t.pr_number is null and not ((exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
+		where not exists (select from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists) then null::boolean else not (source_fact_16_exists or source_fact_17_exists or source_fact_18_exists or source_fact_19_exists) or (source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.pr_number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_17_exists and (t.pr_number is null and not ((coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_18_exists or source_fact_19_exists)) end as key_source_rule_required, case when (source_fact_28_exists or source_fact_29_exists or source_fact_30_exists or source_fact_31_exists) then null::boolean else (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.pr_number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_17_exists and (t.pr_number is null and not ((exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_18_exists or source_fact_19_exists)) end as key_source_rule_required, case when (source_fact_28_exists or source_fact_29_exists or source_fact_30_exists or source_fact_31_exists) then null::boolean else (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(jsonb_build_array(t.pr_number)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_17_exists and (t.pr_number is null and not ((coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.head_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.head_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.head_sha, ''))) or source_fact_18_exists or source_fact_19_exists)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -3112,7 +3257,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'deploys' and not exists (select from public.key_fills fill where fill.table_name = 'deploys' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'deploys' and not exists (select from public.key_fills fill where fill.table_name = 'deploys' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -3121,7 +3266,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
+if was_unfilled or tg_op = 'INSERT' or (new.commit_sha is distinct from old.commit_sha) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.commit_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -3172,12 +3317,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_4_parties as parties where source_fact_4_required union all select source_fact_5_parties as parties where source_fact_5_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_12_exists or source_fact_13_exists) then null::boolean else not (source_fact_8_exists or source_fact_9_exists) or (source_fact_10_exists or source_fact_11_exists) or (source_fact_6_exists or source_fact_7_exists) or source_scalar_0::boolean or not source_fact_9_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))) or exists (select from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.head_sha = t.commit_sha and p.words_unread is false))) end as key_source_rule_required, case when (source_fact_14_exists or source_fact_15_exists) then null::boolean else (source_fact_6_exists or source_fact_7_exists) or source_scalar_0::boolean or not source_fact_9_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.commit_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.commit_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.commit_sha, ''))) or exists (select from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.head_sha = t.commit_sha and p.words_unread is false))) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -3188,6 +3331,41 @@ return new;
 end
 $$;
 revoke all on function public.deploys_row_security_stamp() from public;
+create or replace function public.embedding_issue_sources_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.embedding_issue_sources%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.key is distinct from old.key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.key is distinct from old.key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.embedding_issue_sources_row_security_stamp() from public;
 create or replace function public.events_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
@@ -3298,7 +3476,7 @@ source_fact_52_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := (new.actor is distinct from old.actor or new.payload is distinct from old.payload or new.type is distinct from old.type or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id or new.project_key is distinct from old.project_key or new.writer_origin is distinct from old.writer_origin or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := ((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null) or old.subject_project = '!'; end if;
-if tg_name = 'zz_row_security_stamp_unfilled' and not ((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and tg_op = 'UPDATE' and (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null)) and current_setting('dispatch.key_fill', true) is distinct from 'events' and not exists (select from public.key_fills fill where fill.table_name = 'events_source_rule' and fill.done_at is not null) then
+if tg_name = 'zz_row_security_stamp_unfilled' and not ((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and tg_op = 'UPDATE' and (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null)) and current_setting('dispatch.key_fill', true) is distinct from 'events' and not exists (select from public.key_fills fill where fill.table_name = 'events_source_rule' and fill.started_at is not null) then
   return new;
 end if;
 t := new;
@@ -3308,7 +3486,7 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct 
     perform pg_advisory_xact_lock_shared(1397052243, hashtext((t.payload ->> 'session_id')));
   end if;
 end if;
-if tg_op = 'INSERT' or (new.payload is distinct from old.payload or new.type is distinct from old.type) then
+if was_unfilled or tg_op = 'INSERT' or (new.payload is distinct from old.payload or new.type is distinct from old.type) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(case when t.type in ('issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') then jsonb_build_array(t.payload -> 'number') when t.type = 'merge_window.stack_lending_changed' then jsonb_path_query_array(t.payload, '$.lending[*].lower') || jsonb_path_query_array(t.payload, '$.lending[*].lender') else '[]'::jsonb end) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.payload ->> 'repo'), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -3556,7 +3734,7 @@ if awaited and (new.subject_project is null or new.writer_decides) and current_s
     if (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
-if tg_op = 'UPDATE' and (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null)) and current_setting('dispatch.key_fill', true) is distinct from 'events' and not exists (select from public.key_fills fill where fill.table_name = 'events_source_rule' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) or old.type in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed') and (old.source_rule_required is null or old.words_unread is null)) and current_setting('dispatch.key_fill', true) is distinct from 'events' and not exists (select from public.key_fills fill where fill.table_name = 'events_source_rule' and fill.started_at is not null) then
   new.source_rule_required := null;
   new.words_unread := null;
 end if;
@@ -3951,6 +4129,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from 
   if not found then
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.id));
   end if;
+end if;
+if was_unfilled or tg_op = 'INSERT' or (new.id is distinct from old.id or new.kind is distinct from old.kind or new.project_key is distinct from old.project_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.kind = 'issue' then t.id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.kind in ('artifact', 'document') then t.id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('projects ' || nullif(named.value, '')) as key from (select t.project_key as value) named where not exists (select from public.projects held where held.key = named.value) union all select 1 as place, hashtext('projects ' || nullif(named.value, '')) as key from (select case when t.kind = 'role' then substring(t.id from '^([A-Z][A-Z0-9]{1,9})\.[^.]+$') end as value) named where not exists (select from public.projects held where held.key = named.value) union all select 1 as place, hashtext('projects ' || nullif(named.value, '')) as key from (select case when t.kind = 'role' then translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') end as value) named where not exists (select from public.projects held where held.key = named.value) union all select 1 as place, hashtext('projects ' || nullif(named.value, '')) as key from (select case when t.kind = 'role' then translate(substring(regexp_replace(t.id, '^(?:_|[A-Z][A-Z0-9]{1,9})\.([^.]+)$', '\1') from '^legion-[a-z0-9]+-([a-z][a-z0-9]{1,9})-[0-9]+-(?!controller$)[a-z][a-z0-9-]{0,31}$'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') end as value) named where not exists (select from public.projects held where held.key = named.value)) looked where key is not null order by place, key) named;
 end if;
 t := new;
 t := new;
@@ -4564,6 +4745,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct 
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.from_id));
   end if;
 end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
+end if;
 t := new;
 marked_nobody := coalesce((not (t.to_kind in ('artifact', 'ask', 'ask_block', 'block', 'check', 'comment', 'comment_block', 'component', 'constraint', 'interaction', 'issue', 'lens',
 		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'requirement', 'result', 'risk', 'role', 'session')) and (t.from_kind not in ('attribute', 'lens_kind', 'page', 'person', 'role', 'session', 'supertag') or t.from_kind = 'session' and octet_length(t.from_id) > 1024) and not (exists (select from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id))), false);
@@ -4798,6 +4982,146 @@ end;
 end
 $$;
 revoke all on function public.graph_tuples_row_security_stamp() from public;
+create or replace function public.issue_facts_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_facts%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+marked_nobody boolean := false;
+source_0_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_2_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_3_exists boolean := false;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.root_key is distinct from old.root_key); copy_replacing := false; was_unfilled := (old.project_key is null) or old.target_project_keys is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.issue_key is distinct from old.issue_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+marked_nobody := coalesce((nullif(t.root_key, '') is not null and not (exists (select from public.issues p where p.key = t.root_key))), false);
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_0_present, source_fact_0_values, source_fact_2_exists;
+end if;
+end if;
+if true then
+if (nullif(t.root_key, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.root_key, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_1_present, source_fact_1_values, source_fact_3_exists;
+end if;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select null::text as project where false) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select home.project as key_project_key, case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (t.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.issue_facts_row_security_stamp() from public;
+create or replace function public.issue_filings_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_filings%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+marked_nobody boolean := false;
+source_0_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_3_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_4_exists boolean := false;
+source_2_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
+source_fact_5_exists boolean := false;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.filer_issue is distinct from old.filer_issue or new.root_key is distinct from old.root_key); copy_replacing := false; was_unfilled := (old.project_key is null) or old.target_project_keys is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.issue_key is distinct from old.issue_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+marked_nobody := coalesce((nullif(t.filer_issue, '') is not null and not (exists (select from public.issues p where p.key = t.filer_issue)) or nullif(t.root_key, '') is not null and not (exists (select from public.issues p where p.key = t.root_key))), false);
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_0_present, source_fact_0_values, source_fact_3_exists;
+end if;
+end if;
+if true then
+if (nullif(t.filer_issue, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.filer_issue, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_1_present, source_fact_1_values, source_fact_4_exists;
+end if;
+end if;
+if true then
+if (nullif(t.root_key, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.root_key, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_2_present, source_fact_2_values, source_fact_5_exists;
+end if;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select null::text as project where false) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select home.project as key_project_key, case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (t.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.issue_filings_row_security_stamp() from public;
 create or replace function public.issue_resolved_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
@@ -4826,6 +5150,76 @@ return new;
 end
 $$;
 revoke all on function public.issue_resolved_row_security_stamp() from public;
+create or replace function public.issue_sessions_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_sessions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.issue_key is distinct from old.issue_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.issue_sessions_row_security_stamp() from public;
+create or replace function public.issue_task_progress_rules_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_task_progress_rules%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.issue_key is distinct from old.issue_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.issue_task_progress_rules_row_security_stamp() from public;
 create or replace function public.merge_bot_merges_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -4855,7 +5249,7 @@ source_fact_14_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_merges' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_merges' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_merges' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_merges' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -4864,7 +5258,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.layers is distinct from old.layers or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.layers is distinct from old.layers or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_path_query_array(t.layers, '$[*].number')) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -4933,7 +5327,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_outcomes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_outcomes' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_outcomes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_outcomes' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -4942,7 +5336,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5005,7 +5399,7 @@ source_fact_9_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_pull_request_claims' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_pull_request_claims' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_pull_request_claims' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_pull_request_claims' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5014,8 +5408,8 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
+if was_unfilled or tg_op = 'INSERT' or (new.body_issue_key is distinct from old.body_issue_key or new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.body_issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
 end if;
 t := new;
 t := new;
@@ -5068,47 +5462,56 @@ declare
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
-source_fact_1_values text[] := '{}'::text[];
-source_fact_5_exists boolean := false;
-source_fact_9_required boolean := false; source_fact_9_parties text[] := '{}'::text[];
-source_fact_13_exists boolean := false;
-source_fact_17_exists boolean := false;
-source_fact_21_exists boolean := false;
-source_fact_25_exists boolean := false;
-source_fact_29_exists boolean := false;
-source_1_present boolean := false;
-source_fact_2_values text[] := '{}'::text[];
-source_fact_6_exists boolean := false;
-source_fact_10_required boolean := false; source_fact_10_parties text[] := '{}'::text[];
-source_fact_14_exists boolean := false;
-source_fact_18_exists boolean := false;
-source_fact_22_exists boolean := false;
-source_fact_26_exists boolean := false;
-source_fact_30_exists boolean := false;
-source_2_present boolean := false;
 source_fact_3_values text[] := '{}'::text[];
-source_fact_7_exists boolean := false;
-source_fact_11_required boolean := false; source_fact_11_parties text[] := '{}'::text[];
-source_fact_15_exists boolean := false;
-source_fact_19_exists boolean := false;
+source_fact_8_exists boolean := false;
+source_fact_13_required boolean := false; source_fact_13_parties text[] := '{}'::text[];
+source_fact_18_exists boolean := false;
 source_fact_23_exists boolean := false;
-source_fact_27_exists boolean := false;
-source_fact_31_exists boolean := false;
-source_3_present boolean := false;
-source_fact_0_values text[] := '{}'::text[];
-source_fact_4_exists boolean := false;
-source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
-source_fact_12_exists boolean := false;
-source_fact_16_exists boolean := false;
-source_fact_20_exists boolean := false;
-source_fact_24_exists boolean := false;
 source_fact_28_exists boolean := false;
+source_fact_33_exists boolean := false;
+source_fact_38_exists boolean := false;
+source_1_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_5_exists boolean := false;
+source_fact_10_required boolean := false; source_fact_10_parties text[] := '{}'::text[];
+source_fact_15_exists boolean := false;
+source_fact_20_exists boolean := false;
+source_fact_25_exists boolean := false;
+source_fact_30_exists boolean := false;
+source_fact_35_exists boolean := false;
+source_2_present boolean := false;
+source_fact_4_values text[] := '{}'::text[];
+source_fact_9_exists boolean := false;
+source_fact_14_required boolean := false; source_fact_14_parties text[] := '{}'::text[];
+source_fact_19_exists boolean := false;
+source_fact_24_exists boolean := false;
+source_fact_29_exists boolean := false;
+source_fact_34_exists boolean := false;
+source_fact_39_exists boolean := false;
+source_3_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_6_exists boolean := false;
+source_fact_11_required boolean := false; source_fact_11_parties text[] := '{}'::text[];
+source_fact_16_exists boolean := false;
+source_fact_21_exists boolean := false;
+source_fact_26_exists boolean := false;
+source_fact_31_exists boolean := false;
+source_fact_36_exists boolean := false;
+source_4_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
+source_fact_7_exists boolean := false;
+source_fact_12_required boolean := false; source_fact_12_parties text[] := '{}'::text[];
+source_fact_17_exists boolean := false;
+source_fact_22_exists boolean := false;
+source_fact_27_exists boolean := false;
+source_fact_32_exists boolean := false;
+source_fact_37_exists boolean := false;
 source_scalar_0 text;
 source_scalar_1 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_run_causes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_run_causes' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_run_causes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_run_causes' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5117,8 +5520,8 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.group_sha is distinct from old.group_sha or new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run) then
-  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.group_sha, '')), hashtext('pull_request_item_heads ' || nullif(coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo))), ''))]) as key) looked where key is not null order by place, key) named;
+if was_unfilled or tg_op = 'INSERT' or (new.group_sha is distinct from old.group_sha or new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.group_sha, '')), hashtext('pull_request_item_heads ' || nullif(coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo))), ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
 source_scalar_0 := (exists (select from (select given.sha, array[case when right(given.repo, 4) <> '.git' then given.repo end, given.repo || '.git'] as spellings
@@ -5142,13 +5545,13 @@ source_scalar_1 := (exists (select from (select given.sha, array[case when right
 		) stored where not exists (select from public.pull_request_item_heads p where (p.head_sha = coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo))) and (p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', '')))
 			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number)))::text;
 t := new;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run)) then
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run)) then
 if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run) then
-    perform 1 from public.pull_request_items p where (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and (p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)))) order by p.repo, p.number for key share;
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.named is distinct from old.named or new.repo is distinct from old.repo or new.run is distinct from old.run) then
+    perform 1 from public.pull_request_items p where (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and (p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)))) order by p.repo, p.number for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and (p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties, source_fact_13_exists, source_fact_17_exists, source_fact_21_exists, source_fact_25_exists, source_fact_29_exists;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.repo = regexp_replace(lower(t.repo), '\.git$', '')) and (p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_3_values, source_fact_8_exists, source_fact_13_required, source_fact_13_parties, source_fact_18_exists, source_fact_23_exists, source_fact_28_exists, source_fact_33_exists, source_fact_38_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.repo is distinct from old.repo)) then
@@ -5157,7 +5560,7 @@ if (t.group_sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.group_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.group_sha) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_2_values, source_fact_6_exists, source_fact_10_required, source_fact_10_parties, source_fact_14_exists, source_fact_18_exists, source_fact_22_exists, source_fact_26_exists, source_fact_30_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_0_values, source_fact_5_exists, source_fact_10_required, source_fact_10_parties, source_fact_15_exists, source_fact_20_exists, source_fact_25_exists, source_fact_30_exists, source_fact_35_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run is distinct from old.run)) then
@@ -5166,16 +5569,25 @@ if true then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)))) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)))) and ((p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_3_values, source_fact_7_exists, source_fact_11_required, source_fact_11_parties, source_fact_15_exists, source_fact_19_exists, source_fact_23_exists, source_fact_27_exists, source_fact_31_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_4_values, source_fact_9_exists, source_fact_14_required, source_fact_14_parties, source_fact_19_exists, source_fact_24_exists, source_fact_29_exists, source_fact_34_exists, source_fact_39_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.repo is distinct from old.repo)) then
-if (t.repo) is not null and (t.group_sha) is not null then
+if (t.group_sha) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_stagings p where (p.repo = t.repo) and (p.sha = t.group_sha) order by p.repo, p.id for key share;
+    perform 1 from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.group_sha) order by p.received_at, p.repo, p.head_sha for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (p.repo = t.repo) and (p.sha = t.group_sha) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_0_values, source_fact_4_exists, source_fact_8_required, source_fact_8_parties, source_fact_12_exists, source_fact_16_exists, source_fact_20_exists, source_fact_24_exists, source_fact_28_exists;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (p.repo = lower(t.repo)) and (p.head_sha = t.group_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_1_values, source_fact_6_exists, source_fact_11_required, source_fact_11_parties, source_fact_16_exists, source_fact_21_exists, source_fact_26_exists, source_fact_31_exists, source_fact_36_exists;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.repo is distinct from old.repo)) then
+if true then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.group_sha is distinct from old.group_sha or new.repo is distinct from old.repo) then
+    perform 1 from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.group_sha or p.commits @> jsonb_build_array(t.group_sha))) order by p.repo, p.id for key share;
+  end if;
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_stagings p where (lower(p.repo) = lower(t.repo)) and ((p.sha = t.group_sha or p.commits @> jsonb_build_array(t.group_sha))) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_4_present, source_fact_2_values, source_fact_7_exists, source_fact_12_required, source_fact_12_parties, source_fact_17_exists, source_fact_22_exists, source_fact_27_exists, source_fact_32_exists, source_fact_37_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -5193,16 +5605,14 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-select * into k from (select case when (not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_8_parties as parties where source_fact_8_required union all select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists) then null::boolean else not (source_fact_16_exists or source_fact_17_exists or source_fact_18_exists or source_fact_19_exists) or (source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_18_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.group_sha
+select * into k from (select case when (not (not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_10_parties as parties where source_fact_10_required union all select source_fact_11_parties as parties where source_fact_11_required union all select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_30_exists or source_fact_31_exists or source_fact_32_exists or source_fact_33_exists or source_fact_34_exists) then null::boolean else not (source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists or source_fact_24_exists) or (source_fact_25_exists or source_fact_26_exists or source_fact_27_exists or source_fact_28_exists or source_fact_29_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists or source_fact_18_exists or source_fact_19_exists) or exists (select from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_20_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.group_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.group_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.group_sha, ''))) or exists (select from public.merge_window_merge_groups p where p.repo = t.repo and p.head_sha = t.group_sha) or source_fact_16_exists)) or source_scalar_1::boolean end as key_source_rule_required, case when (source_fact_28_exists or source_fact_29_exists or source_fact_30_exists or source_fact_31_exists) then null::boolean else (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists or source_fact_15_exists) or exists (select from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_18_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.group_sha
+	or exists (select from public.branch_commits held where held.sha = t.group_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.group_sha, ''))) or source_fact_21_exists or source_fact_22_exists)) or source_scalar_1::boolean end as key_source_rule_required, case when (source_fact_35_exists or source_fact_36_exists or source_fact_37_exists or source_fact_38_exists or source_fact_39_exists) then null::boolean else (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists or source_fact_18_exists or source_fact_19_exists) or exists (select from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_20_exists and (not (false or (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.group_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.group_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.group_sha, ''))) or exists (select from public.merge_window_merge_groups p where p.repo = t.repo and p.head_sha = t.group_sha) or source_fact_16_exists)) or source_scalar_1::boolean end as key_words_unread from (values (0)) one) expected;
+	or exists (select from public.branch_commits held where held.sha = t.group_sha and held.repo = lower(t.repo) and held.on_default_branch)
+	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.group_sha, ''))) or source_fact_21_exists or source_fact_22_exists)) or source_scalar_1::boolean end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
@@ -5251,7 +5661,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_cancels' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_cancels' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_cancels' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_cancels' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5260,7 +5670,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.repo is distinct from old.repo or new.run is distinct from old.run) then
+if was_unfilled or tg_op = 'INSERT' or (new.repo is distinct from old.repo or new.run is distinct from old.run) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo))), ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5351,7 +5761,7 @@ source_fact_9_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_left' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_left' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_left' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_left' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5360,7 +5770,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5444,7 +5854,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_pushes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_pushes' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_staging_pushes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_staging_pushes' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5453,7 +5863,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.repo is distinct from old.repo or new.run is distinct from old.run) then
+if was_unfilled or tg_op = 'INSERT' or (new.repo is distinct from old.repo or new.run is distinct from old.run) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(coalesce((select max(run_row.head_sha) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo)), (select max(run_row.head_sha) from public.ci_workflow_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo))), ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5551,7 +5961,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_stagings' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_stagings' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_stagings' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_stagings' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5560,8 +5970,8 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.members is distinct from old.members or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
-  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.sha, ''))]) as key) looked where key is not null order by place, key) named;
+if was_unfilled or tg_op = 'INSERT' or (new.commits is distinct from old.commits or new.members is distinct from old.members or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
+  perform case when named.alone then pg_advisory_xact_lock(1397052244, named.key) else pg_advisory_xact_lock_shared(1397052244, named.key) end from (select place, key, bool_or(alone) as alone from (select looked.*, false as alone from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.sha, ''))]) as key) looked union all select 1, hashtext('pull_request_item_heads ' || nullif(held.commit, '')), true from (select t.sha union all select listed.sha #>> '{}' from jsonb_path_query(t.commits, '$[*]') listed(sha)) held(commit) where tg_op = 'INSERT' or (new.commits is distinct from old.commits or new.sha is distinct from old.sha)) looked where key is not null group by place, key order by place, key) named;
 end if;
 t := new;
 source_scalar_0 := (exists (select from (select given.sha, array[case when right(given.repo, 4) <> '.git' then given.repo end, given.repo || '.git'] as spellings
@@ -5639,7 +6049,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_tells' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_tells' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_tells' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_tells' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5648,7 +6058,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5727,7 +6137,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_tree_checks' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_tree_checks' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_bot_tree_checks' and not exists (select from public.key_fills fill where fill.table_name = 'merge_bot_tree_checks' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5736,7 +6146,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha or new.members is distinct from old.members or new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha or new.members is distinct from old.members or new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_path_query_array(coalesce(t.members, '[]'::jsonb), '$[*].number') || to_jsonb(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5867,7 +6277,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_events' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_events' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_events' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_events' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5876,7 +6286,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -5936,7 +6346,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_label_writes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_label_writes' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_label_writes' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_label_writes' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -5945,7 +6355,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -6024,7 +6434,7 @@ source_scalar_0 text;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_merge_groups' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_merge_groups' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_merge_groups' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_merge_groups' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -6033,8 +6443,8 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.head_ref is distinct from old.head_ref or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
-  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, ''))]) as key) looked where key is not null order by place, key) named;
+if was_unfilled or tg_op = 'INSERT' or (new.base_sha is distinct from old.base_sha or new.head_ref is distinct from old.head_ref or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform case when named.alone then pg_advisory_xact_lock(1397052244, named.key) else pg_advisory_xact_lock_shared(1397052244, named.key) end from (select place, key, bool_or(alone) as alone from (select looked.*, false as alone from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number) union all select 1 as place, unnest(array[hashtext('pull_request_item_heads ' || nullif(t.head_sha, '')), hashtext('pull_request_item_heads ' || nullif(t.base_sha, ''))]) as key) looked union all select 1, hashtext('pull_request_item_heads ' || nullif(held.commit, '')), true from (select t.head_sha) held(commit) where tg_op = 'INSERT' or (new.head_sha is distinct from old.head_sha)) looked where key is not null group by place, key order by place, key) named;
 end if;
 t := new;
 source_scalar_0 := (exists (select from (select given.sha, array[case when right(given.repo, 4) <> '.git' then given.repo end, given.repo || '.git'] as spellings
@@ -6071,14 +6481,12 @@ if (t.repo) is not null and (t.base_sha) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.base_sha is distinct from old.base_sha or new.repo is distinct from old.repo) then
     perform 1 from public.merge_window_merge_groups p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))) and (p.repo = t.repo) and (p.head_sha = t.base_sha) order by p.received_at, p.repo, p.head_sha for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_window_merge_groups p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))) and (p.repo = t.repo) and (p.head_sha = t.base_sha) order by p.received_at, p.repo, p.head_sha) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p where p.words_unread), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
 end if;
@@ -6101,12 +6509,10 @@ t := new;
 select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or exists (select from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_13_exists and (substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-') is null) or not source_fact_14_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or exists (select from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end)) or source_scalar_0::boolean or not source_fact_13_exists and (substring(t.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-') is null) or not source_fact_14_exists and (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
@@ -6188,7 +6594,7 @@ source_fact_17_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_stack_lending' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_stack_lending' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'merge_window_stack_lending' and not exists (select from public.key_fills fill where fill.table_name = 'merge_window_stack_lending' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -6197,7 +6603,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.lender_pr is distinct from old.lender_pr or new.lower_pr is distinct from old.lower_pr or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.lender_pr is distinct from old.lender_pr or new.lower_pr is distinct from old.lower_pr or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.lower_pr, t.lender_pr)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -6606,6 +7012,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct fr
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
   end if;
 end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
+end if;
 t := new;
 t := new;
 if true then
@@ -6992,7 +7401,7 @@ source_fact_9_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_attribution_moves' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_attribution_moves' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_attribution_moves' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_attribution_moves' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7001,7 +7410,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7066,7 +7475,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_event_window_checks' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_event_window_checks' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_event_window_checks' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_event_window_checks' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7075,7 +7484,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7135,7 +7544,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_former_heads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_former_heads' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_former_heads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_former_heads' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7144,7 +7553,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7270,7 +7679,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_item_heads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_item_heads' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_item_heads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_item_heads' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7385,7 +7794,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_reads_owed' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_reads_owed' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_reads_owed' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_reads_owed' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7394,7 +7803,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7454,7 +7863,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_reviews' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_reviews' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_reviews' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_reviews' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7463,7 +7872,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7523,7 +7932,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_check_first_reads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_check_first_reads' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_check_first_reads' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_check_first_reads' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7532,7 +7941,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7592,7 +8001,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_checks' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_checks' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_checks' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_checks' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7601,7 +8010,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7669,7 +8078,7 @@ if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committ
   end if;
 end if;
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_facts' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_facts' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_facts' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_facts' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7678,7 +8087,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7738,7 +8147,7 @@ source_fact_7_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_files' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_files' and fill.done_at is not null) then
+if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and current_setting('dispatch.key_fill', true) is distinct from 'pull_request_window_files' and not exists (select from public.key_fills fill where fill.table_name = 'pull_request_window_files' and fill.started_at is not null) then
   new.target_project_keys := old.target_project_keys;
   new.target_owner_required := old.target_owner_required;
   new.target_parties := old.target_parties;
@@ -7747,7 +8156,7 @@ if tg_op = 'UPDATE' and ((old.target_project_keys is null) or old.source_rule_re
   return new;
 end if;
 t := new;
-if tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+if was_unfilled or tg_op = 'INSERT' or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 0 as place, hashtext('pull_request_items ' || nullif(regexp_replace(lower(t.repo), '\.git$', '') || '#' || named.number, '')) as key from (select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end as number from jsonb_array_elements(jsonb_build_array(t.number)) listed(number)) named where named.number > 0 and not exists (select from public.pull_request_items item where item.repo = regexp_replace(lower(t.repo), '\.git$', '') and item.number = named.number)) looked where key is not null order by place, key) named;
 end if;
 t := new;
@@ -7787,6 +8196,55 @@ return new;
 end
 $$;
 revoke all on function public.pull_request_window_files_row_security_stamp() from public;
+create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.question_owner_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_1_present boolean := false;
+source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
+source_scalar_0 text;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+t := new;
+if was_unfilled or tg_op = 'INSERT' or (new.issue_key is distinct from old.issue_key) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select t.issue_key as value) named where not exists (select from public.issues held where held.key = named.value)) looked where key is not null order by place, key) named;
+end if;
+t := new;
+source_scalar_0 := (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
+if (t.artifact_id) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present or (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not source_1_present union all select 3 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.owner := k.key_owner;
+new.parties := k.key_parties;
+return new;
+end
+$$;
+revoke all on function public.question_owner_revisions_row_security_stamp() from public;
 create or replace function public.refs_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare
@@ -8415,6 +8873,9 @@ if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct fr
   if not found then
     perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
   end if;
+end if;
+if was_unfilled or tg_op = 'INSERT' or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct place, key from (select 1 as place, hashtext('issues ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'issue' then t.to_id end as value) named where not exists (select from public.issues held where held.key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('artifact', 'document') then t.to_id end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('artifacts ' || nullif(named.value, '')) as key from (select case when t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') then split_part(t.to_id, '#', 1) end as value) named where not exists (select from public.artifacts held where held.ref_key = named.value) union all select 1 as place, hashtext('components ' || nullif(named.value, '')) as key from (select case when t.to_kind = 'component' then t.to_id end as value) named where not exists (select from public.components held where held.project_key || '/' || held.id = named.value)) looked where key is not null order by place, key) named;
 end if;
 t := new;
 marked_nobody := coalesce((not (t.from_kind in ('ask', 'comment', 'message')) and not (exists (select from public.issues p where t.from_kind = 'issue' and p.key = t.from_id) or exists (select from public.artifacts p where t.from_kind in ('artifact', 'document') and (p.ref_key = t.from_id or p.id::text = t.from_id)) or exists (select from public.artifacts p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.from_id, '#', 1)) or exists (select from public.comments p where t.from_kind = 'comment' and p.id::text = t.from_id) or exists (select from public.comments p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'comment/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) or exists (select from public.asks p where t.from_kind = 'ask' and p.id::text = t.from_id) or exists (select from public.asks p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'ask/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) or exists (select from public.messages p where t.from_kind = 'message' and p.id::text = t.from_id) or exists (select from public.messages p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2)) or exists (select from public.check_results p where t.from_kind = 'result' and p.id::text = t.from_id) or exists (select from public.components p where t.from_kind = 'component' and p.project_key || '/' || p.id = t.from_id) or exists (select from public.handoffs p where t.from_kind = 'handoff' and p.id::text = t.from_id and p.id = (case when (t.from_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.from_id)::uuid end)) or exists (select from public.projects p where t.from_kind = 'project' and p.key = t.from_id) or exists (select from public.agent_sessions p where t.from_kind = 'session' and p.id = t.from_id) or exists (select from public.graph_nodes p where p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id))), false);
@@ -11315,90 +11776,6 @@ return null;
 end
 $$;
 revoke all on function public.asks_row_security_propagate() from public;
-create or replace function public.branch_commits_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[]; passed bigint;
-begin
-if tg_op = 'INSERT' then
-if tg_op = 'INSERT' then
-  perform 1 from (with recursive t (named, repo, head_sha, base_sha, received_at, ahead) as (
-		select g.head_sha, g.repo, g.head_sha, g.base_sha, g.received_at, 0 from (select distinct repo, head_sha from (select p.repo, p.head_sha from public.merge_window_merge_groups p, (select (new).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch) n) n
-			cross join lateral (select g.* from public.merge_window_merge_groups g
-				where g.repo = n.repo and g.head_sha = n.head_sha offset 0) g
-		union all
-		select t.named, t.repo, front.head_sha, front.base_sha, front.received_at, t.ahead + 1 from t
-			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
-			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
-	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
-	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
-		from t order by repo, head_sha) c join public.merge_window_merge_groups p using (repo, head_sha) order by c.place, p.repo, p.head_sha for update of p;
-end if;
-update public.merge_window_merge_groups p set "target_project_keys" = p."target_project_keys" from (select (new).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_merge_window_merge_groups', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_window_merge_groups', true), ''), '0')::bigint + passed)::text, true);
-end if;
-else
-  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.branch is distinct from old.branch or new.on_branch is distinct from old.on_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then return null; end if;
-  if old.target_project_keys is null and new.target_project_keys is not null then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['merge_window_merge_groups']) then return null; end if;
-  end if;
-  perform 1 from public.branch_commits held where held.ctid = new.ctid for update;
-if (new.branch is distinct from old.branch or new.on_branch is distinct from old.on_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_window_merge_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.branch is distinct from old.branch or new.on_branch is distinct from old.on_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
-  perform 1 from (with recursive t (named, repo, head_sha, base_sha, received_at, ahead) as (
-		select g.head_sha, g.repo, g.head_sha, g.base_sha, g.received_at, 0 from (select distinct repo, head_sha from (select p.repo, p.head_sha from public.merge_window_merge_groups p, (select (new).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch) n) n
-			cross join lateral (select g.* from public.merge_window_merge_groups g
-				where g.repo = n.repo and g.head_sha = n.head_sha offset 0) g
-		union all
-		select t.named, t.repo, front.head_sha, front.base_sha, front.received_at, t.ahead + 1 from t
-			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
-			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
-	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
-	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
-		from t order by repo, head_sha) c join public.merge_window_merge_groups p using (repo, head_sha) order by c.place, p.repo, p.head_sha for update of p;
-end if;
-update public.merge_window_merge_groups p set "target_project_keys" = p."target_project_keys" from (select (new).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_merge_window_merge_groups', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_window_merge_groups', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.branch is distinct from old.branch or new.on_branch is distinct from old.on_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_window_merge_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.branch is distinct from old.branch or new.on_branch is distinct from old.on_branch or new.repo is distinct from old.repo or new.sha is distinct from old.sha) then
-  perform 1 from (with recursive t (named, repo, head_sha, base_sha, received_at, ahead) as (
-		select g.head_sha, g.repo, g.head_sha, g.base_sha, g.received_at, 0 from (select distinct repo, head_sha from (select p.repo, p.head_sha from public.merge_window_merge_groups p, (select (old).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch) n) n
-			cross join lateral (select g.* from public.merge_window_merge_groups g
-				where g.repo = n.repo and g.head_sha = n.head_sha offset 0) g
-		union all
-		select t.named, t.repo, front.head_sha, front.base_sha, front.received_at, t.ahead + 1 from t
-			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
-			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
-	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
-	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
-	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
-		from t order by repo, head_sha) c join public.merge_window_merge_groups p using (repo, head_sha) order by c.place, p.repo, p.head_sha for update of p;
-end if;
-update public.merge_window_merge_groups p set "target_project_keys" = p."target_project_keys" from (select (old).*) t where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_merge_window_merge_groups', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_window_merge_groups', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-end if;
-return null;
-end
-$$;
-revoke all on function public.branch_commits_row_security_propagate() from public;
 create or replace function public.check_results_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;
@@ -13009,59 +13386,78 @@ declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
-  perform 1 from public.delivery_runs t, (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.run_id for update of t;
+  perform 1 from public.delivery_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.ci_workflow_runs t, (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.run_id, t.run_attempt for update of t;
+  perform 1 from public.ci_workflow_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.run_id, t.run_attempt for update of t;
 end if;
-update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.ci_check_runs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_run_id for update of t;
+  perform 1 from public.ci_check_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_run_id for update of t;
 end if;
-update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.ci_check_suites t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_suite_id for update of t;
+  perform 1 from public.ci_check_suites t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_suite_id for update of t;
 end if;
-update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_suites', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_suites', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.ci_commit_statuses t, (select (new).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.head_sha, t.context for update of t;
+  perform 1 from public.ci_commit_statuses t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.head_sha, t.context for update of t;
 end if;
-update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_commit_statuses', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_commit_statuses', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.ci_workflow_jobs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.job_id for update of t;
+  perform 1 from public.ci_workflow_jobs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.job_id for update of t;
 end if;
-update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_jobs', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not t.on_default_branch and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.commit_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.commit_sha or p.commits @> jsonb_build_array(t.commit_sha))) or (t.merge_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.merge_sha or p.commits @> jsonb_build_array(t.merge_sha)));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
 end if;
 update public.merge_bot_merges t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.id = t.staging;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_merges', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_merges', true), ''), '0')::bigint + passed)::text, true);
 end if;
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.sha = t.group_sha;
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.group_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.group_sha or p.commits @> jsonb_build_array(t.group_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
@@ -13077,130 +13473,180 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_staging_pushes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_staging_pushes', true), ''), '0')::bigint + passed)::text, true);
 end if;
 else
-  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then return null; end if;
+  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then return null; end if;
   if old.target_project_keys is null and new.target_project_keys is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['delivery_runs', 'ci_workflow_runs', 'ci_check_runs', 'ci_check_suites', 'ci_commit_statuses', 'ci_workflow_jobs', 'merge_bot_merges', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_pushes']) then return null; end if;
+    if not (started && array['delivery_runs', 'ci_workflow_runs', 'ci_check_runs', 'ci_check_suites', 'ci_commit_statuses', 'ci_workflow_jobs', 'branch_commits', 'commit_holds', 'commit_pull_reads', 'merge_bot_merges', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_pushes']) then return null; end if;
   end if;
   perform 1 from public.merge_bot_stagings held where held.ctid = new.ctid for update;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'delivery_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.delivery_runs t, (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.run_id for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'delivery_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.delivery_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'delivery_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.delivery_runs t, (select (old).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.run_id for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'delivery_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.delivery_runs t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_workflow_runs t, (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.run_id, t.run_attempt for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_workflow_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.run_id, t.run_attempt for update of t;
 end if;
-update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_workflow_runs t, (select (old).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.run_id, t.run_attempt for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_workflow_runs t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.run_id, t.run_attempt for update of t;
 end if;
-update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_check_runs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_run_id for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_check_runs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_run_id for update of t;
 end if;
-update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_check_runs t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_run_id for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_check_runs t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_run_id for update of t;
 end if;
-update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_suites' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_check_suites t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_suite_id for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_suites' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_check_suites t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_suite_id for update of t;
 end if;
-update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_suites', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_suites', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_suites' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_check_suites t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.check_suite_id for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_check_suites' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_check_suites t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.check_suite_id for update of t;
 end if;
-update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_suites', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_suites', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_commit_statuses' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_commit_statuses t, (select (new).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.head_sha, t.context for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_commit_statuses' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_commit_statuses t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.head_sha, t.context for update of t;
 end if;
-update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_commit_statuses', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_commit_statuses', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_commit_statuses' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_commit_statuses t, (select (old).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.repo, t.head_sha, t.context for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_commit_statuses' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_commit_statuses t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.repo, t.head_sha, t.context for update of t;
 end if;
-update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_commit_statuses', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_commit_statuses', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_jobs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_workflow_jobs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.job_id for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_jobs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_workflow_jobs t, (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.job_id for update of t;
 end if;
-update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_jobs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_jobs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
-  perform 1 from public.ci_workflow_jobs t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo) order by t.job_id for update of t;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'ci_workflow_jobs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha or new.id is distinct from old.id) then
+  perform 1 from public.ci_workflow_jobs t, (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha)) order by t.job_id for update of t;
 end if;
-update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.sha = t.head_sha and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.head_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and lower(p.repo) = lower(t.repo) and (p.sha = t.head_sha or p.commits @> jsonb_build_array(t.head_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_jobs', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'branch_commits' = any(started)) then
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not t.on_default_branch and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'branch_commits' = any(started)) then
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and not t.on_default_branch and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'commit_holds' = any(started)) then
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.commit_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.commit_sha or p.commits @> jsonb_build_array(t.commit_sha))) or (t.merge_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.merge_sha or p.commits @> jsonb_build_array(t.merge_sha)));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'commit_holds' = any(started)) then
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (t.commit_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.commit_sha or p.commits @> jsonb_build_array(t.commit_sha))) or (t.merge_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.merge_sha or p.commits @> jsonb_build_array(t.merge_sha)));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'commit_pull_reads' = any(started)) then
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'commit_pull_reads' = any(started)) then
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.sha or p.commits @> jsonb_build_array(t.sha));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.id is distinct from old.id or new.repo is distinct from old.repo) and (started is null or 'merge_bot_merges' = any(started)) then
@@ -13217,15 +13663,15 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_merges', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_merges', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.sha = t.group_sha;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_bot_run_causes' = any(started)) then
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.group_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.group_sha or p.commits @> jsonb_build_array(t.group_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.sha = t.group_sha;
+if (new.commits is distinct from old.commits or new.repo is distinct from old.repo or new.sha is distinct from old.sha) and (started is null or 'merge_bot_run_causes' = any(started)) then
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.group_sha = any(array(select p.sha union all select listed.sha #>> '{}' from jsonb_path_query(p.commits, '$[*]') listed(sha))) and lower(p.repo) = lower(t.repo) and (p.sha = t.group_sha or p.commits @> jsonb_build_array(t.group_sha));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
@@ -13272,23 +13718,25 @@ if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.merge_window_merge_groups t, (select (new).*) p where not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha order by t.received_at, t.repo, t.head_sha for update of t;
 end if;
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_window_merge_groups', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_window_merge_groups', true), ''), '0')::bigint + passed)::text, true);
 end if;
 if tg_op = 'INSERT' then
-  perform 1 from public.delivery_runs t, (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
+  perform 1 from public.delivery_runs t, (select (new).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
@@ -13333,31 +13781,44 @@ get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_jobs', true), ''), '0')::bigint + passed)::text, true);
 end if;
-update public.merge_bot_run_causes p set "target_project_keys" = p."target_project_keys" from (select (new).*) t where p.repo = t.repo and p.group_sha = t.head_sha and t.head_ref <> '';
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not t.on_default_branch and p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.repo = lower(t.repo) and p.head_sha = t.commit_sha) or (p.repo = lower(t.repo) and p.head_sha = t.merge_sha);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.group_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
 end if;
 else
-  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then return null; end if;
+  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then return null; end if;
   if old.target_project_keys is null and new.target_project_keys is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['merge_window_merge_groups', 'delivery_runs', 'ci_workflow_runs', 'ci_check_runs', 'ci_check_suites', 'ci_commit_statuses', 'ci_workflow_jobs', 'merge_bot_run_causes']) then return null; end if;
+    if not (started && array['merge_window_merge_groups', 'delivery_runs', 'ci_workflow_runs', 'ci_check_runs', 'ci_check_suites', 'ci_commit_statuses', 'ci_workflow_jobs', 'branch_commits', 'commit_holds', 'commit_pull_reads', 'merge_bot_run_causes']) then return null; end if;
   end if;
   perform 1 from public.merge_window_merge_groups held where held.ctid = new.ctid for update;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'merge_window_merge_groups' = any(started)) then
+if (started is null or 'merge_window_merge_groups' = any(started)) then
 if current_setting('dispatch.key_fill', true) is distinct from 'merge_window_merge_groups' then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.merge_window_merge_groups t, (select (new).*) p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha) and not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null) order by t.received_at, t.repo, t.head_sha for update of t;
 end if;
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha) and not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null);
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
@@ -13367,17 +13828,15 @@ end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'merge_window_merge_groups' = any(started)) then
 if current_setting('dispatch.key_fill', true) is distinct from 'merge_window_merge_groups' then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.merge_window_merge_groups t, (select (old).*) p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha) and not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null) order by t.received_at, t.repo, t.head_sha for update of t;
 end if;
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, ''))) and p.repo = t.repo and p.head_sha = t.base_sha) and not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null);
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
@@ -13385,28 +13844,36 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'delivery_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
-  perform 1 from public.delivery_runs t, (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
+if (started is null or 'delivery_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.delivery_runs t, (select (new).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'delivery_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
-  perform 1 from public.delivery_runs t, (select (old).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.delivery_runs t, (select (old).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.run_id for update of t;
 end if;
-update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not (exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = t.head_branch) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not (coalesce((select case when r.read_at is null or b.read_at >= r.read_at
+	then b.default_branch else r.default_branch end from (values (t.repo)) h(repo) left join public.merge_window_repositories r on r.repo = lower(h.repo)
+	left join public.repository_default_branches b on b.repo = lower(h.repo) where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour') = t.head_branch, false) and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_delivery_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_workflow_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (started is null or 'ci_workflow_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_workflow_runs t, (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.run_id, t.run_attempt for update of t;
 end if;
 update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13416,7 +13883,7 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_workflow_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_workflow_runs t, (select (old).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.run_id, t.run_attempt for update of t;
 end if;
 update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not ((t.on_default_branch and not starts_with(t.event, 'pull_request')) is true) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13425,8 +13892,8 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_check_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (started is null or 'ci_check_runs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_check_runs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.check_run_id for update of t;
 end if;
 update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13436,7 +13903,7 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_check_runs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_check_runs t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.check_run_id for update of t;
 end if;
 update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13445,8 +13912,8 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_runs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_runs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_check_suites' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (started is null or 'ci_check_suites' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_check_suites t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.check_suite_id for update of t;
 end if;
 update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13456,7 +13923,7 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_check_suites' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_check_suites t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.check_suite_id for update of t;
 end if;
 update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.check_suite_id = t.check_suite_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13465,8 +13932,8 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_check_suites', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_check_suites', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_commit_statuses' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (started is null or 'ci_commit_statuses' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_commit_statuses t, (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.head_sha, t.context for update of t;
 end if;
 update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13476,7 +13943,7 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_commit_statuses' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_commit_statuses t, (select (old).*) p where p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.repo, t.head_sha, t.context for update of t;
 end if;
 update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13485,8 +13952,8 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_commit_statuses', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_commit_statuses', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_workflow_jobs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (started is null or 'ci_workflow_jobs' = any(started)) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_workflow_jobs t, (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.job_id for update of t;
 end if;
 update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13496,7 +13963,7 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'ci_workflow_jobs' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo or new.head_ref is distinct from old.head_ref) then
+if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
   perform 1 from public.ci_workflow_jobs t, (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha order by t.job_id for update of t;
 end if;
 update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.run_id = t.run_id and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request')) and p.repo = lower(t.repo) and p.head_sha = t.head_sha;
@@ -13505,15 +13972,57 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ci_workflow_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_ci_workflow_jobs', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.head_ref is distinct from old.head_ref or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes p set "target_project_keys" = p."target_project_keys" from (select (new).*) t where p.repo = t.repo and p.group_sha = t.head_sha and t.head_ref <> '';
+if (started is null or 'branch_commits' = any(started)) then
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where not t.on_default_branch and p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'branch_commits' = any(started)) then
+update public.branch_commits t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where not t.on_default_branch and p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_branch_commits', (coalesce(nullif(current_setting('dispatch.keys_passed_branch_commits', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (started is null or 'commit_holds' = any(started)) then
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (p.repo = lower(t.repo) and p.head_sha = t.commit_sha) or (p.repo = lower(t.repo) and p.head_sha = t.merge_sha);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'commit_holds' = any(started)) then
+update public.commit_holds t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (p.repo = lower(t.repo) and p.head_sha = t.commit_sha) or (p.repo = lower(t.repo) and p.head_sha = t.merge_sha);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_holds', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_holds', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (started is null or 'commit_pull_reads' = any(started)) then
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'commit_pull_reads' = any(started)) then
+update public.commit_pull_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = lower(t.repo) and p.head_sha = t.sha;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_commit_pull_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_commit_pull_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (started is null or 'merge_bot_run_causes' = any(started)) then
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = lower(t.repo) and p.head_sha = t.group_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.head_ref is distinct from old.head_ref or new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes p set "target_project_keys" = p."target_project_keys" from (select (old).*) t where p.repo = t.repo and p.group_sha = t.head_sha and t.head_ref <> '';
+if (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) and (started is null or 'merge_bot_run_causes' = any(started)) then
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = lower(t.repo) and p.head_sha = t.group_sha;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
@@ -14060,9 +14569,6 @@ begin
 if tg_op = 'INSERT' then
   started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
 if tg_op = 'INSERT' then
-  perform 1 from (select t.* from public.branch_commits t, (select (new).*) p where p.head_sha = t.sha and (p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) t, public.merge_window_merge_groups p where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch order by p.received_at, p.repo, p.head_sha for no key update of p;
-end if;
-if tg_op = 'INSERT' then
   perform 1 from (with recursive t (named, repo, head_sha, base_sha, received_at, ahead) as (
 		select g.head_sha, g.repo, g.head_sha, g.base_sha, g.received_at, 0 from (select distinct repo, head_sha from (select t.repo, t.head_sha from public.merge_window_merge_groups t, (select (new).*) p where (p.head_sha = t.head_sha and (p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) and ('merge_window_merge_groups' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null))) n) n
 			cross join lateral (select g.* from public.merge_window_merge_groups g
@@ -14072,8 +14578,7 @@ if tg_op = 'INSERT' then
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14199,16 +14704,6 @@ else
     if not (started && array['merge_window_merge_groups', 'merge_bot_stagings', 'delivery_runs', 'ci_workflow_runs', 'ci_check_runs', 'ci_check_suites', 'ci_commit_statuses', 'ci_workflow_jobs', 'branch_commits', 'deploys', 'ci_check_map_heads', 'ci_check_maps', 'commit_holds', 'commit_pull_reads', 'merge_bot_run_causes', 'merge_bot_staging_cancels', 'merge_bot_staging_pushes', 'merge_bot_tree_checks']) then return null; end if;
   end if;
   perform 1 from public.pull_request_item_heads held where held.ctid = new.ctid for update;
-if (started is null or 'branch_commits' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
-  perform 1 from (select t.* from public.branch_commits t, (select (new).*) p where p.head_sha = t.sha and (p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) t, public.merge_window_merge_groups p where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch order by p.received_at, p.repo, p.head_sha for no key update of p;
-end if;
-end if;
-if (new.head_sha is distinct from old.head_sha or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) and (started is null or 'branch_commits' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
-  perform 1 from (select t.* from public.branch_commits t, (select (old).*) p where p.head_sha = t.sha and (p.repo = regexp_replace(lower(t.repo), '\.git$', '') or p.read_via <> '' and p.read_via = regexp_replace(lower(t.repo), '\.git$', ''))) t, public.merge_window_merge_groups p where p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch order by p.received_at, p.repo, p.head_sha for no key update of p;
-end if;
-end if;
 if (started is null or 'merge_window_merge_groups' = any(started)) then
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
   perform 1 from (with recursive t (named, repo, head_sha, base_sha, received_at, ahead) as (
@@ -14220,8 +14715,7 @@ if (new.target_project_keys is distinct from old.target_project_keys or new.targ
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14243,8 +14737,7 @@ if (new.target_project_keys is distinct from old.target_project_keys or new.targ
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14570,8 +15063,7 @@ if tg_op = 'INSERT' then
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14622,7 +15114,7 @@ get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_pull_request_claims', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_pull_request_claims', true), ''), '0')::bigint + passed)::text, true);
 end if;
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where ((t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)))) and ('merge_bot_run_causes' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where ((t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)))) and ('merge_bot_run_causes' = any(started) or not ((t.target_project_keys is null) or t.source_rule_required is null or t.words_unread is null));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
@@ -14772,8 +15264,7 @@ if (new.target_project_keys is distinct from old.target_project_keys or new.targ
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14795,8 +15286,7 @@ if (new.target_project_keys is distinct from old.target_project_keys or new.targ
 			join public.merge_window_merge_groups front on front.repo = t.repo and front.head_sha = t.base_sha
 			where t.ahead < 100 and not (exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = t.base_sha
 	and run_row.on_default_branch and not starts_with(run_row.event, 'pull_request'))
-	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = held.branch)))
+	or exists (select from public.branch_commits held where held.sha = t.base_sha and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(t.base_sha, '')))
 	) select distinct on (repo, head_sha) repo, head_sha, array_agg(received_at) over (partition by repo, named order by ahead desc) as place
 		from t order by repo, head_sha) c join public.merge_window_merge_groups t using (repo, head_sha) order by c.place, t.repo, t.head_sha for update of t;
@@ -14918,14 +15408,14 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)));
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_run_causes' = any(started)) then
-update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^(?:refs/heads/)?gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)));
+update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number))) and p.repo = regexp_replace(lower(t.repo), '\.git$', '') and p.number = any(array(select case when listed.number::text ~ '^[1-9][0-9]{0,9}$' then case when listed.number::text::bigint <= 2147483647 then listed.number::text::integer end end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)));
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_merge_bot_run_causes', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_run_causes', true), ''), '0')::bigint + passed)::text, true);

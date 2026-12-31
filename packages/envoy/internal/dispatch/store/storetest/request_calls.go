@@ -469,14 +469,11 @@ var (
 	catalogueSearchedTables = []string{
 		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "issues", "messages", "projects", "search_items",
 	}
-	// The rows are those of storedrowstest, whose project HUSH alone names a repository by each kind of link. The rule
-	// asks for the kinds in turn and stops at the first, so only such a repository reaches the later ones.
 	cataloguePullRequestCalls = func(admission string) []OwnerFunctionCall {
 		const (
 			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
 			asked  = `grant select on listed to dispatch_app`
 		)
-		// The harness plants marks by their ids from 1 on and leaves the sequence behind them, so these take ids below 0.
 		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
 			select -row_number() over (), repo, number from listed`
 		return []OwnerFunctionCall{

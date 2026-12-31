@@ -380,19 +380,25 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
 			}
 			before := rowSecurityContentRows(t, catalog.database, []string{name})[name]
 			guard := RowSecurityClasses.guardKeyFill(name, true)
-			if err := catalog.database.fillBriefly(t.Context(), guard, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(t.Context(), keyFillTableSetting(name)); err != nil {
+			relation, column := pgx.Identifier{"public", name}.Sanitize(), pgx.Identifier{columns[0]}.Sanitize()
+			places := rowsAsStored(t, catalog.database, `select tableoid || ' ' || ctid from `+relation+` order by tableoid, ctid`)
+			if len(places) == 0 {
+				t.Fatalf("the direct fill of %s exercised no stored row", name)
+			}
+			for batch := range slices.Chunk(places, int(keyFillRows)) {
+				if err := catalog.database.fillBriefly(t.Context(), guard, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), keyFillTableSetting(name)); err != nil {
+						return err
+					}
+					changed, err := tx.Exec(t.Context(), `update `+relation+` set `+column+` = `+column+` where tableoid || ' ' || ctid = any($1::text[])`, batch)
+					guard.changed = changed.RowsAffected()
+					if err == nil && guard.changed != int64(len(batch)) {
+						return fmt.Errorf("a batch wrote %d of its %d rows", guard.changed, len(batch))
+					}
 					return err
+				}); err != nil {
+					t.Fatalf("the direct fill of %s: %v", name, err)
 				}
-				column := pgx.Identifier{columns[0]}.Sanitize()
-				changed, err := tx.Exec(t.Context(), `update `+pgx.Identifier{"public", name}.Sanitize()+` set `+column+` = `+column)
-				guard.changed = changed.RowsAffected()
-				if err == nil && guard.changed == 0 {
-					return fmt.Errorf("the direct fill of %s exercised no stored row", name)
-				}
-				return err
-			}); err != nil {
-				t.Fatalf("the direct fill of %s: %v", name, err)
 			}
 			if after := rowSecurityContentRows(t, catalog.database, []string{name})[name]; after != before {
 				t.Errorf("the direct fill changed non-key columns of %s\nbefore: %s\nafter: %s", name, before, after)
@@ -506,6 +512,9 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)
+		if fill.settles {
+			guard.allowItemClaims(RowSecurityClasses)
+		}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

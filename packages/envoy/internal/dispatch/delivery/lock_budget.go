@@ -18,10 +18,11 @@ type lockBudget struct {
 	left time.Duration
 }
 
-// WithLockBudget has the stores of heads under ctx wait for locks no longer than budget, all of them together. It is for
-// a request that stores a head beside its answer: it goes on without a store that gives up (lock_timeout, SQLSTATE
-// 55P03), and the next read or webhook stores the head. A store without a budget waits for the pull request's own lock
-// as long as another transaction holds it.
+// WithLockBudget has each store of a head under ctx wait for a lock no longer than what is left of budget, which every
+// wait reduces. A statement that takes several locks can wait that long for each of them. It is for a request that stores
+// a head beside its answer: it goes on without a store that gives up (lock_timeout, SQLSTATE 55P03), and the next read or
+// webhook stores the head. A store without a budget waits for the pull request's own lock as long as another transaction
+// holds it.
 // Results and checks reads, result saves and status writes use it; a plan binding must commit and takes no budget.
 func WithLockBudget(ctx context.Context, budget time.Duration) context.Context {
 	return context.WithValue(ctx, lockBudgetKey{}, &lockBudget{left: budget})

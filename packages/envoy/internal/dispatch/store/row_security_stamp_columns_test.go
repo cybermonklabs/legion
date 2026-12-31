@@ -422,6 +422,17 @@ func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSec
 	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
 }
 
+func settlesLandingOf(ctx context.Context, tx pgx.Tx, held string) (bool, error) {
+	var settled bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(case when t.words_unread and exists (
+			select from public.landed_commits mark where mark.repo = t.repo and mark.commit_sha = t.sha
+		) then public.settle_landed_commit(t.repo, t.sha) else false end), false)
+		from public.branch_commits t where`+held).Scan(&settled); err != nil {
+		return false, fmt.Errorf("settle the landing of a commit: %v", err)
+	}
+	return settled, nil
+}
+
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -530,6 +541,17 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							after, err := read(try, column.name, column.kind, value)
 							if err != nil {
 								return err
+							}
+							if after.keys != after.want && table == "branch_commits" && column.name == "on_branch" {
+								settled, err := settlesLandingOf(ctx, try, held)
+								if err != nil {
+									return err
+								}
+								if settled {
+									if after, err = read(try, column.name, column.kind, value); err != nil {
+										return err
+									}
+								}
 							}
 							tried[column.name]++
 							moved[column.name] = moved[column.name] || after.want != now.want

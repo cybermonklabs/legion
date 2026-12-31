@@ -684,7 +684,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	}
 	for name, table := range needed {
 		entry, found := RowSecurityClasses[name]
-		if !found || !entry.Keyed() || entry.Unkeyed {
+		if !found || !entry.Keyed() || entry.Unkeyed && !entry.sourceRuled() {
 			continue
 		}
 		_, stripped := rowSecurityStoredProtection(t, database, name)

@@ -17,127 +17,175 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The commit that lands is a merge group itself. The groups that stand on it had its pull request too, and lose it now, as
-// do those behind them and the CI rows of all. A push to that pull request, before the landing, changes the same groups. A
-// third session holds the group that both writes need last, or the one that they meet at, until both wait.
+const queueRepo = "octo-org/octo-repo"
+
+var landedGroup, frontGroup, behindGroup, formedAgainGroup = sha("1"), sha("9"), sha("2"), sha("5")
+
+func queueOfGroups(t *testing.T, stored ...string) *itemProtectionRig {
+	t.Helper()
+	r := newItemProtectionRig(t)
+	seedGadgetsIssue(t, r.ctx, r.pool, 502)
+	if _, err := r.pool.Exec(r.ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'before', '{}', now())`, queueRepo); err != nil {
+		t.Fatal(err)
+	}
+	for _, head := range []PullRequestHead{
+		crossingHead(queueRepo, 6, "HIDE-1", formerH3, formerHeadsAt(0)),
+		crossingHead(queueRepo, 7, r.away, formerH0, formerHeadsAt(0)),
+		crossingHead(queueRepo, 8, r.away, formerH1, formerHeadsAt(0)),
+	} {
+		if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+		storeWholeReadNamingNothing(t, r.ctx, r.pool, queueRepo, head.Number)
+	}
+	if _, err := r.pool.Exec(r.ctx, `
+		insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, received_at)
+		select $1, made.sha, 'gh-readonly-queue/main/pr-' || made.number || '-' || made.base, made.base, now() - made.age
+		from (values ($2::text, 6, 'before', interval '2 minutes'), ($3, 7, $2, interval '1 minute'), ($4, 8, $3, interval '1 minute'), ($5, 8, $2, interval '0'))
+			made(sha, number, base, age)
+		where made.sha = any($6::text[])`, queueRepo, landedGroup, frontGroup, behindGroup, formedAgainGroup, stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitChecks(r.ctx, r.pool, 1, "in_progress", "", stored...); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func landGroup(t *testing.T, r *itemProtectionRig) {
+	t.Helper()
+	if _, err := RecordWindowEnvelope(r.ctx, r.pool, []string{queueRepo},
+		fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/main","before":"before","after":%q}`, queueRepo, landedGroup)); err != nil {
+		t.Fatalf("land the commit: %v", err)
+	}
+}
+
+func queueKeys(t *testing.T, r *itemProtectionRig) string {
+	t.Helper()
+	rows, err := r.pool.Query(r.ctx, `
+		select format('item %s: %s, unread %s', number, target_project_keys, words_unread) from pull_request_items
+		union all select format('group %s: %s, unread %s', head_sha, target_project_keys, words_unread) from merge_window_merge_groups
+		union all select format('check run %s: %s, unread %s', check_run_id, target_project_keys, words_unread) from ci_check_runs
+		order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(keys, "\n")
+}
+
+func settlementWaitsForItsRows(t *testing.T, r *itemProtectionRig) {
+	t.Helper()
+	claimMarkExec(t, r.pool, `alter function public.settle_landed_commit(text, text) set lock_timeout = '1min'`)
+}
+
+func settlesLandings(ctx context.Context, pool *store.Pool) error {
+	left, err := (&store.Store{Pool: pool}).SettleLandedCommits(ctx)
+	if err == nil && left != 0 {
+		err = fmt.Errorf("%d landed commits are left", left)
+	}
+	return err
+}
+
+// Two groups stand on a commit that Dispatch knows nothing of, until a push tells that it has landed. The settlement of
+// that landing opens them, those behind them and the CI rows of all. A push to a pull request behind, and a batch of the
+// CI rows, take the same groups. So does a push to a pull request in front of them all. A third session holds the group
+// that both writes need last, or the one that they meet at, until both wait.
+//
+// The settlement steps back from a row that stays held for 200 ms. That ends a cycle before PostgreSQL looks for one, so
+// here the settlement waits for longer.
 func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
-	const repo = "octo-org/octo-repo"
-	landed, front, behind, formedAgain := sha("1"), sha("9"), sha("2"), sha("5")
-	rig := func(t *testing.T, commits []string) *itemProtectionRig {
-		t.Helper()
-		r := newItemProtectionRig(t)
-		seedGadgetsIssue(t, r.ctx, r.pool, 502)
-		if _, err := r.pool.Exec(r.ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'before', '{}', now())`, repo); err != nil {
-			t.Fatal(err)
-		}
-		for _, head := range []PullRequestHead{
-			crossingHead(repo, 6, "HIDE-1", formerH3, formerHeadsAt(0)),
-			crossingHead(repo, 7, r.away, formerH0, formerHeadsAt(0)),
-			crossingHead(repo, 8, r.away, formerH1, formerHeadsAt(0)),
-		} {
-			if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := r.pool.Exec(r.ctx, `
-			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, received_at)
-			select $1, made.sha, 'gh-readonly-queue/main/pr-' || made.number || '-' || made.base, made.base, now() - made.age
-			from (values ($2::text, 6, 'before', interval '2 minutes'), ($3, 7, $2, interval '1 minute'), ($4, 8, $3, interval '1 minute'), ($5, 8, $2, interval '0'))
-				made(sha, number, base, age)
-			where made.sha = $2 or made.sha = any($6::text[])`, repo, landed, front, behind, formedAgain, commits); err != nil {
-			t.Fatal(err)
-		}
-		if err := commitChecks(r.ctx, r.pool, 1, "in_progress", "", commits...); err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	keys := func(t *testing.T, r *itemProtectionRig) string {
-		t.Helper()
-		rows, err := r.pool.Query(r.ctx, `
-			select format('item %s: %s', number, target_project_keys) from pull_request_items
-			union all select format('group %s: %s', head_sha, target_project_keys) from merge_window_merge_groups
-			union all select format('check run %s: %s', check_run_id, target_project_keys) from ci_check_runs
-			order by 1`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Join(keys, "\n")
-	}
-	type writer func(*itemProtectionRig) crossingWriter
-	lands := func(*itemProtectionRig) crossingWriter {
-		return crossingWriter{"the landing", func(ctx context.Context, pool *store.Pool) error {
-			_, err := RecordWindowEnvelope(ctx, pool, []string{repo}, fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/main","before":"before","after":%q}`, repo, landed))
-			return err
+	settles := crossingWriter{"the settlement of the landing", settlesLandings}
+	batch := func(commits ...string) crossingWriter {
+		return crossingWriter{"the batch", func(ctx context.Context, pool *store.Pool) error {
+			return commitChecks(ctx, pool, 11, "completed", "success", commits...)
 		}}
 	}
-	batch := func(commits ...string) writer {
-		return func(*itemProtectionRig) crossingWriter {
-			return crossingWriter{"the batch", func(ctx context.Context, pool *store.Pool) error {
-				return commitChecks(ctx, pool, 11, "completed", "success", commits...)
-			}}
-		}
-	}
-	push := func(name string, number, issue int, replaced, commit string) writer {
-		return func(r *itemProtectionRig) crossingWriter {
-			return crossingWriter{name, func(ctx context.Context, pool *store.Pool) error {
-				pushed := crossingHead(repo, number, fmt.Sprintf("GDGT-%d", issue), commit, formerHeadsAt(20))
-				pushed.Before, pushed.FromEvent = replaced, true
-				return UpsertPullRequestHead(ctx, pool, nil, pushed)
-			}}
-		}
+	push := func(name string, number, issue int, replaced, commit string) crossingWriter {
+		return crossingWriter{name, func(ctx context.Context, pool *store.Pool) error {
+			pushed := crossingHead(queueRepo, number, fmt.Sprintf("GDGT-%d", issue), commit, formerHeadsAt(20))
+			pushed.Before, pushed.FromEvent = replaced, true
+			return UpsertPullRequestHead(ctx, pool, nil, pushed)
+		}}
 	}
 	pushInFront, pushBehind := push("the push in front", 6, 502, formerH3, sha("e")), push("the push behind", 8, 501, formerH1, formerH2)
-	one, two := []string{front, behind}, []string{front, behind, formedAgain}
+	one, two := []string{frontGroup, behindGroup}, []string{frontGroup, behindGroup, formedAgainGroup}
 	for _, row := range []struct {
 		name       string
 		groups     []string
+		lands      bool
 		held       string
-		one, other writer
+		one, other crossingWriter
 	}{
-		{"a landing and a batch of the CI rows of both groups", one, front, lands, batch(front, behind)},
-		{"a landing and a push to the pull request behind", one, behind, lands, pushBehind},
-		{"a landing and a batch of the CI rows of two branches of the queue", two, formedAgain, lands, batch(behind, formedAgain)},
-		{"a landing and a push to a pull request with a group in both branches", two, formedAgain, lands, pushBehind},
-		{"a push in front of both branches and one to a pull request with a group in each", two, formedAgain, pushInFront, pushBehind},
+		{"a landing and a batch of the CI rows of both groups", one, true, frontGroup, settles, batch(frontGroup, behindGroup)},
+		{"a landing and a push to the pull request behind", one, true, behindGroup, settles, pushBehind},
+		{"a landing and a batch of the CI rows of two branches of the queue", two, true, formedAgainGroup, settles, batch(behindGroup, formedAgainGroup)},
+		{"a landing and a push to a pull request with a group in both branches", two, true, formedAgainGroup, settles, pushBehind},
+		{"a push in front of both branches and one to a pull request with a group in each", append([]string{landedGroup}, two...), false, formedAgainGroup, pushInFront, pushBehind},
 	} {
 		for _, swapped := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, swapped %t", row.name, swapped), func(t *testing.T) {
 				t.Parallel()
-				crossed, sequence := rig(t, row.groups), rig(t, row.groups)
-				before := keys(t, crossed)
-				inOrder := func(r *itemProtectionRig) (first, second crossingWriter) {
-					if swapped {
-						return row.other(r), row.one(r)
+				crossed, sequence := queueOfGroups(t, row.groups...), queueOfGroups(t, row.groups...)
+				if row.lands {
+					for _, r := range []*itemProtectionRig{crossed, sequence} {
+						landGroup(t, r)
+						settlementWaitsForItsRows(t, r)
 					}
-					return row.one(r), row.other(r)
 				}
-				first, second := inOrder(crossed)
+				before := queueKeys(t, crossed)
+				first, second := row.one, row.other
+				if swapped {
+					first, second = second, first
+				}
 				if !crossBehindALock(t, crossed.pool, fmt.Sprintf(`select 1 from merge_window_merge_groups where head_sha = '%s' for update`, row.held), first, second) {
 					t.Fatalf("%s ended before %s, so the two did not cross", second.name, first.name)
 				}
-				first, second = inOrder(sequence)
 				for _, write := range []crossingWriter{first, second} {
 					if err := write.run(sequence.ctx, sequence.pool); err != nil {
 						t.Fatalf("%s, in sequence: %v", write.name, err)
 					}
 				}
-				got, want := keys(t, crossed), keys(t, sequence)
+				got, want := queueKeys(t, crossed), queueKeys(t, sequence)
 				if got != want {
 					t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
 				}
-				if got == before {
-					t.Errorf("neither write changed a key, so none was passed on:\n%s", got)
+				if group := "group " + frontGroup; keyLine(got, group) == keyLine(before, group) {
+					t.Errorf("the group in front keeps %q, so no write in front of it passed anything on", keyLine(got, group))
 				}
 			})
 		}
 	}
+}
+
+// The commit that lands is a merge group itself. The groups behind it had its pull request too, and lose it now, as do
+// their CI rows. The landed group keeps it.
+func TestAGroupThatLandsTakesItsPullRequestFromTheGroupsBehind(t *testing.T) {
+	t.Parallel()
+	r := queueOfGroups(t, landedGroup, frontGroup, behindGroup)
+	requireHidden := func(when string, behind bool) {
+		t.Helper()
+		keys := queueKeys(t, r)
+		for _, commit := range []string{landedGroup, frontGroup, behindGroup} {
+			for _, row := range []string{"group " + commit + ":", fmt.Sprintf("check run %d:", 7000+int(commit[0]))} {
+				want := commit == landedGroup || behind
+				if line := keyLine(keys, row); line == "" || strings.Contains(line, "HIDE") != want {
+					t.Errorf("%s a row is %q, want the project of the pull request in front: %t", when, line, want)
+				}
+			}
+		}
+	}
+	requireHidden("before the landing", true)
+	landGroup(t, r)
+	if err := settlesLandings(r.ctx, r.pool); err != nil {
+		t.Fatal(err)
+	}
+	requireHidden("after the landing", false)
 }
 
 func commitChecks(ctx context.Context, pool *store.Pool, seq uint64, status, conclusion string, commits ...string) error {

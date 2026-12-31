@@ -159,10 +159,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
 }
 
-// besidePredicate is whether the reader reads the row that a row of name is about. It asks with the reader's own rights, so
-// the policy of beside.Table decides. A reader who sees every project also reads a row about one that is not stored.
 func besidePredicate(name, alias string, beside RowSecurityParent, viewer RowSecurityViewer) string {
-	// Inside the subquery a bare column would be the other row's.
 	outer := cmp.Or(alias, name)
 	column := func(column string) string { return pgx.Identifier{outer, column}.Sanitize() }
 	everything := "(" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"

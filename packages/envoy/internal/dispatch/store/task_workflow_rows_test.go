@@ -154,6 +154,11 @@ func taskWorkflowKeyCases() []rowSecurityKeyCase {
 				contentWant(t, database, `select target_project_keys::text || ':' || source_rule_required::text from repository_default_branches`, "{}:true")
 			},
 		},
+	}
+}
+
+func taskWorkflowRepositoryKeyCases() []rowSecurityKeyCase {
+	return []rowSecurityKeyCase{
 		taskWorkflowRepositoryKeyCase("workflow_task_pull_requests"),
 		taskWorkflowRepositoryKeyCase("workflow_task_carried_heads"),
 		taskWorkflowRepositoryKeyCase("workflow_task_readiness_repositories"),
@@ -235,6 +240,7 @@ func taskWorkflowRepositoryKeyCase(table string) rowSecurityKeyCase {
 			contentExec(t, database, `insert into repository_default_branches (repo, default_branch, read_at)
 				values ('acme/tasks', 'main', now())`)
 			contentExec(t, database, `insert into workflow_task_readiness_repositories (repo) values ('acme/tasks')`)
+			settleItems(t, database)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			want := "{}:true:false"
@@ -256,26 +262,12 @@ func taskWorkflowRepositoryKeyCase(table string) rowSecurityKeyCase {
 	} else {
 		fixture.MoveNotApplicable = "These rows name no pull request and keep empty targets and a required source rule; project visibility and repository naming change the policy's answer without changing these stored keys."
 	}
-	switch table {
-	case "workflow_task_carried_heads":
-		fixture.WriteOld = func(t *testing.T, database *Store) {
-			contentExec(t, database, `update workflow_task_carried_heads set joined_withdrawn = true`)
-		}
-	case "repository_default_branches":
-		fixture.WriteOld = func(t *testing.T, database *Store) {
-			contentExec(t, database, `update repository_default_branches set read_at = read_at + interval '1 second'`)
-		}
-	case "workflow_task_pull_requests":
-		fixture.WriteOldNotApplicable = "bindTaskPull inserts a permanent binding with ON CONFLICT DO NOTHING; no production UPDATE of a binding was found."
-	case "workflow_task_readiness_repositories":
-		fixture.WriteOldNotApplicable = "ConfigureTaskReadinessRepositories deletes absent repositories and inserts missing ones; it never updates an existing row."
-	}
 	return fixture
 }
 
 func TestATaskRowNeedsItsParents(t *testing.T) {
 	t.Parallel()
-	for _, fixture := range taskWorkflowKeyCases() {
+	for _, fixture := range slices.Concat(taskWorkflowKeyCases(), taskWorkflowRepositoryKeyCases()) {
 		t.Run(fixture.Name, func(t *testing.T) {
 			database := openTestStore(t)
 			for _, name := range fixture.Tables {
@@ -335,7 +327,7 @@ func TestATaskRowNeedsItsParents(t *testing.T) {
 func TestEveryTaskWorkflowKeyCanBeSelectedForAFill(t *testing.T) {
 	t.Parallel()
 	var keyed, ruled []string
-	for _, fixture := range taskWorkflowKeyCases() {
+	for _, fixture := range slices.Concat(taskWorkflowKeyCases(), taskWorkflowRepositoryKeyCases()) {
 		for _, name := range fixture.Tables {
 			table := RowSecurityClasses[name]
 			if table.installed() && table.Keyed() && !table.View {

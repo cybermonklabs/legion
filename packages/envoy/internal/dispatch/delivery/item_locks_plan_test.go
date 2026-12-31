@@ -19,7 +19,7 @@ func seedItemLockHistory(t *testing.T) *store.Store {
 		}
 	}
 	tables := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "merge_window_merge_groups",
-		"merge_bot_stagings", "delivery_runs", "branch_commits", "merge_window_repositories"}
+		"merge_bot_stagings", "delivery_runs", "branch_commits", "merge_window_repositories", "ci_workflow_runs"}
 	for _, table := range tables {
 		exec(`alter table ` + table + ` disable trigger user`)
 	}
@@ -36,10 +36,14 @@ func seedItemLockHistory(t *testing.T) *store.Store {
 		select 'acme/gadgets', 'group-' || n, 'gh-readonly-queue/main/pr-' || n || '-base',
 			case when n <= 5001 and n % 10 = 1 then 'landed-' || n else 'group-' || n - 1 end,
 			now() - (7000 - n) * interval '1 hour', case when n <= 5000 then now() end from generate_series(1, 5030) n`)
-	exec(`insert into branch_commits (repo, branch, sha, on_branch)
-		select 'acme/gadgets', 'main', 'landed-' || n, true from generate_series(1, 5001) n where n % 10 = 1`)
-	exec(`insert into branch_commits (repo, branch, sha, on_branch)
-		select 'acme/gadgets', 'main', 'group-' || n, true from generate_series(1, 5000) n`)
+	exec(`insert into branch_commits (repo, branch, sha, on_branch, on_default_branch)
+		select 'acme/gadgets', 'main', 'landed-' || n, true, true from generate_series(1, 5001) n where n % 10 = 1`)
+	exec(`insert into branch_commits (repo, branch, sha, on_branch, on_default_branch)
+		select 'acme/gadgets', 'main', 'group-' || n, true, true from generate_series(1, 5000) n`)
+	exec(`insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, event, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
+		select n, 1, 'acme/gadgets', ` + head + `, 'pull_request', now(), now(), 1, 1, 'x', true from generate_series(1, 20000) n`)
+	exec(`insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, event, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
+		select 100000 + n, 1, 'acme/gadgets', 'group-' || n, 'merge_group', now(), now(), 1, 1, 'x', true from generate_series(1, 5030) n`)
 	exec(`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
 		select 'acme/gadgets', gen_random_uuid(), gen_random_uuid(), 'base',
 			jsonb_build_array(jsonb_build_object('number', n, 'lower', '[]'::jsonb), jsonb_build_object('number', n + 1, 'lower', '[]'::jsonb)),
@@ -83,7 +87,7 @@ func TestTheLocksOfABatchProbeItsRowsByIndex(t *testing.T) {
 				plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), database.Pool,
 					explaintest.Statement{SQL: lock.sql, Args: []any{repos[:lock.pulls], numbers[:lock.pulls]}}, mode, "json"))
 				for _, table := range []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads",
-					"merge_window_merge_groups", "merge_bot_stagings", "delivery_runs", "branch_commits", "workflow_task_carried_heads"} {
+					"merge_window_merge_groups", "merge_bot_stagings", "delivery_runs", "branch_commits", "ci_workflow_runs", "workflow_task_carried_heads"} {
 					if scans := explaintest.ScansWithoutIndexCondOf(t, plan, table); len(scans) != 0 {
 						t.Errorf("%s scans %s whole under %s: %v\n%s", lock.name, table, mode, scans, explaintest.Outline(t, plan))
 					}

@@ -241,37 +241,43 @@ func TestACommitRowFollowsOnlyThePullRequestsOfItsCommit(t *testing.T) {
 
 func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	t.Parallel()
-	for _, late := range []struct{ name, row, source, table string }{
+	for _, late := range []struct{ name, row, source, table, want string }{
 		{
 			"the pull request's run",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 7, 1, repeat('0', 40), now(), 'unknown', '{}', '{}', false)`,
 			`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url) values ('Acme/Free', 7, 'pr_checks', 11, 'none', now(), now(), 'https://github.com/acme/free/actions/runs/7')`,
-			`merge_bot_run_causes`,
+			`merge_bot_run_causes`, "{HIDE} f",
 		},
 		{
 			"the run of the pull request's commit",
 			`insert into merge_bot_staging_cancels (repo, staging, n, run, work) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 1, 8, 'work')`,
 			`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 				values (8, 1, 8, 'Acme/Free', lpad('b', 40, '0'), 'ci.yaml', 'pull_request', 'completed', now(), now(), now(), 8, 1, 'late')`,
-			`merge_bot_staging_cancels`,
+			`merge_bot_staging_cancels`, "{HIDE} f",
 		},
 		{
 			"the queue's group",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
-			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
-			`merge_bot_run_causes`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', repeat('0', 40))`,
+			`merge_bot_run_causes`, "{HIDE} f",
 		},
 		{
 			"the queue's group by the name of its branch alone",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
-			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'gh-readonly-queue/main/pr-11-base', 'base')`,
-			`merge_bot_run_causes`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'gh-readonly-queue/main/pr-11-base', repeat('0', 40))`,
+			`merge_bot_run_causes`, "{HIDE} f",
+		},
+		{
+			"the queue's group on a base that nobody knows",
+			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
+			`merge_bot_run_causes`, "{HIDE} t",
 		},
 		{
 			"the batch's staging",
 			`insert into merge_bot_staging_pushes (repo, staging, n, ref, reason) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 1, 'late', 'group')`,
 			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 'a0000000-0000-4000-8000-000000000009', 'b', '[{"number":11}]', '[]')`,
-			`merge_bot_staging_pushes`,
+			`merge_bot_staging_pushes`, "{HIDE} f",
 		},
 	} {
 		t.Run(late.name, func(t *testing.T) {
@@ -288,7 +294,7 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 			changeRow(t, database, late.row)
 			require("before "+late.name, "{} t")
 			changeRow(t, database, late.source)
-			require("after "+late.name, "{HIDE} f")
+			require("after "+late.name, late.want)
 		})
 	}
 }
@@ -425,6 +431,91 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 		}
 		if repositories, scans := read(name, "private", true); !slices.Equal(repositories, want[name]) || scans == 0 {
 			t.Errorf("for an open viewer %s answers %v after %d scans, want %v", name, repositories, scans, want[name])
+		}
+	}
+}
+
+func readByFullMember(t *testing.T, database *Store, projects, table, row, where string) []string {
+	t.Helper()
+	predicate, err := RowSecurityPredicate(repositoryEventRegistry, table, "t", requestRowViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'true', true)`, projects); err != nil {
+			return err
+		}
+		rows, err := tx.Query(t.Context(), `select t.`+row+`::text from public.`+table+` t where `+where+` and `+predicate+` order by 1`)
+		if err != nil {
+			return err
+		}
+		read, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read %s as a member who sees %s: %v", table, projects, err)
+	}
+	return read
+}
+
+// TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed: an issue of HIDE links acme/default#900, which Dispatch never
+// stored, and VISA opens the repository. A reader who does not see HIDE finds no row about that pull request, whether the
+// row or the link came first. The row about a pull request of the same repository that nobody claims shows that the
+// repository itself is open to them, and a reader who sees both projects finds every row.
+func TestARowOfALinkedPullRequestThatNobodyStoredStaysClosed(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/default", 902, "", false)
+	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at)
+		select 'acme/default', number, 'head', 'push', 'github', now() from unnest(array[900, 901, 902]) given(number)`)
+	changeRow(t, database, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
+		select 'acme/default', number, 'carol', number, 'APPROVED', 'head', now() from unnest(array[900, 901, 902]) given(number)`)
+	changeRow(t, database, `insert into issue_external_links (issue_key, url, kind) values ('HIDE-1', 'https://github.com/acme/default/pull/901', 'url')`)
+	for _, settled := range []bool{false, true} {
+		if settled {
+			settleItems(t, database)
+		}
+		for _, table := range []string{"merge_window_events", "pull_request_reviews"} {
+			for projects, want := range map[string][]string{"VISA": {"902"}, "HIDE,VISA": {"900", "901", "902"}} {
+				if read := readByFullMember(t, database, projects, table, "number", "t.repo = 'acme/default'"); !slices.Equal(read, want) {
+					t.Errorf("a reader of %s reads the rows of %s about %q with the links settled=%t, want %q", projects, table, read, settled, want)
+				}
+			}
+		}
+	}
+}
+
+// TestARepositoryNameThatEndsInGitIsClosedAlike: HIDE alone names acme/closed. A row that a client stored under
+// acme/closed.git is closed to a reader who does not see HIDE, as the one under the bare name, and one of acme/free.git is not.
+func TestARepositoryNameThatEndsInGitIsClosedAlike(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+		select repo, 'web', repeat('0', 40), now(), 'route', '{}' from unnest(array['acme/closed.git', 'acme/free.git']) named(repo)`)
+	const named = `t.repo in ('acme/closed', 'acme/closed.git', 'acme/free', 'acme/free.git')`
+	for projects, want := range map[string][]string{
+		"VISA":      {"acme/free", "acme/free.git"},
+		"HIDE,VISA": {"acme/closed", "acme/closed.git", "acme/free", "acme/free.git"},
+	} {
+		if read := readByFullMember(t, database, projects, "deploys", "repo", named); !slices.Equal(read, want) {
+			t.Errorf("a reader of %s reads the deploys of %q, want %q", projects, read, want)
+		}
+	}
+}
+
+// TestAReaderOfEveryProjectReadsARowThatNeedsThemAll: a row whose projects nobody knows yet asks for every project. A
+// member who sees each one reads it, and one who misses a project does not.
+func TestAReaderOfEveryProjectReadsARowThatNeedsThemAll(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 903, "", false)
+	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at) values ('acme/free', 903, 'head', 'push', 'github', now())`)
+	for _, target := range []string{"{}", "{" + EveryProjectTarget + "}"} {
+		storedByAnEarlierRelease(t, database, `update merge_window_events set target_project_keys = '`+target+`'`)
+		for projects, reads := range map[string]bool{"VISA": target == "{}", "HIDE,VISA": true} {
+			if read := readByFullMember(t, database, projects, "merge_window_events", "number", "true"); (len(read) == 1) != reads {
+				t.Errorf("a reader of %s reads the row for %s: %q, want it read: %t", projects, target, read, reads)
+			}
 		}
 	}
 }

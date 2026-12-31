@@ -576,6 +576,8 @@ The three share one module, which pins their dependency versions, and one image;
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
   Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
   Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, the owners of the issues that it credits or notifies, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the locks on the issues and links that it names and nobody has stored, the heads that task workflows carry of it, the CI rows (workflow runs, check runs, suites, statuses, jobs), and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`, `cievents/handlers.go`).
+  The stamp of a row about a pull request takes the lock on its item too, which is late where the transaction already holds a row that comes after the item.
+  So a transaction of the merge bot or of the merge window that locks a staging, a merge, an undecided event or a stack lending, and then stores such a row, takes the items of its pull requests before all of them (`store.LockItemsOfRows`).
   A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
 
@@ -772,8 +774,13 @@ The three share one module, which pins their dependency versions, and one image;
 - A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
   A head of the commit opens such rows in its own transaction.
   A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  The name of that branch is the one that `RepositoryDefaultBranch` gives, and it is proof for an hour after Dispatch read it.
+  `branch_commits.on_default_branch` keeps that a commit has landed, so a name that grows old later closes nothing, and the next read of the name marks the commits that came in between.
+  The worker decides a mark under the lock that a write of the name holds alone: neither a commit's record nor the write of the name sees the other while both are open.
   Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
+  A commit whose stamps fail holds up no other: the worker goes on with the next one and tries the failed one again.
+  A merge group stays after it has ended, with the time of its end (`destroyed_at`), because the runs and deploys of its commit take their pull requests from it.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
 - Direct head writes, stored-attribution passes, observed-word head stores, parent credit moves, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, head or issue-owner locks.

@@ -60,5 +60,9 @@ const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end`
 
+// RepositoryBranchLockKey is the key, over a column repo, of the lock that a write of the repository's default branch holds
+// alone, and that whoever must not run beside that write shares.
+const RepositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
+
 const ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
