@@ -108,14 +108,14 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
-// StoredMessageAtOn is StoredMessageAtInTurn for a sequence the caller knows was stored on subject.
+// StoredMessageAtOn is KeptMessageAtInTurn for a sequence the caller knows was stored on subject.
 // When the exact read misses and the leader still lists seq as subject's newest message, it reads
 // once more and answers ErrUnreadableSubject if that read misses too. A miss below subject's newest
 // message stays nats.ErrMsgNotFound: telling a deleted message from an unreadable one there would
 // take a read by subject from seq, the walk StoredMessageAtInTurn exists to avoid.
 func (c *Client) StoredMessageAtOn(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "at", from: seq}, func() (StoredMessage, error) {
-		return c.StoredMessageAtInTurn(ctx, seq)
+		return c.KeptMessageAtInTurn(ctx, seq)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq == seq })
 }
 
@@ -830,6 +830,25 @@ func (c *Client) StoredMessageAtInTurn(ctx context.Context, seq uint64) (StoredM
 	return message.stored(), nil
 }
 
+// KeptMessageAtInTurn is StoredMessageAtInTurn for the kept-role sweep and drain. The read takes its
+// place and its turn among the reads by number (StoredReadsAtOnce, storedReadStep), so those reads
+// are paced as the expiry walk's are. But no hold stops it, and when it gets no answer it holds no
+// other read. Only the expiry walk lifts a hold (ResumeStoredReads), once a presence cycle, so a
+// hold would stop a role's drain until then, where main's kept reads (StoredMessageAt) take no
+// place and go on.
+func (c *Client) KeptMessageAtInTurn(ctx context.Context, seq uint64) (StoredMessage, error) {
+	message, err := readStoredInTurn[storedAnswer](ctx, c, c.storedReads.takeUnheld, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	if message.Sequence != seq {
+		return StoredMessage{}, otherSequence(seq, message.Sequence)
+	}
+	return message.stored(), nil
+}
+
 // ReadStoredMessageAt reads exactly seq on the caller's context without taking a
 // place in the listener's numbered-read gate. A miss returns nats.ErrMsgNotFound.
 func (c *Client) ReadStoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
@@ -962,7 +981,7 @@ func otherSequence(asked, answered uint64) error {
 }
 
 // ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers
-// ErrStoredReadsHeld.
+// ErrStoredReadsHeld, except KeptMessageAtInTurn's, which no hold stops.
 func (c *Client) ResumeStoredReads() {
 	if c != nil {
 		c.storedReads.resume()
@@ -972,11 +991,17 @@ func (c *Client) ResumeStoredReads() {
 // readStoredAt sends one read in its turn, and sends it once. The request goes on when ctx ends and keeps its place until the server answers it or confirmedWait is over, because the server does
 // not know that its caller has left.
 func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error) {
+	return readStoredInTurn[T](ctx, c, c.storedReads.take, request)
+}
+
+// readStoredInTurn is readStoredAt with the gate's take: take returns the hold channel that a read
+// without an answer closes, or nil for a read that holds nothing (takeUnheld).
+func readStoredInTurn[T any](ctx context.Context, c *Client, take func(context.Context, clock.Clock) (<-chan struct{}, error), request any) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	held, err := c.storedReads.take(ctx, c.ownClock())
+	held, err := take(ctx, c.ownClock())
 	if err != nil {
 		return nil, fmt.Errorf("bus: read %s by number: %w", Stream, err)
 	}
@@ -1047,6 +1072,21 @@ func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) (<-chan stru
 		return nil, err
 	}
 	return held, nil
+}
+
+// takeUnheld is take for a read that no hold stops (KeptMessageAtInTurn): it waits for a place and
+// for its turn alone. It returns no hold channel, and hold closes only the gate's own, so the read
+// holds nothing when it gets no answer.
+func (g *storedReadGate) takeUnheld(ctx context.Context, clk clock.Clock) (<-chan struct{}, error) {
+	places, turn, _ := g.open()
+	if err := waitFor(ctx, places, nil); err != nil {
+		return nil, err
+	}
+	if err := g.takeTurn(ctx, clk, turn, nil); err != nil {
+		<-places
+		return nil, err
+	}
+	return nil, nil
 }
 
 func waitFor(ctx context.Context, place chan<- struct{}, held <-chan struct{}) error {

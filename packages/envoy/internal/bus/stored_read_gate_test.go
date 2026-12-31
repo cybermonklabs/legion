@@ -160,6 +160,74 @@ func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	}
 }
 
+// TestAKeptReadIsNotHeldAndHoldsNoOtherRead: the kept-role sweep and drain read by number in their
+// turn (KeptMessageAtInTurn, and StoredMessageAtOn over it), but a hold does not stop them, and their
+// own lost answers hold no other read. Only the expiry walk lifts a hold, once a presence cycle, so a
+// held kept read would stop a role's drain until then; main's kept reads take no place at all.
+func TestAKeptReadIsNotHeldAndHoldsNoOtherRead(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	client, requests := readsInHand(t, WithClock(fake), WithRequestWait(storedMessageWait))
+	ctx := testwait.Context(t)
+	kept := func(number uint64) <-chan error {
+		ended := make(chan error, 1)
+		go func() {
+			_, err := client.StoredMessageAtOn(ctx, KeptTopicPrefix+">", number)
+			ended <- err
+		}()
+		return ended
+	}
+	sent := func(what string, ended <-chan error, number uint64) *nats.Msg {
+		t.Helper()
+		select {
+		case err := <-ended:
+			t.Fatalf("%s ended with %v before the server got it, want it sent", what, err)
+		case request := <-requests:
+			if asked := askedNumber(t, request); asked != number {
+				t.Fatalf("the server got a read of %d, want %s's %d", asked, what, number)
+			}
+			return request
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", what, ctx.Err())
+		}
+		return nil
+	}
+	lose := func(what string, ended <-chan error) {
+		t.Helper()
+		end := fake.Now().Add(storedMessageWait)
+		fake.AwaitArmedAt(t, "the end of the wait of "+what, end)
+		fake.Set(end)
+		if err := testwait.Receive(t, "the end of "+what, ended); !errors.Is(err, ErrStoredReadUnanswered) {
+			t.Fatalf("%s ended with %v, want %v", what, err, ErrStoredReadUnanswered)
+		}
+	}
+
+	first := beginReads(ctx, client, 1, 1)
+	sent("the expiry walk's read", first, 1)
+	lose("the expiry walk's read", first)
+	if err := readByNumber(ctx, client, 2); !errors.Is(err, ErrStoredReadsHeld) {
+		t.Fatalf("a read by number after the one without an answer ended with %v, want %v", err, ErrStoredReadsHeld)
+	}
+	held := kept(3)
+	answerRead(t, sent("the kept read while the reads by number are held", held, 3))
+	if err := testwait.Receive(t, "the end of the kept read while the reads by number are held", held); err != nil {
+		t.Errorf("the kept read while the reads by number are held: %v", err)
+	}
+
+	client.ResumeStoredReads()
+	lost := kept(5)
+	turn := fake.Now().Add(storedReadStep)
+	fake.AwaitArmedAt(t, "the kept read's turn", turn)
+	fake.Set(turn)
+	sent("the kept read that gets no answer", lost, 5)
+	lose("the kept read that gets no answer", lost)
+	after := beginReads(ctx, client, 7, 7)
+	answerRead(t, sent("the read by number after the kept read without an answer", after, 7))
+	if err := testwait.Receive(t, "the end of the read by number after the kept read without an answer", after); err != nil {
+		t.Errorf("the read by number after the kept read without an answer: %v", err)
+	}
+}
+
 func TestAHeldGateHoldsNoReadThatTellsARemovedMessageFromAnUnreadableOne(t *testing.T) {
 	t.Parallel()
 	const (
