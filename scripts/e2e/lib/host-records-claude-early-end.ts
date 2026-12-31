@@ -4746,6 +4746,28 @@ function terminalOf(host: Host): number[] {
   return [...new Set([...above, ...claudes.map(({ pid }) => pid)])];
 }
 
+/** A plugin whose first search is over looks every five seconds, and takes a server that it has seen twice. */
+const COMES_IN_MS = 14_000;
+
+/**
+ * The plugin that a server of the session has, by the id that the server names when it refuses another one. A connection at the socket is no sign of
+ * it, since a plugin that only looks leaves one open too. A server without a plugin would take the row for one, so ask after a plugin had its time.
+ */
+async function pluginAt(socket: string): Promise<string | null> {
+  const path = readFileSync("/proc/net/unix", "utf8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/)[7] ?? "")
+    .find((each) => each.endsWith(`/${socket}`));
+  if (path === undefined) return null;
+  const answer = await fetch("http://claude-envoy/events", {
+    unix: path,
+    method: "POST",
+    headers: { "content-type": "application/json", "x-claude-envoy-mod": "host-records-asks", connection: "close" },
+    body: JSON.stringify({ events: [] }),
+  });
+  return /belongs to mod ([\w-]+)/.exec(await answer.text())?.[1] ?? null;
+}
+
 /** The second server needs up to half a minute for its socket, and the listener sends a message again after a minute. */
 const SHOWS_WITHIN_MS = 180_000;
 
@@ -4766,6 +4788,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   await answered(scenarios, host, opening);
   const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
   if (socket === undefined) throw new Refusal("The row cannot read the socket of the first terminal's server");
+  const firstPlugin = await pluginAt(socket);
+  if (firstPlugin === null) throw new Refusal("The first terminal's server has no plugin");
   const beside = scenarios.host(join(own, "beside"), true, host.id, undefined, host.root);
   beside.isBeside = true;
   beside.pluginData = host.pluginData;
@@ -4826,16 +4850,6 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     for (const end = Date.now() + COMES_AGAIN_MS; Date.now() < end; await Bun.sleep(50)) if (listens(of)) return true;
     return false;
   };
-  // A plugin that has found a server keeps one request open there. A single look at a server is shorter.
-  const isFound = async (of: Host, within = 60_000): Promise<boolean> => {
-    let since: number | undefined;
-    for (const end = Date.now() + within; Date.now() < end; await Bun.sleep(100)) {
-      const isOpen = serverStandings(of).some(({ connected }) => connected.includes(socket));
-      since = isOpen ? (since ?? Date.now()) : undefined;
-      if (since !== undefined && Date.now() - since > 2_000) return true;
-    }
-    return false;
-  };
   const startsTheServer = async (): Promise<void> => {
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
@@ -4844,7 +4858,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
   try {
     stage("two-terminals");
     const killedAt = Date.now();
-    let hasWon: boolean;
+    const holders: (string | null)[] = [];
     let stoppedForMs: number;
     if (isTheSecond) {
       // The second terminal's own server must not take the socket meanwhile.
@@ -4863,7 +4877,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         signal(pid, "SIGCONT");
         stopped.delete(pid);
       }
-      hasWon = await isFound(host);
+      await Bun.sleep(COMES_IN_MS);
+      holders.push(await pluginAt(socket));
       stoppedForMs = Date.now() - since;
     } else {
       // Before the socket is free, so that this terminal's plugin has no look open at the server that comes.
@@ -4871,7 +4886,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       await stops(terminalOf(beside));
       await killServers(host);
       if (!(await takesTheSocket(beside))) throw new Refusal("The second terminal's server does not take the socket that is free now");
-      hasWon = await isFound(beside);
+      await Bun.sleep(COMES_IN_MS);
+      holders.push(await pluginAt(socket));
       stoppedForMs = Date.now() - since;
     }
     if (!isStill()) throw new Refusal("A process that the row stopped ran again before a plugin had won");
@@ -4883,7 +4899,8 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       await orRefuse("The first terminal has no server again", () => serversOf(host).length > 0);
     }
     await Bun.sleep(15_000);
-    const isStillFound = await isFound(isTheSecond ? host : beside, 8_000);
+    holders.push(await pluginAt(socket));
+    const hasWon = holders.every((each) => each !== null && (each === firstPlugin) !== isTheSecond);
     stage("before-the-clear");
     await host.capture("before-the-clear");
     await beside.capture("before-the-clear");
@@ -4908,7 +4925,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
           readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - endedAt,
           isDone: isSettled(each),
         };
-      const seen = { winner, hasWon, isStillFound, stoppedForMs, socket, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs: takenAt === null ? null : takenAt - endedAt, messages };
+      const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, socket, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs: takenAt === null ? null : takenAt - endedAt, messages };
       record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
       const said = JSON.stringify(seen);
       for (const [name, each] of Object.entries(messages) as [string, Json][]) {
@@ -4916,7 +4933,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent has ${name} twice: ${said}`);
         assert(each.isDone, `${name} shows and is never settled: ${said}`);
       }
-      if (!hasWon || !isStillFound) throw new Refusal(`The second plugin did not have the first terminal's server until its terminal ended: ${said}`);
+      if (!hasWon) throw new Refusal(`The second plugin did not have the first terminal's server until its terminal ended: ${said}`);
       return;
     }
 
@@ -4966,7 +4983,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         isDone: isSettled(each),
       };
     }
-    const seen = { winner, hasWon, isStillFound, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
+    const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
     record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
     const said = JSON.stringify(seen);
     for (const [name, { rows, requests, most, isDone }] of Object.entries(messages) as [string, Json][]) {
@@ -4978,7 +4995,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       assert(isDone, `${name} shows and is never settled: ${said}`);
     }
     // A repair may keep a plugin from another terminal's server. The messages then come right, and this order is not tested.
-    if (!hasWon || !isStillFound) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
+    if (!hasWon) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
   } finally {
     goOnAgain();
   }
