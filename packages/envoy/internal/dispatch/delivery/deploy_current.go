@@ -67,11 +67,14 @@ func keepDeployPointer(ctx context.Context, tx pgx.Tx, repo, program string) (in
 		}
 		return pointedDeploy(ctx, tx, repo, program)
 	}
-	var latest int64
+	var latest *int64
 	if err := tx.QueryRow(ctx, `select `+latestDeployOfPair, repo, program).Scan(&latest); err != nil {
 		return 0, err
 	}
-	return latest, pointDeploy(ctx, tx, repo, program, latest)
+	if latest == nil {
+		return 0, nil
+	}
+	return *latest, pointDeploy(ctx, tx, repo, program, *latest)
 }
 
 func keepRouteDeployPointer(ctx context.Context, tx pgx.Tx, deploy model.Deploy) (bool, error) {
