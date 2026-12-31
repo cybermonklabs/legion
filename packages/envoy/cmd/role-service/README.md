@@ -218,6 +218,7 @@ envoy-role-service change-group --group rest --side listener
 - It moves no role, since it carries no unread mail to the other side.
   So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
   Only the program that moves a group gives it another side.
+  Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or the two contradict each other.
   Name the side that served the group last, since with the wrong one the roles get two holders.
