@@ -717,6 +717,13 @@ The index builder writes a new bm25 index out before it goes on, because a concu
 Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the write-out comes within ten minutes of the next save.
 On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
 
+While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
+It misses no row for that and gives no wrong score, but it gets slower with each save.
+After an hour without a worker, a search for one word takes about 0.5 s at the middle rate of saves (about 2,300 notes) and about 1 s at the busiest (about 6,100 notes), and one for two words about 0.7 s and 1.4 s.
+These times are of made-up rows on a build machine, read off a straight line between measured counts of notes.
+The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
+Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
+
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
 The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function in `FROM` already computed from the row (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).

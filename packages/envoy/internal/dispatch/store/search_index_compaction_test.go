@@ -758,11 +758,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
 	for _, direction := range []string{"down", "up"} {
-		file, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedSearchItemsExec(t, s, direction, string(file))
+		runNotesMigration(t, s, direction)
 		seedSearchItemsExec(t, s, "no right on what a later migration makes", `alter default privileges in schema public revoke all on tables from dispatch_app;
 			alter default privileges in schema public revoke all on sequences from dispatch_app`)
 	}
@@ -815,40 +811,95 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	}
 }
 
-// The migration of the notes behind an open save of a search row, which may last long: it gives up by
-// a limit of its own, so that a later save waits behind it no longer than that, and applies nothing.
-func TestTheMigrationOfTheNotesGivesUpBehindAnOpenSave(t *testing.T) {
+func runNotesMigration(t *testing.T, s *Store, direction string) {
+	t.Helper()
+	seedSearchItemsExec(t, s, direction, notesMigration(t, direction))
+}
+
+func notesMigration(t *testing.T, direction string) string {
+	t.Helper()
+	text, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+// The migration of the notes behind a transaction that can last long: an open save of a search row,
+// or an open change of an index's option. It gives up by a limit of its own, so that a later save
+// waits behind it no longer than that, and applies nothing.
+func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 	t.Parallel()
-	s := openTestStore(t)
-	file := func(direction string) string {
-		t.Helper()
-		text, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(text)
+	for _, open := range []struct {
+		name, statement string
+		args            []any
+	}{
+		{"a save", savedMessage, []any{"open"}},
+		{"a change of an index's option", `alter index ` + compactedIndex + ` set (compaction = 'manual')`, nil},
+	} {
+		t.Run(open.name, func(t *testing.T) {
+			t.Parallel()
+			s := openTestStore(t)
+			runNotesMigration(t, s, "down")
+			begin := func() pgx.Tx {
+				t.Helper()
+				tx, err := s.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { tx.Rollback(context.Background()) })
+				return tx
+			}
+			other, migrating := begin(), begin()
+			if _, err := other.Exec(t.Context(), open.statement, open.args...); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
+				t.Fatal(err)
+			}
+			_, err := migrating.Exec(t.Context(), notesMigration(t, "up"))
+			var refused *pgconn.PgError
+			if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+				t.Errorf("behind %s that is open the migration ends with %v, want it given up at a limit of its own (%s)", open.name, err, pgerrcode.LockNotAvailable)
+			}
+		})
 	}
-	seedSearchItemsExec(t, s, "down", file("down"))
-	begin := func() pgx.Tx {
-		t.Helper()
-		tx, err := s.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { tx.Rollback(context.Background()) })
-		return tx
-	}
-	saving, migrating := begin(), begin()
-	if _, err := saving.Exec(t.Context(), savedMessage, "open"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
-		t.Fatal(err)
-	}
-	_, err := migrating.Exec(t.Context(), file("up"))
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
-		t.Errorf("behind an open save the migration ends with %v, want it given up at a limit of its own (%s)", err, pgerrcode.LockNotAvailable)
+}
+
+// The migration of the notes, on an index that owes a join: a write-out ends with that join unless
+// the index's option compaction forbids it, and saves would wait for the join until the migration
+// commits. So the migration writes the index out, joins nothing and leaves the option as it was.
+//
+// Negative control: without the change of the option the migration joins in the first two rows.
+func TestTheMigrationOfTheNotesJoinsNoSegments(t *testing.T) {
+	t.Parallel()
+	for _, option := range []string{"", "compaction=inline", "compaction=manual"} {
+		t.Run("option "+option, func(t *testing.T) {
+			t.Parallel()
+			s := openTestStore(t)
+			runNotesMigration(t, s, "down")
+			oweAJoin(t, s, 0)
+			if option != "" {
+				seedSearchItemsExec(t, s, option, `alter index `+compactedIndex+` set (`+option+`)`)
+			}
+			seedSearchItemsExec(t, s, "a message in the index's memory", savedMessage, "first")
+			options := func() (options []string) {
+				t.Helper()
+				if err := s.Pool.QueryRow(testwait.Context(t), `select reloptions from pg_class where oid = $1::text::regclass`, compactedIndex).Scan(&options); err != nil {
+					t.Fatal(err)
+				}
+				return options
+			}
+			before, want := options(), compactionLevels(t, s).Levels
+			want[0]++
+			runNotesMigration(t, s, "up")
+			if after := compactionLevels(t, s).Levels; !slices.Equal(after, want) {
+				t.Errorf("the migration leaves %s with the segments %v, want %v: one more and none joined", compactedIndex, after, want)
+			}
+			if after := options(); !slices.Equal(after, before) {
+				t.Errorf("the migration leaves %s with the options %q, want %q", compactedIndex, after, before)
+			}
+		})
 	}
 }
 
@@ -858,18 +909,10 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenSave(t *testing.T) {
 func TestTheMigrationOfTheNotesWritesOutWhatTheIndexesHold(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
-	run := func(direction string) {
-		t.Helper()
-		file, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedSearchItemsExec(t, s, direction, string(file))
-	}
-	run("down")
+	runNotesMigration(t, s, "down")
 	seedSearchItemsExec(t, s, "a message without a note", savedMessage, "first")
 	before := compactionLevels(t, s)
-	run("up")
+	runNotesMigration(t, s, "up")
 	if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
 		t.Errorf("the migration moved the segments of %s from %v to %v, want one more", compactedIndex, before.Levels, after.Levels)
 	}
