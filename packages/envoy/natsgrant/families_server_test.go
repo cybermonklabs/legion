@@ -192,12 +192,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 	subjects := earlyFamilySubjects()
 	for _, row := range earlyFamilyRows() {
 		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
-		require.True(t, natsserver.SubjectMatchesFilter(subjects[row.deny][0], row.deny), "%s is outside %s", subjects[row.deny][0], row.deny)
-		for _, other := range earlyFamilyRows() {
-			if natsserver.SubjectMatchesFilter(subjects[row.deny][0], other.deny) {
-				require.True(t, natsserver.SubjectMatchesFilter(row.deny, other.deny), "%s, the sample of %s, is in %s too", subjects[row.deny][0], row.deny, other.deny)
-			}
+		for _, subject := range subjects[row.deny] {
+			require.True(t, natsserver.SubjectMatchesFilter(subject, row.deny), "%s is outside %s", subject, row.deny)
 		}
+		require.True(t, slices.ContainsFunc(subjects[row.deny], func(subject string) bool {
+			return !slices.ContainsFunc(earlyFamilyRows(), func(other earlyFamilyRow) bool {
+				return natsserver.SubjectMatchesFilter(subject, other.deny) && !natsserver.SubjectMatchesFilter(row.deny, other.deny)
+			})
+		}), "another row denies each sample of %s, so no refusal here shows that this row does", row.deny)
 	}
 	const notice, fence = "notifications.envoy.notice._.s", "notifications.envoy.kept.fence.r"
 
