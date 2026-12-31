@@ -451,8 +451,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await expect(pressed, `no one chip is pressed at ${width} px`).toHaveCount(1);
       await expect(
         pressed,
-        `the pressed chip draws no outline once the colours are forced at ${width} px`
-      ).not.toHaveCSS("outline-style", "none");
+        `the pressed chip has no thicker edge once the colours are forced at ${width} px`
+      ).toHaveCSS("border-top-width", "3px");
       await page.emulateMedia({ forcedColors: "none" });
     }
 
