@@ -85,3 +85,12 @@ begin
   return null;
 end;
 $$;
+
+do $rights$
+begin
+  if exists (select from public.schema_migrations where version = 20261229080219) then
+    alter function public.meaning_vectors_owner_changed() security definer;
+    alter function public.meaning_vectors_owner_changed() set search_path = pg_catalog, public, pg_temp;
+  end if;
+end
+$rights$;

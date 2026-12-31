@@ -3,6 +3,10 @@
 -- owner's copies at its commit (meaning_vectors_owner_hidden, 20261222230001 to 20261222230007).
 -- It comes after 20261215213326, which replaces the same function, so this text is the one that
 -- stands. It replaces one function and locks no table.
+--
+-- 20261229080219 has this function run as its owner, and create or replace function takes that back.
+-- A database that already holds that migration runs this one after it, so the last statement gives the
+-- owner's rights again. On every other database 20261229080219 still comes and gives them.
 
 create or replace function public.meaning_vectors_owner_changed() returns trigger
 language plpgsql as $$
@@ -96,3 +100,12 @@ begin
   return null;
 end;
 $$;
+
+do $rights$
+begin
+  if exists (select from public.schema_migrations where version = 20261229080219) then
+    alter function public.meaning_vectors_owner_changed() security definer;
+    alter function public.meaning_vectors_owner_changed() set search_path = pg_catalog, public, pg_temp;
+  end if;
+end
+$rights$;

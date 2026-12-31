@@ -124,6 +124,23 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	return window
 }
 
+// DeliveryFrame is the frame a direct message or a mention goes to its session as: the post's event,
+// and the delivery attempt that carries it, which tells the session how the post reached it.
+type DeliveryFrame struct {
+	Event    Event         `json:"event"`
+	Delivery FrameDelivery `json:"delivery"`
+}
+
+// FrameDelivery is the delivery attempt a DeliveryFrame carries. CommentID and Target are of a
+// mention alone, since a message's event names the message and its target. The members stand in
+// the order of their JSON names, which keeps a frame the same bytes in every release that sends it.
+type FrameDelivery struct {
+	Attempt   int    `json:"attempt"`
+	CommentID string `json:"comment_id,omitempty"`
+	Mode      string `json:"mode"`
+	Target    string `json:"target,omitempty"`
+}
+
 // IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
 // (RetryDeadline).
 const IntentMaxRetryAge = 24 * time.Hour
@@ -162,15 +179,6 @@ const (
 	IntentKept    = "kept"
 	IntentFailed  = "failed"
 	IntentRefused = "refused"
-)
-
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents), which store's
-// TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
 )
 
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent

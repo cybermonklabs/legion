@@ -192,7 +192,7 @@ export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...prop
 
 export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: string };
 
-export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
+export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPanelProps) {
   const { selected, setPanelId, tabId } = useTabs();
   const paletteMark = usePaletteMark();
   const ownId = useId();
@@ -209,8 +209,7 @@ export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
       data-design-focus=""
       id={panelId}
       role="tabpanel"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: the Tab key reaches a panel that holds no control
-      tabIndex={0}
+      tabIndex={tabIndex}
     />
   );
 }

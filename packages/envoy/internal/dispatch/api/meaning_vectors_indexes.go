@@ -11,7 +11,10 @@ import (
 )
 
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
-	c := clock.Real()
+	runMeaningVectorIndexBuildOn(ctx, clock.Real(), database, budget)
+}
+
+func runMeaningVectorIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, budget store.GraphBuildBudget) {
 	for ctx.Err() == nil {
 		runMeaningVectorIndexPass(ctx, database, budget)
 		if c.Sleep(ctx, time.Minute) != nil {
@@ -24,8 +27,20 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store, budge
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("dispatch: meaning vector partition maintenance failed", "error", err)
 	}
+	budget.OwedFirst = IndexBuildOverdueAfter
 	built, err := database.BuildMeaningVectorIndexes(ctx, budget)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrMeaningVectorIndexBuildHeld) {
+	switch {
+	case err == nil, ctx.Err() != nil:
+	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
+		slog.Info(meaningVectorIndexBuildHeldLine)
+	case errors.Is(err, store.ErrIndexBuildDeferred):
+		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
+	default:
 		slog.Error("dispatch: meaning vector index build failed", "error", err, "built", built)
 	}
 }
+
+const (
+	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"
+	meaningVectorIndexBuildHeldLine     = "dispatch: another session holds the meaning vector index build's advisory lock (another process's meaning vector index build, or a search index build); trying again at the next pass"
+)

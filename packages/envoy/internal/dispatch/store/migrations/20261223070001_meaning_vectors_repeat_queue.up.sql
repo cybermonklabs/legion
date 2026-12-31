@@ -85,7 +85,7 @@ end;
 $$;
 
 create function public.meaning_vectors_queue_repeats() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op <> 'INSERT' and old.kind in ('document_block', 'comment_block') then
     insert into public.meaning_vectors_repeat_queue (project_key, kind, owner_id)
@@ -99,6 +99,7 @@ begin
   return null;
 end;
 $$;
+revoke all on function public.meaning_vectors_queue_repeats() from public;
 
 create trigger meaning_vectors_repeat_insert after insert on public.meaning_vectors
   for each row when (new.kind in ('document_block', 'comment_block'))

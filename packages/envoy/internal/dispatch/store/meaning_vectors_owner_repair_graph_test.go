@@ -26,7 +26,7 @@ func TestMeaningVectorRepairPassesARunningGraphAndItsOldSnapshotWait(t *testing.
 	}
 	defer func() { _ = snapshot.Rollback(context.Background()) }()
 	readerSQL(t, snapshot, `select 1`)
-	release := holdKey(t, ctx, db, `select pg_advisory_lock(4242)`, false)
+	release := holdSessionLock(t, ctx, db, `select pg_advisory_lock(4242)`, false)
 	defer release()
 	fake := underLocking(db, 5*time.Second)
 	const lockBound = time.Hour

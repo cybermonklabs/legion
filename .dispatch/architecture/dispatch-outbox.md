@@ -4,6 +4,7 @@ parent: dispatch-platform
 depends_on:
   clock: build
   contracts: build
+  dispatch-asks: build
   dispatch-docs: runtime
   dispatch-duty: build
   dispatch-events: build

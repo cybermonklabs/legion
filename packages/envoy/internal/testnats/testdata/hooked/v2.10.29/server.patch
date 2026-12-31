@@ -184,18 +184,29 @@ index 178ec5d..e5c7e00 100644
  
  	defer c.closeConnection(ClientClosed)
 diff --git a/server/server.go b/server/server.go
-index 77cd75c..1c7a752 100644
+index 77cd75c..df5834e 100644
 --- a/server/server.go
 +++ b/server/server.go
-@@ -1716,6 +1716,8 @@ func (s *Server) setSystemAccount(acc *Account) error {
+@@ -1696,6 +1696,9 @@ func (s *Server) setSystemAccount(acc *Account) error {
+ 	}
+ 	acc.mu.Unlock()
+ 
++	// Store in atomic for fast lookup.
++	s.sysAcc.Store(acc)
++
+ 	s.sys = &internal{
+ 		account: acc,
+ 		client:  s.createInternalSystemClient(),
+@@ -1716,8 +1719,7 @@ func (s *Server) setSystemAccount(acc *Account) error {
  	s.sys.wg.Add(1)
  	s.mu.Unlock()
  
+-	// Store in atomic for fast lookup.
+-	s.sysAcc.Store(acc)
 +	measureServer(s, "system.account")
-+
- 	// Store in atomic for fast lookup.
- 	s.sysAcc.Store(acc)
  
+ 	// Register with the account.
+ 	s.sys.client.registerWithAccount(acc)
 @@ -2422,6 +2424,9 @@ func (s *Server) Shutdown() {
  	if s == nil {
  		return

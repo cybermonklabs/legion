@@ -15,6 +15,8 @@ import (
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -275,9 +277,9 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 }
 
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	legion.QueueLockObservations(batch)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return err
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))

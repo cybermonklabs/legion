@@ -117,7 +117,7 @@ func TestTheStaleCopySweepWaitsForNoOwnersKey(t *testing.T) {
 		return owners
 	}
 	const key = `hashtextextended('meaning_vectors:document_block/' || `
-	release := holdKey(t, ctx, db, `select pg_advisory_lock_shared(`+key+`'`+held+`', 0))`, false)
+	release := holdSessionLock(t, ctx, db, `select pg_advisory_lock_shared(`+key+`'`+held+`', 0))`, false)
 	bounded, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
 	deleted, done, err := SweepStaleMeaningVectorCopies(bounded, db.Pool)

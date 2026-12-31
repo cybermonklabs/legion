@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -419,14 +420,10 @@ func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, re
 	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
 		return err
 	}
-	plain, err := toPlain(record)
-	if err != nil {
-		return err
-	}
-	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, plain)
+	return s.applyMargin(commentMarkOperation(ctx), artifactID, actor, markID, record)
 }
 
-func toPlain(record MarkRecord) (map[string]any, error) {
+func toPlain(record MarkRecord) (any, error) {
 	if record.Replies == nil {
 		record.Replies = []MarkReply{}
 	}
@@ -434,7 +431,7 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var plain map[string]any
+	var plain any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
 	}
@@ -443,14 +440,15 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 
 type anchorTarget struct {
 	table      string
+	from       string
 	artifactID string
 	index      string
 	open       string
 }
 
 var (
-	asksAnchorTarget     = anchorTarget{table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "state = 'open'"}
-	commentsAnchorTarget = anchorTarget{table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
+	asksAnchorTarget     = anchorTarget{table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`, artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`), index: "asks_anchor_artifact_id", open: "row_open"}
+	commentsAnchorTarget = anchorTarget{table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`, index: "comments_anchor_artifact", open: "not resolved"}
 
 	anchorTargets = []anchorTarget{asksAnchorTarget, commentsAnchorTarget}
 )
@@ -462,12 +460,12 @@ func (t anchorTarget) anchoredOn() string {
 var (
 	recordedAskMarksQuery = `
 		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
-		from ` + asksAnchorTarget.table + `
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + `
 	`
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
-		from ` + commentsAnchorTarget.table + `
+		from ` + commentsAnchorTarget.from + `
 		where ` + commentsAnchorTarget.anchoredOn() + `
 	`
 )

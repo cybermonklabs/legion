@@ -16,8 +16,6 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const Bm25CountsFillLeaseForTest = bm25CountsFillLease
-
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
@@ -34,6 +32,10 @@ const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
 const SearchIndexStepLineForTest = searchIndexStepLine
 
+const SearchIndexVacuumLongForTest = searchIndexVacuumLong
+
+const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
+
 var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
@@ -42,7 +44,11 @@ var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
+const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
+
+const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
+
+var FillPacingPauseForTest = FillPacing.pause
 
 var MisnamedAbsentForTest = misnamedAbsent
 
@@ -50,15 +56,25 @@ var ParseSearchKindsForTest = parseSearchKinds
 
 const RelatedExcludeLimitForTest = relatedExcludeLimit
 
-var RunBM25CountsFillOnForTest = runBM25CountsFillOn
+var RunMeaningVectorIndexBuildOnForTest = runMeaningVectorIndexBuildOn
 
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
 
+var RunSearchCountsOnForTest = runSearchCountsOn
+
+var RunKeyFillOnForTest = runKeyFillOn
+
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
 
-var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
+const SearchIndexBuildDeferredLineForTest = searchIndexBuildDeferredLine
+
+const SearchIndexBuildFailedLineForTest = searchIndexBuildFailedLine
+
+const SearchIndexReadyFailedLineForTest = searchIndexReadyFailedLine
+
+const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
@@ -85,8 +101,6 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 const SearchStepAsksAtCutForTest = core.SearchStepAsksAtCutForTest
 
 const SearchStepDisplayForTest = core.SearchStepDisplayForTest
-
-const SearchWordCountsFillLeaseForTest = searchWordCountsFillLease
 
 var ServerAwaitCrossProjectForTest = (*server).AwaitCrossProject
 

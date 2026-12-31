@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,7 +48,7 @@ const (
 
 type storedFormatRow map[string]json.RawMessage
 
-func (r storedFormatRow) text(t *testing.T, column string) string {
+func (r storedFormatRow) Text(t *testing.T, column string) string {
 	t.Helper()
 	raw, held := r[column]
 	if !held {
@@ -85,7 +86,7 @@ func readStoredFormatRows(t *testing.T, fixture string) [3]storedFormatRow {
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			t.Fatalf("read a row of %s: %v", path, err)
 		}
-		artifact := row.text(t, "artifact_id")
+		artifact := row.Text(t, "artifact_id")
 		byArtifact[artifact] = append(byArtifact[artifact], row)
 	}
 	var document []storedFormatRow
@@ -196,7 +197,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	d.Upload(t, 2)
 	testserver.AwaitSettled(t, database, d.id)
 	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+d.id+"/versions",
-		map[string]string{"summary": rows[2].text(t, "summary")}, "alice")
+		map[string]string{"summary": rows[2].Text(t, "summary")}, "alice")
 	if named.Code != http.StatusCreated {
 		t.Fatalf("name version 3: status=%d body=%s", named.Code, named.Body.String())
 	}
@@ -241,7 +242,7 @@ func storedFormatNumber(value *int) string {
 func (d *storedFormatDocument) Upload(t *testing.T, number int) apitest.UploadedArtifact {
 	t.Helper()
 	response := apitest.DispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
-		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].text(t, "markdown")}, "alice")
+		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].Text(t, "markdown")}, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
@@ -279,6 +280,10 @@ func (a storedFormatAnswer) member(name string) string {
 func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) storedFormatAnswer {
 	t.Helper()
 	answer := storedFormatAnswer{Status: response.Code, Header: response.Header().Clone()}
+	if values := response.Header().Values(callerheadertest.Header); len(values) != 1 || values[0] == "" {
+		t.Errorf("the signed-in fixture answer carries Dispatch-Caller %q, want one resolved caller", values)
+	}
+	delete(answer.Header, "Dispatch-Caller")
 	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 		body, err := apitest.DecodeAsOfBody(response.Body.Bytes())
 		if err != nil {
@@ -313,7 +318,7 @@ func (d *storedFormatDocument) Answers(t *testing.T) map[string]storedFormatAnsw
 	answers["GET /api/v1/issues/{key}/decisions"] = d.get(t, "/api/v1/issues/"+d.issue+"/decisions", false)
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		apitest.SessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
-			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].text(t, "markdown"),
+			"actor": apitest.SessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].Text(t, "markdown"),
 		}))
 	testserver.AwaitSettled(t, d.database, d.id)
 	answers["GET /api/v1/artifacts/{id}/reviews"] = d.get(t, document+"/reviews", false)
@@ -388,6 +393,96 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
+func nameStoredFormatAskDocuments(t *testing.T, path string, recorded any) {
+	t.Helper()
+	answer, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions answer is not an object", path)
+	}
+	body, ok := answer["body"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions body is not an object", path)
+	}
+	entries, ok := body["entries"].([]any)
+	if !ok {
+		t.Fatalf("%s: the recorded decisions entries are not an array", path)
+	}
+	for index, value := range entries {
+		entry, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d is not an object", path, index)
+		}
+		node, ok := entry["node"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node object", path, index)
+		}
+		kind, ok := node["kind"].(string)
+		if !ok {
+			t.Fatalf("%s: recorded decision entry %d has no node kind string", path, index)
+		}
+		if kind != "ask" {
+			continue
+		}
+		document, ok := entry["document"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: recorded ask entry %d has no document object", path, index)
+		}
+		artifactID, ok := document["artifact_id"].(string)
+		if !ok || strings.TrimSpace(artifactID) == "" {
+			t.Fatalf("%s: recorded ask entry %d has no nonempty document artifact_id string", path, index)
+		}
+		entry["question_document"] = artifactID
+	}
+}
+
+func storedFormatCallerCache(t *testing.T, recorded any, current storedFormatAnswer) any {
+	t.Helper()
+	object, ok := recorded.(map[string]any)
+	if !ok {
+		t.Fatal("the recorded answer is not an object")
+	}
+	var header http.Header
+	if err := json.Unmarshal(encodeStoredFormatValue(t, object["header"]), &header); err != nil {
+		t.Fatalf("decode recorded headers: %v", err)
+	}
+	vary := header.Values("Vary")
+	for _, name := range []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
+		found := false
+		for _, line := range vary {
+			for member := range strings.SplitSeq(line, ",") {
+				found = found || strings.EqualFold(strings.TrimSpace(member), name)
+			}
+		}
+		if !found {
+			vary = append(vary, name)
+		}
+	}
+	if got := http.Header(current.Header).Values("Vary"); !slices.Equal(got, vary) {
+		t.Errorf("Vary=%q, want recorded fields plus credential fields %q", got, vary)
+	}
+	header["Vary"] = vary
+	noStore := false
+	for _, line := range header.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(line, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			noStore = noStore || strings.EqualFold(strings.TrimSpace(name), "no-store")
+		}
+	}
+	if !noStore {
+		policy := "private, no-cache"
+		if current.Status >= http.StatusBadRequest {
+			policy = "private, no-store"
+		}
+		header.Set("Cache-Control", policy)
+	}
+	if got, want := http.Header(current.Header).Values("Cache-Control"), header.Values("Cache-Control"); !slices.Equal(got, want) {
+		t.Errorf("Cache-Control=%q, want caller-aware policy %q", got, want)
+	}
+	normalized := maps.Clone(object)
+	normalized["header"] = header
+	return normalized
+}
+
 func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
 	t.Helper()
 	stable := stableStoredFormatAnswers(t, answers)
@@ -426,6 +521,10 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			if name == "GET /api/v1/issues/{key}/decisions" {
+				nameStoredFormatAskDocuments(t, path, recorded)
+			}
+			recorded = storedFormatCallerCache(t, recorded, answers[name])
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
 				t.Errorf("%s: %s does not read back as at the base:\n%s", fixture, name, storedFormatDifference(want, got))
@@ -458,7 +557,7 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Run("a version declaring a newer schema version", func(t *testing.T) {
 		t.Parallel()
 		d := writeStoredFormat(t, readStoredFormatRows(t, storedFormatFixtures[len(storedFormatFixtures)-1]))
-		written := d.rows[0].text(t, "markdown")
+		written := d.rows[0].Text(t, "markdown")
 		respelled := strings.Replace(written,
 			"- The first item\n- The second item\n  - A nested item\n",
 			"* The first item\n* The second item\n  * A nested item\n", 1)

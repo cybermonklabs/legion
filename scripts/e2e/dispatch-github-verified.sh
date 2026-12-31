@@ -689,7 +689,7 @@ step chromium "$every" "$web" chromium_launch
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
-  -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
+  -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/

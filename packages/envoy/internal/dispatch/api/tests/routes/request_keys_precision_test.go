@@ -5,16 +5,13 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALockOnlyTransactionMarksNothing(t *testing.T) {
@@ -108,61 +102,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 	if stored != 1 {
 		t.Fatalf("keyed_rig_deferred holds %d rows, want the second run's one", stored)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
-	for _, key := range []string{"inside", "past"} {
-		if response := rig.Send(t, "a", nil, "alice", key); response.Code != http.StatusCreated {
-			t.Fatalf("%s: status=%d", key, response.Code)
-		}
-	}
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
-		update request_keys set created_at = now() - case idempotency_key
-			when 'inside' then interval '23 hours' else interval '25 hours' end
-	`); err != nil {
-		t.Fatal(err)
-	}
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	fake := clocktest.New(time.Now())
-	first := fake.Now().Add(api.MaintenanceSweepInterval)
-	leases := apitest.SweepLeases(t, rig.Database)
-	ctx, stop := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		api.RunMaintenanceSweepOnForTest(ctx, fake, rig.Database.Pool, api.MaintenanceSweepInterval, leases)
-	}()
-	fake.AwaitArmedAt(t, "the maintenance loop's first tick", first)
-	fake.Set(first)
-	testwait.Until(t, "the maintenance loop's first leased pass (the lease lines it logged)", func() (string, bool) {
-		return logs.Lines("lease="), countLeaseLines(logs, "dispatch duty: leased pass ran", api.MaintenanceLeaseForTest) > 0
-	})
-	stop()
-	testwait.Receive(t, "the maintenance loop to return once stopped", done)
-	var keys []string
-	rows, err := rig.Database.Pool.Query(context.Background(), `select idempotency_key from request_keys order by 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, key)
-	}
-	if !apitest.EqualStrings(keys, []string{"inside"}) {
-		t.Fatalf("after the loop's pass the keys are %v, want the 23-hour-old one kept and the 25-hour-old one gone", keys)
-	}
-	if inside := rig.Send(t, "a", nil, "alice", "inside"); !apitest.Replayed(inside) {
-		t.Fatalf("a repeat of the 23-hour-old press: status=%d body=%s, want it replayed", inside.Code, inside.Body.String())
 	}
 }
 

@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -586,7 +589,7 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 	if err == nil && !stripUnindexed && d.insert != nil {
 		d.once.Do(d.insert)
@@ -736,7 +739,7 @@ type countedAskStateWrites struct {
 	writes atomic.Int32
 }
 
-func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	c.writes.Add(1)
 	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }
@@ -762,7 +765,7 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	}
 	swept := make(chan error, 1)
 	go func() {
-		swept <- api.ServerSweepClosedIssueAsksTxForTest(served, ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- api.ServerAskUsesForTest(served).SweepClosed(ctx, asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

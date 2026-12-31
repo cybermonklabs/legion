@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
@@ -619,7 +620,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	var sockets []*openDocsDriveSocket
 	for d, doc := range dr.docs {
 		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
-		url := base + "/ws/doc/" + doc.id + "?schema_version=" + schema
+		url := base + "/ws/doc/" + doc.id + "?" + schemapage.Query()
 		if doc.deletes > 0 {
 			url += "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete + "&delete_count=" + strconv.FormatInt(doc.deletes, 10)
 		}

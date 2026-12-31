@@ -175,6 +175,7 @@ bun_test_parts(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     parts = [
         [

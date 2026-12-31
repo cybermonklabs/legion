@@ -1,28 +1,14 @@
 package api
 
-import (
-	"reflect"
-	"runtime"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 func init() {
-	for _, writer := range []any{
-		(*core.Server).WriteHandlerError,
-		(*core.Server).WriteAuthenticationError,
-		(*core.Server).WriteEnvoyError,
-		(*core.Server).WriteUploadDocumentError,
-		(*core.Server).WriteTextRefusal,
+	apirefusal.Forwards(
 		(*server).writeBrokerLookupError,
 		(*server).writeV2DecodeError,
-		(*core.Server).WriteUploadNoTokenError,
 		(*server).writeStatusChangeRefusal,
-		(*core.Server).WriteRoundTrip,
 		(*server).refuseStatusChangeKey,
-		(*core.Server).RefuseKeyed,
+		refuseStatusChangeKeyOf,
 		(*server).refusePriorityWrite,
-	} {
-		core.HandlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
+	)
 }

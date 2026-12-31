@@ -118,8 +118,9 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
 // The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment or an ask whose anchor names
-// none, an anchor written before anchors named their block, and appends no event. The shadow
+// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
+// an earlier release's did for an ask: an anchor written before anchors named their block. It
+// appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
 // backfill writes a block id only where the anchor names none, and no write clears one, so the
@@ -264,7 +265,7 @@ func commentsShadow(cut string) string {
 // its column's default (api/broadcasts.go), the very value that transaction's event takes, so
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
-//     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
+//     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
 //     their payload, through events_message_state, as a comment's are through events_comment_state
 //     (postEvents).
 //   - edited_at: the newest payload at the cut; a payload written before the field existed
@@ -367,13 +368,14 @@ func commentDeliveriesShadow(cut string) string {
 
 // PostsAttemptedTo selects from the attempts of the table deliveries (comment_deliveries or
 // message_deliveries), the rows as they are now, the id under post (comment_id or message_id) of
-// each post with an attempt to session created at or after since, once each. A read at a cut of one
-// session's posts looks up the attempts on each of them, and tests the session of what it built. It
-// misses none: an attempt whose receipt or reply names a session has that session on its
-// row ever after.
-func PostsAttemptedTo(deliveries, post, session, since string) string {
+// each post with an attempt to session created from since to an hour after the cut (rowClockMargin),
+// once each. A read at a cut of one session's posts looks up the attempts on each of them, and tests
+// the session of what it built. It misses none: an attempt whose receipt or reply names a session
+// has that session on its row ever after.
+func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 	return `select distinct sent.` + post + ` from public.` + deliveries + ` sent
-		where sent.session_id = ` + session + ` and sent.created_at >= ` + since
+		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
+			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 // messageDeliveriesShadow is decision 2's message_deliveries, by the rule of

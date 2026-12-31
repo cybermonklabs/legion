@@ -14,7 +14,7 @@ func TestMeaningVectorSweepRemovesAnOldRepairsHiddenCopyAheadOfItsCursor(t *test
 	execFixture(t, ctx, db, "keep one copy of an owner hidden by an old repair", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by)
 		values ($1::uuid, now(), '{"kind":"user","id":"alice"}')`, repairedDocument)
 	execFixture(t, ctx, db, "leave the old repair's copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		values ('LABL', 'document_block', $1 || '#b1', $1, 'user', 'first', array_fill(0.01::real, array[1536])::halfvec(1536))`, repairedDocument)
+		values ('LABL', 'document_block', $1 || '#b01', $1, 'user', 'first', array_fill(0.01::real, array[1536])::halfvec(1536))`, repairedDocument)
 	if n := copiesOf(t, db, repairedDocument, "first"); n != 1 {
 		t.Fatalf("the old repair left %d copies, want 1", n)
 	}

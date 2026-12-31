@@ -37,6 +37,7 @@ type planNode struct {
 	RowsRemovedByIndexRecheck float64    `json:"Rows Removed by Index Recheck"`
 	SharedHitBlocks           float64    `json:"Shared Hit Blocks"`
 	SharedReadBlocks          float64    `json:"Shared Read Blocks"`
+	TempWrittenBlocks         float64    `json:"Temp Written Blocks"`
 	CTEName                   string     `json:"CTE Name"`
 	FunctionName              string     `json:"Function Name"`
 	Alias                     string     `json:"Alias"`
@@ -61,6 +62,7 @@ func (n planNode) asNode() Node {
 		RowsRemovedByFilter: n.RowsRemovedByFilter, RowsRemovedByJoinFilter: n.RowsRemovedByJoinFilter,
 		RowsRemovedByIndexRecheck: n.RowsRemovedByIndexRecheck,
 		SharedHitBlocks:           n.SharedHitBlocks, SharedReadBlocks: n.SharedReadBlocks,
+		TempWrittenBlocks: n.TempWrittenBlocks,
 	}
 	if n.IndexCond != nil {
 		found.IndexCond = *n.IndexCond
@@ -259,6 +261,7 @@ type Node struct {
 	RowsRemovedByFilter, RowsRemovedByJoinFilter        float64
 	RowsRemovedByIndexRecheck                           float64
 	SharedHitBlocks, SharedReadBlocks                   float64
+	TempWrittenBlocks                                   float64
 }
 
 func (n Node) String() string {

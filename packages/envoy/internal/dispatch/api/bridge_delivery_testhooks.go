@@ -17,6 +17,8 @@ import (
 
 type CapabilityCheckRequestForTest = capabilityCheckRequest
 
+var CiPassesWithinForTest = ciPassesWithin
+
 type CoveredRepositoryForTest = coveredRepository
 
 func DecodeLiveResumeForTest[T any](raw json.RawMessage) (*T, error) { return decodeLiveResume[T](raw) }
@@ -138,6 +140,8 @@ func PreparedDeliveryResolvedForTest(v *preparedDelivery) *resolvedDelivery {
 
 var ReadUndeliveredEventForTest = readUndeliveredEvent
 
+var RecentCIPassesForTest = recentCIPasses
+
 var ResponderEventForTest = responderEvent
 
 var RoleOfAnotherProjectForTest = roleOfAnotherProject
@@ -145,8 +149,6 @@ var RoleOfAnotherProjectForTest = roleOfAnotherProject
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
-
-func ServerDeploysRefusalForTest(v *server) string { return v.DeploysRefusal }
 
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 

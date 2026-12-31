@@ -213,7 +213,6 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 		apitest.SetIssueStatus(t, handler, backlog, filteredStatus)
 		threads[project] = thread{triage: triage, backlog: backlog}
 	}
-	testserver.MakeProjectPrivate(t, database, deps, filteredHidden)
 	testserver.SeedMember(t, database, deps, filteredAuthor, "full", "")
 	var failingComments, failingDocuments, deletedComments, deletedDocuments, live []string
 	distances := map[string]int{}
@@ -257,6 +256,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
 	apitest.DrainSearchItems(t, ctx, database)
 	buildWalkTwinGraphs(t, database, filteredFar, filteredNear, filteredHidden)
+	testserver.MakeProjectPrivate(t, database, deps, filteredHidden)
 	if err := checkFilteredFirstSearch(ctx, database, distances, []string{filteredFar, filteredNear}, []int{filteredDepth, filteredDepth + 1}); err != nil {
 		return err
 	}

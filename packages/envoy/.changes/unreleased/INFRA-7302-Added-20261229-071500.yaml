@@ -8,6 +8,8 @@ body: |-
   across the queue's connections, not sums, and always appear when it joins the queue, zero when
   no such read ran. They name no kind, project or item count. With the vector arms off, only the
   separate count and page steps are added. A count inside a page query is not timed separately.
+  A search by an author counts before its keyword read, so its count's time is in `bm25_read` and
+  it holds no `statement_count`.
   Keyword-only searches use the same count and page steps after `bm25_read`, with no rounds,
   including while the database ranks with built-in text search. A keyword fallback keeps its
   own read, count and page timings after the failed meaning statement and before `keyword_fallback`;

@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "cancel_test",
+    timeout = "short",
     srcs = [
         "attempt_ack_test.go",
         "attempt_lock_test.go",
@@ -60,6 +61,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/store",

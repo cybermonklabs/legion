@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -330,10 +331,8 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: core.ReviewerActor,
-			Payload: core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
-		},
+		Event: core.MessageEvent(message, model.MessageCreated, core.ReviewerActor,
+			core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
 		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {
@@ -518,7 +517,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		return defineSubject{}, core.Errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", core.MaxIntegerColumn)
 	}
 	if askID != "" {
-		if _, err := uuid.Parse(askID); err != nil {
+		askID, valid := asks.IDOf(askID)
+		if !valid {
 			return defineSubject{}, core.Errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
 		viewer, err := s.RequestViewer(ctx)
@@ -534,7 +534,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 				return defineSubject{}, core.Errorf(apicode.NotFound, "no ask has the id %s", askID)
 			}
 		}
-		project, err := core.ReadAskProject(ctx, s.Deps.Store.Pool, askID)
+		facts, err := asks.FactsUnchecked(ctx, s.Deps.Store.Pool, askID)
 		var subject reviewer.Subject
 		if err == nil {
 			subject, err = reviewer.AskSubject(ctx, s.Deps.Store, askID)
@@ -548,8 +548,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err := core.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person
-		rewrites, err := readAskRewrites(ctx, s.Deps.Store.Pool, []string{askID})
+		subject.Reader, subject.Viewer = person, viewer
+		rewrites, err := s.AskReads().RewordingsUnchecked(ctx, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
 		}
@@ -564,7 +564,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			}
 		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block, version: input.Version,
+			subject: subject, answers: "ask:" + askID, project: core.Deref(facts.Project), askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -594,7 +594,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 	if err == nil && project != "" {
 		var viewer model.Viewer
 		viewer, err = s.RequestViewer(ctx)
-		if err == nil && !core.ViewerReads(viewer, project) {
+		if err == nil && !viewer.Reads(project) {
 			err = pgx.ErrNoRows
 		}
 	}

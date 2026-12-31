@@ -408,6 +408,11 @@ Every open ask is waiting on a person or on an agent, and a person can group the
   `dispatch edit-ask`. Either puts the ask back in front of them. Do not open a second ask.
 - A progress note on an ask, such as "checking the release branch, back shortly", goes with
   `--turn agent`. The ask then waits on you, and the person is not asked to act.
+- A question a person writes in the issue's conversation tree and asks of nobody waits on agents:
+  its `waiting_on` is `agent`, no person's Inbox counts it, and its `ask.opened` reaches the
+  session that holds the issue's claim, or the sessions the issue's spec credits where no session
+  claims it. Answer it in its thread with `dispatch comment --reply-to-ask`, which puts it in front
+  of the person it waits on, and close it with `dispatch resolve-ask` once your answer settles it.
 
 Close what you opened. When an ask's answer arrives some other way, or the question no longer
 matters, resolve it with `dispatch resolve-ask`, giving the reason.
@@ -469,13 +474,12 @@ reach every session that wrote the issue's spec, by the same mention rule.
 A comment can reach you more than once. When a mention's receipt times out, Dispatch records it as
 failed though it may have reached you, so the comment can arrive as the mention and also directly. A
 Retry of a mention also sends you the comment again, with a higher attempt number: that is a new
-request. Treat every other further copy as the same comment. While a new comment waits until its
+request. Every other further copy is the same comment. While a new comment waits until its
 mention has arrived or failed, its edit, resolution or reopening waits behind it.
 
-Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
-A higher number means a new request for the same post, as **Retry** sends.
+A higher attempt number means a new request for the same post, as **Retry** sends.
 The card shows the number as `attempt`; a card without one counts as attempt 1.
-Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Where you have seen a later edit time for a comment's ID, an earlier one or none means an old text.
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
@@ -488,8 +492,9 @@ A write suggests the project-qualified topic when the client can read your subsc
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
-the meantime still arrives once you are back, each message once and in the order it was
-published, for up to 72 hours. A person's BTW that arrives late this way starts no side turn, so
+the meantime still arrives once you are back, in the order it was published, for up to 72 hours.
+Each message arrives once, except that a crash can make your session show one again ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
+A person's BTW that arrives late this way starts no side turn, so
 answer it with `dispatch message` and its `--in-reply-to` if it still matters. Where your listener
 cannot keep a consumer for your session (its NATS user lacks the grant, or it is of an earlier
 release), a missed message is recovered from the stream instead, marked as published while your
@@ -593,6 +598,27 @@ To answer one block rather than the whole item, pass its reference to
 `dispatch comment --reply-to-ask`. Dispatch records the reply as
 answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
 text before its body, or `Re: block <id> (removed)` once an edit removed it.
+
+An issue's conversation tree puts each ask and comment under the item it answers. To write one
+there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
+command writes on the issue the reference names, so it needs no `--issue`. The
+issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment, a
+message, a requirement or a check of the issue puts it under that item; a requirement or a check
+address names no issue, so give `--issue` with it. `--after REF` puts the new ask or comment right
+below REF, a node that stands right under the same item, and `--after` with the `--under` address
+itself puts it first. `--responds-to REF` names the earlier ask or comment that the new one responds
+to, one that stands right under the same item: without `--under` the new ask or comment goes under
+that item too, and without `--after` right after REF and the rows that respond to it. `dispatch read
+--view conversation` prints the link as `responds to REF`. A comment under an ask or a comment is the reply to
+it, and a comment under a message is sent as that message's reply, so you need not know which kind
+of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
+`in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`
+event name the item in `under`. A reply to a message takes no mentions, and its body links notify
+people alone, as any message's do. A reference that names no item of the issue you can read is
+refused with `400 UNDER_INPUT`, and the words are the same whatever the cause; a message reference
+goes to the message route, which refuses a deleted message, or one of another issue, in its own
+words. Against a Dispatch server older than `under`, the command reports that the item was written
+at the top of the issue instead.
 
 ## The HTTP API
 
