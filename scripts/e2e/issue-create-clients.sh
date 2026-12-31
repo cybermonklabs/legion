@@ -134,7 +134,7 @@ if [ -z "$web_dist" ]; then
 fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
-timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
+timed build-driver go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
