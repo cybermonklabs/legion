@@ -4191,6 +4191,14 @@ function installRoleRecord(
       const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
       if (holding?.holder !== leftUnder) return true
       if (vars.shuttingDown) return false
+      const claim = await options.client.setRole({
+        sessionID: leftUnder,
+        role,
+        soft: true,
+        clientInstanceID: options.clientInstanceID,
+      })
+      if (!claim.claimed) return claim.holder !== leftUnder
+      logRoleClaimWarnings(warnOnStderr, role, leftUnder, claim.warnings)
     }
     for (const sessionID of new Set([leftUnder, identity.id])) {
       if (vars.shuttingDown) return false
@@ -4210,7 +4218,7 @@ function installRoleRecord(
       if (left.length === 0) return
       const file = roleStateFile(options.stateDirectory, identity.id)
       const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
-      const wanted = recorded === undefined ? [vars.heldRole, requestedRole] : []
+      const wanted = [vars.heldRole, recorded?.role, requestedRole]
       const owed: LeftRole[] = []
       for (const each of left) {
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))
@@ -4252,7 +4260,6 @@ function installRoleRecord(
   const takeRole = async (role: string): Promise<void> => {
     if (vars.shuttingDown) return
     await moveToRole(role, options.clientInstanceID, true)
-    vars.roleTransferFrom = undefined
     await giveBackLeft()
   }
 
@@ -4303,17 +4310,22 @@ function installRoleRecord(
         role,
         `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
       )
+      const refused = await olderRecord()
+      if (refused !== undefined) {
+        const { record } = refused
+        await giveBack({ ...record, left_by: record.client_instance_id })
+      }
       await returnToLeftRole(role)
       await removeRoleRecord(file)
       return undefined
     }
-    if (!claim.claimed) return "pending"
-    logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
-    const released = await moveToRole(role, asked.client_instance_id, true)
+    if (claim.claimed) logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
+    const released = await moveToRole(role, asked.client_instance_id, claim.claimed)
     if (released !== undefined && toldRole !== role) {
       toldRole = role
-      tellOfRole(role, heldRoleText(role, released))
+      tellOfRole(role, heldRoleText(role, undefined))
     }
+    if (!claim.claimed) return "pending"
     await removeRoleRecord(file)
     return "settled"
   }
@@ -4852,7 +4864,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
         await transferRole()
-        await giveBackLeft()
         await syncRegisteredInterests()
       })
       vars.registrationFailed = false
