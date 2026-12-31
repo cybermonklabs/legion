@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/prior_sends.go b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+index 57448051a74..61d365e4446 100644
+--- a/packages/envoy/internal/dispatch/outbox/prior_sends.go
++++ b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+@@ -36,7 +36,7 @@ func (p *priorSends) note(events []*batchEvent) {
+ 	defer p.mu.Unlock()
+ 	for _, event := range events {
+ 		for _, send := range event.sends {
+-			if send.sent() {
++			if send.dest.key() == ownerTopicKey && send.sent() {
+ 				p.unmarked[event.event.ID] = struct{}{}
+ 			}
+ 		}

@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/bus/window_answers.go b/packages/envoy/internal/bus/window_answers.go
+index fc1f68cb884..283ee834a3d 100644
+--- a/packages/envoy/internal/bus/window_answers.go
++++ b/packages/envoy/internal/bus/window_answers.go
+@@ -55,9 +55,6 @@ func (s *answerSlot) give(err error) {
+ 	b := s.book
+ 	b.mu.Lock()
+ 	defer b.mu.Unlock()
+-	if b.stopped {
+-		err = ErrWindowStopped
+-	}
+ 	b.giveLocked(s, err)
+ }
+ 
+@@ -163,9 +160,4 @@ func (b *answerBook) stop() {
+ 	b.batches.Wait()
+ 	b.mu.Lock()
+ 	defer b.mu.Unlock()
+-	for s := range b.empty {
+-		if !s.batched {
+-			b.giveLocked(s, ErrWindowStopped)
+-		}
+-	}
+ }

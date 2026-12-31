@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
+index fa425ada862..330cf307e83 100644
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1023,6 +1023,9 @@ func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Con
+ 	if err != nil {
+ 		return false, err
+ 	}
++	if major, minor, _, _, ok := natsversion.Parse(version); !ok || major < 2 || (major == 2 && minor < 14) {
++		return false, fmt.Errorf("bus: the server %s knows no fast batch", version)
++	}
+ 	return serverDefaultsAnUnsetCap(version), nil
+ }
+ 

@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..88ef29e9727 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -578,8 +578,6 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
+ 		case ev.outcome == probeRefused:
+ 			r = r.refused(ev.reason)
+ 		case ev.outcome != probeAdmitted:
+-		case r.state == ReplyRefused:
+-			r.reconnectDue = true
+ 		default:
+ 			r.state, r.settled, r.confirmed = ReplyConfirmed, ConfirmedOutcome{}, true
+ 		}
+@@ -608,7 +606,7 @@ func (r replyRecord) refused(reason string) replyRecord {
+ }
+ 
+ func (r replyRecord) counts(ev replyEvent) bool {
+-	return r.up && ev.held && ev.life == r.life && ev.seq >= r.barrier
++	return r.up && ev.held
+ }
+ 
+ func (r replyRecord) status() ReplyPathStatus {

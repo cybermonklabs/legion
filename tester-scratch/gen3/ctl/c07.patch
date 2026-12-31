@@ -1,0 +1,53 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/batch.go b/packages/envoy/internal/dispatch/outbox/batch.go
+index 7ac31500cc8..646e2f7d67e 100644
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -485,7 +485,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
+ 			launchAhead(c)
+ 			return
+ 		}
+-		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
++		if issued, outcome := issueRun(ctx, deps, sender, c, window, chains); issued {
+ 			if outcome != nil {
+ 				outcomes = append(outcomes, outcome)
+ 			}
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..5a34e7e2328 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -7,6 +7,7 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/contracts"
+ )
+ 
+ const (
+@@ -71,7 +72,7 @@ func laneRun(c *chain, window int) []*chainSend {
+ // send's answer, and no send of the run goes, in a batch or alone. A batch refused before it sent
+ // anything, answered as PublishBatchAsync returns, sends its run one at a time at once: read in its
+ // turn instead, another chain's lost connection could stop the pass first and leave the run unsent.
+-func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, <-chan bus.BatchOutcome) {
++func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int, chains []*chain) (bool, <-chan bus.BatchOutcome) {
+ 	if c.next < c.alone {
+ 		return false, nil
+ 	}
+@@ -79,9 +80,18 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
+ 	if len(run) < minLaneBatch {
+ 		return false, nil
+ 	}
++	for _, other := range chains {
++		if other != c && other.owner == c.owner && other.next < len(other.sends) && other.sends[other.next].dest.forward != nil && !other.sends[other.next].batched {
++			run = append(run[:len(run):len(run)], other.sends[other.next])
++			break
++		}
++	}
+ 	items := make([]bus.BatchItem, len(run))
+ 	for i, send := range run {
+ 		items[i] = storedCopy(send.dest.subject, routedEnvelope(send))
++		if send.dest.forward != nil {
++			items[i] = storedCopy(contracts.LegacyAgentSubject(send.dest.forward.holder), routedEnvelope(send))
++		}
+ 	}
+ 	refusals, refused := sender.BatchRefusals(items)
+ 	cut := len(run)

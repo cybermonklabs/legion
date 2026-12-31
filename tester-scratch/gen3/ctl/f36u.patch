@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..97284242b49 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -34,8 +34,7 @@ func (d Deps) laneWindow() int {
+ // copy the stream has not committed yet, where a single publish answers that the message is still in
+ // process.
+ func (s *chainSend) batchable() bool {
+-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
+-		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
++	return (s.after == nil || s.after.passed()) && !s.event.mayBeSent
+ }
+ 
+ // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,

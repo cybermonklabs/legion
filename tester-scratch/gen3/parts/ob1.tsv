@@ -1,0 +1,16 @@
+c01	1	internal/dispatch/outbox	^(TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches|TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c03	3	internal/dispatch/outbox	^(TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches)$	
+c05	5	internal/dispatch/outbox	^(TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c07	7	internal/dispatch/outbox	^(TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c09	9	internal/dispatch/outbox	^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$	
+c20	20	internal/dispatch/outbox	^(TestEveryEventCommittedBeforeATakeGoesAlone|TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore)$	
+c21	21	internal/dispatch/outbox	^(TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile)$	
+c23	23	internal/dispatch/outbox	^(TestAnEventWhoseSinglePublishWentUnansweredGoesAlone)$	
+c25	25	internal/dispatch/outbox	^(TestABatchAnsweredAfterATakeOverMarksNothing)$	
+c28	28	internal/dispatch/outbox	^(TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing|TestAnEarlierTakeThatLandsLateEndsTheTurn)$	
+f33	33	internal/dispatch/outbox	^(TestACopyWhoseAnswerWasLostGoesAgainAlone)$	
+f34c	34	internal/dispatch/outbox	^(TestAStoppedRunOfCopiesReplaysItsRestInOrder)$	
+f36f	36	internal/dispatch/outbox	^(TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides)$	
+f36u	36	internal/dispatch/outbox	^(TestALaneRunEndsBeforeASendThatGoesAlone)$	
+b-window-1	c-burst 1	internal/dispatch/outbox	^(TestACommitOfManyEventsTakesAFewRoundTrips|TestACommitOfManyEventsThatEachWakeAParentTakesAFewRoundTrips|TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips)$	
+b-old-form	c-burst 3	internal/dispatch/outbox	^(TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips)$	

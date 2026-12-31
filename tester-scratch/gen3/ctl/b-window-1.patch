@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..17b8ddfe0e6 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -75,7 +75,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
+ 	if c.next < c.alone {
+ 		return false, nil
+ 	}
+-	run := laneRun(c, window)
++	run := laneRun(c, min(window, 1))
+ 	if len(run) < minLaneBatch {
+ 		return false, nil
+ 	}

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+index ec4bc3aa70e..175524b9a54 100644
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -125,6 +125,7 @@ func (b *batchSend) open() error {
+ 	b.js = &writeReporter{JetStream: js, asked: make(chan struct{})}
+ 	b.publisher, err = b.w.newFastPublisher(b.js,
+ 		jetstreamext.FastPublishFlowControl{AckTimeout: b.w.orbitAckTimeout(), MaxOutstandingAcks: uint16(len(b.messages))},
++		jetstreamext.WithFastPublisherContinueOnGap(true),
+ 		jetstreamext.WithFastPublisherErrorHandler(func(err error) { b.reported.take(err, b.w.client) }))
+ 	if err != nil {
+ 		return &BatchStopError{Cause: err}

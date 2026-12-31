@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
+index fa425ada862..b19e3c0d1a0 100644
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -1671,7 +1671,7 @@ type streamUpdate struct {
+ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+ 	name := info.Config.Name
+ 	request, limit := name+" STREAM.INFO", readLimitOf(ctx)
+-	keeps := name == Stream
++	keeps := name == Stream && false
+ 	var settings servedSettings
+ 	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
+ 		if keeps {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..6ab507dbfe5 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -235,6 +235,7 @@ func openReplyPath(inbox string, clk clock.Clock, logger *slog.Logger, hooks Rep
+ 		changed: make(chan struct{}),
+ 		holding: hooks.RefusalsHeld != nil,
+ 	}
++	rp.rec.settled = RefusedOutcome{Reason: "mutant 13: starts refused"}
+ 	rp.observer = &connectionObserver{
+ 		installed: func(nc *nats.Conn, up bool) { rp.handle(replyEvent{kind: lifeInstalled, conn: nc, up: up}) },
+ 		began:     func(nc *nats.Conn) { rp.handle(replyEvent{kind: lifeBegan, conn: nc}) },

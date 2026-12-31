@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/batch.go b/packages/envoy/internal/dispatch/outbox/batch.go
+index 7ac31500cc8..51c033d6229 100644
+--- a/packages/envoy/internal/dispatch/outbox/batch.go
++++ b/packages/envoy/internal/dispatch/outbox/batch.go
+@@ -590,8 +590,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
+ 			err = nil
+ 		}
+ 		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
+-			c.stopRun()
+-			issue(c)
++			for end := c.next; end < len(c.sends) && (end == c.next || c.sends[end].batched); end++ {
++				c.sends[end].state = lost
++			}
++			c.next = len(c.sends)
++			finish(c)
+ 			return
+ 		}
+ 		// NATS unreachable is the outage the publish-failure metric exists for, so the send that met

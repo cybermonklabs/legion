@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..29d5136066f 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -35,7 +35,8 @@ func (d Deps) laneWindow() int {
+ // process.
+ func (s *chainSend) batchable() bool {
+ 	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
+-		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
++		(s.after == nil || s.after.passed()) && !s.event.mayBeSent &&
++		plainSendKind(s.dest.subject) == sendOwnerTopic
+ }
+ 
+ // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..e7f5e8ebdb8 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -65,7 +65,7 @@ func (s ReplyPathStatus) Ready() bool {
+ 	if s.EverConfirmed {
+ 		return true
+ 	}
+-	_, refused := s.Settled.(RefusedOutcome)
++	refused := s.State == ReplyRefused
+ 	return !refused && s.State != ReplyPending
+ }
+ 

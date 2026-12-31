@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lease.go b/packages/envoy/internal/dispatch/outbox/lease.go
+index 7114d7fff9c..d73d5c263ee 100644
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -148,6 +148,7 @@ type Outbox struct {
+ 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
+ 	// and writes it.
+ 	probeBeforeHold bool
++	readOnce        bool
+ 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
+ 	// the goroutine that runs the pass reads and writes it.
+ 	keptStream keptStreamRead
+@@ -569,7 +570,10 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
+ 		"started", started.Format(time.RFC3339Nano))
+ 	var end holdEnd
+ 	if o.deps.Publisher != nil {
+-		end = o.readPriorSends(ctx)
++		if !o.readOnce {
++			o.readOnce = true
++			end = o.readPriorSends(ctx)
++		}
+ 	}
+ 	if end == "" {
+ 		// The intent pass and the renewal of the claims it holds run beside the loop below, under

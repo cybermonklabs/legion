@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/window_batch.go b/packages/envoy/internal/bus/window_batch.go
+index f14087e6207..c9f6cdd675a 100644
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -282,6 +282,9 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
+ 		if err != nil {
+ 			return refuseItem(err)
+ 		}
++		own := item.Item
++		own.Topic = item.Subject
++		msg.Header.Set(nats.MsgIdHdr, StoredMsgID(own))
+ 		messages[i] = msg
+ 	}
+ 	if err := w.pinToSend(); err != nil {

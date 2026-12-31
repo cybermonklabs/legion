@@ -1,0 +1,37 @@
+diff --git a/packages/envoy/internal/bus/batch_send.go b/packages/envoy/internal/bus/batch_send.go
+index ec4bc3aa70e..91f94496f60 100644
+--- a/packages/envoy/internal/bus/batch_send.go
++++ b/packages/envoy/internal/bus/batch_send.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"strings"
+ 	"sync"
+ 	"time"
+ 
+@@ -161,6 +162,9 @@ func (b *batchSend) handOff() error {
+ 		if b.publisher.IsClosed() {
+ 			return jetstreamext.ErrBatchClosed
+ 		}
++		if strings.Contains(string(msg.Data), "mutant-empty-place") {
++			msg.Subject = "mutant.empty.place"
++		}
+ 		b.outcome.Sent++
+ 		var err error
+ 		switch i {
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..ab7af3dece8 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -94,9 +94,7 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
+ 			cut = i
+ 			break
+ 		}
+-		deps.replaceRefused(run[i], err)
+-		items[i] = storedCopy(run[i].dest.subject, routedEnvelope(run[i]))
+-		standIns = append(standIns, i)
++		items[i].Item.Payload = "mutant-empty-place"
+ 	}
+ 	if len(standIns) > 0 {
+ 		checked := make([]bus.BatchItem, len(standIns))

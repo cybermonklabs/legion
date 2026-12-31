@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+index 570bf2ba128..9b1e6cca195 100644
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1268,7 +1268,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 				select 1 from duty_holds where name = $1 and holder = $2 and token_write = $21 and expires_at > now()
+ 			) as mine
+ 		), outcome as (
+-			select o.*, o.state = 'published' and (h.mine or not o.batched) as marked
++			select o.*, o.state = 'published' as marked
+ 			from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[], $19::bool[])
+ 				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq, batched)
+ 			cross join event_record_hold h
+@@ -1276,7 +1276,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 			select id, array_agg(topic order by position) as topics
+ 			from unnest($9::bigint[], $10::text[], $20::bool[]) with ordinality as r(id, topic, batched, position)
+ 			cross join event_record_hold h
+-			where h.mine or not batched
+ 			group by id
+ 		), owed as (
+ 			select id, array_agg(key order by position) as keys

@@ -1,0 +1,7 @@
+c15	15	internal/bus	^(TestTheReplyPathStateTable)$	
+c19	19	internal/bus	^(TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife)$	
+b-orbit-limit	c-burst 4	internal/bus	^(TestAFastBatchBesideAnotherOpenOneDoesNotStall)$	
+s1	c-stream 1	internal/bus	^(TestAnUpdateOfTheStreamKeepsAllowBatched|TestTheKeeperKeepsAllowBatched|TestTheSwitchOfRetentionKeepsAllowBatched|TestAStreamOfTheGenerationBeforeKeepsAllowBatched)$	
+s2	c-stream 2	internal/bus	^(TestTheListenerSetsNoAllowBatchedOfItsOwn)$	
+s3	c-stream 3	internal/bus	^(TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead)$	
+s4	c-stream 4	internal/bus	^(TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt)$	

@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_batch.go b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+index 766b68b2264..89d6af79e03 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_batch.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_batch.go
+@@ -7,6 +7,7 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/contracts"
+ )
+ 
+ const (
+@@ -34,7 +35,7 @@ func (d Deps) laneWindow() int {
+ // copy the stream has not committed yet, where a single publish answers that the message is still in
+ // process.
+ func (s *chainSend) batchable() bool {
+-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
++	return s.dest.intent == nil && s.dest.postIntentComment == "" &&
+ 		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
+ }
+ 
+@@ -82,6 +83,9 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
+ 	items := make([]bus.BatchItem, len(run))
+ 	for i, send := range run {
+ 		items[i] = storedCopy(send.dest.subject, routedEnvelope(send))
++		if send.dest.forward != nil {
++			items[i] = storedCopy(contracts.LegacyAgentSubject(send.dest.forward.holder), routedEnvelope(send))
++		}
+ 	}
+ 	refusals, refused := sender.BatchRefusals(items)
+ 	cut := len(run)

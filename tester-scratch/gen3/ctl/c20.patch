@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lease.go b/packages/envoy/internal/dispatch/outbox/lease.go
+index 7114d7fff9c..206466100f1 100644
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -569,7 +569,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
+ 		"started", started.Format(time.RFC3339Nano))
+ 	var end holdEnd
+ 	if o.deps.Publisher != nil {
+-		end = o.readPriorSends(ctx)
++		end = ""
+ 	}
+ 	if end == "" {
+ 		// The intent pass and the renewal of the claims it holds run beside the loop below, under

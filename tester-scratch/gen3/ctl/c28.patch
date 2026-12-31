@@ -1,0 +1,35 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/batch_read.go b/packages/envoy/internal/dispatch/outbox/batch_read.go
+index c4568ee9e50..e9fe2da2ba0 100644
+--- a/packages/envoy/internal/dispatch/outbox/batch_read.go
++++ b/packages/envoy/internal/dispatch/outbox/batch_read.go
+@@ -63,7 +63,7 @@ const readBatchSQL = `
+ 	with held as materialized (
+ 		select exists (
+ 			select from duty_holds
+-			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
++			where name = $6 and holder = $7 and $8::uuid is not null and expires_at > now()
+ 		) as mine
+ 	), fresh as (
+ 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
+@@ -242,7 +242,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
+ 	if len(pending) == 0 {
+ 		var held bool
+ 		if err := deps.Store.Pool.QueryRow(ctx, `
+-			select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)
++			select exists (select from duty_holds where name = $1 and holder = $2 and $3::uuid is not null)
+ 		`, publisherHold, holder, deps.take).Scan(&held); err != nil {
+ 			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/outbox/publisher.go b/packages/envoy/internal/dispatch/outbox/publisher.go
+index 570bf2ba128..8f6e0282309 100644
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1265,7 +1265,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
+ 		return deps.Store.Pool.QueryRow(ctx, `
+ 		with event_record_hold as (
+ 			select exists (
+-				select 1 from duty_holds where name = $1 and holder = $2 and token_write = $21 and expires_at > now()
++				select 1 from duty_holds where name = $1 and holder = $2 and $21::uuid is not null and expires_at > now()
+ 			) as mine
+ 		), outcome as (
+ 			select o.*, o.state = 'published' and (h.mine or not o.batched) as marked

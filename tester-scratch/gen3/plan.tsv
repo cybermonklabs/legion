@@ -1,0 +1,48 @@
+c01	1	internal/dispatch/outbox	^(TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches|TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c02	2	internal/dispatch/outbox	^(TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches)$	
+c03	3	internal/dispatch/outbox	^(TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches)$	
+c04	4	internal/dispatch/outbox	^(TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c05	5	internal/dispatch/outbox	^(TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c06	6	internal/dispatch/outbox	^(TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem)$	
+c07	7	internal/dispatch/outbox	^(TestALaneWindowKeepsItsOrderThroughAFailedSend)$	
+c08	8	internal/dispatch/outbox	^(TestAnOldServerGetsNoFastBatch)$	
+c09	9	internal/dispatch/outbox	^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$	
+c10	10	cmd/dispatch	^(TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished)$	
+c11	11	cmd/dispatch	^(TestTheOutboxSendsNothingWhileItsInboxIsRefused|TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady|TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation)$	
+c12	12	cmd/dispatch	^(TestALostOutboxConnectionLeavesDispatchReady)$	
+c13	13	cmd/dispatch	^(TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed)$	
+c14	14	cmd/dispatch	^(TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain)$	
+c15	15	internal/bus	^(TestTheReplyPathStateTable)$	
+c16	16	cmd/dispatch	^(TestALostOutboxConnectionLeavesDispatchReady)$	
+c17	17	internal/dispatch/outbox	^(TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff)$	
+c18	18	cmd/dispatch	^(TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain)$	
+c19	19	internal/bus	^(TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife)$	
+c20	20	internal/dispatch/outbox	^(TestEveryEventCommittedBeforeATakeGoesAlone|TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore)$	
+c20b	20	internal/dispatch/outbox	^(TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore)$	
+c21	21	internal/dispatch/outbox	^(TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile)$	
+c22	22	internal/dispatch/outbox	^(TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan)$	
+c23	23	internal/dispatch/outbox	^(TestAnEventWhoseSinglePublishWentUnansweredGoesAlone)$	
+c24	24	internal/dispatch/outbox	^(TestAPausedHolderReadsNothingOnceItsHoldIsAnothers)$	
+c25	25	internal/dispatch/outbox	^(TestABatchAnsweredAfterATakeOverMarksNothing)$	
+c26	26	internal/dispatch/outbox	^(TestATakeThatCannotReadThePriorSendsSendsNothing)$	
+c28	28	internal/dispatch/outbox	^(TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing|TestAnEarlierTakeThatLandsLateEndsTheTurn)$	
+c29	29	cmd/dispatch	^(TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID|TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox)$	
+c30	30	cmd/dispatch	^(TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone|TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation)$	
+c31	31	cmd/dispatch	^(TestTheOutboxSendsNothingWhileItsInboxIsRefused|TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation)$	
+f32	32	internal/dispatch/outbox	^(TestALanesCopiesStayBehindATopicPublishThatWasLost|TestALaneRunEndsBeforeASendThatGoesAlone|TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn)$	
+f33	33	internal/dispatch/outbox	^(TestACopyWhoseAnswerWasLostGoesAgainAlone)$	
+f34w	34	internal/dispatch/outbox	^(TestAStoppedRunOfCopiesReplaysItsRestInOrder)$	
+f34c	34	internal/dispatch/outbox	^(TestAStoppedRunOfCopiesReplaysItsRestInOrder)$	
+f35	35	internal/dispatch/outbox	^(TestASendToAnyDestinationCountsItsEventAsSent|TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass)$	
+f36f	36	internal/dispatch/outbox	^(TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides)$	
+f36m	36	internal/dispatch/outbox	^(TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides)$	
+f36u	36	internal/dispatch/outbox	^(TestALaneRunEndsBeforeASendThatGoesAlone)$	
+f37	37	internal/dispatch/outbox	^(TestACopyWhoseAnswerWasLostGoesAgainAlone)$	
+b-window-1	c-burst 1	internal/dispatch/outbox	^(TestACommitOfManyEventsTakesAFewRoundTrips|TestACommitOfManyEventsThatEachWakeAParentTakesAFewRoundTrips|TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips)$	
+b-topics-alone	c-burst 2	internal/dispatch/outbox	^(TestACommitOfManyEventsThatEachWakeAParentTakesAFewRoundTrips|TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips)$	
+b-old-form	c-burst 3	internal/dispatch/outbox	^(TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips)$	
+b-orbit-limit	c-burst 4	internal/bus	^(TestAFastBatchBesideAnotherOpenOneDoesNotStall)$	
+s1	c-stream 1	internal/bus	^(TestAnUpdateOfTheStreamKeepsAllowBatched|TestTheKeeperKeepsAllowBatched|TestTheSwitchOfRetentionKeepsAllowBatched|TestAStreamOfTheGenerationBeforeKeepsAllowBatched)$	
+s2	c-stream 2	internal/bus	^(TestTheListenerSetsNoAllowBatchedOfItsOwn)$	
+s3	c-stream 3	internal/bus	^(TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead)$	
+s4	c-stream 4	internal/bus	^(TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt)$	

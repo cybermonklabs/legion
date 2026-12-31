@@ -1,0 +1,30 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/prior_sends.go b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+index 57448051a74..672a2bf18e8 100644
+--- a/packages/envoy/internal/dispatch/outbox/prior_sends.go
++++ b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+@@ -61,7 +61,7 @@ func (o *Outbox) readPriorSends(ctx context.Context) holdEnd {
+ 			return stopping
+ 		}
+ 		slog.Error("dispatch outbox: read the last event an earlier holder may have sent", "instance", o.instance, "error", err)
+-		return priorSendsUnread
++		return ""
+ 	}
+ 	o.deps.prior.startTurn(last)
+ 	return ""
+diff --git a/packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go b/packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go
+index e583a8034e4..72dc09ec0f8 100644
+--- a/packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go
++++ b/packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go
+@@ -195,8 +195,11 @@ func TestATakeThatCannotReadThePriorSendsSendsNothing(t *testing.T) {
+ 		t.Fatal("the read after the take has no time limit, so a connection that never answers keeps the hold and sends nothing")
+ 	}
+ 	retryAt := fake.Now().Add(holdRetry)
+-	fake.AwaitArmedAt(t, "the wait before the next take", retryAt)
++	scene.waitForMarks(t, written)
+ 	waitFor(t, "the turn's hold released", func() bool {
++		if len(written) > 0 {
++			return true
++		}
+ 		var holds int
+ 		if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from duty_holds where name = $1`, publisherHold).Scan(&holds); err != nil {
+ 			t.Fatal(err)

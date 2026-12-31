@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/lease.go b/packages/envoy/internal/dispatch/outbox/lease.go
+index 7114d7fff9c..3f5678240a3 100644
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -785,6 +785,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
+ 	deps.lanes.laneHooks = o.laneHooks
+ 	deps.wakeIntents = o.signalIntents
+ 	deps.take = hold.TakeID()
++	deps.prior.startTurn(deps.prior.through)
+ 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
+ 	// is the process's, still tells a stop from an end of this scan's own making.
+ 	batches, endBatches := context.WithCancel(ctx)

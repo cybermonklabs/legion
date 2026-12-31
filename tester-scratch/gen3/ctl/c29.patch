@@ -1,0 +1,39 @@
+diff --git a/packages/envoy/cmd/dispatch/outbox_machine_id_test.go b/packages/envoy/cmd/dispatch/outbox_machine_id_test.go
+index 01719be0e60..82e6de0e7a1 100644
+--- a/packages/envoy/cmd/dispatch/outbox_machine_id_test.go
++++ b/packages/envoy/cmd/dispatch/outbox_machine_id_test.go
+@@ -123,7 +123,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
+ 			awaitReplyPath(t, path, "the outbox's inbox confirmed", confirmedAndOpen)
+ 			shared := row.machine == ""
+ 			requireOutboxReady(t, database, path, row.name)
+-			if shared {
++			if false && shared {
+ 				requireNoBatchUnderASharedInbox(t, path)
+ 			}
+ 			startup := runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, window)
+diff --git a/packages/envoy/cmd/dispatch/startup_message_bus.go b/packages/envoy/cmd/dispatch/startup_message_bus.go
+index 6f0a88cf1d9..9edb0b835a8 100644
+--- a/packages/envoy/cmd/dispatch/startup_message_bus.go
++++ b/packages/envoy/cmd/dispatch/startup_message_bus.go
+@@ -167,7 +167,7 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int)
+ 		return natsgrant.DispatchOutboxInbox(machineID), laneWindow
+ 	}
+ 	slog.Warn("dispatch: " + machineIDSetting + " is unset, so the outbox takes NATS's answers under _INBOX. and sends one publish at a time, with no fast batch")
+-	return bus.SharedInbox(), 1
++	return bus.SharedInbox(), laneWindow
+ }
+ 
+ func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..2378a775e2e 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -306,7 +306,7 @@ func (rp *ReplyPath) ConnectionChanged() <-chan struct{} {
+ // sent. Probe asks nothing. Under a shared inbox the window refuses each batch (DialReplyPath).
+ func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
+ 	w := rp.client.fencedWindowUntil(deadline, rp.Connected)
+-	w.sharedInbox = strings.HasPrefix(rp.inbox, nats.InboxPrefix)
++	w.sharedInbox = false
+ 	return w
+ }
+ 

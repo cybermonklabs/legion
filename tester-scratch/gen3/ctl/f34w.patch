@@ -1,0 +1,50 @@
+diff --git a/packages/envoy/internal/bus/window_batch.go b/packages/envoy/internal/bus/window_batch.go
+index f14087e6207..b56b528b406 100644
+--- a/packages/envoy/internal/bus/window_batch.go
++++ b/packages/envoy/internal/bus/window_batch.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"strings"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -300,6 +301,10 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
+ 	}
+ 	go func() {
+ 		defer end()
++		if strings.HasSuffix(items[0].Subject, ".workflow.task.dependency_changed") {
++			give(w.zzPlainRun(items))
++			return
++		}
+ 		give(w.publishBatch(batchCtx, messages, answers))
+ 	}()
+ 	return sends
+@@ -360,6 +365,26 @@ func (w *window) batchGate(ctx context.Context) (uint64, error) {
+ 	return w.batchGateRead, w.batchGateErr
+ }
+ 
++func (w *window) zzPlainRun(items []BatchItem) BatchOutcome {
++	out := BatchOutcome{Sent: len(items)}
++	answers := make([]<-chan error, len(items))
++	for i, item := range items {
++		answers[i] = w.PublishStoredAsync(item.Subject, item.Item, item.MsgID)
++	}
++	var first error
++	for i, answer := range answers {
++		if err := <-answer; err != nil && first == nil {
++			first = err
++		} else if first == nil {
++			out.Stored = i + 1
++		}
++	}
++	if first != nil {
++		out.Err = &BatchStopError{Cause: first}
++	}
++	return out
++}
++
+ func takesFastBatch(version string) bool {
+ 	major, minor, patch, prerelease, ok := natsversion.Parse(version)
+ 	return ok && (major > 2 || (major == 2 && (minor > 14 || (minor == 14 && (patch > 0 || !prerelease)))))

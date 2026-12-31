@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..5b78db4bfd5 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -66,7 +66,8 @@ func (s ReplyPathStatus) Ready() bool {
+ 		return true
+ 	}
+ 	_, refused := s.Settled.(RefusedOutcome)
+-	return !refused && s.State != ReplyPending
++	_ = refused
++	return s.State != ReplyPending
+ }
+ 
+ // ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..1251d8f44a7 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -188,7 +188,6 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
+ 	}
+ 	settings := parseConnectOptions(opts)
+ 	rp := openReplyPath(inbox, settings.clock, settings.logger, settings.replyPathHooks)
+-	settings.inboxPrefix = inbox
+ 	settings.permissionErrOnSubscribe = true
+ 	settings.observer = rp.observer
+ 	client, err := newClient(urls, false, settings)

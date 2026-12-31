@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/bus/async.go b/packages/envoy/internal/bus/async.go
+index 6273954c2fd..b0cc9e6f6bb 100644
+--- a/packages/envoy/internal/bus/async.go
++++ b/packages/envoy/internal/bus/async.go
+@@ -191,6 +191,10 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
+ }
+ 
+ func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) *window {
++	if fence != nil {
++		open := fence()
++		fence = func() bool { return open }
++	}
+ 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
+ }
+ 

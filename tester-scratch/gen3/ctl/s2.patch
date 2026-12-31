@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/bus/reconnecting.go b/packages/envoy/internal/bus/reconnecting.go
+index 6ed68ab8251..fbade4fa38b 100644
+--- a/packages/envoy/internal/bus/reconnecting.go
++++ b/packages/envoy/internal/bus/reconnecting.go
+@@ -267,9 +267,7 @@ func (j namedRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (serv
+ }
+ 
+ func (j namedRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+-	if !settings.allowBatched {
+-		return j.UpdateStream(cfg, opts...)
+-	}
++	_ = settings
+ 	ctx, cancel := j.servedContext(opts)
+ 	defer cancel()
+ 	return namedCall(j, ctx, func() (*nats.StreamInfo, error) { return updateStreamAllowingBatches(ctx, j.conn, cfg) })

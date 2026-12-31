@@ -1,0 +1,6829 @@
+[
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestARelayAnswerSaysWhetherItsListenerSendWasMade",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/relay_intent_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_fallback_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_fallback_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_fallback_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestDirectMessageToAStoppedSessionIsQueued",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestMentionOfAStoppedSessionIsQueuedOnOneSend",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASessionAcceptsAQueuedAttemptAsItsTurn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestTheSweepLeavesAQueuedAttemptAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestTheSwitchRuleCaseByCase",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_queued_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestATargetedMessageWithNoPublisherFails",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestAcceptedDirectRepliesReachTheirAuthorsInbox",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestAcceptedCommandReceiptsDoNotReachTheInbox",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestIssueMessageReplyStillReachesAuthorsInbox",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteAnswersNameEventDestinations",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsNobodyAndUnknownListener",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsIncludeProjectOnlySubscribers",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsIncludeRecordedRoleAndSessionMentions",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsCrossPreferenceReplayKeepsOld204",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsObserveDocumentCreatedAsks",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsOmitParticipantsWhoLostProjectAccess",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestReadRowsDoNotCarryWriteRecipients",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsKeepInboxPeopleAfterANewerReply",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsNameARoleAndItsHoldersSessionMentionedTogetherApart",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/routes",
+"root": "TestWriteRecipientsPreserveBroadcastRecipientArrays",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/routes/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestTheRelayRecordsWhatTheRoleServiceAnswered",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout=900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAFastBatchCutAgainBeforeItsCloseLeavesNoSubscription",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_close_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAFastBatchWhoseCloseIsRefusedOnItsLiveConnectionLeavesNoSubscription",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_close_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestALostFastBatchIsEndedWithNoWriteOnItsSubject",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_close_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestARefusalQueuedBeforeAReconnectCountsInItsOwnLife",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/reply_path_state_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAStreamOfTheGenerationBeforeKeepsAllowBatched",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAnUpdateOfTheStreamKeepsAllowBatched",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_too_large_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestPublishNamesAFramePastTheMaxPayloadTooLarge",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/session_consumers_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestPublishRefusesAnEnvelopeNATSCannotTakeWhole",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_too_large_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheKeeperKeepsAllowBatched",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheListenerSetsNoAllowBatchedOfItsOwn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheMaxPayloadCapHoldsWhileAReconnectHoldsTheConnectionLock",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/size_check_lock_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheReplyPathStateTable",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/reply_path_state_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/size_check_lock_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTheSwitchOfRetentionKeepsAllowBatched",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_too_large_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_too_large_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_too_large_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publisher_stalled_write_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedByItsPayloadCheck",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/ci_publish_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAWindowWhoseConnectionWasLostHoldsNoMessageToItsOldMaxPayload",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_physical_payload_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_physical_payload_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestARetainedPublishRefusalNamesItsMessageIDHeader",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publish_physical_payload_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/kv_value_size_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/origin_fit_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestASendSaysBeforeItGoesOutThatItsCopyLosesItsOrigin",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/origin_dropped_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestALockHeldSizeCheckGivesItsLimitReadConnLockWait",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/lock_held_reads_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/publisher_stalled_write_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestASendRefusedForSizeOnceItsConnectionEndedAnswersTheLoss",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAFastBatchRefusesItsActualMessageIDBeforePinning",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_internal_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAFrozenPublisherSendsNothingWhenItResumes",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAKilledPublisherIsReplacedWithin10Seconds",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAPublisherCutFromNATSHandsOverWithin10Seconds",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestEachSessionTakesEachEventOnceAndInOrderAcrossTwoProcesses",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestEveryProcessOfAPairReportsALostStream",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestOneProcessPublishesTheOutboxAtATime",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"2400s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAProcessAtEveryFloorDoesItsWork",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"600s"
+],
+"file": "packages/envoy/cmd/dispatch/roles_multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestADeliveryAKilledProcessLeftPendingIsSentByTheOther",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/dispatch/multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_reads_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_reads_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_machine_id_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestALostOutboxConnectionLeavesDispatchReady",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAProcessReportsASilentNATSCutWithinSeconds",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/nats_unreachable_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/nats_unreachable_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_reads_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/stream_check_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAnAcknowledgedSendIsObservedInTheSendHistogram",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/startup_outbox_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestOnlyTheOutboxsConnectionTakesDispatchsInbox",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/startup_message_bus_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestShutdownWaitsForTheOutboxToReleaseThePublisherHold",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/shutdown_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_machine_id_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestTheOutboxSendsNothingWhileItsInboxIsRefused",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestTheProbesFollowTheReplyPathUntilItsFirstConfirmation",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/cmd/dispatch/probes_reply_path_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox",
+"tags": "multiprocess,testhooks",
+"args": [
+"-tags",
+"multiprocess,testhooks",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_role_multiprocess_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_live_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_connection_live_test.go"
+},
+{
+"pkg": "cmd/dispatch",
+"root": "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/dispatch/outbox_reads_connection_test.go"
+},
+{
+"pkg": "natsgrant",
+"root": "TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/natsgrant/dispatch_inbox_live_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACursorOfAnotherStreamIsSetBackToThisStreamsStart",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothingBack",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestANoticeOfACopyTheStreamNoLongerHoldsKeepsItsEventAgain",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestANoticeThatNamesNoCopyOfItsEventIsPassedOver",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStreamWithNoIdentityHasNoNoticeRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyKeepsItsOwnEventAgain",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_expiry_pass_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_expiry_pass_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_expiry_pass_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnreadableNewestNoticeHoldsBackNoOlderOne",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheReadOfANamedCopyThatLeftSearchesForNoRole",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheReportOfAnUnsubscribeNamesNobody",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/write_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/write_recipients_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAReadSentBeforeTheReadsResumeHoldsNoneAfterIt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stored_read_gate_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAParentSubscriptionRespectsTheChildsProject",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/private_frames_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestAnIssueSubscriptionConcealsPrivateRelationships",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/private_frames_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestEdgeProjectsReplyBlockFromItsSourceProjects",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/edge_issue_visibility_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestEdgeProjectsStatusSummaryFromOutbox",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/edge_issue_visibility_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestEveryJudgeReadsTheScopeTheFunctionDerives",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/copy_scope_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestPublicTaskWakeSubscriptionConcealsThePrivateActor",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestSharedListenerProjectsAnUnprovenLegacyReply",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_resolution_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheEdgeProjectsIssueRelationshipsForItsReader",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/edge_issue_visibility_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheEdgeProjectsStoredGeneratedStatusComments",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/edge_issue_visibility_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/dispatch_kept_role_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheRelaysPauseProbeResendsAFormCopyWithItsScopeSubject",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/relay_scope_subject_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/relay_scope_subject_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABackedOffEventHoldsBackOnlyItsDestination",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABacklogPublishedAcrossANATSOutageKeepsItsOrder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchAnsweredAfterATakeOverMarksNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchCutOffInFlightKeepsItsOrder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAControllerClaimWatchThatEndsStartsAgainWhileItsTurnGoesOn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_wake_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneWindowKeepsItsOrderThroughAFailedSend",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneWindowOfOneKeepsTheSerialControl",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPublishFailureThatEndsTheAttemptIsCountedOnce",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPublishedEventIsWrittenOnce",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordFromAProcessThatLostTheHoldWritesNoBackOff",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARunCutsBeforeASubjectOnlyASinglePublishTakes",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/stopped_pass_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedPassDrainsItsLaneBatchBeforeReturning",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedPassRecordsEveryAnswerItsLaneBatchGives",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/stopped_pass_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeThatCannotReadThePriorSendsSendsNothing",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATurnWarnsWhenItReadsRoleClaimsAndNoClaimWatchIsWired",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_wake_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventPlansNoSecondSendToASessionItReachedUnderEitherSubject",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIssuesEventsGoToEachDestinationOneAtATime",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOldServerGetsNoFastBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxThatLosesNATSReleasesThePublisher",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEachTakeByOneProcessSendsAloneWhatAnotherSentBefore",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEveryEventCommittedBeforeATakeGoesAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOnlyOneOutboxPublishesAtATime",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunCountsADeniedSubjectOncePerRefusedMessage",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunForwardsAGrantedRoleRoute",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesARoleForwardNATSDenies",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesAnIssueTopicNATSDenies",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheClaimSkipsPendingCommandsAndBackedOffRows",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCopyDecisionReadsDispatchsFormAsItsSession",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheFastBatchWarningFollowsTheNewestGateRead",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxDoesNotScanWhileIdle",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/core_denied_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeepAgainThroughTheRoleServiceWaitsForAPendingMention",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusalIsWrittenOnce",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendPastTheHoldsDeadlineCountsAsNoTry",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestCopiesThatTheRoleServiceKeepsAgainStayInOrder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEachEndOfARoleSendIsTold",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRoleIsHeldByWhomTheRoleServiceNames",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_service_ends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanAnotherBatchsFailureEndsStillNamesNATSLost",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoredCopyKeepsTheOldFormsIdAndOrder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/subject_names_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommentsCopyDoesNotWaitForTheMentionItsEditAdded",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyBehindTheMentionALaterReleaseTookIsDueAgain",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADeliveredRetryFreesTheFormerHoldersCopy",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADeliveredRetryLeavesTheLaterPostsFree",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterReleasesAttemptDecidesNoRoleCopy",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterReleasesAttemptEndsNoSessionsCopy",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_senders_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterReleasesAttemptLeavesTheMentionsThisBuildSettled",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionFirstTriedAfterItsDayWhoseFrameCannotBeBuiltEndsWithItsReceipt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMessageForARunningSessionIsNotSentAfterItsFirstDay",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPassReadsOnBehindAFullBatchThatWaits",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_pass_cost_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPassThatReadsOnKeepsASessionsOrder",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_pass_cost_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryKeepsTheCopyOfTheEditThatAddedTheMention",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryOfACopiedMessagesMentionHoldsUpNoMessage",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_retry_copy_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionsCopyWaitsForAnOlderPendingAttemptAfterItsRetryFailed",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEditOfACarriedMessageReachesTheMessagesSession",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheAdoptionTakesNoAttemptAnIntentComesToNameAfterItsRead",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_race_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxLeavesARelease1PostAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_senders_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxSendsNoMentionOfALaterReleasesAnswer",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/release1_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRoleHoldersCopyWaitsForAMentionThatNamesNoSessionYet",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/relay_clock_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAFailedAttemptServesItsTwoTimes",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAFirstTryClearedSinceTheIntentWasLoadedRestoresItsWindow",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAFirstTryThatCannotBeWrittenMakesNoSend",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAFirstTryThatOutlastsTheFirstDayIsTheLast",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAFirstTryThatWaitsPastItsWindowMakesNoSend",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestALookUpThatFailsIsAFirstTry",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAMessageReplacedInAnotherModeSaysWhetherItMayHaveBeenDelivered",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAPublishForARoleReportsTheSessionTheListenersAnswerNames",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/send_resolved_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARoleSendKeepsAnEarlierHoldDeadline",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARoleSendThatNeverLeavesClearsOnlyItsOwnFirstTry",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARoleSendThatNeverLeavesRestoresItsUntriedWindow",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARoleTryThatWaitsPastItsWindowMakesNoSend",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASendThatIsNeverTriedKeepsNoFirstTry",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAStoredAnchorRefreshHoldsNoAttemptTimes",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAnAttemptALaterReleaseTakesBeforeItsSendIsLeftToIt",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/delivery",
+"root": "TestEachTryOfAPostGoesUnderTheKeyOfItsIntent",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/delivery/role_send_test.go"
+},
+{
+"pkg": "internal/dispatch/model",
+"root": "TestATurnAnEarlierReleaseStoppedSaysItsRelayMadeNoSend",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/model/delivery_intent_test.go"
+},
+{
+"pkg": "internal/dispatch/model",
+"root": "TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/model/delivery_intent_test.go"
+},
+{
+"pkg": "internal/dispatch/model",
+"root": "TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/model/delivery_intent_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/access",
+"root": "TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/access/session_audience_frame_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_queue_publish_test.go"
+},
+{
+"pkg": "internal/dispatch/envoy",
+"root": "TestAListenerSendLimitIsCheckedAfterIdentity",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"1200s"
+],
+"file": "packages/envoy/internal/dispatch/envoy/send_limit_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchThatAsksEveryLookupKindRunsNineLookupStatements",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/scan_nats_lost_record_error_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchThatLostNATSAndTheHoldEndsItsScanAsNATSLost",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/attempt_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABlockedLogHoldsNoScrapeOfTheOldestUnsentGauge",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopies",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_claims_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommentOnADocumentReachesTheSessionsThatWroteIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_document_authors_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommentWithNoIntentGoesOutAsAnyEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/no_intent_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_thread_follows_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNextEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_mention_rule_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADeliveredRoleIsLeftOutPastTheAddressBound",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_address_bound_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADirectMessageBehindABackedOffOneWaitsForItsRetry",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_pass_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestADueEventPastItsOwnersWindowWaitsOnTheWindow",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/claim_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTopic",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyCausedByTheControllerReachesIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyIsForwardedToTheControllerRoleHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyReachesNoOwnerTopicRouteOrFollower",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyWaitsForAnUnresponsiveHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_forward_late_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/stalled_holder_latency_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAForwardWhosePublishWasNotConfirmedIsCountedFailed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_terminal_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHolderThatLostNATSAndItsHoldInOneScanNamesNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptAgainCopyHoldsTheEventsOwnContent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_kept_again_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKillAfterTheCommitDeliversTheMentionOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_kill_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKillAfterTheOutcomeSendsNothingMore",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_kill_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_kill_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneBatchTimesEachEventOnceAlsoWhenItStops",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaneRunEndsBeforeASendThatGoesAlone",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALanesCopiesStayBehindATopicPublishThatWasLost",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALargeEventIsKeptAgainWithItsPayloadLeftOut",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_kept_again_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALargeEventKeptAgainKeepsItsPlace",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_kept_again_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_mention_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALateTickOfTheGaugeSkipsNoRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterDirectMessageWaitsForAnEarlierOneWhoseEventIsNotPublishedYet",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_unpublished_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_claims_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALostKeepsCopyEndsNothingOnceTheRoleIsOwedTheEventNoMore",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_terminal_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/kept_role_mention_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_mention_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_mention_delivery_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestANoticeForACopyTheOutboxNeverKeptIsPassedOver",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestANoticeWhoseRoleIsNoRoleNameIsPassedOver",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_pass_cost_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPendingAttemptAnOldBuildLeftIsFinishedOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPendingEventIsNeverRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/claim_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/mention_copy_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPersonsCommentOnASessionClaimedIssueObligesTheClaimantAlone",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_claimant_credits_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_document_authors_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_document_authors_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAProjectDocumentsEventReachesNoRole",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_notes_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAQuietAskResolutionReachesOnlyItsIssuesTopic",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordOfAnEventAlreadyClosedAddsNothing",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordRowInFlightIsNotReadTwice",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordRowOfAnotherTypeHasNoEnvelope",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordShapedEventOfAnotherTypeIsNotARecord",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/route_change_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/route_change_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusedAddressKeepsItsOwnName",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/subject_names_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusedConnectionOrAFailingServerIsNoRefusedStatement",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lookups_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_terminal_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusedDestinationIsRecordedAsFailed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/refused_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARefusedKeepEndsItsEventRecordedUndelivered",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARelayGivesUpAnIntentAfterADay",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARelayWithNoNATSDeliversIntents",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_no_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_claims_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetriedEventLeavesTheHolderANewerEventStated",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_claims_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryIsSentAtOnceBesideAPendingAttempt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARetryReachesTheClaimantTheScanReads",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/targeted_message_role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleForwardAnotherStreamWouldStoreStaysPending",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleForwardWritesItsLineOnThePassThatSettlesItsRoute",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_send_lines_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owed_keys_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleMentionPastItsLeaseLeavesTheCreditsOfAClaimedIssuesDocumentOut",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_claimant_credits_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAcknowledgement",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgement",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgement",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteToAnUnresponsiveHolderStaysPending",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleTargetedMessageGivesItsRoleANodeAndAPage",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/targeted_message_role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestARunOfWakesHoldsOnlyThoseWhoseTopicSendsAreIn",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanAnotherBatchsFailureEndsNamesNoNATSLostOnceItsConnectionIsReplaced",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanAnotherBatchsFailureEndsNamesNoNATSLostWhereItsProbeSucceeds",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanNamesNATSLostWhicheverOfItsLateProbesFails",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAScanThatEndsWaitsForNoProbeOfItsBatches",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/silent_probe_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendToAnyDestinationCountsItsEventAsSent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/prior_sends_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionThatLeftAThreadIsLeftOutOfItsReplies",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_thread_follows_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_mention_rule_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/attempt_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStandInIsAlwaysMade",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/refused_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStepSummaryReadsChangedAsTheStoreNamesIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/step_recorded_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppedRunOfCopiesReplaysItsRestInOrder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_hold_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_hold_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_terminal_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestATaskWakeGoesOutAsItsOwnEnvelope",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_batch_state_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAddAuthorRoutesSkipsAgentReplyingToItself",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_document_authors_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAgentTopicEnvelopeOmitsStoredThreadAudience",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/thread_audience_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAnswerGoesToEachAgentAndRoleItsTextNames",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/answer_parties_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/ask_answer_cases_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/answer_parties_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnAttemptEndedAfterADenialReturnsBoth",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/attempt_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/mention_copy_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEarlierEventsReachedRoleRouteDoesNotNameTheRolesCurrentHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEditReachesASessionWhoseMentionFailed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/edit_failed_mention_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_comment_recipients_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventNotDueHasWhatItOwesWrittenAgain",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owed_keys_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_tuples_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/claim_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventTheOutboxCannotReadOwesNothing",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owed_keys_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventWhoseKeepsAreAllRefusedEndsOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_terminal_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExistingIntentWaitsForAnOldSendersClaimToLapse",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiredCopyWhoseEventIsGoneEndsWithALogLine",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiredKeptCopysKeepIsTimedFromItsEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_hold_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIntentFencedByThePublisherHoldStopsItsChainWithoutCounting",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_side_by_side_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIntentNewerThanItsEventIsTimedFromTheEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_day_bound_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIntentPastItsWindowTriesAgainAfterTheDatabaseFailedOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_hold_compat_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOlderBuildsNoteIsStillPosted",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_notes_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOlderBuildsNotePostedAgainAfterACrashIsOneMessage",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_notes_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOrdinaryPassRunsNoAdoptionRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_pass_cost_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_keep_handover_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOwnerLeftForTheBatchsEndIsSettledOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_owner_release_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledged",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owner_lane_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnacknowledgedKeepIsCountedUnanswered",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnavailableKeepIsCountedAndReleased",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/attempt_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnreadControllerTakeoverCopyReachesALaterHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/controller_feed_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnreadableMentionPastItsDayFreesTheSessionsOwnCopy",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_edited_answer_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/unsubscribe_request_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestClaimantRouteReachesTheSessionHoldingTheIssue",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_claimant_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestCommentRouteSuppressionFollowsTheResolvedHolder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestDeliveredToIsAPointFactTheFenceDoesNotDrop",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_point_facts_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEachReaderOfARecordedNameReadsBothForms",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/subject_names_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEnvelopePayloadStatesWhetherTheEventIsQuiet",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEveryDenialNamesItsDestination",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/attempt_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestEveryDispatchSubjectParsesUnderAContractsRow",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_subjects_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIntentRechecksExpiryAfterWaitingForItsTurn",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_expiry_boundary_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIntentSendTimeRejectsUnknownDestinationKinds",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIntentSendTimeUsesItsDestinationAckBeforeSettlement",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIntentSettlementWithoutASendObservesNoDestination",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIntentWithNoEventObservesNoSend",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIssueSubjectsPublishTheSameStoredEventToBothFilters",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/issue_subject_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestIssueSubjectsRetryOnlyTheDeniedProjectSubject",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/issue_subject_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lookups_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lookups_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestNoDispatchServerPathWritesExpectsReplyFalse",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/expects_reply_never_false_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestNoEventEnvelopeSaysAnythingAboutAReply",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_expects_reply_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOldestUnsentIsTheOldestOwedEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOneRefusedSubjectFailsOnlyItsOwnEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOutboxCountsEachReachedDestinationByKind",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOutboxSendTimeIsNeverBelowZero",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOutboxSendTimeIsTakenWhenItsAnswerIsRead",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOutboxSendTimeShowsAStalledDelivery",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestOwedKeysRecordWhatEachDestinationStillOwes",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/owed_keys_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestPostIntentCopiesThatSendNothingObserveNoDestination",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestPostIntentCopyRefusesAnInvalidStoredClaimant",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestPublishPreviousClaimantTellsTheSessionThatLostTheClaim",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestR17UnrelatedAuthorCopyFirstPass",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/r17_unrelated_session_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestR17UnrelatedAuthorCopyOrder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/r17_unrelated_session_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRaisingEventIDsPublishesAfterRepeatedDatabaseRestores",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_ids_restore_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestReadingABatchWritesNoRow",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/claim_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/record_batch_lock_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRefusedStatementKeepsTheServerClasses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lookups_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunAddsBoundRoutePublication",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunCorrelatesAskReplyCommentToItsAsk",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunDeliversACommentBodyAtTheEventShareThroughNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunDeliversTheWidestAnsweredAskThroughNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunDropsDirectCopiesToInvalidStoredSessions",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunMarksIssueLessTargetedMessagesPublishedWithoutRepublishing",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesAStandInForAPlanNATSRefuses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesAStandInForAnEventNATSRefuses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesAskAnswerEnvelope",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesPersistedAskOpenedEventID",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/ask_opened_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesQuietAnchorRefreshEventsOnlyToTheIssueTopic",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesSubscriptionRemovedAndRoutesItDirectlyToTheUnsubscribedSession",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesTargetedMessageToIssueSubscribersOnly",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunPublishesTheDeployedEventOnTheIssueSubject",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_claimant_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunReplacesOverflowedSubscriptionWithoutBusyLoop",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesEventWhenRequiredAuthorRouteFails",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesEventWhenRequiredRoleRouteFails",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesFailedIssuePublication",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesChangedDocumentAskAnswerToFollower",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesCommentResolutionToRootAuthor",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesDocumentEventsToTheDocumentTopicAndTheirAuthor",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesHumanReplyToCommentAuthor",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesHumanReplyToMessageAuthor",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunRoutesReplyToReplyToBothTheRootAndParentAuthors",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunSettlesAPriorityEventPublishedWithoutASend",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunSkipsAnUnfollowedSession",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunStandInKeepsAnAsksSessionsWholeThroughNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/event_share_nats_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunStillPublishesWhenTheRootWalkHitsAReplyToCycle",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunSummarizesAnEditByItsNewBodyAndADeleteByNoText",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestRunSummarizesCommentBody",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestScanPublishesTheEventBehindAnUnreadableRow",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestSessionAnswersReadsWhatThePublisherRecorded",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/session_answers_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestSteadyWakesDoNotPutOffTheAdoption",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_old_build_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCommentDoesNotDenyACopyThatMayHaveArrived",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCommentGoesToTheOwnerOfTheEvent",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_mentions_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/copy_rule_snapshot_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/mention_copy_order_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/publisher_credit_mention_states_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheEndAndItsCommentCommitTogether",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheEnvelopeOfAnUnsubscribeRequestIsTheRemovals",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/unsubscribe_request_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_bounds_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheMentionCopyOrderModel",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/mention_order_model_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheModelsCopyRuleIsTheSQLRule",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/mention_order_model_sql_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOldestUnsentAgeCountsADeliveryStillOwed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOldestUnsentAgeRisesWhileASendIsHeld",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/oldest_unsent_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxCountsEachEventItPublishes",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/send_time_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_window_unchanged_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/throughput_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxReadsEveryFormOfARecordedNameAsOne",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/dispatch_form_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheOutboxsCountDecidesAnExpirysAttempt",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRelayStampsTheIntentsFirstTry",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRelaysSettleFencesItsHoldAfterItsWrites",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheRolesAnAnswerNamesAreRolesItsEventAddresses",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/answer_parties_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheSameExpiryNoticeTwiceReopensTheRowOnce",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_expiry_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheStoreHoldsNodesAndAppendedTuples",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/store_tuples_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder",
+"tags": "",
+"args": [
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASendThatWillBeRetriedStopsTheSendsBehindIt",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionsIntentsRelaySideBySideAndReachItInOrder",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt",
+"tags": "testhooks",
+"args": [
+"-tags",
+"testhooks",
+"-timeout",
+"1800s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/delivery_intents_side_by_side_hooks_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHandoverWalksAFarLaneInSlices",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/role_keep_next_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestARoleClaimTakesANameThatEveryReplyPrefixReads",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/role_claim_name_test.go"
+},
+{
+"pkg": "cmd/listener",
+"root": "TestASessionIDTooLongForAHandoverRecordIsRefusedAlikeForAHiddenSession",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/cmd/listener/role_handover_hidden_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestABatchGivenUpIsClosedOnceItsFirstAnswerComes",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/batch_send_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestABatchsCloseEndsWithItsWindowsStop",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/batch_send_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestABatchsWaitForItsFirstAnswerEndsWithItsWindow",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/batch_send_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestStopWaitsForABatchsFirstWrite",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/batch_send_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestACreateOverADeletedKeyRefusesWhatItsReadCannotCarry",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/kv_key_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestARefusedInboxIsConfirmedOnceTheBrokerGrantsItAtTheNextSignIn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/reply_path_dispatch_grant_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestASwitchOfRetentionMadeSinceItsReadIsNotLoggedAsItsOwn",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAnUpdateKeepsAllowBatchedSetAfterTheCallersRead",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_batched_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAnUpdateWhoseOwnReadTheServerRefusesIsNotSent",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/stream_update_overlap_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestABatchMeetsNoServerBefore214WhenItsConnectionReturns",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_close_internal_test.go"
+},
+{
+"pkg": "internal/bus",
+"root": "TestAFastBatchStoresEachItemOnItsSubjectUnderItsID",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/bus/window_batch_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_receipt_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAQueuedPublishWithNoAnswerIsTriedAgainUntilItsLimit",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAReplyBetweenTwoTriesLeavesOneDeliveryLine",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/api/tests/conversations",
+"root": "TestAnExitThatCutsAQueuedPublishLeavesItsAttemptPending",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/api/tests/conversations/message_publish_cutoff_test.go"
+},
+{
+"pkg": "internal/dispatch/duty",
+"root": "TestAnEndAfterARefusedTokenWriteLeavesItsHoldersLaterTakeAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/duty/hold_token_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACopyWhoseAnswerWasLostGoesAgainAlone",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommitOfManyEventsTakesAFewRoundTrips",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommitOfManyEventsThatEachCopyASessionTakesAFewRoundTrips",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestACommitOfManyEventsThatEachWakeAParentTakesAFewRoundTrips",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lane_window_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestALateCopyIsNotNamedWhileItsEventIsOpen",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestASessionThatLeftStaysNamedAfterATakeOver",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/late_copies_test.go"
+},
+{
+"pkg": "internal/dispatch/outbox",
+"root": "TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/dispatch/outbox/lease_test.go"
+},
+{
+"pkg": "internal/testnats",
+"root": "TestAReleaseKeepsTheOrderOfTheSendsBehindIt",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/testnats/proxy_test.go"
+},
+{
+"pkg": "internal/testnats",
+"root": "TestAWithholdFromAMessageHoldsEveryLaterOne",
+"tags": "",
+"args": [
+"-race",
+"-timeout",
+"900s"
+],
+"file": "packages/envoy/internal/testnats/proxy_test.go"
+}
+]

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..c3e9f2df0b9 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -62,6 +62,9 @@ type ReplyPathStatus struct {
+ // of service at once. Until then a refusal is not ready, which holds a release back whose grant
+ // lacks the inbox, and with nothing settled ReplyPending is not ready and every other state is.
+ func (s ReplyPathStatus) Ready() bool {
++	if !s.Up {
++		return false
++	}
+ 	if s.EverConfirmed {
+ 		return true
+ 	}

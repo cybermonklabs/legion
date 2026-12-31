@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/cmd/dispatch/outbox_connection_live_test.go b/packages/envoy/cmd/dispatch/outbox_connection_live_test.go
+index 131b26fd676..4c3637111fe 100644
+--- a/packages/envoy/cmd/dispatch/outbox_connection_live_test.go
++++ b/packages/envoy/cmd/dispatch/outbox_connection_live_test.go
+@@ -555,7 +555,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
+ 	regrant(true)
+ 	awaitReplyPath(t, path, "the reply path connected again and confirmed", confirmedAndOpen)
+ 	if now := newestOutboxConnection(t, server); now == refusedLife {
+-		t.Fatalf("the reply path's fence opened on connection %d, the one whose subscription the server refused; want a new connection first", now)
++		t.Errorf("the reply path's fence opened on connection %d, the one whose subscription the server refused; want a new connection first", now)
+ 	}
+ 	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
+ 	for issue, written := range committed {
+diff --git a/packages/envoy/internal/bus/reply_path.go b/packages/envoy/internal/bus/reply_path.go
+index 4a2ec10d06f..96c8248052f 100644
+--- a/packages/envoy/internal/bus/reply_path.go
++++ b/packages/envoy/internal/bus/reply_path.go
+@@ -579,7 +579,7 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
+ 			r = r.refused(ev.reason)
+ 		case ev.outcome != probeAdmitted:
+ 		case r.state == ReplyRefused:
+-			r.reconnectDue = true
++			r.state, r.settled = ReplyConfirmed, ConfirmedOutcome{}
+ 		default:
+ 			r.state, r.settled, r.confirmed = ReplyConfirmed, ConfirmedOutcome{}, true
+ 		}

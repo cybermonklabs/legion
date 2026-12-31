@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/prior_sends.go b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+index 57448051a74..7825b72a8f4 100644
+--- a/packages/envoy/internal/dispatch/outbox/prior_sends.go
++++ b/packages/envoy/internal/dispatch/outbox/prior_sends.go
+@@ -3,6 +3,7 @@ package outbox
+ import (
+ 	"context"
+ 	"log/slog"
++	"slices"
+ 	"sync"
+ )
+ 
+@@ -35,6 +36,9 @@ func (p *priorSends) note(events []*batchEvent) {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+ 	for _, event := range events {
++		if slices.ContainsFunc(event.sends, func(send *chainSend) bool { return send.dest.key() == ownerTopicKey && send.state == reached }) {
++			continue
++		}
+ 		for _, send := range event.sends {
+ 			if send.sent() {
+ 				p.unmarked[event.event.ID] = struct{}{}
