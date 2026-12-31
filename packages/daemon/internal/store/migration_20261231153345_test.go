@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const actorOwnersVersion = 20261231031637
+const actorOwnersVersion = 20261231153345
 
 func TestTheActorOwnersMigrationKeepsOneLiveActorForEachOwnerAndItsWayBackDropsTheTable(t *testing.T) {
 	t.Parallel()
