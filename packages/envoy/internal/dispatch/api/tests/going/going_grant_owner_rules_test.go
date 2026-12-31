@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +45,7 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 			var run string
 			if start.token {
 				token = apitest.MintPersonalToken(t, handler, "alice", "command runner", []string{model.ScopePerson})
-				created := apitest.AgentRequest(t, handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "What changed?"}, token.Token)
+				created := apitest.AgentRequest(t, handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "What changed?"}, token.Token)
 				apitest.RequireTaken(t, "start a run with a personal token", created, http.StatusCreated)
 				run = apitest.DecodeBody[struct{ ID string }](t, created).ID
 			} else {
@@ -97,7 +98,7 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 
 func proposeRename(t *testing.T, w testserver.CommandWitness, token, issue, title string) (string, agentwire.Client, error) {
 	t.Helper()
-	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "Rename the chart"}, token)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "Rename the chart"}, token)
 	apitest.RequireTaken(t, "start the run with a personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, proposal := testserver.E4Lease(t, w.Server, id)
