@@ -185,6 +185,13 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}
 	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || len(counted) != 0 {
 		t.Errorf("the fill counts %q without their source (%v), want none", counted, err)
+		for _, table := range []string{"pull_request_items", "pull_request_heads", "delivery_pull_requests", "issues"} {
+			var rows string
+			if err := catalog.database.Pool.QueryRow(t.Context(), `select jsonb_agg(jsonb_strip_nulls(to_jsonb(t)))::text from public.`+table+` t`).Scan(&rows); err != nil {
+				t.Error(err)
+			}
+			t.Errorf("DEBUG %s %s", table, rows)
+		}
 	}
 }
 
