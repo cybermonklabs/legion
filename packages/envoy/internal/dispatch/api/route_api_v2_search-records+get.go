@@ -60,7 +60,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
 			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
 			"status, author or start time, and holds a word to rank by; second_connection is how long such a " +
-			"search took to get a second connection to share its reads with, timed_out where none was free at once), " +
+			"search took to get a second connection to share its reads with, timed_out where none was free at once " +
+			"and failed where its transaction did not open, and the search then reads on one; where it got one, " +
+			"words_read ranks every text but the documents: one of the two connections ranks those beside the " +
+			"other steps, and the statement step holds the rest of that time and a failure of that ranking), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +

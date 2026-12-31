@@ -319,8 +319,11 @@ Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a writ
 Such a search shares its reads with a second connection when the pool has one that is free at once (`shareSearchReads`): the ranking of the documents, the nearest messages, and the nearest issues and asks.
 The second connection opens in the snapshot of the first, as the same reader, and each takes the next read that the other has not taken.
 The connection that finds none left plans the page's statement while the other still reads, and runs it (`Pool.PlanTxStatement`).
-Without a free connection the search reads on its own, with the same answer: a search that waited for a second connection while it holds one could stop every search of a full pool.
-The step `second_connection` of the search's record says which of the two it was: `ok`, or `timed_out` where none was free.
+Without a free connection the search reads on its own, with the same answer.
+It waits at most 10 ms for one (`searchBesideWait`), because it holds a connection meanwhile, and searches that wait longer for each other's connections could stop every search of a full pool.
+A search whose second connection cannot open its transaction reads on its own too, and logs a warning.
+The step `second_connection` of the search's record says which it was: `ok`, `timed_out` where none was free, or `failed` where the transaction did not open.
+With a second connection the step `words_read` leaves out the ranking of the documents, which has no step of its own, so a shorter `words_read` there is no gain by itself.
 A statement planned ahead holds its known arguments in its text, which PostgreSQL logs when the statement fails, so the arguments with the search's words come with the late ones (`searchTypedParams`).
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it sends any statement of its own, so that its time tells nothing of the project.

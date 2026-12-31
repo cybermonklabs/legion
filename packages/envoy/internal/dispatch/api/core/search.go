@@ -1817,7 +1817,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var statement, shape string
 	var read searchBM25Read
 	if parameters.Versions != nil {
-		statement, shape = meaningStatementAtACut(parameters)
+		shape = meaningShapeAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
 		statements := parameters.pageStatements()
@@ -1897,9 +1897,14 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
-		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-		if ranksFirst {
-			arguments = append(arguments, words.encoded())
+		if shared == nil {
+			arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
+			if parameters.Versions != nil {
+				statement, _ = meaningStatementAtACut(parameters)
+			}
+			if ranksFirst {
+				arguments = append(arguments, words.encoded())
+			}
 		}
 	}
 	if parameters.Versions == nil {
@@ -1960,12 +1965,19 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters SearchParameters) (statement, shape string) {
-	versions, ranksFirst := *parameters.Versions, parameters.ranksFirstAtACut()
+func meaningShapeAtACut(parameters SearchParameters) string {
 	if parameters.Project != "" {
-		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.Kinds), searchShapeMeaningAsOfScoped
+		return searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.Kinds), searchShapeMeaningAsOf
+	return searchShapeMeaningAsOf
+}
+
+func meaningStatementAtACut(parameters SearchParameters) (statement, shape string) {
+	versions, ranksFirst, shape := *parameters.Versions, parameters.ranksFirstAtACut(), meaningShapeAtACut(parameters)
+	if parameters.Project != "" {
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.Kinds), shape
+	}
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.Kinds), shape
 }
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {

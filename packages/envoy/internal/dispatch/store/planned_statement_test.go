@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type tracedStatements struct {
@@ -51,8 +53,10 @@ func TestAStatementPlannedAheadAnswersAsTheStatementPgxSends(t *testing.T) {
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
 	at := time.Date(2026, 12, 30, 21, 4, 5, 123456000, time.FixedZone("", 3600))
 	const words = `it's $1 and \' "$2" -- $11 /* E'\\' 銅の灯`
-	args := []any{words, []string{words, "", "a,b{}"}, json.RawMessage(`{"q":"it's $1"}`), true, -7, 0.25, &at, (*time.Time)(nil), nil, []byte(`{"b":"\\'"}`), "open's $1", []string{}}
-	const statement = `select $1::text, $2::text[], $3::jsonb, $4::bool, -$5::int, -$6::float8, $7::timestamptz, $8::timestamptz, $9::text, $10::jsonb, $11::text, $12::text[], n
+	args := []any{words, []string{words, "", "a,b{}"}, json.RawMessage(`{"q":"it's $1"}`), true, -7, 0.25, &at, (*time.Time)(nil), nil, []byte(`{"b":"\\'"}`), "open's $1", []string{},
+		[]string(nil), json.RawMessage(nil), []byte(nil)}
+	const statement = `select $1::text, $2::text[], $3::jsonb, $4::bool, -$5::int, -$6::float8, $7::timestamptz, $8::timestamptz, $9::text, $10::jsonb, $11::text, $12::text[],
+		$13::text[], $14::jsonb, $15::jsonb, n
 		from generate_series(1, 2) n where $11::text is not null order by n`
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -86,6 +90,29 @@ func TestAStatementPlannedAheadAnswersAsTheStatementPgxSends(t *testing.T) {
 	last := traced[len(traced)-1]
 	if last.SQL != statement || !reflect.DeepEqual(last.Args, args) {
 		t.Errorf("the tracer got %q with %v, want the statement as it was given with every argument", last.SQL, last.Args)
+	}
+}
+
+func TestAStatementPlannedAheadStandsOnAConnectionThatNamesNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec })
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	planned, err := database.Pool.PlanTxStatement(ctx, tx, time.Minute, `select concat_ws(' ', $1::text, $2::text, $3::text)`, []any{"planned", nil, nil}, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read string
+	rows, err := planned.Query(ctx, time.Minute, "ahead", "of its words")
+	if err == nil {
+		read, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
+	}
+	if want := "planned ahead of its words"; err != nil || read != want {
+		t.Errorf("a statement planned ahead in pgx's exec mode answers %q, %v; want %q", read, err, want)
 	}
 }
 
@@ -282,7 +309,5 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 	if err := holders[0].Rollback(background); err != nil {
 		t.Fatal(err)
 	}
-	if held := request.Stat().AcquiredConns(); held != 1 {
-		t.Errorf("the pool lends %d connections, want the 1 of the read of its own", held)
-	}
+	testwait.Eventually(t, "the pool to lend only the connection of the read of its own", func() bool { return request.Stat().AcquiredConns() == 1 })
 }
