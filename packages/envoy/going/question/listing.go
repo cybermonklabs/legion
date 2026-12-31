@@ -638,7 +638,7 @@ func askColumns(rows []map[string]any) []string {
 // countFact says how many items the answer is about. It gives a number only when the server
 // counted it: the list read was whole, or a count read of the same filters answers it.
 func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
-	if l.source.whole {
+	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
 		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
 		return nil
@@ -652,10 +652,19 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 		if err != nil {
 			return err
 		}
-		if counted {
+		switch {
+		case counted && l.source.whole && total == 0:
+			a.keepCount(l.described[0], 0)
+			a.facts = append(a.facts, fmt.Sprintf("Number of %s: 0.", l.described[0]))
+			return nil
+		case counted:
 			a.keepCount(l.described[0], total)
 			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count. The items and any block below are the %d rows Dispatch read, not all of them.",
 				l.described[0], total, matched))
+			return nil
+		case l.source.whole:
+			a.facts = append(a.facts, fmt.Sprintf("Dispatch read all %d %s and found no %s among them, but it could not confirm that with its own count. Say that it found none in what it read, and never say that there are none.",
+				len(l.rows), l.noun(), l.described[0]))
 			return nil
 		}
 	}
