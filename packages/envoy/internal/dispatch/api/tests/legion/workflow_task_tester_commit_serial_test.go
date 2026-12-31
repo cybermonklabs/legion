@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,7 +31,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
-	proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	proof := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	passSerial := issueCheckSerial(t, f)
 
@@ -50,7 +51,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 		t.Fatalf("the check pass did not stand for the dependent: %+v", view)
 	}
 
-	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "no", "fail"
+	(*delivery.CheckStateAtStateForTest(&proof)), (*delivery.CheckStateAtReasonForTest(&proof)) = "no", "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	failSerial := issueCheckSerial(t, f)
 	if failSerial <= passSerial {
@@ -83,7 +84,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 	}
 	requireOneReturn("the newer failure")
 
-	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "yes", ""
+	(*delivery.CheckStateAtStateForTest(&proof)), (*delivery.CheckStateAtReasonForTest(&proof)) = "yes", ""
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	if republished := issueCheckSerial(t, f); republished <= failSerial {
 		t.Fatalf("the pass's states were republished at serial %d, want one after the failure's serial %d", republished, failSerial)
@@ -108,7 +109,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 		t.Fatalf("the new attempt %s took receipt %s, want its own beside %s's %s", retest, second.ID, test, first.ID)
 	}
 	requireTesterDecision(t, f, second.ID, "pass", issueCheckSerial(t, f))
-	(*api.CheckStateAtStateForTest(&proof)), (*api.CheckStateAtReasonForTest(&proof)) = "no", "fail"
+	(*delivery.CheckStateAtStateForTest(&proof)), (*delivery.CheckStateAtReasonForTest(&proof)) = "no", "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	requireTesterDecision(t, f, second.ID, "fail", issueCheckSerial(t, f))
 	requireTesterDecision(t, f, first.ID, "fail", failSerial)
@@ -137,7 +138,7 @@ func TestCurrentTesterWithoutATestedRevisionTellsTheArchitectOnce(t *testing.T) 
 		t.Fatalf("the tester's launch names a pull request or revision: %+v", launch)
 	}
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
-		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
+		*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})))
 
 	facts := report.Facts{Summary: "Tested without naming a revision", Verdict: "pass", Body: "{}"}
 	key := uuid.NewString()
@@ -177,7 +178,7 @@ func TestCurrentTesterWithoutATestedRevisionTellsTheArchitectOnce(t *testing.T) 
 	}
 	before := issueCheckSerial(t, f)
 	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull,
-		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
+		*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	if after := issueCheckSerial(t, f); after <= before {
 		t.Fatalf("the failure was published at serial %d, want one after %d", after, before)
 	}

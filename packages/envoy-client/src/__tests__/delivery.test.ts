@@ -1589,6 +1589,9 @@ describe("renderInbound dispatch events", () => {
           `Words: "Two writes read back in order."${cut}`,
           `Changed: surface "api"; serves ["${requirement}"]${cut}`,
           `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+          "",
+          `On DSP-1, alice moved the ask dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c under dispatch://ACME-1.`,
+          `Words: "Should writes keep their order?"`,
         ].join("\n")
       );
     });
@@ -3852,7 +3855,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
-  test.each(["dispatch-repair", "legion-daemon"] as const)(
+  test.each(["dispatch-repair", "legion-daemon", "program"] as const)(
     "renders the supported %s source without an unrecognised-source warning",
     (source) => {
       const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);
