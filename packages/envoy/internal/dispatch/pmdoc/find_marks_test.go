@@ -18,8 +18,30 @@ var findMarksAbsentKeys = []MarkRef{
 	{Type: "dispatchAsk", ID: ""},
 }
 
+func frozenMarkSpans(doc *Node, markType, id string) []Range {
+	var spans []Range
+	between := false
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type != "text" {
+			return true
+		}
+		if !nodeHasMarkID(node, markType, id) {
+			between = true
+			return true
+		}
+		if last := len(spans) - 1; last >= 0 && !between {
+			spans[last].To = end
+		} else {
+			spans = append(spans, Range{From: pos, To: end})
+		}
+		between = false
+		return true
+	})
+	return spans
+}
+
 func frozenFindMark(doc *Node, markType, id string) (Range, string, bool) {
-	spans := MarkSpans(doc, markType, id)
+	spans := frozenMarkSpans(doc, markType, id)
 	if len(spans) == 0 {
 		return Range{}, "", false
 	}
@@ -103,12 +125,12 @@ func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []M
 		if !ok {
 			continue
 		}
-		spans := MarkSpans(doc, key.Type, key.ID)
+		spans := frozenMarkSpans(doc, key.Type, key.ID)
 		if splits[key] != (len(spans) > 1) {
 			t.Errorf("%s: key %d (%s): ListMarks says split %t of a mark on %d places", name, index, key.Type, splits[key], len(spans))
 		}
 		if len(places[key]) != len(spans) {
-			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, MarkSpans %d", name, index, key.Type, len(places[key]), len(spans))
+			t.Errorf("%s: key %d (%s): FindMarkPlaces found %d places, the frozen spans are %d", name, index, key.Type, len(places[key]), len(spans))
 		} else if !reflect.DeepEqual(places[key][0], hit) {
 			t.Errorf("%s: key %d (%s): FindMarkPlaces' first place is %v, FindMarks' %v", name, index, key.Type, places[key][0].Range, hit.Range)
 		} else {
@@ -317,54 +339,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			t.Fatalf("changing FindMarkAttrs' result changed a later FindMarkAttrs read to %v", again)
 		}
 	})
-}
-
-func TestBlocksContainingGivesEachShortestGroupOfBlocksThatHoldsTheQuote(t *testing.T) {
-	t.Parallel()
-	mark := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
-	for _, row := range []struct {
-		name, quote string
-		blocks      []string
-		want        []string
-	}{
-		{name: "a run in one block", blocks: []string{"the blue"}, quote: "blue"},
-		{name: "no block holds it", blocks: []string{"bl", "ue"}, quote: "blue"},
-		{name: "the first block", blocks: []string{"blue", "red"}, quote: "blue", want: []string{"blue"}},
-		{name: "the last block, wider than the quote", blocks: []string{"red", "the blue!"}, quote: "blue", want: []string{"the blue!"}},
-		{name: "two blocks together", blocks: []string{"blue", "sky"}, quote: "blue sky", want: []string{"blue sky"}},
-		{name: "two blocks of four, two times", blocks: []string{"blue", "sky", "blue", "sky"}, quote: "blue sky", want: []string{"blue sky", "blue sky"}},
-		{name: "each of three blocks", blocks: []string{"blue", "blue", "blue"}, quote: "blue", want: []string{"blue", "blue", "blue"}},
-		{name: "a block that holds it alone, before a longer group", blocks: []string{"b b", "b"}, quote: "b b", want: []string{"b b"}},
-		{name: "a block that holds it alone, inside a longer group", blocks: []string{"b", "b b"}, quote: "b b", want: []string{"b b"}},
-		{name: "an empty block between", blocks: []string{"blue", "", "red"}, quote: "red", want: []string{"red"}},
-		{name: "behind a NUL", blocks: []string{"\x00", "blue"}, quote: "blue", want: []string{"blue"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			doc := &Node{Type: "doc"}
-			for _, text := range row.blocks {
-				block := &Node{Type: "paragraph"}
-				if text != "" {
-					block.Children = []*Node{{Type: "text", Text: text, Marks: []Mark{mark}}}
-				}
-				doc.Children = append(doc.Children, block)
-			}
-			key := MarkRef{Type: "proofComment", ID: "c1"}
-			runs := FindMarkPlaces(doc, []MarkRef{key})[key]
-			if len(runs) != 1 {
-				t.Fatalf("the marked blocks give %d runs, want one", len(runs))
-			}
-			var got []string
-			for _, group := range runs[0].BlocksContaining(row.quote) {
-				got = append(got, group.Quote)
-				if inRange := frozenQuote(doc, group.Range); inRange != group.Quote {
-					t.Errorf("the group %q lies at %v, which holds %q", group.Quote, group.Range, inRange)
-				}
-			}
-			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("the groups are %q, want %q", got, row.want)
-			}
-		})
-	}
 }
 
 type namedMarkdown struct {

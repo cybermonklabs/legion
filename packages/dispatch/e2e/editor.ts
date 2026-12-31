@@ -290,6 +290,27 @@ async function setEditorRange(
   }, target);
 }
 
+export function tableCell(editor: Locator, text: string): Locator {
+  return editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
+}
+
+export async function dragAcrossCells(page: Page, from: Locator, to: Locator): Promise<void> {
+  const middle = async (cell: Locator) => {
+    await expect(cell).toBeVisible();
+    const box = await cell.boundingBox();
+    if (box === null) throw new Error(`the cell ${cell} has no layout`);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  await from.scrollIntoViewIfNeeded();
+  await to.scrollIntoViewIfNeeded();
+  const start = await middle(from);
+  const end = await middle(to);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 10 });
+  await page.mouse.up();
+}
+
 export async function deleteEditorText(page: Page, quote: string): Promise<void> {
   await selectEditorText(page, quote);
   await page.keyboard.press("Backspace");

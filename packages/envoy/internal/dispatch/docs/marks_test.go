@@ -829,6 +829,170 @@ func TestAnUnrecordedMarkWithNoAuthorIsSweptAtItsTTL(t *testing.T) {
 	}
 }
 
+func (d *onePlaceDocument) decide(t *testing.T, accepted bool) {
+	t.Helper()
+	bob, decide := model.Actor{Kind: "user", ID: "bob"}, d.reject
+	if accepted {
+		decide = d.accept
+	}
+	if err := decide(bob); err != nil {
+		t.Fatalf("decide %s, accepted %t: %v", d.anchors[0].name, accepted, err)
+	}
+	if _, err := d.service.store.Pool.Exec(context.Background(), `
+		update comments set resolved = true, resolved_by = '{"kind":"user","id":"bob"}', resolved_at = now(),
+			suggestion = suggestion || jsonb_build_object('accepted', $2::boolean)
+		where id = $1
+	`, d.anchors[0].id, accepted); err != nil {
+		t.Fatalf("store the decision on %s: %v", d.anchors[0].name, err)
+	}
+}
+
+func (d *onePlaceDocument) wholeRow(t *testing.T, id string) string {
+	t.Helper()
+	var row string
+	if err := d.service.store.Pool.QueryRow(context.Background(), `select to_jsonb(comments)::text from comments where id = $1`, id).Scan(&row); err != nil {
+		t.Fatalf("read the row of %s: %v", id, err)
+	}
+	return row
+}
+
+func TestTheSweepTakesTheMarkOfADecidedSuggestionOffTheWordsItComesBackOn(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\nA blue sky.\n\nTail.\n"
+	type others struct {
+		kind  onePlaceKind
+		quote string
+	}
+	for _, test := range []struct {
+		name, quote   string
+		beside        []others
+		before, after func(held *[]pmdoc.Mark) onePlaceEdit
+		accepted      bool
+		back, swept   string
+		besideDrawn   string
+	}{
+		{name: "pasted after an accept", quote: "blue", accepted: true,
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(2, "Tail.", "blue", held) },
+			back:  "Intro. | A green sky. | Tail.[blue]", swept: "Intro. | A green sky. | Tail.blue"},
+		{name: "pasted after a reject", quote: "blue",
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(2, "Tail.", "blue", held) },
+			back:  "Intro. | A blue sky. | Tail.[blue]", swept: "Intro. | A blue sky. | Tail.blue"},
+		{name: "a deletion undone after an accept", quote: "blue sky", accepted: true,
+			before: func(*[]pmdoc.Mark) onePlaceEdit { return deleteWords(1, " sky") },
+			after:  func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(1, "A green", " sky", held) },
+			back:   "Intro. | A green[ sky]. | Tail.", swept: "Intro. | A green sky. | Tail."},
+		{name: "pasted beside an open suggestion", quote: "blue", accepted: true, beside: []others{{onePlaceReplace, "sky"}},
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return typeMarked(1, "A ", "blue", held) },
+			back:  "Intro. | A [blue]green sky. | Tail.", swept: "Intro. | A bluegreen sky. | Tail.",
+			besideDrawn: "Intro. | A bluegreen [sky]. | Tail."},
+		{name: "on the words of an open comment", quote: "blue", beside: []others{{onePlaceOpenComment, "blue"}},
+			after: func(held *[]pmdoc.Mark) onePlaceEdit { return putMark(1, "blue", held) },
+			back:  "Intro. | A [blue] sky. | Tail.", swept: "Intro. | A blue sky. | Tail.",
+			besideDrawn: "Intro. | A [blue] sky. | Tail."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
+			service.unrecordedMarkTTL = markSweepTTL
+			started, aged := time.Now(), new(atomic.Int64)
+			service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
+			d := newOnePlaceDocument(t, service, text, test.quote, onePlaceReplace)
+			for _, other := range test.beside {
+				d.anchorOn(t, other.quote, other.kind)
+			}
+			drawn := func(anchor onePlaceAnchor) string {
+				return drawPlaces(liveTree(t, service, d.artifactID), anchor.mark, anchor.id)
+			}
+			decided := d.anchors[0]
+			var held []pmdoc.Mark
+			d.peerEdits(t, keepMarksOf(1, test.quote, &held))
+			if test.before != nil {
+				d.peerEdits(t, test.before(&held))
+			}
+			d.decide(t, test.accepted)
+			settleCurrentGeneration(t, service, d.artifactID)
+			row := d.wholeRow(t, decided.id)
+			d.peerEdits(t, test.after(&held))
+			settleCurrentGeneration(t, service, d.artifactID)
+			if got := drawn(decided); got != test.back {
+				t.Fatalf("the mark came back on\n\t%s\nwant\n\t%s", got, test.back)
+			}
+			aged.Store(int64(markSweepTTL))
+			settleCurrentGeneration(t, service, d.artifactID)
+			if got := drawn(decided); got != test.swept {
+				t.Errorf("a sweep after its usual time leaves\n\t%s\nwant\n\t%s", got, test.swept)
+			}
+			d.settle(t)
+			if after := d.wholeRow(t, decided.id); after != row {
+				t.Errorf("the row of the decided suggestion reads\n\t%s\nwant it as the decision left it\n\t%s", after, row)
+			}
+			for _, other := range d.anchors[1:] {
+				if got := drawn(other); got != test.besideDrawn {
+					t.Errorf("%s stands on\n\t%s\nwant\n\t%s", other.name, got, test.besideDrawn)
+				}
+				if d.row(t, other).orphaned {
+					t.Errorf("%s is an orphan after the sweep", other.name)
+				}
+			}
+		})
+	}
+}
+
+func TestTheRowOfADecidedSuggestionLosesTheIDOfABlockThatIsGone(t *testing.T) {
+	t.Parallel()
+	for _, accepted := range []bool{true, false} {
+		for _, test := range []struct {
+			name   string
+			remove func(t *testing.T, d *onePlaceDocument, id string)
+		}{
+			{"a page", func(t *testing.T, d *onePlaceDocument, _ string) {
+				var held *pmdoc.Node
+				d.peerEdits(t, cutBlock(1, &held))
+			}},
+			{"an agent's edit", func(t *testing.T, d *onePlaceDocument, id string) {
+				if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "delete", Block: id}}, editingSession, nil); err != nil {
+					t.Fatalf("delete the block: %v", err)
+				}
+			}},
+			{"an upload", func(t *testing.T, d *onePlaceDocument, _ string) {
+				words := map[bool]string{true: "A green sky.", false: "A blue sky."}[accepted]
+				d.upload(t, words+"\n\n", "")
+			}},
+		} {
+			t.Run(fmt.Sprintf("accepted %t, the block deleted by %s", accepted, test.name), func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA blue sky.\n\nTail.\n", "blue", onePlaceReplace)
+				suggestion := d.anchors[0]
+				d.decide(t, accepted)
+				d.settle(t)
+				decided := d.row(t, suggestion)
+				if decided.block != suggestion.block || decided.cleared != "" {
+					t.Fatalf("while its block stands, the decided row reads %s, want the block %q", decided.raw, suggestion.block)
+				}
+				requireCleared := func(when string) {
+					t.Helper()
+					row := d.row(t, suggestion)
+					if row.block != "" || row.cleared != suggestion.block {
+						t.Errorf("%s the row names the block %q and records the clear of %q, want no block and the clear of %q", when, row.block, row.cleared, suggestion.block)
+					}
+					if row.quote != decided.quote || row.orphaned != decided.orphaned {
+						t.Errorf("%s the row reads %s, want the quote and the state of %s", when, row.raw, decided.raw)
+					}
+				}
+				test.remove(t, d, suggestion.block)
+				d.settle(t)
+				requireCleared("after the block is gone")
+				d.peerEdits(t, putBlockOf(1, ":::check{#"+suggestion.block+" run=\"Press the button.\"}\nIt works.\n:::\n"))
+				d.settle(t)
+				if tree := liveTree(t, d.service, d.artifactID); tree.Children[1].ID() != suggestion.block {
+					t.Fatalf("the check stands under the id %q, want the old id %q", tree.Children[1].ID(), suggestion.block)
+				}
+				requireCleared("after a check took the old id")
+			})
+		}
+	}
+}
+
 func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

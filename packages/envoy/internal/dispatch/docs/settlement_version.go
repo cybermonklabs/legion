@@ -159,6 +159,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
+			places:           st.places,
 			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
 			staged:           &st.staged,
@@ -190,7 +191,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !versioning {
-		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor(), &st.places); err != nil {
 			return false, err
 		}
 	}

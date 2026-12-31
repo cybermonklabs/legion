@@ -216,45 +216,19 @@ func QuotableText(block *Node) string { return buildFlattenedText(block, false).
 // the space that stands between two separated text runs may lie inside a match, never at its edge.
 // It returns false without an error when there is not exactly one match.
 func (f *QuoteFinder) FindPlainIn(quote string, span Range) (Range, bool, error) {
-	if err := f.prepare(); err != nil {
+	matches, err := f.EachPlainIn(quote, span)
+	if err != nil || len(matches) != 1 {
 		return Range{}, false, err
-	}
-	matches := f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To))
-	if len(matches) != 1 {
-		return Range{}, false, nil
 	}
 	return matches[0], true, nil
 }
 
-// FindPlainOver returns, in document order, each literal match that is the only one to hold some piece whole.
-// The pieces stand in document order. FindPlainIn says what the edges of a match are.
-func (f *QuoteFinder) FindPlainOver(quote string, pieces []Range) ([]Range, error) {
+// EachPlainIn returns, in document order, each match that FindPlainIn counts.
+func (f *QuoteFinder) EachPlainIn(quote string, span Range) ([]Range, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	positions, units := f.text.positions, text.Units16(quote)
-	var found []Range
-	from, to := 0, 0
-	for _, piece := range pieces {
-		start := max(sort.SearchInts(positions, piece.To)-units, 0)
-		if start >= to {
-			found = append(found, f.plainMatches(quote, from, to)...)
-			from = start
-		}
-		to = max(to, min(sort.SearchInts(positions, piece.From)+units, len(positions)))
-	}
-	found = append(found, f.plainMatches(quote, from, to)...)
-	var only []Range
-	for _, piece := range pieces {
-		at := sort.Search(len(found), func(index int) bool { return found[index].To >= piece.To })
-		if at == len(found) || found[at].From > piece.From || (at+1 < len(found) && found[at+1].From <= piece.From) {
-			continue
-		}
-		if len(only) == 0 || only[len(only)-1] != found[at] {
-			only = append(only, found[at])
-		}
-	}
-	return only, nil
+	return f.plainMatches(quote, sort.SearchInts(f.text.positions, span.From), sort.SearchInts(f.text.positions, span.To)), nil
 }
 
 func (f *QuoteFinder) plainMatches(quote string, from, to int) []Range {
@@ -1274,6 +1248,7 @@ func MarkSpans(doc *Node, markType, id string) []Range {
 	between := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type != "text" {
+			between = between || noQuoteShows(node)
 			return true
 		}
 		if !nodeHasMarkID(node, markType, id) {
@@ -1301,57 +1276,11 @@ type MarkFound struct {
 	Range Range
 	Quote string
 	Attrs MarkAttrs
+	block int
 	later []markedBlock
 }
 
-type markedBlock struct{ quoted, from, before int }
-
-func (f MarkFound) BlocksContaining(quote string) []MarkFound {
-	if len(f.later) == 0 || quote == "" {
-		return nil
-	}
-	blockAt := func(offset int) int {
-		return sort.Search(len(f.later), func(index int) bool { return f.later[index].quoted > offset })
-	}
-	var groups []MarkFound
-	ended := -1
-	for from := 0; ; {
-		at := strings.Index(f.Quote[from:], quote)
-		if at < 0 {
-			return groups
-		}
-		first, last := blockAt(from+at), blockAt(from+at+len(quote))
-		if last == ended {
-			groups = groups[:len(groups)-1]
-		}
-		ended = last
-		groups = append(groups, f.blocks(first, last))
-		if first == len(f.later) {
-			return groups
-		}
-		from = f.later[first].quoted
-	}
-}
-
-func (f MarkFound) BlocksFrom(block Range) (MarkFound, bool) {
-	if block.From <= f.Range.From && f.Range.From < block.To {
-		return f, true
-	}
-	first := sort.Search(len(f.later), func(index int) bool { return f.later[index].from >= block.From })
-	if first == len(f.later) || f.later[first].from >= block.To {
-		return MarkFound{}, false
-	}
-	return f.blocks(first+1, len(f.later)), true
-}
-
-// EachBlock returns the marked text of each block of f.
-func (f MarkFound) EachBlock() []MarkFound {
-	each := make([]MarkFound, 0, len(f.later)+1)
-	for index := range len(f.later) + 1 {
-		each = append(each, f.blocks(index, index))
-	}
-	return each
-}
+type markedBlock struct{ block, quoted, from, before int }
 
 func (f MarkFound) blocks(first, last int) MarkFound {
 	group := MarkFound{Range: f.Range, Attrs: f.Attrs}
@@ -1413,7 +1342,7 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool) map[MarkRef][]Mar
 			if search.state == markOutside {
 				search.state = markOpen
 				search.last, search.block = -1, block
-				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
+				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs, block: block}
 				open = append(open, search)
 			}
 			search.add(node.Text, pos, end, block)
@@ -1480,7 +1409,7 @@ func (s *markSearch) add(text string, pos, end, block int) {
 	}
 	if s.block != block {
 		s.block = block
-		s.found.later = append(s.found.later, markedBlock{quoted: s.quote.Len() + 1, from: pos, before: before})
+		s.found.later = append(s.found.later, markedBlock{block: block, quoted: s.quote.Len() + 1, from: pos, before: before})
 	}
 	s.write(nulAsReplacement(text), pos, end)
 }
@@ -1824,11 +1753,4 @@ func StripAnchorMarks(node *Node) *Node {
 		return nil
 	}
 	return cloneNode(writtenTree(node, false, false))
-}
-
-func stripAnchorMarksShared(node *Node) *Node {
-	if node == nil {
-		return nil
-	}
-	return writtenTree(node, false, false)
 }

@@ -187,7 +187,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		outcome := reusedOutcomes[index]
 		written := outcome.findErr == nil && outcome.markErr == nil
 		want, hasText := textWithin(target, outcome.r)
-		spans := MarkSpans(readBack, ref.Type, ref.ID)
+		spans := frozenMarkSpans(readBack, ref.Type, ref.ID)
 		if written && (!hasText || len(spans) != 1 || spans[0] != want) || !written && len(spans) != 0 {
 			t.Errorf("%s: mark %d (%s): reads back as %d spans, first %v; written %t over the text at %v", name, index, ref.Type, len(spans), append(spans, Range{})[0], written, want)
 		}

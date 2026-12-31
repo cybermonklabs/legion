@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A comment, a suggestion or an ask in a Dispatch document now has one place in the text, or it is an orphan. Before, one could mark several texts at once, as after a copy of commented words, and each part of the server chose among them by a rule of its own.
+  One rule now finds the place, from the marked text, the quote and the block that the comment names. A settlement, an upload, an accept, an issue's close and the backfills of block ids all use it.
+  A settlement takes the mark off all other text. Where the rule finds no place, it takes off every mark and the comment becomes an orphan that keeps its quote. An inserted suggestion keeps all its marks until somebody decides it.
+  A document that was stored with such marks is settled before the first edit that a page sends to it, and an agent's edit takes the marks off in its own transaction. A read changes nothing.
+  An accept is refused where the suggestion has no place, or where words without its mark stand between its marked words and the text there is not its quote. It is also refused where a picture, a footnote reference, HTML, a divider or a typed block without text stands there, because the accept would remove it. The reject of an inserted suggestion no longer removes such a thing that stands between its parts.
+  An upload keeps the marks of an inserted suggestion in a paragraph that it changes only where all the text from its first part to its last stands there once. Else the text stays and the marks go.
+  The mark of a decided suggestion that comes back, as with an undo, is taken off again. Its row stays as the decision left it, but it no longer names a block that is gone.
+  A comment whose stored quote stands only in a copy of its paragraph stays in its own paragraph, if the marked words there are more than half the same.
+  An upload that moves and changes a commented paragraph keeps the comment, also where another paragraph now stands in the old place. A new paragraph that is as similar to an unchanged one no longer takes the comment of a deleted one.
+  An upload no longer takes typed text for changed: a web or mail address, a line break at the end of a paragraph, or a line break in a table cell or in a heading of level 3 or lower. Such a paragraph keeps its block id and its comments.
+  This replaces the rules for several places that the earlier entry of this issue describes.
+time: 2026-12-31T00:30:00Z
+custom:
+    Issue: INFRA-7439

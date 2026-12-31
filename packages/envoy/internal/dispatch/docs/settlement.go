@@ -55,6 +55,7 @@ type settlement struct {
 	slots          []*suppressSlot
 	updates        [][]byte
 	stamp          []byte
+	places         settledPlaces
 	full           bool
 	gone           bool
 	renamed        []stampedAsk
@@ -342,7 +343,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	if err != nil {
 		return st.abandon(err)
 	}
-	if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+	if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor, &st.places); err != nil {
 		return st.abandon(err)
 	}
 	if err := st.ledger.writes.Send(ctx); err != nil {
@@ -393,18 +394,27 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
 	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
-	if pmdoc.BlockIDRepairCount(st.read) > 0 {
+	marks, err := s.marksToPlace(ctx, st.tx, room, st.read)
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
+	decision, err := decidePlaces(st.read, marks)
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
+	st.places = decision.settledPlaces
+	if pmdoc.BlockIDRepairCount(st.read) > 0 || decision.outside {
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(ctx, doc, origin, func() {
+			stamped, err := s.stampDocument(ctx, doc, origin, marks, func() {
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
 			})
-			return stampErr
+			st.reconciled, st.renamed, st.places = stamped.tree, stamped.renamed, stamped.places
+			return err
 		})
 		st.keep(slot, update)
 		if err != nil {

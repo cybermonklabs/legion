@@ -614,12 +614,12 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 }
 
 func oracleBudgetFindings(liveText, uploadText string, live *Node, liveTree *oracleTree, blocks int, plant func(*alignedUpload)) ([]oracleFinding, error) {
-	compared := stripAnchorMarksShared(live)
+	compared := asReadBack(live)
 	parsed, err := parseUnstamped(uploadText, NewWriteBudget())
 	if err != nil {
 		return nil, fmt.Errorf("parse the upload: %w", err)
 	}
-	next := stripAnchorMarksShared(parsed)
+	next := asReadBack(parsed)
 	written := writtenBlockIDs(next)
 	got := alignForTest(compared, next, written, alignBudget)
 	if plant != nil {
