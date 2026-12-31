@@ -79,6 +79,9 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
 			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
 		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
+		}
 	}
 	for _, awaited := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/agents/s-alpha/comments"},

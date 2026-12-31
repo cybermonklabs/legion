@@ -1081,6 +1081,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 	}
 	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
 		return hintedBody{Code: name, Error: message, Hint: hint}
 	})

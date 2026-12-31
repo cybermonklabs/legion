@@ -2310,5 +2310,6 @@ browser's, so the access log names the web app at most by its build, in `web_bui
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. The access log writes a line for it under the route `unmatched`, whose
+the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+the person to reload the page. The access log writes a line for it under the route `unmatched`, whose
 `address` and `user_agent` show what still sends it.
