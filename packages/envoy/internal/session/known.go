@@ -605,6 +605,19 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	return row.session(), ok
 }
 
+// Held is the record of sessionID, empty where the store has none, and whether the store serves. Where it does not, an
+// empty record says nothing.
+func (s *KnownSessions) Held(sessionID string) (record KnownSession, serves bool) {
+	if s == nil {
+		return KnownSession{}, false
+	}
+	row, _ := s.cached(sessionID)
+	if !s.Opened() {
+		return KnownSession{}, false
+	}
+	return row.session(), true
+}
+
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, ok := s.cachedKeeping(sessionID)
 	return row, ok
