@@ -95,7 +95,7 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
   try {
     await withClipboard(undefined, async () => {
       const view = render(
-        <CopyButton value="dev:4.7" what="tmux target">
+        <CopyButton showsValue value="dev:4.7" what="tmux target">
           dev:4.7
         </CopyButton>
       );
