@@ -3,7 +3,6 @@ package ordinarygrade
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -65,126 +64,54 @@ func (f *Forward) RunHintLookup(envelope []byte, start, end time.Time) (string, 
 	return target, nil
 }
 
-// RecordRunHints records the trusted exact runs feed read by the broker after
-// activity coverage. An absent or unusable feed yields ErrForwardUnknown. Persist
-// any returned successor even on that error. An explicit empty slice is a valid feed.
-// Client-supplied IDs, times and missing-ID claims must never enter this method.
-func (f *Forward) RecordRunHints(envelope []byte, hints []ForwardRunHint, missing *ForwardMissingRun) ([]byte, error) {
+// RecordMissingRun records the broker's runs feed after activity coverage. The broker has no
+// independent runs feed, so exact GitHub discovery finds the runs: activityID names the target
+// activity whose runs DiscoveryTarget then asks for, and "" records that no activity can hold a
+// run. Once the activity closes, a second call with the same activity closes the feed. An activity
+// that is not the covered target yields ErrForwardUnknown; persist the returned successor even on
+// that error. A client-supplied activity ID must never enter this method.
+func (f *Forward) RecordMissingRun(envelope []byte, activityID string) ([]byte, error) {
 	s, err := f.open(envelope)
 	if err != nil || !s.Covered || s.FeedUnavailable || (s.FeedSet && !s.ActivityClosed) || s.FeedClosed {
 		return nil, ErrForwardDenied
 	}
-	if err := f.recordRunHints(&s, hints, missing); err != nil {
-		if !errors.Is(err, ErrForwardUnknown) {
-			return nil, err
-		}
+	if err := f.recordMissingRun(&s, activityID); err != nil {
 		s.FeedUnavailable = true
 		data, _ := f.save(envelope, s)
-		return data, ErrForwardUnknown
+		return data, err
 	}
 	return f.save(envelope, s)
 }
 
-func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missing *ForwardMissingRun) error {
-	if len(hints) > forwardMaxRuns || (hints == nil && missing == nil) {
-		return ErrForwardUnknown
-	}
-	found := make(map[int64]ForwardRunHint, len(hints))
-	missingID := ""
-	if missing != nil {
-		missingID = missing.ActivityID
-		if missingID == "" || missingID != f.targetActivity(s) {
-			return ErrForwardUnknown
-		}
-		if _, _, ok := f.activityWindow(s, missingID); !ok {
-			return ErrForwardUnknown
-		}
-	}
-	for _, hint := range hints {
-		hint.CreatedAt = hint.CreatedAt.UTC()
-		if prior, ok := found[hint.RunID]; ok {
-			a, b := prior, hint
-			a.Attempt, b.Attempt = 0, 0
-			if a != b {
-				return ErrForwardUnknown
-			}
-			if prior.Attempt > hint.Attempt {
-				continue
-			}
-		}
-		found[hint.RunID] = hint
-	}
-	for id, hint := range found {
-		if !f.validRunHint(hint) {
-			return ErrForwardUnknown
-		}
-		if f.predecessorRun(s, hint) {
-			if slices.ContainsFunc(f.scopedActivity(s), func(push ForwardPush) bool {
-				return push.After == hint.Revision && !push.At.After(hint.CreatedAt)
-			}) {
-				return ErrForwardUnknown
-			}
-			delete(found, id)
-			continue
-		}
-		activity, superseded, ambiguous := f.placeRun(s, hint.Revision, hint.CreatedAt)
-		if superseded {
-			delete(found, id)
-			continue
-		}
-		if ambiguous || activity == "" || (missingID != "" && activity == missingID) {
+func (f *Forward) recordMissingRun(s *forwardState, activityID string) error {
+	if activityID != "" {
+		if _, _, ok := f.activityWindow(s, activityID); !ok || activityID != f.targetActivity(s) {
 			return ErrForwardUnknown
 		}
 	}
 	if s.FeedSet {
-		if s.Missing != missingID || len(s.Hints) != len(found) {
+		if s.Missing != activityID {
 			return ErrForwardUnknown
-		}
-		for id, hint := range found {
-			if s.Hints[id] != hint {
-				return ErrForwardUnknown
-			}
 		}
 		s.FeedClosed = true
 		return nil
 	}
-	s.Hints, s.Missing, s.FeedSet = found, missingID, true
+	s.Missing, s.FeedSet = activityID, true
 	return nil
 }
 
+// hintActivity places a discovered run in the scoped activity. runIdentity has already checked
+// the run's repository, ref, workflow, path, revision and creation time.
 func (f *Forward) hintActivity(s *forwardState, hint ForwardRunHint) string {
-	if !f.validRunHint(hint) {
-		return ""
-	}
-	activity, _, _ := f.placeRun(s, hint.Revision, hint.CreatedAt)
-	return activity
+	return f.placeRun(s, hint.Revision, hint.CreatedAt)
 }
 
-func (f *Forward) validRunHint(hint ForwardRunHint) bool {
-	return hint.RunID > 0 && hint.Attempt > 0 && hint.RepositoryID == f.scope.RepositoryID && hint.Ref == f.scope.Ref &&
-		hint.WorkflowID == f.scope.WorkflowID && hint.Path == f.scope.CallerPath && forwardCommit(hint.Revision) && forwardTime(hint.CreatedAt)
-}
-
-func (f *Forward) predecessorRun(s *forwardState, hint ForwardRunHint) bool {
-	boundary := f.scope.Boundary
-	if f.scope.BoundaryPosition == 1 || !hint.CreatedAt.Equal(boundary.At) || hint.Revision != boundary.Before {
-		return false
-	}
-	rows := f.scopedActivity(s)
-	return len(s.Activity) > len(rows) && s.Activity[len(rows)].After == boundary.Before
-}
-
-func (s *forwardState) hint(id int64) ForwardRunHint {
-	if hint, ok := s.Hints[id]; ok {
-		return hint
-	}
-	return s.Discovered[id]
-}
+func (s *forwardState) hint(id int64) ForwardRunHint { return s.Discovered[id] }
 
 func (s *forwardState) hasHint(id int64) bool { return s.hint(id).RunID == id }
 
 func (f *Forward) selectedRun(s *forwardState) int64 {
-	if len(s.Runs) != len(s.Hints)+len(s.Discovered) || (s.Missing != "" && len(s.Discovered) == 0) {
+	if len(s.Runs) != len(s.Discovered) {
 		return 0
 	}
 	var selected forwardRunEvidence
@@ -310,8 +237,8 @@ func (f *Forward) DiscoveryTarget(envelope []byte) (string, error) {
 	return fmt.Sprintf("%s/actions/workflows/%d/runs?%s", f.root, f.scope.WorkflowID, query.Encode()), nil
 }
 
-// RunHints returns the scoped hint rows to include in the broker's runs feed.
-// They still need exact run GETs, including for candidates found by discovery.
+// RunHints returns the runs that exact GitHub discovery found for the target activity, for the
+// broker's runs answer. Each still needs its exact run GET.
 func (f *Forward) RunHints(envelope []byte) ([]ForwardRunHint, error) {
 	s, err := f.open(envelope)
 	if err != nil {
@@ -320,10 +247,7 @@ func (f *Forward) RunHints(envelope []byte) ([]ForwardRunHint, error) {
 	if s.FeedUnavailable || !s.FeedSet || (s.Missing != "" && s.Discovered == nil) {
 		return nil, ErrForwardUnknown
 	}
-	hints := make([]ForwardRunHint, 0, len(s.Hints)+len(s.Discovered))
-	for _, hint := range s.Hints {
-		hints = append(hints, hint)
-	}
+	hints := make([]ForwardRunHint, 0, len(s.Discovered))
 	for _, hint := range s.Discovered {
 		hints = append(hints, hint)
 	}
@@ -354,7 +278,7 @@ func (f *Forward) observeDiscovery(s *forwardState, response ForwardResponse) bo
 	}
 	link, validLink := nextForwardLink(response.Header)
 	if !validLink || link != "" || !decodeForwardJSON(response.Body, &list, false) || list.Count == nil ||
-		list.Runs == nil || *list.Count != len(list.Runs) || len(s.Hints)+len(list.Runs) > forwardMaxRuns {
+		list.Runs == nil || *list.Count != len(list.Runs) || len(list.Runs) > forwardMaxRuns {
 		return false
 	}
 	found := make(map[int64]ForwardRunHint, len(list.Runs))
@@ -362,7 +286,7 @@ func (f *Forward) observeDiscovery(s *forwardState, response ForwardResponse) bo
 	numbers := make(map[int64]bool, len(list.Runs))
 	for _, row := range list.Runs {
 		hint, _, ok := f.runIdentity(row)
-		if !ok || s.hasHint(hint.RunID) || found[hint.RunID].RunID != 0 || numbers[row.Number] || f.hintActivity(s, hint) != s.Missing {
+		if !ok || found[hint.RunID].RunID != 0 || numbers[row.Number] || f.hintActivity(s, hint) != s.Missing {
 			return false
 		}
 		found[hint.RunID], numbers[row.Number] = hint, true

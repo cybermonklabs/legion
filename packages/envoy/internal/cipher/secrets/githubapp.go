@@ -369,7 +369,9 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 }
 
 // ErrRepositoryUnreadable is MintRepositoryRead's answer when GitHub answers the token request
-// 404 or 422: the installation cannot read that repository ID, and asking again does not change it.
+// 422: the repository ID is not one the installation can read, and asking again does not change
+// it. A 404 is not this error: GitHub gives it for an installation ID the App cannot see, which is
+// a fault of the caller's configuration, not of the repository.
 var ErrRepositoryUnreadable = errors.New("GitHub reports that the installation cannot read the repository")
 
 // MintRepositoryRead mints a broker-only token for the given installation and numeric repository.
@@ -410,7 +412,7 @@ func (m GitHubApp) MintRepositoryRead(ctx context.Context, source, kind, value, 
 		}
 	}
 	if err != nil {
-		if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusUnprocessableEntity) {
+		if errors.As(err, &status) && status.code == http.StatusUnprocessableEntity {
 			return "", "", errors.Join(ErrRepositoryUnreadable, err)
 		}
 		return "", "", err

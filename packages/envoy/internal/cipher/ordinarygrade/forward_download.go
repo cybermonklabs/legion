@@ -10,10 +10,14 @@ import (
 	"strings"
 )
 
-// GitHub sends artifact, job-log and step-log downloads to one of its results storage accounts,
-// productionresultssa0 to productionresultssa199 in GitHub's /meta domains.actions list, under
-// the actions-results container. A redirect anywhere else is refused.
-var forwardDownloadHost = regexp.MustCompile(`^productionresultssa[0-9]{1,3}\.blob\.core\.windows\.net$`)
+// GitHub sends artifact, job-log and step-log downloads to one of the Actions results storage
+// accounts that its meta API lists in domains.actions (https://api.github.com/meta, described at
+// https://docs.github.com/en/rest/meta/meta), under the actions-results container. On 2026-12-31
+// the list held productionresultssa0 to 19, 30 to 49 and 100 to 199; GitHub announced the last two
+// ranges in https://github.blog/changelog/2026-10-22-meta-api-endpoints-updated-for-actions-blob-storage/.
+// The pattern admits exactly those numbers, written without a leading zero. A redirect anywhere
+// else is refused, so the read stays unknown until the list here is updated.
+var forwardDownloadHost = regexp.MustCompile(`^productionresultssa(?:1?[0-9]|[34][0-9]|1[0-9]{2})\.blob\.core\.windows\.net$`)
 
 const forwardDownloadContainer = "/actions-results/"
 

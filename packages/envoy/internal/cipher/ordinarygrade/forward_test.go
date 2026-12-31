@@ -152,13 +152,50 @@ func (r *forwardRig) initialActivity() {
 	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
 }
 
-func (r *forwardRig) hints(hints []ForwardRunHint, missing *ForwardMissingRun) {
+// recordFeed records the broker's runs feed as its runs read does: the target activity that
+// RunHintLookup names, whose runs exact GitHub discovery then finds. After the activity closes, it
+// closes the feed.
+func (r *forwardRig) recordFeed() {
 	r.t.Helper()
-	next, err := r.forward.RecordRunHints(r.envelope, hints, missing)
+	target, err := r.forward.RunHintLookup(r.envelope, r.forward.scope.Boundary.At, r.forward.scope.Cutoff)
 	if err != nil {
-		r.t.Fatal(err)
+		r.t.Fatalf("run lookup: %v", err)
+	}
+	next, err := r.forward.RecordMissingRun(r.envelope, target)
+	if err != nil {
+		r.t.Fatalf("record the runs feed for activity %q: %v", target, err)
 	}
 	r.envelope = next
+}
+
+// discoveryTarget records the runs feed and returns GitHub's discovery query for its activity.
+func (r *forwardRig) discoveryTarget() string {
+	r.t.Helper()
+	r.recordFeed()
+	target, err := r.forward.DiscoveryTarget(r.envelope)
+	if err != nil {
+		r.t.Fatalf("discovery target: %v", err)
+	}
+	return target
+}
+
+// discover answers the discovery query with GitHub's list of runs.
+func (r *forwardRig) discover(runs ...any) {
+	r.t.Helper()
+	r.record(r.discoveryTarget(), fixtureList("workflow_runs", runs...))
+}
+
+// refuseDiscovery answers the discovery query with a list that is not the activity's runs alone.
+func (r *forwardRig) refuseDiscovery(runs ...any) {
+	r.t.Helper()
+	r.rejectResponse(r.discoveryTarget(), fixtureList("workflow_runs", runs...))
+}
+
+// fixtureOtherRun is the second attempt of run id, numbered number, for revision head created at created.
+func fixtureOtherRun(id, number int, head string, created time.Time) map[string]any {
+	run := fixtureRunBody(2)
+	run["id"], run["run_number"], run["head_sha"], run["created_at"] = id, number, head, created
+	return run
 }
 
 func fixtureAttemptStart(attempt int) time.Time {
@@ -222,7 +259,7 @@ func fixtureList(field string, rows ...any) ForwardResponse {
 func (r *forwardRig) currentRun() {
 	r.t.Helper()
 	r.initialActivity()
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.discover(fixtureRunBody(2))
 	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
 }
 
@@ -231,9 +268,9 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			r := newForwardRig(t, nil)
 			r.initialActivity()
-			r.hints([]ForwardRunHint{fixtureHint()}, nil)
 			run := fixtureRunBody(2)
 			run["status"], run["conclusion"] = status, nil
+			r.discover(run)
 			r.record(fixtureRun, forwardJSON(run))
 			r.deny(fixtureOriginJobs)
 			r.deny(fixtureInventory)
@@ -248,9 +285,9 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 	t.Run("completed merge still has no artifact scope while the run is active", func(t *testing.T) {
 		r := newForwardRig(t, nil)
 		r.initialActivity()
-		r.hints([]ForwardRunHint{fixtureHint()}, nil)
 		run := fixtureRunBody(2)
 		run["status"], run["conclusion"] = "in_progress", nil
+		r.discover(run)
 		r.record(fixtureRun, forwardJSON(run))
 		r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
 		r.deny(fixtureProducer)
@@ -259,10 +296,10 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 	t.Run("unproved reusable workflow", func(t *testing.T) {
 		r := newForwardRig(t, nil)
 		r.initialActivity()
-		r.hints([]ForwardRunHint{fixtureHint()}, nil)
 		run := fixtureRunBody(2)
 		run["status"], run["conclusion"] = "queued", nil
 		delete(run, "referenced_workflows")
+		r.discover(run)
 		r.record(fixtureRun, forwardJSON(run))
 		r.deny(fixtureJobs)
 	})
@@ -419,9 +456,9 @@ func TestForwardAuthorizesOnlyTheBoundProducerZIP(t *testing.T) {
 func TestForwardAcceptsProtectedTagAfterMove(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
 	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
 	run["referenced_workflows"].([]any)[0].(map[string]any)["path"] = fixtureProtected + "@" + fixtureProtectedRef
+	r.discover(run)
 	r.record(fixtureRun, forwardJSON(run))
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
 	binding := fixtureBinding(2)
@@ -436,8 +473,9 @@ func TestForwardAcceptsProtectedTagAfterMove(t *testing.T) {
 func TestForwardProducerRejectsInstallSHAAfterTagMove(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
-	r.record(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)))
+	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
+	r.discover(run)
+	r.record(fixtureRun, forwardJSON(run))
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
 	r.rejectResponse(fixtureProducer, fixtureLog("ordinary_grade.producer", fixtureBinding(2)))
 	r.deny(fixtureInventory)
@@ -476,11 +514,11 @@ func TestForwardRequiresCallerProofForJobsAndPinnedWorkflowForLogs(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			r := newForwardRig(t, tc.configure)
 			r.initialActivity()
-			r.hints([]ForwardRunHint{fixtureHint()}, nil)
 			run := fixtureRunBody(2)
 			if tc.patch != nil {
 				tc.patch(run)
 			}
+			r.discover(run)
 			r.record(fixtureRun, forwardJSON(run))
 			if tc.configure != nil {
 				r.deny(fixtureJobs)
@@ -522,13 +560,11 @@ func newForwardRetryRig(t *testing.T, attempt int, status string) *forwardRig {
 	t.Helper()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	hint := fixtureHint()
-	hint.Attempt = int64(attempt)
-	r.hints([]ForwardRunHint{hint}, nil)
 	run := fixtureRunBody(attempt)
 	if status != "completed" {
 		run["status"], run["conclusion"] = status, nil
 	}
+	r.discover(run)
 	r.record(fixtureRun, forwardJSON(run))
 	return r
 }
@@ -675,11 +711,9 @@ func TestForwardRetryClassifiesRecordedJobTimes(t *testing.T) {
 						fixtureActivityRow(101, fixtureBefore, fixtureHead, "push", pushed),
 						fixtureActivityRow(100, strings.Repeat("0", 40), fixtureBefore, "branch_creation", boundary),
 					}))
-					hint := fixtureHint()
-					hint.Attempt, hint.CreatedAt = int64(attempt.Attempt), pushed
-					r.hints([]ForwardRunHint{hint}, nil)
 					run := fixtureRunBody(attempt.Attempt)
-					run["created_at"], run["run_started_at"] = hint.CreatedAt, attempt.Start
+					run["created_at"], run["run_started_at"] = pushed, attempt.Start
+					r.discover(run)
 					r.record(fixtureRun, forwardJSON(run))
 					merge := fixtureMergeFor(71, job.Attempt)
 					merge["id"], merge["status"], merge["conclusion"] = job.ID, job.Status, job.Conclusion
@@ -712,7 +746,7 @@ func TestForwardRetryUnreadableJobTimesCannotAuthorizeGrade(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newForwardRig(t, nil)
 			r.initialActivity()
-			r.hints([]ForwardRunHint{fixtureHint()}, nil)
+			r.discover(fixtureRunBody(2))
 			run := fixtureRunBody(2)
 			merge := fixtureMergeFor(205, 2)
 			switch name {
@@ -751,11 +785,9 @@ func newTerminalPublicationRetry(t *testing.T, conclusion string) *forwardRig {
 	t.Helper()
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	hint := fixtureHint()
-	hint.Attempt = 3
-	r.hints([]ForwardRunHint{hint}, nil)
 	run := fixtureRunBody(3)
 	run["conclusion"] = conclusion
+	r.discover(run)
 	r.record(fixtureRun, forwardJSON(run))
 
 	copied := fixtureMergeFor(205, 1)
@@ -872,9 +904,7 @@ func TestForwardRetryActivePublicationPreservesOriginalGrade(t *testing.T) {
 
 func (r *forwardRig) closeActivePublicationRetry() {
 	r.t.Helper()
-	hint := fixtureHint()
-	hint.Attempt = 3
-	r.hints([]ForwardRunHint{hint}, nil)
+	r.recordFeed()
 	run := fixtureRunBody(3)
 	run["status"], run["conclusion"] = "in_progress", nil
 	r.record(fixtureRun, forwardJSON(run))
@@ -888,9 +918,7 @@ func TestForwardRetryActivePublicationRequiresUnchangedRosterToClose(t *testing.
 			rows := []any{fixtureTipRow(), fixtureBoundaryRow()}
 			if change == "omitted replay" {
 				r.closeForwardActivity(rows, fixtureHead)
-				hint := fixtureHint()
-				hint.Attempt = 3
-				r.hints([]ForwardRunHint{hint}, nil)
+				r.recordFeed()
 			} else {
 				jobs := []any{publish}
 				if change == "different publisher" {
@@ -934,7 +962,10 @@ func TestForwardDiscoveryReconstructsExactMissingPushQuery(t *testing.T) {
 	r.initialActivity()
 	const route = fixtureRoot + "/actions/workflows/11/runs?branch=runs%2Fsample%2Fprogress&event=push&created=2026-01-01T00%3A00%3A02Z..2026-01-01T00%3A00%3A10Z&per_page=100&page=1&head_sha="
 	r.deny(route + fixtureHead)
-	r.hints(nil, &ForwardMissingRun{ActivityID: "101"})
+	if next, err := r.forward.RecordMissingRun(r.envelope, "100"); len(next) == 0 || !errors.Is(err, ErrForwardUnknown) {
+		t.Fatalf("a runs feed for the boundary instead of the target activity = %v, want evidence unknown", err)
+	}
+	r.recordFeed()
 	discovery, err := r.forward.DiscoveryTarget(r.envelope)
 	const expectedQuery = fixtureRoot + "/actions/workflows/11/runs?branch=runs%2Fsample%2Fprogress&created=2026-01-01T00%3A00%3A02Z..2026-01-01T00%3A00%3A10Z&event=push&head_sha="
 	if err != nil || discovery != expectedQuery+fixtureHead+"&page=1&per_page=100" {
@@ -967,7 +998,7 @@ func TestForwardDiscoveryDistinguishesEmptyResultsFromMissingEvidence(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			r := newForwardRig(t, nil)
 			r.initialActivity()
-			r.hints(nil, &ForwardMissingRun{ActivityID: "101"})
+			r.recordFeed()
 			target, err := r.forward.DiscoveryTarget(r.envelope)
 			if err != nil {
 				t.Fatal(err)
@@ -1039,10 +1070,14 @@ func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
 	}
 }
 
-// GitHub sends artifact, job-log and step-log downloads to its results storage accounts,
-// productionresultssa0 to productionresultssa199, under the actions-results container. Any of
-// them is accepted; every other location is refused before the storage request.
-func TestForwardDownloadAcceptsEveryGitHubResultsAccount(t *testing.T) {
+// GitHub sends artifact, job-log and step-log downloads to the Actions results storage accounts
+// that its meta API lists in domains.actions: productionresultssa0 to 19, 30 to 49 and 100 to 199
+// (https://api.github.com/meta, read 2026-12-31; GitHub added 30 to 49 and 100 to 199 in
+// https://github.blog/changelog/2026-10-22-meta-api-endpoints-updated-for-actions-blob-storage/).
+// A listed account is followed under the actions-results container. Every other location, also an
+// unlisted account number or a listed one written with a leading zero, is refused before the
+// storage request.
+func TestForwardDownloadFollowsOnlyListedResultsAccounts(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
@@ -1062,27 +1097,40 @@ func TestForwardDownloadAcceptsEveryGitHubResultsAccount(t *testing.T) {
 		return err
 	}
 	const tail = "/actions-results/7d1c/workflow-job-run-2f9a/logs/steps/step-logs-31b0.txt?rsct=text%2Fplain&sig=synthetic"
-	for _, account := range []string{"productionresultssa0", "productionresultssa4", "productionresultssa150", "productionresultssa199"} {
+	for _, number := range []string{"0", "4", "19", "30", "49", "100", "150", "199"} {
+		account := "productionresultssa" + number
 		before := called
 		if err := follow("https://" + account + ".blob.core.windows.net" + tail); err != nil || called != before+1 {
 			t.Errorf("a redirect to %s = %v, storage calls %d; want followed once", account, err, called-before)
 		}
 	}
+	account := func(number string) string {
+		return "https://productionresultssa" + number + ".blob.core.windows.net" + tail
+	}
 	for name, location := range map[string]string{
-		"another blob account":         "https://examplestorage.blob.core.windows.net" + tail,
-		"an account past three digits": "https://productionresultssa1500.blob.core.windows.net" + tail,
-		"an account with a suffix":     "https://productionresultssa150x.blob.core.windows.net" + tail,
-		"an uppercase account":         "https://ProductionResultsSA150.blob.core.windows.net" + tail,
-		"an http URL":                  "http://productionresultssa150.blob.core.windows.net" + tail,
-		"the https port":               "https://productionresultssa150.blob.core.windows.net:443" + tail,
-		"another port":                 "https://productionresultssa150.blob.core.windows.net:8443" + tail,
-		"userinfo":                     "https://user@productionresultssa150.blob.core.windows.net" + tail,
-		"a lookalike domain":           "https://productionresultssa150.blob.core.windows.net.example.invalid" + tail,
-		"another container":            "https://productionresultssa150.blob.core.windows.net/other-results/x.txt?sig=synthetic",
-		"the bare container":           "https://productionresultssa150.blob.core.windows.net/actions-results/?sig=synthetic",
-		"a dot segment":                "https://productionresultssa150.blob.core.windows.net/actions-results/../other/x.txt?sig=synthetic",
-		"no signature query":           "https://productionresultssa150.blob.core.windows.net/actions-results/x.txt",
-		"GitHub's pipelines host":      "https://pipelines.actions.githubusercontent.com" + tail,
+		"the first unlisted account after 19":  account("20"),
+		"the last unlisted account before 30":  account("29"),
+		"the first unlisted account after 49":  account("50"),
+		"the last unlisted account before 100": account("99"),
+		"the first account after 199":          account("200"),
+		"the largest three-digit account":      account("999"),
+		"a leading zero":                       account("04"),
+		"a doubled zero":                       account("00"),
+		"a leading zero on account 199":        account("0199"),
+		"an account past three digits":         account("1500"),
+		"another blob account":                 "https://examplestorage.blob.core.windows.net" + tail,
+		"an account with a suffix":             "https://productionresultssa150x.blob.core.windows.net" + tail,
+		"an uppercase account":                 "https://ProductionResultsSA150.blob.core.windows.net" + tail,
+		"an http URL":                          "http://productionresultssa150.blob.core.windows.net" + tail,
+		"the https port":                       "https://productionresultssa150.blob.core.windows.net:443" + tail,
+		"another port":                         "https://productionresultssa150.blob.core.windows.net:8443" + tail,
+		"userinfo":                             "https://user@productionresultssa150.blob.core.windows.net" + tail,
+		"a lookalike domain":                   "https://productionresultssa150.blob.core.windows.net.example.invalid" + tail,
+		"another container":                    "https://productionresultssa150.blob.core.windows.net/other-results/x.txt?sig=synthetic",
+		"the bare container":                   "https://productionresultssa150.blob.core.windows.net/actions-results/?sig=synthetic",
+		"a dot segment":                        "https://productionresultssa150.blob.core.windows.net/actions-results/../other/x.txt?sig=synthetic",
+		"no signature query":                   "https://productionresultssa150.blob.core.windows.net/actions-results/x.txt",
+		"GitHub's pipelines host":              "https://pipelines.actions.githubusercontent.com" + tail,
 	} {
 		before := called
 		if err := follow(location); !errors.Is(err, ErrForwardUnknown) || called != before {
@@ -1133,15 +1181,13 @@ func TestForwardPermitCannotCommitAcrossEnvelopeRevisions(t *testing.T) {
 func TestForwardDeniesJobsUntilAllCandidateOrdinalsAreVerified(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	later := fixtureHint()
-	later.RunID, later.Attempt = 91, 1
-	r.hints([]ForwardRunHint{fixtureHint(), later}, nil)
+	later := fixtureRunBody(1)
+	later["id"], later["run_number"] = 91, 24
+	r.discover(fixtureRunBody(2), later)
 	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
 	r.deny(fixtureJobs)
 	const laterRun = fixtureRoot + "/actions/runs/91"
-	row := fixtureRunBody(1)
-	row["id"], row["run_number"] = 91, 24
-	r.record(laterRun, forwardJSON(row))
+	r.record(laterRun, forwardJSON(later))
 	r.deny(fixtureJobs)
 	r.permit(laterRun + "/attempts/1/jobs?per_page=100&page=1")
 }
@@ -1149,7 +1195,7 @@ func TestForwardDeniesJobsUntilAllCandidateOrdinalsAreVerified(t *testing.T) {
 func TestForwardRunMustBeInsideTheCutoff(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.discover(fixtureRunBody(2))
 	row := fixtureRunBody(2)
 	row["created_at"] = fixtureCutoff.Add(time.Second)
 	r.rejectResponse(fixtureRun, forwardJSON(row))
@@ -1206,7 +1252,7 @@ func TestForwardClosesOnlyAfterRefActivityAndFeedChecks(t *testing.T) {
 	r.deny(fixtureJobs)
 	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
 	r.deny(fixtureRun)
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.recordFeed()
 	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
 	r.deny(fixtureRun)
 }
@@ -1214,13 +1260,14 @@ func TestForwardClosesOnlyAfterRefActivityAndFeedChecks(t *testing.T) {
 func TestForwardClosingRunRejectsResolvedWorkflowChange(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
-	r.record(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)))
+	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
+	r.discover(run)
+	r.record(fixtureRun, forwardJSON(run))
 	r.record(fixtureRoot+"/git/ref/heads/runs/sample/progress", forwardJSON(map[string]any{
 		"ref": fixtureRef, "object": map[string]any{"type": "commit", "sha": fixtureHead},
 	}))
 	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
-	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.recordFeed()
 	r.rejectResponse(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, strings.Repeat("f", 40))))
 }
 
@@ -1334,59 +1381,38 @@ func TestForwardContinuationRejectsMissingOrOverflowedPosition(t *testing.T) {
 	}
 }
 
-func TestForwardContinuationSurvivesRunFeedOverflow(t *testing.T) {
-	r := newForwardRig(t, nil)
-	r.initialActivity()
-	overfull := make([]ForwardRunHint, 33)
-	for i := range overfull {
-		overfull[i] = fixtureHint()
-		overfull[i].RunID += int64(i)
-	}
-	next, err := r.forward.RecordRunHints(r.envelope, overfull, nil)
-	if !errors.Is(err, ErrForwardUnknown) || len(next) == 0 {
-		t.Fatalf("overfull run feed = %v, want unknown", err)
-	}
-	r.envelope = next
-	r.deny(fixtureRun)
-	if _, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint()}, nil); !errors.Is(err, ErrForwardDenied) {
-		t.Fatalf("overflow accepted a replacement feed: %v", err)
-	}
-	r.closeForwardActivity([]any{fixtureTipRow(), fixtureBoundaryRow()}, fixtureHead)
-	got, err := r.forward.Continuation(r.envelope)
-	if err != nil || got.Position != 2 || got.Push.ID != "101" || got.Tip != fixtureHead {
-		t.Fatalf("activity-only continuation = %+v, %v", got, err)
-	}
-}
-
+// GitHub's discovery answer may list at most 32 runs for one activity. A longer answer seals
+// scoring, and the activity still closes into a continuation.
 func TestForwardContinuationSurvivesDiscoveryOverflow(t *testing.T) {
-	r := newForwardRig(t, nil)
-	r.initialActivity()
-	hints := make([]ForwardRunHint, 32)
-	for i := range hints {
-		hints[i] = fixtureHint()
-		hints[i].RunID = 1000 + int64(i)
-		hints[i].Revision = fixtureBefore
-		hints[i].CreatedAt = fixtureBoundary
+	for _, count := range []int{32, 33} {
+		t.Run(fmt.Sprintf("%d runs", count), func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			r.initialActivity()
+			runs := make([]any, count)
+			for i := range runs {
+				runs[i] = fixtureOtherRun(1000+i, 100+i, fixtureHead, fixtureCreated)
+			}
+			if count == 32 {
+				r.discover(runs...)
+				if hints, err := r.forward.RunHints(r.envelope); err != nil || len(hints) != count {
+					t.Fatalf("discovered %d runs: %d hints, %v", count, len(hints), err)
+				}
+				r.permit(fixtureRoot + "/actions/runs/1000")
+				return
+			}
+			r.refuseDiscovery(runs...)
+			r.deny(fixtureRoot + "/actions/runs/1000")
+			assertForwardActivityOnly(t, r)
+		})
 	}
-	r.hints(hints, &ForwardMissingRun{ActivityID: "101"})
-	target, err := r.forward.DiscoveryTarget(r.envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.permit(fixtureRoot + "/actions/runs/1000")
-	r.rejectResponse(target, fixtureList("workflow_runs", fixtureRunBody(2)))
-	r.deny(fixtureRoot + "/actions/runs/1000")
-	r.deny(fixtureRun)
-	assertForwardActivityOnly(t, r)
 }
 
 func TestForwardContinuationSurvivesUnprovedExactRun(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.initialActivity()
-	hint := fixtureHint()
-	other := hint
-	other.RunID = 91
-	r.hints([]ForwardRunHint{hint, other}, nil)
+	other := fixtureRunBody(2)
+	other["id"], other["run_number"] = 91, 24
+	r.discover(fixtureRunBody(2), other)
 	row := fixtureRunBody(2)
 	row["created_at"] = fixtureBoundary
 	r.rejectResponse(fixtureRun, forwardJSON(row))
@@ -1406,7 +1432,7 @@ func assertForwardActivityOnly(t *testing.T, r *forwardRig) {
 	if _, err := r.forward.RunHints(r.envelope); !errors.Is(err, ErrForwardUnknown) {
 		t.Fatalf("sealed run hints = %v, want unknown", err)
 	}
-	if _, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint()}, nil); !errors.Is(err, ErrForwardDenied) {
+	if _, err := r.forward.RecordMissingRun(r.envelope, "101"); !errors.Is(err, ErrForwardDenied) {
 		t.Fatalf("sealed activity accepted a replacement feed: %v", err)
 	}
 	if _, err := r.forward.Continuation(r.envelope); !errors.Is(err, ErrForwardUnknown) {
@@ -1420,24 +1446,42 @@ func assertForwardActivityOnly(t *testing.T, r *forwardRig) {
 	r.deny(fixtureRun)
 }
 
-func TestForwardContinuationExcludesOnlyTheExactPriorPushRun(t *testing.T) {
-	r := newForwardRig(t, func(scope *ForwardScope) {
-		scope.Boundary = ForwardPush{ID: "101", Before: fixtureBefore, After: fixtureHead,
-			Type: "push", At: fixtureBoundary.Add(time.Second)}
-		scope.BoundaryPosition = 2
-	})
-	r.initialActivity()
-	prior := fixtureHint()
-	prior.RunID, prior.Revision, prior.CreatedAt = 89, fixtureBefore, r.forward.scope.Boundary.At
-	r.hints([]ForwardRunHint{prior, fixtureHint()}, nil)
-	hints, err := r.forward.RunHints(r.envelope)
-	if err != nil || len(hints) != 1 || hints[0] != fixtureHint() {
-		t.Fatalf("resumed run hints = %+v, %v", hints, err)
+// The discovery query for a resumed boundary names the boundary push's revision, so GitHub lists
+// only that push's runs. A run of the prior push, on the boundary's before revision at the
+// boundary's own second, could belong to either push: an answer that lists it seals scoring.
+func TestForwardDiscoveryRefusesThePriorPushRun(t *testing.T) {
+	prior := fixtureOtherRun(89, 22, fixtureBefore, fixtureBoundary.Add(time.Second))
+	for _, priorListed := range []bool{false, true} {
+		name := "the boundary push's run"
+		if priorListed {
+			name = "with the prior push's run"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newForwardRig(t, func(scope *ForwardScope) {
+				scope.Boundary = ForwardPush{ID: "101", Before: fixtureBefore, After: fixtureHead,
+					Type: "push", At: fixtureBoundary.Add(time.Second)}
+				scope.BoundaryPosition = 2
+			})
+			r.initialActivity()
+			if priorListed {
+				r.refuseDiscovery(prior, fixtureRunBody(2))
+				r.deny(fixtureRun)
+			} else {
+				r.discover(fixtureRunBody(2))
+				hints, err := r.forward.RunHints(r.envelope)
+				if err != nil || len(hints) != 1 || hints[0] != fixtureHint() {
+					t.Fatalf("resumed run hints = %+v, %v", hints, err)
+				}
+				r.permit(fixtureRun)
+			}
+			r.deny(fixtureRoot + "/actions/runs/89")
+		})
 	}
-	r.deny(fixtureRoot + "/actions/runs/89")
-	r.permit(fixtureRun)
 }
 
+// The discovery query names the target activity's revision, so GitHub lists no late run of a head
+// that a later push superseded. An answer that lists one seals scoring: the late run is not the
+// target activity's, whether the boundary is the installation or a resumed push.
 func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
 	oldHead := strings.Repeat("3", 40)
 	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
@@ -1447,35 +1491,46 @@ func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
 
 	current := fixtureHint()
 	current.CreatedAt = tipAt.Add(time.Second)
-	prior := current
-	prior.RunID, prior.Revision, prior.CreatedAt = 91, oldHead, tipAt.Add(2*time.Second)
+	run := fixtureRunBody(2)
+	run["created_at"] = current.CreatedAt
+	late := fixtureOtherRun(91, 24, oldHead, tipAt.Add(2*time.Second))
 	for _, boundary := range []string{"install", "resumed"} {
-		t.Run(boundary, func(t *testing.T) {
-			r := newForwardRig(t, func(scope *ForwardScope) {
+		for _, lateListed := range []bool{false, true} {
+			name := boundary + "/only the current head's run"
+			if lateListed {
+				name = boundary + "/with a late run of the superseded head"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newForwardRig(t, func(scope *ForwardScope) {
+					if boundary == "resumed" {
+						scope.Boundary = ForwardPush{ID: "102", Before: oldHead, After: fixtureHead, Type: "push", At: tipAt}
+						scope.BoundaryPosition = 3
+					}
+				})
+				visible := rows
 				if boundary == "resumed" {
-					scope.Boundary = ForwardPush{ID: "102", Before: oldHead, After: fixtureHead, Type: "push", At: tipAt}
-					scope.BoundaryPosition = 3
+					visible = []any{second}
 				}
+				r.record(fixtureActivity, forwardJSON(visible))
+				if lateListed {
+					r.refuseDiscovery(late, run)
+					r.deny(fixtureRun)
+					r.deny(fixtureRoot + "/actions/runs/91")
+					return
+				}
+				r.discover(run)
+				hints, err := r.forward.RunHints(r.envelope)
+				if err != nil || len(hints) != 1 || hints[0] != current {
+					t.Fatalf("run hints = %+v, %v, want only the run for the current head", hints, err)
+				}
+				r.deny(fixtureRoot + "/actions/runs/91")
+				r.record(fixtureRun, forwardJSON(run))
+				r.permit(fixtureJobs)
+				r.closeForwardActivity(visible, fixtureHead)
+				r.recordFeed()
+				r.record(fixtureRun, forwardJSON(run))
 			})
-			visible := rows
-			if boundary == "resumed" {
-				visible = []any{second}
-			}
-			r.record(fixtureActivity, forwardJSON(visible))
-			r.hints([]ForwardRunHint{prior, current}, nil)
-			hints, err := r.forward.RunHints(r.envelope)
-			if err != nil || len(hints) != 1 || hints[0] != current {
-				t.Fatalf("run hints = %+v, %v, want only the run for the current head", hints, err)
-			}
-			r.deny(fixtureRoot + "/actions/runs/91")
-			run := fixtureRunBody(2)
-			run["created_at"] = current.CreatedAt
-			r.record(fixtureRun, forwardJSON(run))
-			r.permit(fixtureJobs)
-			r.closeForwardActivity(visible, fixtureHead)
-			r.hints([]ForwardRunHint{current, prior}, nil)
-			r.record(fixtureRun, forwardJSON(run))
-		})
+		}
 	}
 }
 
@@ -1502,59 +1557,59 @@ func TestForwardContinuationExcludesLateHeadTwoTransitionsBeforeBoundary(t *test
 
 	tip := fixtureActivityRow(141, fixtureBefore, fixtureHead, "push", fixtureBoundary.Add(time.Second))
 	resumedRows := []any{tip, boundary, prior, old}
+	// The resumed boundary is push 140 at position 40. The discovery query names the tip's revision,
+	// so a late run of an older head is never the tip activity's run: an answer that lists it seals
+	// scoring. Either way the activity closes into the continuation at push 141, position 41.
 	for _, tc := range []struct {
 		name, revision string
 		rows           []any
-		wantUnknown    bool
 	}{
-		{name: "unrecorded head", revision: strings.Repeat("6", 40), rows: resumedRows, wantUnknown: true},
+		{name: "unrecorded head", revision: strings.Repeat("6", 40), rows: resumedRows},
 		{name: "recorded superseded head", revision: oldHead, rows: resumedRows},
 		{name: "recorded only as the prior transition's before", revision: oldHead, rows: resumedRows[:3]},
 		{name: "disconnected older head", revision: oldHead, rows: []any{tip, boundary,
-			fixtureActivityRow(139, oldHead, beforeOldHead, "push", fixtureBoundary.Add(-time.Second)), old}, wantUnknown: true},
+			fixtureActivityRow(139, oldHead, beforeOldHead, "push", fixtureBoundary.Add(-time.Second)), old}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newForwardRig(t, func(scope *ForwardScope) {
-				scope.Boundary, scope.BoundaryPosition = saved.Push, saved.Position
+		for _, lateListed := range []bool{false, true} {
+			name := tc.name + "/only the current head's run"
+			if lateListed {
+				name = tc.name + "/with the late run"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newForwardRig(t, func(scope *ForwardScope) {
+					scope.Boundary, scope.BoundaryPosition = saved.Push, saved.Position
+				})
+				r.record(fixtureActivity, forwardJSON(tc.rows))
+				if lateListed {
+					r.refuseDiscovery(fixtureOtherRun(91, 24, tc.revision, fixtureCreated.Add(time.Second)), fixtureRunBody(2))
+					r.deny(fixtureRun)
+				} else {
+					r.discover(fixtureRunBody(2))
+					hints, err := r.forward.RunHints(r.envelope)
+					if err != nil || len(hints) != 1 || hints[0] != fixtureHint() {
+						t.Fatalf("resumed hints = %+v, %v, want only the current run", hints, err)
+					}
+					r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+					r.permit(fixtureJobs)
+				}
+				r.deny(fixtureRoot + "/actions/runs/91")
+				r.closeForwardActivity(tc.rows, fixtureHead)
+				if !lateListed {
+					r.recordFeed()
+					r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+				}
+				continued, err := r.forward.Continuation(r.envelope)
+				if err != nil || continued.Position != 41 || continued.Push.ID != "141" || continued.Tip != fixtureHead {
+					t.Fatalf("resumed boundary = %+v, %v, want position 41 at push 141", continued, err)
+				}
 			})
-			r.record(fixtureActivity, forwardJSON(tc.rows))
-			current := fixtureHint()
-			late := current
-			late.RunID, late.Revision, late.CreatedAt = 91, tc.revision, fixtureCreated.Add(time.Second)
-			feed := []ForwardRunHint{late, current}
-			next, err := r.forward.RecordRunHints(r.envelope, feed, nil)
-			if tc.wantUnknown {
-				if len(next) == 0 || !errors.Is(err, ErrForwardUnknown) {
-					t.Fatalf("feed with an unplaced head = %v, want evidence unknown", err)
-				}
-				r.envelope = next
-				r.deny(fixtureRun)
-			} else {
-				if err != nil {
-					t.Fatalf("feed with a recorded superseded head at position 38 = %v, want the current run", err)
-				}
-				r.envelope = next
-				hints, err := r.forward.RunHints(r.envelope)
-				if err != nil || len(hints) != 1 || hints[0] != current {
-					t.Fatalf("resumed hints = %+v, %v, want only the current run", hints, err)
-				}
-				r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
-				r.permit(fixtureJobs)
-			}
-			r.deny(fixtureRoot + "/actions/runs/91")
-			r.closeForwardActivity(tc.rows, fixtureHead)
-			if !tc.wantUnknown {
-				r.hints(feed, nil)
-				r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
-			}
-			continued, err := r.forward.Continuation(r.envelope)
-			if err != nil || continued.Position != 41 || continued.Push.ID != "141" || continued.Tip != fixtureHead {
-				t.Fatalf("resumed boundary = %+v, %v, want position 41 at push 141", continued, err)
-			}
-		})
+		}
 	}
 }
 
+// A discovery answer whose run the activity cannot place in the target activity alone seals
+// scoring: a run on a revision that two pushes produced in the same second, or a run on a
+// revision that no push produced.
 func TestForwardRunHintsRefuseAmbiguousAndUnexplainedHeads(t *testing.T) {
 	oldHead := strings.Repeat("3", 40)
 	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
@@ -1563,23 +1618,19 @@ func TestForwardRunHintsRefuseAmbiguousAndUnexplainedHeads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newForwardRig(t, nil)
 			rows := []any{second, first, fixtureBoundaryRow()}
-			unplaced := fixtureHint()
-			unplaced.RunID = 91
+			listed := []any{fixtureRunBody(2)}
 			switch name {
 			case "ambiguous same-second return":
+				// The tip returns to oldHead in the second that fixtureHead was pushed, so discovery
+				// asks for oldHead's runs. A run on oldHead from that second fits push 101 and 103.
 				returned := fixtureActivityRow(103, fixtureHead, oldHead, "force_push", fixtureCreated)
 				rows = append([]any{returned}, rows...)
-				unplaced.Revision = oldHead
+				listed = []any{fixtureOtherRun(91, 24, oldHead, fixtureCreated)}
 			case "unexplained head":
-				unplaced.Revision = strings.Repeat("4", 40)
-				unplaced.CreatedAt = fixtureCreated.Add(time.Second)
+				listed = append(listed, fixtureOtherRun(91, 24, strings.Repeat("4", 40), fixtureCreated.Add(time.Second)))
 			}
 			r.record(fixtureActivity, forwardJSON(rows))
-			next, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint(), unplaced}, nil)
-			if len(next) == 0 || !errors.Is(err, ErrForwardUnknown) {
-				t.Fatalf("unplaced run hint = %v, want evidence unknown", err)
-			}
-			r.envelope = next
+			r.refuseDiscovery(listed...)
 			r.deny(fixtureRun)
 			r.deny(fixtureRoot + "/actions/runs/91")
 		})

@@ -100,6 +100,11 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	var githubReads atomic.Int64
 	// mintStatus, when set, is GitHub's status for the installation token request.
 	var mintStatus atomic.Int64
+	// rawAnswers, when it names a route ("GET /repos/..."), holds GitHub's 200 body for that route
+	// in place of the fixture's answer.
+	var rawAnswers atomic.Pointer[map[string]string]
+	// notFound, when set, names the one route that GitHub answers 404.
+	var notFound atomic.Pointer[string]
 	activityRow := map[string]any{"id": 100, "ref": "refs/heads/sample", "before": install.Push.Before, "after": after,
 		"activity_type": "branch_creation", "timestamp": install.Push.Timestamp}
 	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
@@ -118,6 +123,15 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		// token is minted for repository 42, example/grades, so a request that names the public
 		// one with ID 42 must be refused, though GitHub would answer its reads.
 		route := strings.Replace(r.URL.Path, "/repos/example/public-grades/", "/repos/example/grades/", 1)
+		if raws := rawAnswers.Load(); raws != nil {
+			if raw, ok := (*raws)[r.Method+" "+route]; ok {
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(raw)), ContentLength: int64(len(raw))}, nil
+			}
+		}
+		if missing := notFound.Load(); missing != nil && *missing == r.Method+" "+route {
+			const body = `{"message":"Not Found"}`
+			return &http.Response{StatusCode: http.StatusNotFound, Header: header, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+		}
 		switch r.Method + " " + route {
 		case "POST /app/installations/123/access_tokens":
 			if refused := mintStatus.Load(); refused != 0 {
@@ -189,34 +203,87 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	if grades == nil || grades.Installer == nil {
 		t.Fatal("deployment file did not configure the ordinary grade service")
 	}
+	// A request that GitHub's facts contradict is refused (403), not unknown (503).
+	isRefusal := func(err error) bool {
+		return errors.Is(err, ordinarygrade.ErrInstallUnverified) && !errors.Is(err, ordinarygrade.ErrForwardUnknown)
+	}
 	changed := install
 	changed.CallerBlob = strings.Repeat("e", 40)
-	if _, err := grades.Installer.Admit(ctx, actor, changed); err == nil {
-		t.Fatal("admitted a caller blob that disagrees with the caller GitHub reports")
+	if _, err := grades.Installer.Admit(ctx, actor, changed); !isRefusal(err) {
+		t.Fatalf("admission of a caller blob that disagrees with the caller GitHub reports = %v; want install_unverified", err)
 	}
 	moved := install
 	moved.Push.EventID = 102
-	if _, err := grades.Installer.Admit(ctx, actor, moved); err == nil {
-		t.Fatal("admitted an activity ID that GitHub does not report for the ref")
+	if _, err := grades.Installer.Admit(ctx, actor, moved); !isRefusal(err) {
+		t.Fatalf("admission of an activity ID that GitHub does not report for the ref = %v; want install_unverified", err)
 	}
 	renamed := install
 	renamed.Repository = "example/public-grades"
-	if got, err := grades.Installer.Admit(ctx, actor, renamed); err == nil {
-		t.Fatalf("admitted repository %s for repository ID 42, which GitHub names example/grades: %+v", renamed.Repository, got)
+	if got, err := grades.Installer.Admit(ctx, actor, renamed); !isRefusal(err) {
+		t.Fatalf("admission of repository %s for repository ID 42, which GitHub names example/grades = %+v, %v; want install_unverified", renamed.Repository, got, err)
 	}
-	// GitHub answers 404 or 422 to the token request when the installation cannot read that
-	// repository ID: a refusal, which a retry does not change. Any other failed mint is unknown.
-	for _, refused := range []int{http.StatusNotFound, http.StatusUnprocessableEntity} {
-		mintStatus.Store(int64(refused))
-		if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, ordinarygrade.ErrInstallUnverified) || errors.Is(err, ordinarygrade.ErrForwardUnknown) {
-			t.Fatalf("admission when the token request answers %d = %v; want install_unverified, a refusal", refused, err)
+	// GitHub answers 422 to the token request when the repository ID is not in the installation:
+	// a refusal, which a retry does not change. It answers 404 when the configured installation is
+	// not one the App can see, a deployment fault: unknown, as any other failed mint is.
+	for _, tc := range []struct {
+		status    int
+		want, not error
+	}{
+		{http.StatusUnprocessableEntity, ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+		{http.StatusNotFound, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+		{http.StatusForbidden, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+	} {
+		mintStatus.Store(int64(tc.status))
+		if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
+			t.Errorf("admission when the token request answers %d = %v; want %q and not %q", tc.status, err, tc.want, tc.not)
 		}
 	}
-	mintStatus.Store(http.StatusForbidden)
-	if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, ordinarygrade.ErrForwardUnknown) || errors.Is(err, ordinarygrade.ErrInstallUnverified) {
-		t.Fatalf("admission when the token request answers 403 = %v; want ErrForwardUnknown, which the installer retries", err)
-	}
 	mintStatus.Store(0)
+	// An answer the broker cannot decode is unavailable evidence, which the installer retries.
+	// Only a decoded GitHub fact that contradicts the request is a refusal: a directory or another
+	// kind of entry at the caller path, or a workflow at another path.
+	const (
+		activityRoute = "GET /repos/example/grades/activity"
+		contentsRoute = "GET /repos/example/grades/contents/.github/workflows/caller.yml"
+		workflowRoute = "GET /repos/example/grades/actions/workflows/caller.yml"
+	)
+	for _, tc := range []struct {
+		name, route, body string
+		want, not         error
+	}{
+		{"undecodable activity", activityRoute, `[{"id":`, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+		{"undecodable caller file", contentsRoute, `{"type":"file","path":`, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+		{"undecodable workflow", workflowRoute, `<html>unicorn</html>`, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+		{"a directory at the caller path", contentsRoute, `[{"type":"file","path":".github/workflows/caller.yml/inner.yml","sha":"` + caller + `"}]`,
+			ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+		{"a symlink at the caller path", contentsRoute, `{"type":"symlink","path":".github/workflows/caller.yml","sha":"` + caller + `"}`,
+			ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+		{"the workflow at another path", workflowRoute, `{"id":11,"path":".github/workflows/other.yml"}`,
+			ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+	} {
+		rawAnswers.Store(&map[string]string{tc.route: tc.body})
+		if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
+			t.Errorf("admission when GitHub answers %s = %v; want %q and not %q", tc.name, err, tc.want, tc.not)
+		}
+	}
+	rawAnswers.Store(nil)
+	// GitHub's 404 for the activity or the caller file is a refusal. A 404 for the workflow comes
+	// after the contents read found the caller file at the pushed commit, so GitHub has not yet
+	// registered the workflow: unknown, which the installer retries.
+	for _, tc := range []struct {
+		route     string
+		want, not error
+	}{
+		{activityRoute, ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+		{contentsRoute, ordinarygrade.ErrInstallUnverified, ordinarygrade.ErrForwardUnknown},
+		{workflowRoute, ordinarygrade.ErrForwardUnknown, ordinarygrade.ErrInstallUnverified},
+	} {
+		notFound.Store(&tc.route)
+		if _, err := grades.Installer.Admit(ctx, actor, install); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
+			t.Errorf("admission when GitHub answers 404 to %s = %v; want %q and not %q", tc.route, err, tc.want, tc.not)
+		}
+	}
+	notFound.Store(nil)
 	admission, err := grades.Installer.Admit(ctx, actor, install)
 	if err != nil || admission.Install.WorkflowID != 11 || admission.EventType != "branch_creation" {
 		t.Fatalf("dedicated install from GitHub facts = %+v, %v", admission, err)

@@ -88,7 +88,8 @@ func (s ordinaryGradeSources) allowsRead(admission ordinarygrade.InstallAdmissio
 // installToken mints the read token for the request's repository ID and refuses a request whose
 // repository name is not the name GitHub reports for that ID. An installation token can read any
 // public repository, so the token's scope alone does not bind the name to the ID. A repository ID
-// that the installation cannot read is a refusal; any other failed mint is unknown.
+// that the installation cannot read (GitHub's 422) is a refusal; any other failed mint, a 404 for
+// an installation the App cannot see among them, is unknown.
 func (s ordinaryGradeSources) installToken(ctx context.Context, req ordinarygrade.InstallRequest) (string, error) {
 	token, fullName, err := s.repositoryToken(ctx, s.settings.GitHubInstallationID, req.RepositoryID)
 	if errors.Is(err, secrets.ErrRepositoryUnreadable) {
@@ -114,8 +115,9 @@ func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 }
 
 // ReadInstallEvent finds the request's activity ID in the newest activity of the request's ref,
-// at most three pages of 100. It fills the event from GitHub's answer; the repository and its ID
-// are the ones the scoped token could read.
+// at most three pages of 100. It fills the event from GitHub's answer. It reads with the token
+// installToken minted for the request's repository ID, after GitHub named that ID's repository as
+// the request does. An answer it cannot decode is unknown.
 func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallEvent, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok {
@@ -147,8 +149,7 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 				continue
 			}
 			return ordinarygrade.InstallEvent{
-				InstallationID: s.settings.GitHubInstallationID, RepositoryID: req.RepositoryID,
-				Repository: req.Repository, Ref: row.Ref, Type: row.Type,
+				Ref: row.Ref, Type: row.Type,
 				Push: ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
 			}, nil
 		}
@@ -180,7 +181,11 @@ func ordinaryGradeNextCursor(header http.Header) string {
 }
 
 // ReadInstallCaller reads the caller file at the pushed revision and the ID of the workflow at
-// that path. It fills the caller from GitHub's answers.
+// that path, with a token installToken mints as for ReadInstallEvent. It fills the caller from
+// GitHub's answers. An answer it cannot decode is unknown; a decoded answer that shows no file at
+// the caller path, or a workflow at another path, is a refusal. A 404 for the caller file is a
+// refusal, but a 404 for the workflow is unknown: the file is at the pushed commit, so GitHub has
+// not yet registered its workflow, and the installer retries.
 func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallCaller, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok || req.CallerPath == "" {
@@ -203,10 +208,21 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 		Path string `json:"path"`
 		SHA  string `json:"sha"`
 	}
-	if jsonv2.Unmarshal(answer.body, &file) != nil || file.Type != "file" {
+	if jsonv2.Unmarshal(answer.body, &file) != nil {
+		// GitHub answers a directory's path with the list of its entries.
+		var listing []struct{}
+		if jsonv2.Unmarshal(answer.body, &listing) == nil {
+			return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
+		}
+		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+	}
+	if file.Type != "file" {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
 	answer, err = s.get(ctx, repository+"/actions/workflows/"+url.PathEscape(path.Base(req.CallerPath)), token)
+	if errors.Is(err, errOrdinaryGradeNotFound) {
+		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+	}
 	if err != nil {
 		return ordinarygrade.InstallCaller{}, err
 	}
@@ -214,21 +230,23 @@ func (s ordinaryGradeSources) ReadInstallCaller(ctx context.Context, req ordinar
 		ID   int64  `json:"id"`
 		Path string `json:"path"`
 	}
-	if jsonv2.Unmarshal(answer.body, &workflow) != nil || workflow.Path != file.Path {
+	if jsonv2.Unmarshal(answer.body, &workflow) != nil {
+		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrForwardUnknown
+	}
+	if workflow.Path != file.Path {
 		return ordinarygrade.InstallCaller{}, ordinarygrade.ErrInstallUnverified
 	}
-	return ordinarygrade.InstallCaller{
-		RepositoryID: req.RepositoryID, WorkflowID: workflow.ID, Repository: req.Repository, Ref: req.Ref,
-		Revision: req.Push.After, Path: file.Path, Blob: file.SHA,
-	}, nil
+	return ordinarygrade.InstallCaller{WorkflowID: workflow.ID, Path: file.Path, Blob: file.SHA}, nil
 }
 
+// get reads one GitHub answer. A 404 is the refusal ErrInstallUnverified, which still wraps
+// errOrdinaryGradeNotFound so that a caller can tell it from GitHub's other refusals.
 func (s ordinaryGradeSources) get(ctx context.Context, target, token string) (ordinaryGradeProviderAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, ordinaryGradeProviderTimeout)
 	defer cancel()
 	answer, err := ordinaryGradeGET(ctx, s.http, target, token, ordinaryGradeAnswerLimit)
 	if errors.Is(err, errOrdinaryGradeNotFound) {
-		return ordinaryGradeProviderAnswer{}, ordinarygrade.ErrInstallUnverified
+		return ordinaryGradeProviderAnswer{}, errors.Join(ordinarygrade.ErrInstallUnverified, err)
 	}
 	return answer, err
 }

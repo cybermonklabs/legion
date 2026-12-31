@@ -86,10 +86,8 @@ func installTestFixture(mode InstallMode) (*InstallEngine, *installTestSources, 
 		req.OperationID = "operation-1"
 	}
 	s := &installTestSources{
-		event: InstallEvent{InstallationID: 24, RepositoryID: req.RepositoryID, Repository: req.Repository, Ref: req.Ref,
-			Push: req.Push, Type: eventType},
-		caller: InstallCaller{RepositoryID: req.RepositoryID, Repository: req.Repository, Ref: req.Ref, Revision: req.Push.After,
-			Path: req.CallerPath, Blob: req.CallerBlob, WorkflowID: 25},
+		event:  InstallEvent{Ref: req.Ref, Push: req.Push, Type: eventType},
+		caller: InstallCaller{Path: req.CallerPath, Blob: req.CallerBlob, WorkflowID: 25},
 	}
 	engine := &InstallEngine{
 		Policy: InstallPolicy{Allows: func(InstallActor, InstallRequest) bool { return true }, GitHubInstallationID: 24,
@@ -105,18 +103,11 @@ var installTestUnverified = []struct {
 	change func(*installTestSources)
 	calls  string
 }{
-	{"another installation", func(s *installTestSources) { s.event.InstallationID++ }, "event"},
-	{"another repository ID", func(s *installTestSources) { s.event.RepositoryID++ }, "event"},
-	{"another repository name", func(s *installTestSources) { s.event.Repository = "example/other" }, "event"},
 	{"another ref", func(s *installTestSources) { s.event.Ref = "refs/heads/sibling" }, "event"},
 	{"another push id", func(s *installTestSources) { s.event.Push.EventID++ }, "event"},
 	{"another push before", func(s *installTestSources) { s.event.Push.Before = strings.Repeat("3", 40) }, "event"},
 	{"another push after", func(s *installTestSources) { s.event.Push.After = strings.Repeat("3", 40) }, "event"},
 	{"another push time", func(s *installTestSources) { s.event.Push.Timestamp = "2025-01-15T01:59:01Z" }, "event"},
-	{"another caller repository", func(s *installTestSources) { s.caller.RepositoryID++ }, "event,caller"},
-	{"another caller repository name", func(s *installTestSources) { s.caller.Repository = "example/other" }, "event,caller"},
-	{"another caller ref", func(s *installTestSources) { s.caller.Ref = "refs/heads/sibling" }, "event,caller"},
-	{"another caller revision", func(s *installTestSources) { s.caller.Revision = strings.Repeat("3", 40) }, "event,caller"},
 	{"another caller path", func(s *installTestSources) { s.caller.Path = ".github/workflows/other.yaml" }, "event,caller"},
 	{"another caller blob", func(s *installTestSources) { s.caller.Blob = strings.Repeat("5", 40) }, "event,caller"},
 	{"no caller workflow", func(s *installTestSources) { s.caller.WorkflowID = 0 }, "event,caller"},

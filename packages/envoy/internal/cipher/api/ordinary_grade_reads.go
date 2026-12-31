@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
@@ -21,6 +23,17 @@ import (
 const (
 	ordinaryGradeRosterLimit    = 1000
 	ordinaryGradeTicketLifetime = 15 * time.Minute
+	// ordinaryGradeRosterBudget bounds a roster's GitHub reads, counted from the roster's start.
+	// It is two thirds of the broker's 45-second request deadline: the rest is for the tickets of
+	// the rows read in time and for the answer. A request with a nearer deadline gives its roster
+	// two thirds of the time it has left.
+	ordinaryGradeRosterBudget = 30 * time.Second
+	// ordinaryGradeRosterReaders is how many tip reads a roster runs at once: the durable budget's
+	// in-flight limit, which the writer's forwards share.
+	ordinaryGradeRosterReaders = 4
+	// ordinaryGradeRosterInFlightWait is how long a tip read waits before it asks again for a
+	// lease that the in-flight limit refused.
+	ordinaryGradeRosterInFlightWait = 50 * time.Millisecond
 	// ordinaryGradeSharedRepository publishes its retained results in the shared layout.
 	ordinaryGradeSharedRepository = "theorem-labs/linux-manual"
 )
@@ -125,18 +138,21 @@ type ordinaryGradeRosterCandidate struct {
 // Installs lists the current admissions in scope with their observation tickets, oldest pending
 // producer first. A store with no current admission is a verified empty roster: rows is an empty
 // list. The roster reads each listed row's ref tip, and the caller file there when the tip is new,
-// from GitHub under the durable budget. When the budget refuses that read, the admission is
-// deferred to a later roster: it has no row and does not set PendingEvidenceUnavailable, and the
-// oldest such admission with a pending grade is OldestDeferred. Without a verified allowance the
-// rows carry no ticket and the roster reads nothing from GitHub.
+// from GitHub under the durable budget, up to four rows at a time and within the roster's time
+// budget (readRosterTips). When the budget refuses that read, the admission is deferred to a later
+// roster: it has no row and does not set PendingEvidenceUnavailable. A row whose read the time
+// budget cut or never started is unreached: it has no row and sets PendingEvidenceUnavailable.
+// The oldest deferred or unreached admission with a pending grade is OldestDeferred. Without a
+// verified allowance the rows carry no ticket and the roster reads nothing from GitHub.
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
+	started := time.Now()
 	roster := OrdinaryGradeRoster{Rows: []OrdinaryGradeRow{}}
 	var selected []ordinaryGradeRosterCandidate
 	var excluded *ordinaryGradeRank
 	var budgetErr error
 	var budgetRead bool
 	// Every row of one roster shares the broker's clock at its start, in whole seconds.
-	cutoff := time.Now().UTC().Truncate(time.Second)
+	cutoff := started.UTC().Truncate(time.Second)
 	for after := ""; ; {
 		admissions, err := s.store.ListOrdinaryGradeInstalls(ctx, after, ordinaryGradeRosterLimit)
 		if err != nil {
@@ -204,37 +220,12 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		}
 		return roster, nil
 	}
-	budgetDeferred := false
-	for _, candidate := range selected {
-		row, err := s.withCallerTip(ctx, candidate.admission, candidate.row)
-		var refusal *store.OrdinaryGradeBudgetError
-		if errors.As(err, &refusal) {
-			// Deferred to a later roster with no flag. Rows come oldest pending grade first, and
-			// a row the limit excluded is younger than every selected one, so the first deferred
-			// row with a pending grade is the oldest deferred one.
-			if !budgetDeferred && candidate.row.PendingGrade != nil {
-				budgetDeferred = true
-				roster.OldestDeferred = &OrdinaryGradeDeferred{RunUUID: candidate.rank.runUUID, PendingGrade: *candidate.row.PendingGrade}
-			}
-			continue
-		}
-		if err != nil {
-			roster.PendingEvidenceUnavailable = true
-			continue
-		}
-		id, err := s.createTicket(ctx, s.ticketScope(candidate.admission, row), row.PendingGrade)
-		if errors.Is(err, ordinarygrade.ErrForwardDenied) {
-			roster.PendingEvidenceUnavailable = true
-			continue
-		}
-		if err != nil {
-			return OrdinaryGradeRoster{}, err
-		}
-		row.ReadID = id
-		roster.Rows = append(roster.Rows, row)
+	if err := s.readRosterTips(ctx, started, selected, &roster); err != nil {
+		return OrdinaryGradeRoster{}, err
 	}
 	if len(selected) != 0 {
-		// The tip reads spent allowance: report what is left after them.
+		// The tip reads spent allowance: report what is left after them, also when no selected
+		// admission got a row.
 		remaining, writerRemaining, err := s.store.ReadOrdinaryGradeBudget(ctx, s.sources.InstallationID)
 		if err != nil {
 			remaining, writerRemaining = 0, 0
@@ -242,6 +233,238 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		roster.Remaining, roster.WriterRemaining = remaining, writerRemaining
 	}
 	return roster, nil
+}
+
+// ordinaryGradeRosterOutcome is what one selected admission's tip read and ticket gave the roster.
+// Its zero kind is unreached: a read that the time budget cut or never started.
+type ordinaryGradeRosterOutcome struct {
+	kind ordinaryGradeRosterOutcomeKind
+	row  OrdinaryGradeRow
+	// err is a failure of the broker's own store, which fails the roster.
+	err error
+}
+
+type ordinaryGradeRosterOutcomeKind int
+
+const (
+	ordinaryGradeRosterUnreached ordinaryGradeRosterOutcomeKind = iota
+	ordinaryGradeRosterListed
+	ordinaryGradeRosterDeferred
+	ordinaryGradeRosterUnavailable
+)
+
+// readRosterTips reads the selected admissions' tips and tickets the rows it read, then adds the
+// rows to the roster in rank order. The reads run up to ordinaryGradeRosterReaders at a time,
+// under a context that ends at the roster's time budget; a row whose read ended in time gets its
+// ticket under the request's context, so a started row finishes. The rows take their first leases
+// in rosterOrder, so the budget's last lease goes to the earlier row. Every selected admission
+// without a row is reported: an unreached one sets PendingEvidenceUnavailable, and the oldest
+// deferred or unreached one with a pending grade is OldestDeferred, ahead of the one the row limit
+// excluded, which is younger than every selected one.
+func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started time.Time, selected []ordinaryGradeRosterCandidate, roster *OrdinaryGradeRoster) error {
+	if len(selected) == 0 {
+		return nil
+	}
+	order, err := s.rosterOrder(ctx, selected)
+	if err != nil {
+		return err
+	}
+	budget := ordinaryGradeRosterBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, deadline.Sub(started)*2/3)
+	}
+	readCtx, cancel := context.WithDeadline(ctx, started.Add(budget))
+	defer cancel()
+	reads := &ordinaryGradeRosterReads{service: s, tokens: make(map[[2]int64]*ordinaryGradeRosterToken)}
+	outcomes := make([]ordinaryGradeRosterOutcome, len(selected))
+	leased := make([]chan struct{}, len(order))
+	for i := range leased {
+		leased[i] = make(chan struct{})
+	}
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range min(ordinaryGradeRosterReaders, len(order)) {
+		readers.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(order) {
+					return
+				}
+				row := &ordinaryGradeRowReads{roster: reads, leased: leased[i]}
+				if i > 0 {
+					row.turn = leased[i-1]
+				}
+				outcomes[order[i]] = row.rosterRow(ctx, readCtx, selected[order[i]])
+			}
+		})
+	}
+	readers.Wait()
+	reported := false
+	for i, candidate := range selected {
+		outcome := outcomes[i]
+		switch {
+		case outcome.err != nil:
+			return outcome.err
+		case outcome.kind == ordinaryGradeRosterListed:
+			roster.Rows = append(roster.Rows, outcome.row)
+			continue
+		case outcome.kind == ordinaryGradeRosterUnavailable:
+			roster.PendingEvidenceUnavailable = true
+			continue
+		case outcome.kind == ordinaryGradeRosterUnreached:
+			roster.PendingEvidenceUnavailable = true
+		}
+		// Deferred or unreached. Candidates come oldest pending grade first, so the first such
+		// one with a pending grade is the oldest.
+		if !reported && candidate.row.PendingGrade != nil {
+			reported = true
+			roster.OldestDeferred = &OrdinaryGradeDeferred{RunUUID: candidate.rank.runUUID, PendingGrade: *candidate.row.PendingGrade}
+		}
+	}
+	return nil
+}
+
+// rosterOrder is the order of the selected admissions' tip reads: first each admission with no
+// ticket, then the others by their newest ticket, oldest first, each in rank order on a tie. A
+// roster that runs out of time leaves its last rows unticketed, so the next roster reads them
+// first. Every ticket expires a fixed lifetime after it was made, so its expiry orders it.
+func (s *ordinaryGradeReadService) rosterOrder(ctx context.Context, selected []ordinaryGradeRosterCandidate) ([]int, error) {
+	ids := make([]string, len(selected))
+	order := make([]int, len(selected))
+	for i, candidate := range selected {
+		ids[i], order[i] = candidate.admission.AdmissionID, i
+	}
+	tickets, err := s.store.ReadOrdinaryGradeNewestTickets(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		first, second := tickets[ids[a]], tickets[ids[b]]
+		if first.IsZero() != second.IsZero() {
+			if first.IsZero() {
+				return -1
+			}
+			return 1
+		}
+		return first.Compare(second)
+	})
+	return order, nil
+}
+
+// ordinaryGradeRosterReads is what one roster's tip reads share: one installation token for each
+// repository, asked for once by the first row that needs it.
+type ordinaryGradeRosterReads struct {
+	service *ordinaryGradeReadService
+	mu      sync.Mutex
+	tokens  map[[2]int64]*ordinaryGradeRosterToken
+}
+
+type ordinaryGradeRosterToken struct {
+	ready chan struct{}
+	token string
+	err   error
+}
+
+// rosterToken gives the roster's token for the installation and repository. The first caller asks
+// the token source and the others wait for its answer, a failure included, while ctx lasts.
+func (r *ordinaryGradeRosterReads) rosterToken(ctx context.Context, installationID, repositoryID int64) (string, error) {
+	key := [2]int64{installationID, repositoryID}
+	r.mu.Lock()
+	entry, asked := r.tokens[key]
+	if !asked {
+		entry = &ordinaryGradeRosterToken{ready: make(chan struct{})}
+		r.tokens[key] = entry
+	}
+	r.mu.Unlock()
+	if !asked {
+		entry.token, entry.err = r.service.sources.InstallationToken(ctx, installationID, repositoryID)
+		close(entry.ready)
+	}
+	select {
+	case <-entry.ready:
+		return entry.token, entry.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// ordinaryGradeRowReads makes one roster row's leased GitHub reads, in one goroutine.
+type ordinaryGradeRowReads struct {
+	roster *ordinaryGradeRosterReads
+	// turn is closed once the row before has its first lease or will take none.
+	turn <-chan struct{}
+	// leased is closed once this row has its first lease or will take none.
+	leased chan struct{}
+}
+
+// rosterRow reads one admission's tip under readCtx and, when that read ended in time, tickets
+// the row under ctx, the request's context.
+func (r *ordinaryGradeRowReads) rosterRow(ctx, readCtx context.Context, candidate ordinaryGradeRosterCandidate) ordinaryGradeRosterOutcome {
+	defer r.leaseTaken()
+	if readCtx.Err() != nil {
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnreached}
+	}
+	row, err := r.withCallerTip(readCtx, candidate.admission, candidate.row)
+	var refusal *store.OrdinaryGradeBudgetError
+	switch {
+	case errors.As(err, &refusal) && refusal.Reason != "in_flight":
+		// Deferred to a later roster with no flag.
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterDeferred}
+	case errors.As(err, &refusal), err != nil && readCtx.Err() != nil:
+		// An in-flight refusal is asked again until the time budget ends.
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnreached}
+	case err != nil:
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnavailable}
+	}
+	service := r.roster.service
+	id, err := service.createTicket(ctx, service.ticketScope(candidate.admission, row), row.PendingGrade)
+	switch {
+	case errors.Is(err, ordinarygrade.ErrForwardDenied):
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnavailable}
+	case err != nil && ctx.Err() != nil:
+		return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterUnreached}
+	case err != nil:
+		return ordinaryGradeRosterOutcome{err: err}
+	}
+	row.ReadID = id
+	return ordinaryGradeRosterOutcome{kind: ordinaryGradeRosterListed, row: row}
+}
+
+func (r *ordinaryGradeRowReads) leaseTaken() {
+	if r.leased != nil {
+		close(r.leased)
+		r.leased = nil
+	}
+}
+
+// rosterLease takes a roster lease of the durable budget for one read. A row's first lease waits
+// for the row before it to take its own, so the rows take leases in the roster's order. A lease
+// the in-flight limit refuses is asked for again while ctx lasts: the writer's forwards and the
+// roster's other reads hold a slot for one request each.
+func (r *ordinaryGradeRowReads) rosterLease(ctx context.Context, installationID int64) (*ordinaryGradeHTTPAttempt, error) {
+	if r.turn != nil {
+		select {
+		case <-r.turn:
+		case <-ctx.Done():
+			return nil, errOrdinaryGradeNotSent
+		}
+		r.turn = nil
+	}
+	defer r.leaseTaken()
+	for {
+		attempt, err := startOrdinaryGradeHTTPAttempt(ctx, ordinaryGradeLeasedBudget{Store: r.roster.service.store}, installationID)
+		var refusal *store.OrdinaryGradeBudgetError
+		if !errors.As(err, &refusal) || refusal.Reason != "in_flight" {
+			return attempt, err
+		}
+		wait := time.NewTimer(ordinaryGradeRosterInFlightWait)
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+			wait.Stop()
+			return nil, err
+		}
+	}
 }
 
 // ordinaryGradeKnownCallers is the caller blob at each revision the broker already verified for
@@ -258,8 +481,8 @@ func ordinaryGradeKnownCallers(admission ordinarygrade.InstallAdmission, pending
 
 // withCallerTip adds the ref's current revision and the caller blob there to the row's verified
 // callers. A gone ref or an absent caller file adds nothing.
-func (s *ordinaryGradeReadService) withCallerTip(ctx context.Context, admission ordinarygrade.InstallAdmission, row OrdinaryGradeRow) (OrdinaryGradeRow, error) {
-	tip, blob, err := s.readCallerTip(ctx, admission, row.CallerBlobs)
+func (r *ordinaryGradeRowReads) withCallerTip(ctx context.Context, admission ordinarygrade.InstallAdmission, row OrdinaryGradeRow) (OrdinaryGradeRow, error) {
+	tip, blob, err := r.readCallerTip(ctx, admission, row.CallerBlobs)
 	if err != nil {
 		return OrdinaryGradeRow{}, err
 	}
@@ -275,7 +498,7 @@ func (s *ordinaryGradeReadService) withCallerTip(ctx context.Context, admission 
 	blobs := maps.Clone(row.CallerBlobs)
 	blobs[tip] = blob
 	row.CallerBlobs = blobs
-	if err := store.CheckOrdinaryGradeObservationScope(s.ticketScope(admission, row)); err != nil {
+	if err := store.CheckOrdinaryGradeObservationScope(r.roster.service.ticketScope(admission, row)); err != nil {
 		return OrdinaryGradeRow{}, ordinarygrade.ErrForwardUnknown
 	}
 	return row, nil
@@ -284,16 +507,17 @@ func (s *ordinaryGradeReadService) withCallerTip(ctx context.Context, admission 
 var ordinaryGradeObjectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // readCallerTip reads the admitted ref's current revision and the caller blob at it through the
-// broker's GitHub App, one leased request each. An empty revision means the ref is gone, and an
-// empty blob means the caller file is absent there. A revision in known costs no blob read.
-func (s *ordinaryGradeReadService) readCallerTip(ctx context.Context, admission ordinarygrade.InstallAdmission, known map[string]string) (revision, blob string, err error) {
+// broker's GitHub App, one leased request each, with the roster's token for the repository. An
+// empty revision means the ref is gone, and an empty blob means the caller file is absent there.
+// A revision in known costs no blob read.
+func (r *ordinaryGradeRowReads) readCallerTip(ctx context.Context, admission ordinarygrade.InstallAdmission, known map[string]string) (revision, blob string, err error) {
 	install := admission.Install
 	branch, isBranch := strings.CutPrefix(install.Ref, "refs/heads/")
 	owner, name, isRepository := strings.Cut(install.Repository, "/")
 	if !isBranch || !isRepository || branch == "" || install.CallerPath == "" {
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
-	token, err := s.sources.InstallationToken(ctx, admission.InstallationID, install.RepositoryID)
+	token, err := r.roster.rosterToken(ctx, admission.InstallationID, install.RepositoryID)
 	if err != nil {
 		return "", "", ordinarygrade.ErrForwardUnknown
 	}
@@ -305,7 +529,7 @@ func (s *ordinaryGradeReadService) readCallerTip(ctx context.Context, admission 
 			Type string `json:"type"`
 		} `json:"object"`
 	}
-	found, err := s.rosterRead(ctx, admission.InstallationID, token, repository+"/git/ref/heads/"+ordinaryGradeEscapePath(branch), &ref)
+	found, err := r.rosterRead(ctx, admission.InstallationID, token, repository+"/git/ref/heads/"+ordinaryGradeEscapePath(branch), &ref)
 	if err != nil || !found {
 		return "", "", err
 	}
@@ -321,7 +545,7 @@ func (s *ordinaryGradeReadService) readCallerTip(ctx context.Context, admission 
 		Path string `json:"path"`
 		SHA  string `json:"sha"`
 	}
-	found, err = s.rosterRead(ctx, admission.InstallationID, token,
+	found, err = r.rosterRead(ctx, admission.InstallationID, token,
 		repository+"/contents/"+ordinaryGradeEscapePath(install.CallerPath)+"?ref="+revision, &file)
 	if err != nil || !found {
 		return revision, "", err
@@ -335,23 +559,23 @@ func (s *ordinaryGradeReadService) readCallerTip(ctx context.Context, admission 
 // ordinaryGradeRosterReadLimit bounds a roster read's body: a ref or one workflow file's metadata.
 const ordinaryGradeRosterReadLimit = 1 << 20
 
-// rosterRead sends one GET under a roster lease of the durable budget, which spends the
-// installation allowance and not the writer's forward ceiling, and decodes a 200 body into
+// rosterRead sends one GET under a roster lease of the durable budget (rosterLease), which spends
+// the installation allowance and not the writer's forward ceiling, and decodes a 200 body into
 // answer. It reports false for 404 or 410, and a *store.OrdinaryGradeBudgetError when the budget
 // refuses the lease, in which case nothing is sent.
-func (s *ordinaryGradeReadService) rosterRead(ctx context.Context, installationID int64, token, target string, answer any) (bool, error) {
+func (r *ordinaryGradeRowReads) rosterRead(ctx context.Context, installationID int64, token, target string, answer any) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ordinaryGradeGitHubOrigin+target, nil)
 	if err != nil || req.URL.RequestURI() != target {
 		return false, ordinarygrade.ErrForwardUnknown
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	attempt, err := startOrdinaryGradeHTTPAttempt(ctx, ordinaryGradeLeasedBudget{Store: s.store}, installationID)
+	attempt, err := r.rosterLease(ctx, installationID)
 	if err != nil {
 		return false, err
 	}
 	defer attempt.cancel()
-	response, redirect, _, err := attempt.githubResponse(req.WithContext(attempt.ctx), s.transport, ordinaryGradeRosterReadLimit, installationID)
+	response, redirect, _, err := attempt.githubResponse(req.WithContext(attempt.ctx), r.roster.service.transport, ordinaryGradeRosterReadLimit, installationID)
 	switch {
 	case err != nil:
 		return false, err
@@ -466,13 +690,9 @@ func (s *ordinaryGradeReadService) Runs(ctx context.Context, admission, observat
 			}
 			return next, err
 		}
-		// The broker has no independent runs feed. It records an empty feed and, when the
-		// observation has a target activity, asks for exact GitHub discovery of that activity's runs.
-		var missing *ordinarygrade.ForwardMissingRun
-		if target != "" {
-			missing = &ordinarygrade.ForwardMissingRun{ActivityID: target}
-		}
-		next, err := f.RecordRunHints(r.Envelope, []ordinarygrade.ForwardRunHint{}, missing)
+		// The broker has no independent runs feed. It records the observation's target activity,
+		// or none when no activity can hold a run, and asks exact GitHub discovery for its runs.
+		next, err := f.RecordMissingRun(r.Envelope, target)
 		if err != nil {
 			return next, err
 		}

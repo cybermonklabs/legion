@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 )
 
-// The roster lists at most ordinaryGradeRosterLimit rows, oldest pending producer first, and
-// names the first producer it left out. Without a verified allowance its rows carry no ticket.
+// The roster lists at most 1,000 rows, oldest pending producer first, and names the first
+// producer it left out. Without a verified allowance its rows carry no ticket. The expected
+// numbers are literals: the 1,000-row limit is a contract with the writer, so the test must not
+// read it from the code under test.
 func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -24,9 +26,14 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 		invalidPending bool
 		tipFailure     bool
 		excluded       bool
+		// deferredRun and deferredJob name the producer the row limit leaves out, if any.
+		deferredRun string
+		deferredJob int64
 	}{
 		{name: "small_roster", admissions: 2, wantRows: 2, checkAck: true},
-		{name: "row_cap", admissions: ordinaryGradeRosterLimit + 1, wantRows: ordinaryGradeRosterLimit},
+		// 1,001 admissions: run 1001 has the oldest producer, runs 1-1000 tie and order by run
+		// UUID, so the limit leaves out run 1000 (UUID 0x3e8), whose job is 2100 + 1000.
+		{name: "row_cap", admissions: 1001, wantRows: 1000, deferredRun: "000000000000000000000000000003e8", deferredJob: 3100},
 		{name: "known_age_without_budget", admissions: 2, wantRows: 2, noBudget: true},
 		{name: "budget_read_failure_without_pending", admissions: 2, noBudget: true, noPending: true},
 		{name: "malformed_pending_keeps_other_admission", admissions: 2, wantRows: 1, invalidPending: true},
@@ -129,10 +136,10 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 				t.Fatalf("roster issued a ticket or allowance with unavailable budget: %q, %d, %d",
 					oldest.ReadID, roster.Remaining, roster.WriterRemaining)
 			}
-			if tt.admissions > tt.wantRows {
+			if tt.deferredRun != "" {
 				deferred := roster.OldestDeferred
-				if deferred == nil || deferred.RunUUID != fmt.Sprintf("%032x", tt.wantRows) ||
-					deferred.PendingGrade.JobID != int64(tt.wantRows)+2100 ||
+				if deferred == nil || deferred.RunUUID != tt.deferredRun ||
+					deferred.PendingGrade.JobID != tt.deferredJob ||
 					!deferred.PendingGrade.CompletedAt.Equal(cutoff.Add(-25*time.Hour)) {
 					t.Fatalf("first excluded producer = %+v", deferred)
 				}

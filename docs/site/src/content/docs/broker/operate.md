@@ -2480,14 +2480,19 @@ The policy load still logs `agent secret policy refused` for it once at start.
 The request is the authority for the operation: no clearance, lock, maker or launch record is read.
 The broker checks the installer's scope (any caller but the writer, for a repository of `github_owner`) and then reads, per admission:
 
-- the installation token for the request's numerical repository ID, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository;
+- an installation token for the request's numerical repository ID, `POST /app/installations/{github_installation_id}/access_tokens`, whose answer names that repository: the request's `repository` must be that name, ignoring case, because an installation token can also read any public repository. The broker asks for one token before the activity read and another before the caller reads;
 - the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
 - the caller file at the pushed commit, `GET /repos/{owner}/{repo}/contents/{caller path}?ref={after}`, whose path and blob must be the request's;
 - the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path.
 
-That is three to five GitHub requests per admission. They take no lease of the durable budget below, as the rate reading does not, and the budget takes them into account at the next rate reading a forward returns.
-A request that GitHub's answers contradict, or whose activity, caller file, workflow or repository GitHub reports missing (the token request answers `404` or `422`), is `403 install_unverified`: asking again gives the same answer.
-Any other GitHub failure (a network error, a `5xx`, a rate limit, a failed token request) is `503 install_unverified`, "ordinary grade evidence is unavailable": the installer retries it.
+That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow.
+The token requests are signed with the App's key, not the installation token, so they do not spend the installation's allowance.
+The three to five reads spend it. They take no lease of the durable budget below, as the rate reading does not, and the budget takes them into account at the next rate reading a forward returns.
+A request that GitHub's decoded answers contradict is `403 install_unverified`: asking again gives the same answer.
+That is the case when the token request answers `422` (the repository ID is not in the installation) or names another repository for the ID, when GitHub answers `404` for the activity or the caller file, when the activity is not in the newest 300 events of the ref, when the caller path holds a directory or any other entry that is not a file, when the workflow is at another path, and when any other fact differs from the request.
+Any other failure is `503 install_unverified`, "ordinary grade evidence is unavailable", and the installer retries it by running the same `experiment.py ci <id> --ordinary` again: a network error, a `5xx`, a rate limit, an answer the broker cannot decode, or any other failed token request.
+A `404` to the token request is one of these: GitHub gives it for an installation ID that the App cannot see, so check `github_installation_id` in the deployment file, not the run's repository.
+A `404` for the workflow is one too: the broker reads the workflow only after GitHub showed the caller file at the pushed commit, so the `404` means that GitHub has not registered the workflow yet.
 The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
 An equal or earlier push is `403 install_unverified`.
 
@@ -2495,6 +2500,7 @@ An equal or earlier push is `403 install_unverified`.
 
 - Any authenticated session in `github_owner`'s scope, other than the writer, may admit.
 - The request's pins (release, wrapper, release commit, grading image, workflow commit, caller path and blob) are the installer's statement. The broker binds them to GitHub only through the caller file's blob at the pushed commit. The writer checks every graded job against the pins, so a wrong pin gives an unknown grade, never a wrong one.
+- A dedicated launch's `maker_request_id` and `maker_run_id` are also the installer's statement, and the broker checks neither: the maker request ID is only the operation's key.
 - The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
 - A later push admitted as a new operation of the same run replaces the current admission.
 
@@ -2524,17 +2530,23 @@ The broker answers `503 population_unknown` only when it cannot read its own sto
 Every row of one roster has the same `cutoff`: the broker's clock at the start of the roster, in whole seconds.
 `caller_blobs` holds the installation push, the pending producer's commit, and the ref's current revision when the caller file exists there.
 The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row.
-Each takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
-When the budget refuses that lease, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
+It asks for one installation token per repository for the whole roster, and reads up to four rows at a time.
+Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
+When the in-flight limit refuses that lease, the read waits for a free slot.
+When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
+The roster's GitHub reads stop 30 seconds after the roster starts, two thirds of the broker's 45-second request deadline (two thirds of the time to a nearer deadline), and each row read by then still gets its ticket.
+A row whose read was cut or never started is unreached: it has no row, it sets `pending_evidence_unavailable`, and the roster still answers `200`.
+The rows are read in turn: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so the next roster reads first the rows that the last one did not reach.
+`remaining` and `writer_remaining` are read after the tip reads whenever the roster selected an admission, also when none got a row, and are `0` when it selected none.
 `publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for `theorem-labs/linux-manual` and `ordinary-v1` for any other repository.
 
 `pending_grade` is the newest grading producer a broker observation verified for the admission. It is absent when that newest producer already has an import receipt: an older producer without a receipt never comes back.
 An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
 A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
-The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, its producer or scope failed the check, or the forwarding check denied its ticket.
+The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, the roster's time ran out before that read, its producer or scope failed the check, or the forwarding check denied its ticket.
 It keeps the other admissions eligible.
 The broker selects the oldest pending producers first, up to 1,000 rows.
-`oldest_deferred` names the oldest admission with a pending grade that has no row: the oldest one the budget deferred, else the oldest one the limit excluded.
+`oldest_deferred` names the oldest admission with a pending grade that has no row: the oldest one the budget deferred or the roster's time left unreached, else the oldest one the limit excluded.
 If the broker cannot establish a forwarding budget, it reports any known pending producer without an observation ticket and reads nothing from GitHub.
 If there is no known pending producer to report, it returns `503 install_unverified`.
 
@@ -2542,7 +2554,7 @@ A push to the ref between a roster's `cutoff` and its read of the tip is a known
 
 **Runs.** The runs route has no feed besides GitHub: for an observation with a target activity, it records an empty feed and the activity as missing, so the observation discovers that activity's runs from GitHub itself.
 
-**Downloads.** A forwarded artifact or log read follows GitHub's redirect only to `https://productionresultssa<N>.blob.core.windows.net/actions-results/…` with a query, no port and no user, where `<N>` is one to three digits, GitHub's results storage accounts.
+**Downloads.** A forwarded artifact or log read follows GitHub's redirect only to `https://productionresultssa<N>.blob.core.windows.net/actions-results/…` with a query, no port and no user, where `<N>` is 0-19, 30-49 or 100-199 with no leading zero: the results storage accounts that GitHub lists under `actions` at `https://api.github.com/meta`. A redirect to any other host leaves the read unknown, so its grade is unknown, never zero; when GitHub lists a new account there, add it to the pattern in `forward_download.go`.
 
 **Import.** `POST …/observations/{observation}/import` records the writer's receipt after it commits the journal decision and tracking publication.
 The same receipt again is `204`.

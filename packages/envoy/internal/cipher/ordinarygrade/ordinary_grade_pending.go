@@ -33,11 +33,14 @@ func (p PendingGrade) ValidAt(installedAt, cutoff time.Time) bool {
 		!p.CompletedAt.Before(installedAt) && !p.CompletedAt.After(cutoff)
 }
 
-// Producer reads the grading producer that a closed observation verified on its target
+// Producer reads the grading producer that an observation envelope verified on its target
 // activity: the completed merge job of the selected completed run, or, for a publication-only
-// retry, the completed merge job of the origin attempt that the retry republished. The run's
-// revision must carry the admitted caller blob. It returns false when the observation did not
-// verify such a job. The result is scheduling data and never authorizes a read.
+// retry, the completed merge job of the origin attempt that the retry republished. The envelope
+// need not be closed: the store records the producer from every checked successor that verifies
+// one (FinishOrdinaryGradeObservation). The selected run is the target activity's highest-numbered
+// run, chosen only once every run that discovery listed has its exact GET. The run's revision must
+// carry the admitted caller blob. It returns false when the envelope does not verify such a job.
+// The result is scheduling data and never authorizes a read.
 func (f *Forward) Producer(envelope []byte) (PendingGrade, bool) {
 	s, err := f.decodeEnvelope(envelope)
 	if err != nil {

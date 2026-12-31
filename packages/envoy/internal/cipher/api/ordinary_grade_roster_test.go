@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,13 +32,19 @@ const (
 )
 
 // rosterFixture serves the ordinary grade routes over a fresh store for the configured writer.
-// upstream answers each GitHub request; calls records them in order.
+// upstream answers each GitHub request after latency, or fails it when the request's context
+// ends first, as a real transport does. calls records the requests in the order they reach the
+// transport, and maxInFlight the most that were in it at once; mu guards both while a request runs.
 type rosterFixture struct {
-	st       *store.Store
-	mux      *http.ServeMux
-	sign     func(method, target string) string
-	upstream func(uri string) (int, string)
-	calls    []string
+	st          *store.Store
+	mux         *http.ServeMux
+	sign        func(method, target string) string
+	upstream    func(uri string) (int, string)
+	latency     time.Duration
+	mu          sync.Mutex
+	calls       []string
+	inFlight    int
+	maxInFlight int
 }
 
 func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rosterFixture {
@@ -77,10 +85,29 @@ func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rost
 		return signed
 	}
 	transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		f.mu.Lock()
 		f.calls = append(f.calls, req.URL.RequestURI())
+		f.inFlight++
+		f.maxInFlight = max(f.maxInFlight, f.inFlight)
+		latency, upstream := f.latency, f.upstream
+		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			f.inFlight--
+			f.mu.Unlock()
+		}()
+		if latency > 0 {
+			answer := time.NewTimer(latency)
+			defer answer.Stop()
+			select {
+			case <-answer.C:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		}
 		status, body := http.StatusNotFound, ""
-		if f.upstream != nil {
-			status, body = f.upstream(req.URL.RequestURI())
+		if upstream != nil {
+			status, body = upstream(req.URL.RequestURI())
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
 	})
@@ -113,6 +140,32 @@ func (f *rosterFixture) roster(t *testing.T) (OrdinaryGradeRoster, map[string]js
 	return roster, raw
 }
 
+// rosterWithin asks for a roster under a request deadline, as the broker's listener sets one on
+// every request. It decodes the answer when it is 200.
+func (f *rosterFixture) rosterWithin(t *testing.T, deadline time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, rosterInstalls, nil).WithContext(ctx)
+	req.Header.Set("Proof", f.sign(http.MethodGet, req.URL.EscapedPath()))
+	out := httptest.NewRecorder()
+	f.mux.ServeHTTP(out, req)
+	var roster OrdinaryGradeRoster
+	if out.Code == http.StatusOK {
+		if err := json.Unmarshal(out.Body.Bytes(), &roster); err != nil {
+			t.Fatalf("roster body %s: %v", out.Body, err)
+		}
+	}
+	return roster, out
+}
+
+// callsSince copies the GitHub requests after the first n.
+func (f *rosterFixture) callsSince(n int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls[n:])
+}
+
 func (f *rosterFixture) admit(t *testing.T, at time.Time, run int) ordinarygrade.InstallAdmission {
 	t.Helper()
 	claim := ordinaryGradeTestInstallClaim(at)
@@ -126,6 +179,65 @@ func (f *rosterFixture) admit(t *testing.T, at time.Time, run int) ordinarygrade
 		t.Fatal(err)
 	}
 	return admission
+}
+
+// admitAcross admits runs 1 to count, odd runs in example/grades (repository 42) and even runs in
+// example/second (repository 43). Each has a pending grade that completed run seconds after at,
+// so run 1 is the oldest, and each ref's tip is its admitted push. It returns each run's ref read,
+// in run order.
+func (f *rosterFixture) admitAcross(t *testing.T, at time.Time, count int) []string {
+	t.Helper()
+	refs := make([]string, count)
+	answers := make(map[string]string, count)
+	for run := 1; run <= count; run++ {
+		claim := ordinaryGradeTestInstallClaim(at)
+		claim.Install.RunUUID = fmt.Sprintf("%032x", run)
+		claim.Install.Ref = fmt.Sprintf("refs/heads/sample-%d", run)
+		claim.Install.Push.EventID += int64(run)
+		if run%2 == 0 {
+			claim.Install.Repository, claim.Install.RepositoryID = "example/second", 43
+		}
+		admission, err := f.st.ClaimOrdinaryGradeInstall(t.Context(), claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.recordProducer(t, admission, ordinarygrade.PendingGrade{RunID: int64(1000 + run), ProducerAttempt: 1,
+			JobID: int64(2000 + run), Push: claim.Install.Push.After, CompletedAt: at.Add(time.Duration(run) * time.Second)})
+		refs[run-1] = "/repos/" + claim.Install.Repository + "/git/ref/heads/" + strings.TrimPrefix(claim.Install.Ref, "refs/heads/")
+		answers[refs[run-1]] = fmt.Sprintf(`{"ref":"%s","object":{"type":"commit","sha":"%s"}}`, claim.Install.Ref, claim.Install.Push.After)
+	}
+	f.upstream = func(uri string) (int, string) {
+		if body, ok := answers[uri]; ok {
+			return http.StatusOK, body
+		}
+		return http.StatusNotFound, ""
+	}
+	return refs
+}
+
+// rosterTokens counts the installation token requests for each repository ID.
+type rosterTokens struct {
+	mu    sync.Mutex
+	count map[int64]int
+}
+
+func (c *rosterTokens) source(_ context.Context, _, repositoryID int64) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.count == nil {
+		c.count = make(map[int64]int)
+	}
+	c.count[repositoryID]++
+	return transportToken, nil
+}
+
+// take returns the counts so far and starts new ones.
+func (c *rosterTokens) take() map[int64]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := c.count
+	c.count = nil
+	return count
 }
 
 func (f *rosterFixture) seedBudget(t *testing.T, remaining int) {
@@ -364,5 +476,138 @@ func TestOrdinaryGradeRetireInstall(t *testing.T) {
 	roster, _ = f.roster(t)
 	if len(roster.Rows) != 1 || roster.Rows[0].AdmissionID != successor.AdmissionID {
 		t.Fatalf("roster after a newer admission = %+v; want the newer admission", roster)
+	}
+}
+
+// A roster's GitHub reads end at its time budget: two thirds of the time to the request's
+// deadline, here 1 of 1.5 seconds, and at most 30 seconds. A row whose read the budget cut or
+// never started is unreached: it has no row and sets pending_evidence_unavailable, the oldest
+// unreached row with a pending grade is oldest_deferred, and the answer is still 200. The next
+// roster reads first the rows the last one did not reach, oldest pending grade first, and then the
+// others by their newest ticket, oldest first. Writer forwards hold three of the four in-flight
+// slots, so the roster's reads wait for the one slot left and run one at a time, in the roster's
+// order. A roster asks for one installation token per repository.
+func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(t *testing.T) {
+	const admissions = 20
+	tokens := &rosterTokens{}
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.InstallationToken = tokens.source })
+	refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
+	f.seedBudget(t, 6000)
+	for range 3 {
+		lease, err := f.st.ReserveOrdinaryGradeBudget(t.Context(), 123)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := f.st.FinishOrdinaryGradeBudget(context.Background(), lease, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	f.latency = 100 * time.Millisecond
+	runOf := make(map[string]int, admissions)
+	for i, ref := range refs {
+		runOf[ref] = i + 1
+	}
+	uuid := func(run int) string { return fmt.Sprintf("%032x", run) }
+
+	first, out := f.rosterWithin(t, 1500*time.Millisecond)
+	if out.Code != http.StatusOK {
+		t.Fatalf("roster past its time budget = %d %s; want 200 with the unreached rows reported", out.Code, out.Body)
+	}
+	reached := len(first.Rows)
+	if reached < 2 || reached >= admissions || !first.PendingEvidenceUnavailable {
+		t.Fatalf("first roster: %d of %d rows, pending_evidence_unavailable %t; want some rows unreached and the flag set",
+			reached, admissions, first.PendingEvidenceUnavailable)
+	}
+	if d := first.OldestDeferred; d == nil || d.RunUUID != uuid(reached+1) || d.PendingGrade.JobID != int64(2001+reached) {
+		t.Fatalf("first roster listed %d rows; oldest_deferred = %+v, want the oldest unreached run %s and its pending grade",
+			reached, d, uuid(reached+1))
+	}
+	if got := tokens.take(); len(got) != 2 || got[42] != 1 || got[43] != 1 {
+		t.Fatalf("first roster's installation token requests by repository = %v; want one for 42 and one for 43", got)
+	}
+	for i, row := range first.Rows {
+		if row.Install.RunUUID != uuid(i+1) || row.ReadID == "" {
+			t.Fatalf("first roster row %d = run %s, ticket %q; want run %s with a ticket: with no ticket yet, the oldest pending grade is read first",
+				i, row.Install.RunUUID, row.ReadID, uuid(i+1))
+		}
+	}
+	firstCalls := f.callsSince(0)
+	if len(firstCalls) < reached || len(firstCalls) > reached+1 || !slices.Equal(firstCalls, refs[:len(firstCalls)]) {
+		t.Fatalf("first roster read %v; want the refs of runs 1 to %d in order, and at most the next one, cut", firstCalls, reached)
+	}
+
+	// The runs the first roster did not reach come first, oldest first, then runs 1 to reached
+	// by their tickets, oldest first.
+	order := append(slices.Clone(refs[reached:]), refs[:reached]...)
+	second, out := f.rosterWithin(t, 1500*time.Millisecond)
+	if out.Code != http.StatusOK {
+		t.Fatalf("second roster = %d %s", out.Code, out.Body)
+	}
+	secondCalls := f.callsSince(len(firstCalls))
+	if len(secondCalls) == 0 || !slices.Equal(secondCalls, order[:min(len(secondCalls), len(order))]) {
+		t.Fatalf("second roster read %v; want first the refs of the runs the first roster did not reach, oldest first, then the others by their tickets: %v",
+			secondCalls, order)
+	}
+	listed := len(second.Rows)
+	if listed == 0 || listed > len(secondCalls) {
+		t.Fatalf("second roster listed %d rows after %d reads", listed, len(secondCalls))
+	}
+	want := make([]int, 0, listed)
+	for _, ref := range order[:listed] {
+		want = append(want, runOf[ref])
+	}
+	slices.Sort(want)
+	for i, row := range second.Rows {
+		if row.Install.RunUUID != uuid(want[i]) || row.ReadID == "" {
+			t.Fatalf("second roster row %d = run %s, ticket %q; want run %s with a ticket, rows in pending grade order", i, row.Install.RunUUID, row.ReadID, uuid(want[i]))
+		}
+	}
+	if listed < admissions {
+		oldest := admissions
+		for _, ref := range order[listed:] {
+			oldest = min(oldest, runOf[ref])
+		}
+		if d := second.OldestDeferred; d == nil || d.RunUUID != uuid(oldest) || !second.PendingEvidenceUnavailable {
+			t.Fatalf("second roster: oldest_deferred = %+v, flag %t; want the oldest unreached run %s and the flag", d, second.PendingEvidenceUnavailable, uuid(oldest))
+		}
+	}
+	if got := tokens.take(); len(got) != 2 || got[42] != 1 || got[43] != 1 {
+		t.Fatalf("second roster's installation token requests by repository = %v; want one for 42 and one for 43", got)
+	}
+}
+
+// Without writer forwards in flight, a roster reads up to four tips at a time, the durable
+// budget's in-flight limit, and never more. One installation token per repository serves every row,
+// and the rows stay in pending grade order.
+func TestOrdinaryGradeRosterReadsUpToFourTipsAtOnce(t *testing.T) {
+	const admissions = 12
+	tokens := &rosterTokens{}
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.InstallationToken = tokens.source })
+	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
+	f.seedBudget(t, 6000)
+	f.latency = 150 * time.Millisecond
+	roster, _ := f.roster(t)
+	if len(roster.Rows) != admissions || roster.PendingEvidenceUnavailable || roster.OldestDeferred != nil {
+		t.Fatalf("roster = %d of %d rows, flag %t, oldest_deferred %+v; want every row", len(roster.Rows), admissions,
+			roster.PendingEvidenceUnavailable, roster.OldestDeferred)
+	}
+	f.mu.Lock()
+	most := f.maxInFlight
+	f.mu.Unlock()
+	if most != 4 {
+		t.Fatalf("tip reads in flight at once = %d; want 4, the durable budget's in-flight limit", most)
+	}
+	if got := tokens.take(); len(got) != 2 || got[42] != 1 || got[43] != 1 {
+		t.Fatalf("installation token requests by repository = %v; want one for 42 and one for 43", got)
+	}
+	if forwards, reads := f.ledger(t); forwards != 0 || reads != admissions {
+		t.Fatalf("ledger forwards %d and roster reads %d; want %d roster reads", forwards, reads, admissions)
+	}
+	for i, row := range roster.Rows {
+		if row.Install.RunUUID != fmt.Sprintf("%032x", i+1) || row.ReadID == "" {
+			t.Fatalf("row %d = run %s, ticket %q; want run %d with a ticket", i, row.Install.RunUUID, row.ReadID, i+1)
+		}
 	}
 }

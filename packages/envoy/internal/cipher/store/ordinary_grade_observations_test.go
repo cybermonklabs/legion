@@ -365,7 +365,7 @@ func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := f.RecordRunHints(closureLease.Envelope, nil, &ordinarygrade.ForwardMissingRun{ActivityID: scope.Boundary.ID})
+	later, err := f.RecordMissingRun(closureLease.Envelope, scope.Boundary.ID)
 	if err != nil || bytes.Equal(later, closed) {
 		t.Fatalf("advance after closure: successor bytes %d, error %v", len(later), err)
 	}
@@ -399,5 +399,43 @@ func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
 	prior, err := f.Continuation(frozen.Envelope)
 	if err != nil || prior.Push != scope.Boundary || prior.Position != 1 || prior.Tip != scope.Boundary.After {
 		t.Fatalf("derive verified continuation: %+v, %v", prior, err)
+	}
+}
+
+// The roster orders its tip reads by each admission's newest ticket. One query gives the expiry of
+// each listed admission's newest ticket, whatever order the tickets were made in; an admission
+// with no ticket and an ID with no admission have no entry.
+func TestOrdinaryGradeObservationNewestTicketPerAdmission(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admit := func(run, ref string, event int64) ordinarygrade.InstallAdmission {
+		claim := ordinaryInstallClaim()
+		claim.Install.RunUUID, claim.Install.Ref = run, ref
+		claim.Install.Push.EventID += event
+		return claimObservationInstall(t, st, claim)
+	}
+	first := admit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "refs/heads/first", 1)
+	second := admit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "refs/heads/second", 2)
+	unticketed := admit("cccccccccccccccccccccccccccccccc", "refs/heads/third", 3)
+	now := ordinaryBudgetNow(t, st)
+	ticket := func(admission ordinarygrade.InstallAdmission, expires time.Time) time.Time {
+		t.Helper()
+		obs, err := st.CreateOrdinaryGradeObservation(ctx, observationScope(admission), expires)
+		if err != nil || !obs.ExpiresAt.Equal(expires) {
+			t.Fatalf("ticket expiring at %v = %v, %v", expires, obs.ExpiresAt, err)
+		}
+		return obs.ExpiresAt
+	}
+	ticket(first, now.Add(time.Minute))
+	firstNewest := ticket(first, now.Add(2*time.Minute))
+	secondNewest := ticket(second, now.Add(3*time.Minute))
+	ticket(second, now.Add(90*time.Second))
+	got, err := st.ReadOrdinaryGradeNewestTickets(ctx, []string{first.AdmissionID, second.AdmissionID, unticketed.AdmissionID, "no-such-admission"})
+	if err != nil || len(got) != 2 || !got[first.AdmissionID].Equal(firstNewest) || !got[second.AdmissionID].Equal(secondNewest) {
+		t.Fatalf("newest tickets = %v, %v; want %s at %v and %s at %v and no other entry",
+			got, err, first.AdmissionID, firstNewest, second.AdmissionID, secondNewest)
+	}
+	if got, err := st.ReadOrdinaryGradeNewestTickets(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("newest tickets of no admission = %v, %v; want an empty map", got, err)
 	}
 }

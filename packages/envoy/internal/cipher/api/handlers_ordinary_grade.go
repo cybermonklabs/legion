@@ -148,17 +148,21 @@ type OrdinaryGradeRoster struct {
 	// The scheduled observations that have verified current installations.
 	Rows []OrdinaryGradeRow `json:"rows"`
 	// The oldest pending producer with no row in this roster: the oldest admission with a pending
-	// grade that the budget deferred, else the oldest one the roster limit excluded.
+	// grade that the budget deferred or that the roster's time budget left unreached, else the
+	// oldest one the roster limit excluded.
 	OldestDeferred *OrdinaryGradeDeferred `json:"oldest_deferred,omitempty"`
 	// At least one admission in scope has no row: the broker could not read its ref tip or caller
-	// file from GitHub, its scope failed the check, or its ticket was refused. An admission with no
-	// verified producer yet is not such a case.
+	// file from GitHub, the roster's time budget ended before that read did (an unreached row, which
+	// the next roster reads first), its scope failed the check, or its ticket was refused. An
+	// admission with no verified producer yet is not such a case, nor is one the budget deferred.
 	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
 	// The current conservative GitHub request allowance for the installation, after the roster's
-	// own ref-tip and caller-file reads.
+	// own ref-tip and caller-file reads. The broker reads it whenever it selected an admission for
+	// the roster, also when none got a row. It is 0 when no admission in scope was selected or the
+	// broker could not read its budget.
 	Remaining int `json:"remaining"`
 	// The forwards the writer can still reserve under its hourly limit. The roster's own reads do
-	// not spend it.
+	// not spend it. It is also 0 when Remaining is 0 for either of those reasons.
 	WriterRemaining int `json:"writer_remaining"`
 }
 
@@ -166,7 +170,8 @@ type OrdinaryGradeRoster struct {
 type OrdinaryGradeDeferred struct {
 	// The tracking run UUID for the deferred job.
 	RunUUID string `json:"run_uuid"`
-	// The oldest pending job deferred by the budget or the roster limit.
+	// The oldest pending job deferred by the budget, left unreached by the roster's time budget,
+	// or excluded by the roster limit.
 	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
 }
 

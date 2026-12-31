@@ -228,8 +228,7 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitingDiscovery, err := f.RecordRunHints(held.Envelope, []ordinarygrade.ForwardRunHint{},
-		&ordinarygrade.ForwardMissingRun{ActivityID: "100"})
+	awaitingDiscovery, err := f.RecordMissingRun(held.Envelope, "100")
 	if err != nil {
 		t.Fatal(err)
 	}

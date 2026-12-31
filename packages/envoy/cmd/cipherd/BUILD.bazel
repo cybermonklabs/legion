@@ -415,6 +415,7 @@ go_test(
         "oauth_secret_timeout_test.go",
         "old_sessions_test.go",
         "ordering_test.go",
+        "ordinary_grade_admission_http_test.go",
         "ordinary_grade_secret_gauge_test.go",
         "ordinary_grade_start_test.go",
         "outage_test.go",

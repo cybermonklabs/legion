@@ -76,8 +76,8 @@ type ForwardContinuation struct {
 	Cutoff       time.Time
 }
 
-// ForwardRunHint is an independently obtained Actions run candidate. The exact GET
-// must confirm it before the broker authorizes any reads derived from that run.
+// ForwardRunHint is an Actions run that exact GitHub discovery listed for the target activity.
+// The exact GET must confirm it before the broker authorizes any reads derived from that run.
 type ForwardRunHint struct {
 	// The exact GitHub Actions run ID.
 	RunID int64 `json:"run_id"`
@@ -95,11 +95,6 @@ type ForwardRunHint struct {
 	Path string `json:"path"`
 	// The original Actions run creation time in UTC.
 	CreatedAt time.Time `json:"created_at"`
-}
-
-// ForwardMissingRun attests that the trusted feed needs discovery for a known push.
-type ForwardMissingRun struct {
-	ActivityID string
 }
 
 // ForwardRequest carries the original GitHub request target and the server clock
@@ -171,7 +166,6 @@ type forwardState struct {
 	LiveRefSHA                            string
 	FeedSet, FeedClosed                   bool
 	FeedUnavailable                       bool
-	Hints                                 map[int64]ForwardRunHint
 	Missing                               string
 	Discovered                            map[int64]ForwardRunHint
 	DiscoveryOrdinals                     map[int64]int64

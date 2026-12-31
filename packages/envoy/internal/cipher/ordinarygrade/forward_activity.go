@@ -235,23 +235,6 @@ func (f *Forward) scopedActivity(s *forwardState) []ForwardPush {
 	return s.Activity[:end+1]
 }
 
-func (f *Forward) earlierActivity(s *forwardState, window []ForwardPush) []ForwardPush {
-	if len(window) == 0 || f.scope.BoundaryPosition <= 2 {
-		return nil
-	}
-	end := len(window)
-	before := f.scope.Boundary.Before
-	for end < len(s.Activity) && int64(end-len(window)) < f.scope.BoundaryPosition-2 {
-		older := s.Activity[end]
-		if older.After != before {
-			break
-		}
-		before = older.Before
-		end++
-	}
-	return s.Activity[len(window):end]
-}
-
 // Continuation returns the oldest transition at the newest observed timestamp
 // once the live ref and the closing activity page agree with the scoped activity.
 // Replaying from this position preserves every transition at that timestamp.
@@ -311,37 +294,22 @@ func (f *Forward) activityWindow(s *forwardState, activityID string) (ForwardPus
 	return ForwardPush{}, time.Time{}, false
 }
 
-func (f *Forward) placeRun(s *forwardState, head string, created time.Time) (activity string, superseded, ambiguous bool) {
-	if created.After(f.scope.Cutoff) {
-		return "", false, false
-	}
-	boundary := f.scope.Boundary
-	superseded = f.scope.BoundaryPosition > 1 && head == boundary.Before && created.After(boundary.At)
+// placeRun names the one scoped push that a run on head, created at created, belongs to: the push
+// produced head, and the run was created no earlier than the push and no later than the next push,
+// or the cutoff for the newest. It answers "" when no push or more than one push fits.
+func (f *Forward) placeRun(s *forwardState, head string, created time.Time) string {
+	activity := ""
 	end := f.scope.Cutoff
-	window := f.scopedActivity(s)
-	for _, push := range window {
-		if head == push.After {
-			switch {
-			case created.After(end):
-				superseded = true
-			case !created.Before(push.At):
-				if activity != "" {
-					return "", false, true
-				}
-				activity = push.ID
+	for _, push := range f.scopedActivity(s) {
+		if head == push.After && !created.After(end) && !created.Before(push.At) {
+			if activity != "" {
+				return ""
 			}
+			activity = push.ID
 		}
 		end = push.At
 	}
-	if activity == "" && head == boundary.Before && created.Equal(boundary.At) {
-		return "", false, true
-	}
-	if activity == "" && !superseded && !created.Before(boundary.At) {
-		superseded = slices.ContainsFunc(f.earlierActivity(s, window), func(push ForwardPush) bool {
-			return push.Before == head && push.Before != push.After && push.At.Before(boundary.At)
-		})
-	}
-	return activity, activity == "" && superseded, false
+	return activity
 }
 
 func (f *Forward) observeRef(s *forwardState, body []byte) bool {

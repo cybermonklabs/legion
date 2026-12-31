@@ -13,6 +13,9 @@ import (
 
 // Two operations for one run that race with the same push time: exactly one is admitted and
 // it is the run's current admission. A run never ends with two admissions that hide each other.
+// The binding insert already serializes the run's first claim, so this test passes without the
+// claim's FOR UPDATE lock and does not guard it. The lock's test is
+// TestOrdinaryGradeInstallClaimWaitsForAnUncommittedCompetitor.
 func TestOrdinaryGradeInstallRacingOperationsAdmitOne(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)

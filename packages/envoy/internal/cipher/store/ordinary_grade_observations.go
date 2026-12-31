@@ -102,6 +102,36 @@ func (s *Store) CreateScheduledOrdinaryGradeObservation(ctx context.Context, sco
 	return obs, nil
 }
 
+// ReadOrdinaryGradeNewestTickets returns the expiry of each listed admission's newest observation
+// ticket, by admission ID. An admission with no ticket has no entry. Every ticket expires a fixed
+// lifetime after the roster made it, so a later expiry is a later ticket. One query reads every
+// admission, through the index on (admission_id, expires_at).
+func (s *Store) ReadOrdinaryGradeNewestTickets(ctx context.Context, admissionIDs []string) (map[string]time.Time, error) {
+	newest := make(map[string]time.Time, len(admissionIDs))
+	if len(admissionIDs) == 0 {
+		return newest, nil
+	}
+	rows, err := s.Pool.Query(ctx, `select a.admission_id, o.expires_at
+		from unnest($1::text[]) as a (admission_id)
+		cross join lateral (
+			select expires_at from ordinary_grade_observations
+			where admission_id = a.admission_id order by expires_at desc limit 1
+		) o`, admissionIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var admissionID string
+		var expiresAt time.Time
+		if err := rows.Scan(&admissionID, &expiresAt); err != nil {
+			return nil, err
+		}
+		newest[admissionID] = expiresAt
+	}
+	return newest, rows.Err()
+}
+
 // ReserveOrdinaryGradeObservation commits an exclusive reservation before returning any scope or evidence.
 // A lost reservation is unavailable for the rest of the observation's forwarding lifetime.
 // The admission's binding lock orders the latest-admission check with install inserts through their foreign key.

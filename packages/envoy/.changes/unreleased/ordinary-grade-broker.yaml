@@ -5,7 +5,7 @@ body: |-
   The roster schedules older completed grading jobs first and removes each job after the writer acknowledges its publication.
   The roster also names the configured bucket of retained grade results.
   The broker admits an installation from the installer's request and the GitHub facts it reads through its own App, and reads no Cloud Storage evidence.
-  Admission answers 503 when GitHub cannot be read, so the installer retries, and 403 only when GitHub's facts refuse the request.
+  Admission answers 503 when the broker cannot read GitHub or cannot decode its answer, so the installer retries, and 403 only when GitHub's facts refuse the request.
   The roster's own GitHub reads spend the installation's allowance, not the writer's hourly forward limit.
   The writer retires an admission when its run ends, and a conflicting import receipt is refused.
   An empty population is an empty roster, not an unknown one.

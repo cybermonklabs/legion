@@ -194,6 +194,7 @@ func TestOrdinaryGradeInstallEqualPushTimesCannotAuthorizeForward(t *testing.T) 
 // A claim waits for an uncommitted competitor of its run on the run's binding row. Once the
 // competitor commits with the same push time, the waiting claim is refused. Without the row lock
 // the waiting claim misses the uncommitted competitor and both are admitted.
+// This is the test that guards the FOR UPDATE lock in the claim; it fails when the lock is removed.
 func TestOrdinaryGradeInstallClaimWaitsForAnUncommittedCompetitor(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := testwait.Context(t)

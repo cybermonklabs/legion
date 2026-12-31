@@ -18,21 +18,20 @@ type InstallPolicy struct {
 
 // InstallEvent is the repository activity that GitHub reports for the installation push. The
 // reader fills the ref, push and type from GitHub's activity answer. It reads with a token scoped
-// to the request's repository ID, and fills the repository ID and name only after GitHub named
-// that ID's repository as the request does.
+// to the request's repository ID, minted only after GitHub named that ID's repository as the
+// request does; that mint is the binding of the request's repository name to its ID.
 type InstallEvent struct {
-	InstallationID, RepositoryID int64
-	Repository, Ref              string
-	Push                         InstallPush
-	Type                         string
+	Ref  string
+	Push InstallPush
+	Type string
 }
 
 // InstallCaller is the caller workflow file that GitHub reports at the pushed revision, and the
 // numerical ID of the workflow at that path. The reader fills the path, blob and workflow ID from
-// GitHub's answers, and the repository as InstallEvent does.
+// GitHub's answers, read at the request's pushed revision with a token as for InstallEvent.
 type InstallCaller struct {
-	RepositoryID, WorkflowID              int64
-	Repository, Ref, Revision, Path, Blob string
+	WorkflowID int64
+	Path, Blob string
 }
 
 // InstallGitHubReader reads the exact installation activity and the exact caller file through
@@ -73,7 +72,7 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 	if err != nil || ctx.Err() != nil {
 		return InstallAdmission{}, installReadError(ctx, err)
 	}
-	if !e.validEvent(event, req) {
+	if !validEvent(event, req) {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	caller, err := e.GitHub.ReadInstallCaller(ctx, req)
@@ -103,8 +102,9 @@ func (e *InstallEngine) now() time.Time {
 }
 
 // installReadError keeps a refusal a refusal: GitHub reported the event or the caller missing,
-// or the token's scope is wrong. Any other failure (a network error, a 5xx, a rate limit, an
-// ended request) is unavailable evidence, which the route answers 503 so the installer retries.
+// the repository ID outside the installation, or another name for it. Any other failure (a
+// network error, a 5xx, a rate limit, an answer that cannot be decoded, an ended request) is
+// unavailable evidence, which the route answers 503 so the installer retries.
 func installReadError(ctx context.Context, err error) error {
 	if errors.Is(err, ErrInstallUnverified) || errors.Is(err, ErrForwardDenied) {
 		return err
@@ -115,10 +115,11 @@ func installReadError(ctx context.Context, err error) error {
 	return errors.Join(ErrForwardUnknown, err)
 }
 
-func (e *InstallEngine) validEvent(event InstallEvent, req InstallRequest) bool {
-	if event.InstallationID != e.Policy.GitHubInstallationID || event.RepositoryID != req.RepositoryID ||
-		event.Repository != req.Repository || event.Ref != req.Ref || event.Push.EventID != req.Push.EventID ||
-		event.Push.Before != req.Push.Before || event.Push.After != req.Push.After || !event.Push.At().Equal(req.Push.At()) {
+// validEvent compares the facts GitHub's activity answer supplies. The reader takes the
+// repository from the request, through the token's binding, so there is nothing of it to compare.
+func validEvent(event InstallEvent, req InstallRequest) bool {
+	if event.Ref != req.Ref || event.Push.EventID != req.Push.EventID || event.Push.Before != req.Push.Before ||
+		event.Push.After != req.Push.After || !event.Push.At().Equal(req.Push.At()) {
 		return false
 	}
 	return event.Type == installEventType(req.Mode)
@@ -135,7 +136,8 @@ func installEventType(mode InstallMode) string {
 	}
 }
 
+// validCaller compares the facts GitHub's caller answers supply: the file's path and blob, and the
+// ID of the workflow at that path.
 func validCaller(c InstallCaller, req InstallRequest) bool {
-	return c.RepositoryID == req.RepositoryID && c.Repository == req.Repository && c.Ref == req.Ref &&
-		c.Revision == req.Push.After && c.Path == req.CallerPath && c.Blob == req.CallerBlob && c.WorkflowID > 0
+	return c.Path == req.CallerPath && c.Blob == req.CallerBlob && c.WorkflowID > 0
 }

@@ -132,15 +132,17 @@ func (f *ordinaryGradeTransportFixture) producerPermit() ordinarygrade.ForwardPe
 	f.observe(f.permit(transportActivity), ordinarygrade.ForwardResponse{Status: http.StatusOK, Body: []byte(f.activity)})
 	head, workflow, digest := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("d", 64)
 	created := f.started.Add(-8 * time.Second)
-	next, err := f.forward.RecordRunHints(f.envelope, []ordinarygrade.ForwardRunHint{{
-		RunID: 90, Attempt: 1, RepositoryID: 42, Ref: "refs/heads/sample", Revision: head,
-		WorkflowID: 11, Path: ".github/workflows/example.yml", CreatedAt: created,
-	}}, nil)
+	next, err := f.forward.RecordMissingRun(f.envelope, "100")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.envelope = next
+	discovery, err := f.forward.DiscoveryTarget(f.envelope)
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	run := fmt.Sprintf(`{"id":90,"run_number":23,"run_attempt":1,"workflow_id":11,"path":".github/workflows/example.yml","head_branch":"sample","head_sha":"%s","event":"push","created_at":"%s","repository":{"id":42,"full_name":"example/grades"},"head_repository":{"id":42,"full_name":"example/grades"},"status":"completed","conclusion":"success","referenced_workflows":[{"path":"example/protected/.github/workflows/grade.yml@reviewed","ref":"refs/tags/reviewed","sha":"%s"}]}`, head, created.Format(time.RFC3339), workflow)
+	f.observe(f.permit(discovery), ordinarygrade.ForwardResponse{Status: http.StatusOK, Body: []byte(`{"total_count":1,"workflow_runs":[` + run + `]}`)})
 	f.observe(f.permit("/repos/example/grades/actions/runs/90"), ordinarygrade.ForwardResponse{Status: http.StatusOK, Body: []byte(run)})
 	jobs := fmt.Sprintf(`{"total_count":1,"jobs":[{"id":71,"run_id":90,"run_attempt":1,"head_sha":"%s","name":"grade / merge","status":"completed","conclusion":"success","check_run_url":"https://api.github.com/repositories/42/check-runs/171","steps":[{"number":8,"name":"Upload the grading result","status":"completed","conclusion":"success"},{"number":9,"name":"Bind the uploaded grading result 81 sha256:%s","status":"completed","conclusion":"success"}]}]}`, head, digest)
 	f.observe(f.permit("/repos/example/grades/actions/runs/90/attempts/1/jobs?per_page=100&page=1"), ordinarygrade.ForwardResponse{Status: http.StatusOK, Body: []byte(jobs)})

@@ -18,17 +18,24 @@ var (
 	ErrInstallUnverified = errors.New("install_unverified")
 )
 
-// InstallMode identifies which authority must establish an installation.
+// InstallMode names the installer's operation. The broker checks the same scope and GitHub facts
+// for every mode it admits; the mode sets the operation key and the type of GitHub activity that
+// the push must be. The broker reads no other record for any mode.
 type InstallMode string
 
 const (
-	// InstallDedicatedLaunch uses the protected dedicated repository maker.
+	// InstallDedicatedLaunch is the push that creates the run's branch: GitHub activity of type
+	// branch_creation. Its operation key is the maker request ID that the installer names. The
+	// broker does not read the maker or its run.
 	InstallDedicatedLaunch InstallMode = "dedicated_launch"
-	// InstallSharedLaunch is reserved for a shared launcher with verifiable authority.
+	// InstallSharedLaunch is reserved for a shared launcher with verifiable authority. The broker
+	// refuses it.
 	InstallSharedLaunch InstallMode = "shared_launch"
-	// InstallPodMigration requires an installer holding the workload lease.
+	// InstallPodMigration is a push to the existing branch: GitHub activity of type push. Its
+	// operation key is the installer's operation ID. The broker does not check a workload lease.
 	InstallPodMigration InstallMode = "pod_migration"
-	// InstallOwnerMigration requires a repository owner holding the registration lock.
+	// InstallOwnerMigration is checked as InstallPodMigration is. The broker does not check a
+	// registration lock.
 	InstallOwnerMigration InstallMode = "owner_migration"
 )
 
@@ -119,9 +126,9 @@ type InstallRequest struct {
 	Mode InstallMode `json:"mode"`
 	// The exact ref transition that installed the caller.
 	Push InstallPush `json:"push"`
-	// The protected maker request ID for a dedicated launch.
+	// The maker request ID that the installer names for a dedicated launch, its operation key.
 	MakerRequestID string `json:"maker_request_id,omitempty"`
-	// The successful protected maker run ID for a dedicated launch.
+	// The maker run ID that the installer names for a dedicated launch. The broker does not read it.
 	MakerRunID int64 `json:"maker_run_id,omitempty"`
 	// The operation identifier for a migration.
 	OperationID string `json:"operation_id,omitempty"`
