@@ -728,6 +728,9 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+				t.Fatal(err)
+			}
 			if err := lockWindowBase(ctx, holder, "acme/other"); err != nil {
 				t.Fatalf("hold acme/other's base lock: %v", err)
 			}
